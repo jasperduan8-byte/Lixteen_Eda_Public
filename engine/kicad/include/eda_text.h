@@ -478,8 +478,9 @@ private:
 
     struct BBOX_CACHE_ENTRY
     {
-        VECTOR2I m_pos;
-        BOX2I    m_bbox;
+        VECTOR2I            m_pos;
+        const KIFONT::FONT* m_font = nullptr;
+        BOX2I               m_bbox;
     };
 
     mutable std::map<int, BBOX_CACHE_ENTRY> m_bbox_cache;

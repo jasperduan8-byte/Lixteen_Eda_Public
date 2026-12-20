@@ -399,10 +399,12 @@ set( PCBNEW_CLASS_SRCS
     lixteen/pcb_mail_dispatch.cpp
     lixteen/pcb_mail_docs_export.cpp
     lixteen/pcb_mail_edit_ai.cpp
+    lixteen/pcb_mail_modular_layout.cpp
     lixteen/pcb_mail_inspector_layers.cpp
     lixteen/pcb_canvas_pro_tools.cpp
     lixteen/pcb_mail_search_locate.cpp
     lixteen/pcb_mail_shared.cpp
+    lixteen/pcb_titleblock_dialog.cpp
     edit_track_width.cpp
     files.cpp
     footprint_info_impl.cpp

@@ -1,4 +1,5 @@
 #include "kicad_wb/lixteen_workbench_host_internal.h"
+#include "kicad_wb/lixteen_sequoia_confirm.h"
 #include "kicad_wb/lixteen_server_git_dialog.h"
 
 #include <paths.h>
@@ -1264,6 +1265,7 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspaceSchematicSheet(const std::filesystem::
         std::error_code ec;
         if (std::filesystem::exists(aSheetPath, ec))
         {
+            FlushUiBeforeBlockingLoad();
             if (KIWAY_PLAYER* schPl = m_managerFrame->Kiway().Player(FRAME_SCH, true))
             {
                 std::vector<wxString> files{PathToWx(aSheetPath)};
@@ -1309,6 +1311,7 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspacePcb(const std::filesystem::path& aProj
                     std::filesystem::path(pcbPl->GetActiveViewFileName().wc_str()));
                 if (curPcbKey != NormalizeWorkspacePathKey(aPcbPath))
                 {
+                    FlushUiBeforeBlockingLoad();
                     std::vector<wxString> files{PathToWx(aPcbPath)};
                     if (pcbPl->OpenProjectFiles(files))
                     {
@@ -1317,13 +1320,17 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspacePcb(const std::filesystem::path& aProj
                 }
             }
         }
-        else if (KIWAY_PLAYER* pcbPl = m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, true))
+        else
         {
-            std::vector<wxString> files{PathToWx(aPcbPath)};
-            if (pcbPl->OpenProjectFiles(files))
+            FlushUiBeforeBlockingLoad();
+            if (KIWAY_PLAYER* pcbPl = m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, true))
             {
-                ActivatePlayer(pcbPl, FRAME_PCB_EDITOR);
-                ok = true;
+                std::vector<wxString> files{PathToWx(aPcbPath)};
+                if (pcbPl->OpenProjectFiles(files))
+                {
+                    ActivatePlayer(pcbPl, FRAME_PCB_EDITOR);
+                    ok = true;
+                }
             }
         }
     }
@@ -1962,16 +1969,14 @@ void LIXTEEN_WORKBENCH_HOST::PromptCreateNewSchematicSheet(const std::filesystem
     }
 
     const std::filesystem::path projDir(m_managerFrame->Prj().GetProjectPath().wc_str());
-    wxTextEntryDialog ask(m_managerFrame,
-                          wxString::FromUTF8("请输入新建原理图图纸文件名（无需输入 .kicad_sch 扩展名）："),
-                          wxString::FromUTF8("新建原理图图纸页"),
-                          wxString::FromUTF8("Power_SubSheet"));
-    if (ask.ShowModal() != wxID_OK)
+    std::string rawName;
+    if (!lixteen::wb::ShowSequoiaTextPrompt(
+            m_managerFrame, "新建原理图图纸页",
+            "请输入新建原理图图纸文件名（无需输入 .kicad_sch 扩展名）：",
+            "Power_SubSheet", rawName, "创建"))
     {
         return;
     }
-
-    std::string rawName = SafeUtf8(ask.GetValue());
     while (!rawName.empty() && (rawName.back() == ' ' || rawName.back() == '\t')) rawName.pop_back();
     while (!rawName.empty() && (rawName.front() == ' ' || rawName.front() == '\t')) rawName.erase(rawName.begin());
     if (rawName.empty())

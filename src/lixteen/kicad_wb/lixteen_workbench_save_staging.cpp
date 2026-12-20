@@ -1,4 +1,5 @@
 #include "kicad_wb/lixteen_workbench_host_internal.h"
+#include "lixteen/workbench/auto_save_policy.h"
 #include <lixteen_vector_icons.h>
 #include <wx/dcbuffer.h>
 #include <wx/graphics.h>
@@ -52,6 +53,172 @@ void LIXTEEN_WORKBENCH_HOST::SaveAllOpenDocuments()
     SyncAllPlayerTitles();
     m_managerFrame->SetStatusText(
         wxString::FromUTF8(savedCount > 0 ? "已保存工作区全部已打开文档" : "当前无待保存的打开文档"), 0);
+}
+
+void LIXTEEN_WORKBENCH_HOST::ConfigureAutoSaveTimer()
+{
+    if (!m_managerFrame)
+    {
+        return;
+    }
+    if (!m_autoSaveTimer)
+    {
+        m_autoSaveTimer = new wxTimer();
+        m_autoSaveTimer->Bind(wxEVT_TIMER, [this](wxTimerEvent&)
+        {
+            RunAutoSaveTick(false);
+        });
+        if (wxTheApp && !m_activateAppBound)
+        {
+            wxTheApp->Bind(wxEVT_ACTIVATE_APP, &LIXTEEN_WORKBENCH_HOST::onAppActivateEvent, this);
+            m_activateAppBound = true;
+        }
+    }
+
+    m_autoSaveTimer->Stop();
+    if (m_uiPrefs.auto_save_enabled && !isAutoTestModeActive())
+    {
+        const int mins = std::clamp(m_uiPrefs.auto_save_interval_min, 1, 60);
+        m_autoSaveTimer->Start(mins * 60 * 1000, wxTIMER_CONTINUOUS);
+    }
+}
+
+void LIXTEEN_WORKBENCH_HOST::onAppActivateEvent(wxActivateEvent& aEvt)
+{
+    aEvt.Skip();
+    if (m_appClosing || !m_aliveFlag || !m_aliveFlag->load())
+    {
+        return;
+    }
+    if (!m_managerFrame || m_managerFrame->IsBeingDeleted() || m_managerFrame->IsClosing())
+    {
+        return;
+    }
+    if (PgmOrNull() && Pgm().m_Quitting)
+    {
+        return;
+    }
+    if (!aEvt.GetActive() && m_uiPrefs.auto_save_enabled && m_uiPrefs.auto_save_on_deactivate)
+    {
+        RunAutoSaveTick(true);
+    }
+}
+
+void LIXTEEN_WORKBENCH_HOST::RunAutoSaveTick(bool aFromDeactivate)
+{
+    if (m_appClosing || !m_aliveFlag || !m_aliveFlag->load() ||
+        !m_managerFrame || m_managerFrame->IsBeingDeleted() || m_managerFrame->IsClosing() ||
+        (PgmOrNull() && Pgm().m_Quitting) ||
+        !m_uiPrefs.auto_save_enabled || isAutoTestModeActive())
+    {
+        return;
+    }
+    // Never interrupt an active modal dialog or active mouse drag/capture.
+    if (wxWindow::GetCapture() != nullptr)
+    {
+        return;
+    }
+    for (wxWindowList::compatibility_iterator node = wxTopLevelWindows.GetFirst(); node; node = node->GetNext())
+    {
+        if (auto* dlg = dynamic_cast<wxDialog*>(node->GetData()); dlg && dlg->IsShown() && dlg->IsModal())
+        {
+            return;
+        }
+    }
+
+    // Check which open editors currently have unsaved modifications via LIXTEEN_LIST_MODIFIED_DOCS.
+    auto isFrameDirty = [this](FRAME_T aFt) -> bool {
+        KIWAY_PLAYER* pl = m_managerFrame->Kiway().Player(aFt, false);
+        if (!pl || !pl->HasLoadedProjectDocument())
+        {
+            return false;
+        }
+        std::string req = "LIXTEEN_LIST_MODIFIED_DOCS";
+        m_managerFrame->Kiway().ExpressMail(aFt, MAIL_LIXTEEN_RUN_CHECK, req, m_managerFrame);
+        const nlohmann::json resp = nlohmann::json::parse(req, nullptr, false);
+        return resp.is_object() && resp.value("ok", false) &&
+               resp.contains("docs") && resp["docs"].is_array() && !resp["docs"].empty();
+    };
+
+    const bool schDirty = isFrameDirty(FRAME_SCH);
+    const bool pcbDirty = isFrameDirty(FRAME_PCB_EDITOR);
+    if (!schDirty && !pcbDirty)
+    {
+        return;
+    }
+
+    int savedCount = 0;
+    if (m_uiPrefs.auto_save_use_custom_dir && !m_uiPrefs.auto_save_custom_dir.empty())
+    {
+        const std::filesystem::path customRoot = PathFromUtf8(m_uiPrefs.auto_save_custom_dir);
+        std::string projName = ActiveProjectDisplayName();
+        if (projName.empty()) projName = "Untitled_Project";
+        const std::filesystem::path snapDir =
+            lixteen::workbench::BuildAutoSaveSnapshotDir(
+                customRoot, projName, lixteen::workbench::FormatAutoSaveTimestampNow());
+
+        std::error_code ec;
+        std::filesystem::create_directories(snapDir, ec);
+        if (!ec)
+        {
+            for (const auto& [ft, dirty] : std::array<std::pair<FRAME_T, bool>, 2>{
+                     {{FRAME_PCB_EDITOR, pcbDirty}, {FRAME_SCH, schDirty}}})
+            {
+                if (!dirty) continue;
+                std::string req = "LIXTEEN_STAGE_MODIFIED_DOCS:" +
+                                  nlohmann::json{
+                                      {"stage_dir", PathToUtf8(snapDir)},
+                                      {"clear_dirty", false},
+                                  }.dump();
+                m_managerFrame->Kiway().ExpressMail(ft, MAIL_LIXTEEN_RUN_CHECK, req, m_managerFrame);
+                const nlohmann::json resp = nlohmann::json::parse(req, nullptr, false);
+                if (resp.is_object() && resp.contains("staged") && resp["staged"].is_array())
+                {
+                    savedCount += static_cast<int>(resp["staged"].size());
+                }
+            }
+            if (savedCount > 0)
+            {
+                const std::filesystem::path projRoot = snapDir.parent_path();
+                lixteen::workbench::PruneAutoSaveSnapshots(
+                    projRoot, static_cast<std::size_t>(std::clamp(m_uiPrefs.auto_save_keep_count, 1, 100)));
+            }
+            else
+            {
+                std::filesystem::remove(snapDir, ec);
+            }
+        }
+    }
+    else
+    {
+        for (const auto& [ft, dirty] : std::array<std::pair<FRAME_T, bool>, 2>{
+                 {{FRAME_SCH, schDirty}, {FRAME_PCB_EDITOR, pcbDirty}}})
+        {
+            if (!dirty) continue;
+            if (KIWAY_PLAYER* pl = m_managerFrame->Kiway().Player(ft, false))
+            {
+                if (pl->HasLoadedProjectDocument() && pl->GetToolManager())
+                {
+                    if (pl->GetToolManager()->RunAction("common.Control.save"))
+                    {
+                        ++savedCount;
+                    }
+                }
+            }
+        }
+    }
+
+    if (savedCount > 0)
+    {
+        SyncAllPlayerTitles();
+        AppendSystemConsoleMessage(
+            lixteen::workbench::DiagnosticSeverity::Info,
+            aFromDeactivate ? "autosave_deactivate" : "autosave_timer",
+            aFromDeactivate ? "切换窗口自动保存已完成" : "定时自动保存已完成",
+            m_uiPrefs.auto_save_use_custom_dir
+                ? ("已静默写入自定义快照目录：" + m_uiPrefs.auto_save_custom_dir)
+                : ("已静默保存 " + std::to_string(savedCount) + " 份已修改图纸至原工程位置。"));
+    }
 }
 
 std::filesystem::path LIXTEEN_WORKBENCH_HOST::ensureSessionStagingDir()

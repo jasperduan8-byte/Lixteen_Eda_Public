@@ -23,6 +23,7 @@
 
 #include <preview_items/ruler_item.h>
 #include <preview_items/preview_utils.h>
+#include <lixteen_snap_runtime.h>
 #include <base_units.h>
 #include <gal/graphics_abstraction_layer.h>
 #include <layer_ids.h>
@@ -38,6 +39,55 @@ LIXTEEN_MEASURE_RUNTIME& LixteenGetMeasureRuntime()
 {
     static LIXTEEN_MEASURE_RUNTIME s_runtime;
     return s_runtime;
+}
+
+
+void LixteenSyncMeasureSnapFromGlobal()
+{
+    const auto     cfg = LixteenGetSnapConfig();
+    const uint64_t ver = LixteenGetSnapConfigVersion();
+    auto&          rt  = LixteenGetMeasureRuntime();
+    auto&          opt = rt.snap;
+    const bool     on  = cfg.master_enabled;
+
+    opt.padCenter        = on && cfg.pcb.pad_center;
+    opt.viaCenter        = on && cfg.pcb.hole_center;
+    opt.fpCenter         = on && cfg.pcb.comp_center;
+    opt.vertex           = on && cfg.pcb.seg_end;
+    opt.midpoint         = on && cfg.pcb.seg_mid;
+    opt.arcCenter        = on && cfg.pcb.arc_center;
+    opt.grid             = cfg.pcb.grid_snap;
+    rt.syncedSnapVersion = ver;
+    ++rt.version;
+}
+
+
+void LixteenSyncMeasureSnapIfStale()
+{
+    const uint64_t ver = LixteenGetSnapConfigVersion();
+    if( LixteenGetMeasureRuntime().syncedSnapVersion != ver )
+        LixteenSyncMeasureSnapFromGlobal();
+}
+
+
+void LixteenSyncGlobalFromMeasureSnap()
+{
+    auto&       rt  = LixteenGetMeasureRuntime();
+    const auto& opt = rt.snap;
+    auto        cfg = LixteenGetSnapConfig();
+
+    cfg.pcb.pad_center  = opt.padCenter;
+    cfg.pcb.hole_center = opt.viaCenter;
+    cfg.pcb.comp_center = opt.fpCenter;
+    cfg.pcb.seg_end     = opt.vertex;
+    cfg.pcb.seg_mid     = opt.midpoint;
+    cfg.pcb.arc_center  = opt.arcCenter;
+    cfg.pcb.grid_snap   = opt.grid;
+    if( cfg.sync_sch_pcb )
+        lixteen::contracts::SyncSnapProfileCommonFields( cfg.pcb, cfg.sch );
+
+    LixteenSetSnapConfig( cfg );
+    rt.syncedSnapVersion = LixteenGetSnapConfigVersion();
 }
 
 

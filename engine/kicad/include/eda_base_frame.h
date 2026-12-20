@@ -258,6 +258,10 @@ public:
                                 wxString aStartPage = wxEmptyString,
                                 wxString aStartParentPage = wxEmptyString );
 
+    using LixteenPrefsLauncherFn = std::function<bool( EDA_BASE_FRAME*, LIXTEEN_PREFS_SCOPE,
+                                                       const wxString&, const wxString& )>;
+    static void SetLixteenPreferencesLauncher( LixteenPrefsLauncherFn aLauncher );
+
     /**
      * Verify non-modally that Schematic, PCB, and Workbench preferences expose strictly separated pages.
      */

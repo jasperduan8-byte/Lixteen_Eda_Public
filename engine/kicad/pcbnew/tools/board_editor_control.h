@@ -137,6 +137,8 @@ public:
 
     ///< M9.2 Non-orthogonal DXF board outline import & precision origin alignment.
     int LixteenDxfOutlineOrigin( const TOOL_EVENT& aEvent );
+    int LixteenModularReuse( const TOOL_EVENT& aEvent );
+    int LixteenModularAutoCluster( const TOOL_EVENT& aEvent );
 
     ///< P1/P2 Pro PCB Canvas Actions (implemented in lixteen/pcb_canvas_pro_tools.cpp)
     int LixteenZoneEditBoundary( const TOOL_EVENT& aEvent );

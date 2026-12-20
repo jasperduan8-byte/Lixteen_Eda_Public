@@ -1,4 +1,5 @@
 #include "pcb_mail_shared.h"
+#include <lixteen_snap_runtime.h>
 #include <wx/tokenzr.h>
 #include <board.h>
 #include <board_commit.h>
@@ -34,6 +35,9 @@
 #include <richio.h>
 #include <tool/tool_manager.h>
 #include <tools/pcb_actions.h>
+#include <tools/drawing_tool.h>
+#include <tools/generator_tool.h>
+#include <generators/pcb_tuning_pattern.h>
 #include <tools/pcb_grid_helper.h>
 #include <tools/pcb_selection_tool.h>
 #include <router/pns_drag_algo.h>
@@ -83,6 +87,7 @@
 #include <netclass.h>
 #include <project/net_settings.h>
 #include <project/project_file.h>
+#include <project/project_local_settings.h>
 #include <reporter.h>
 #include <geometry/corner_strategy.h>
 #include <wx/bitmap.h>
@@ -101,9 +106,11 @@
 #include <convert_basic_shapes_to_polygon.h>
 #include <wildcards_and_files_ext.h>
 #include <json_common.h>
+#include <chrono>
 #include <filesystem>
 #include <lixteen/agent/pcb_synthesis.h>
 #include <lixteen/contracts/cross_probe_contract.h>
+#include <lixteen/pcb/component_dnp_policy.h>
 #include <lixteen/agent/sch_synthesis.h>
 #include <lixteen/cad/efficiency_ops.h>
 #include <lixteen/pcb/stackup_impedance.h>
@@ -126,6 +133,9 @@
 #include <lixteen_impedance_bridge.h>
 #include <lixteen_pcb_impedance_sync.h>
 #include <lixteen/pcb/rigid_flex_model.h>
+#include <lixteen/sch/sch_titleblock_engine.h>
+#include <drawing_sheet/ds_data_model.h>
+#include <base_screen.h>
 #include <widgets/wx_treebook.h>
 
 #ifdef __WXMSW__
@@ -134,10 +144,38 @@
 
 using namespace lixteen::pcb_mail;
 
+namespace
+{
+struct LixteenBoardSummaryCache
+{
+    const BOARD*                          boardPtr     = nullptr;
+    std::string                           boardPath;
+    int                                   activeLayer  = -1;
+    int                                   copperLayers = 0;
+    int                                   thicknessIU  = 0;
+    size_t                                fpCount      = 0;
+    size_t                                trkCount     = 0;
+    size_t                                zoneCount    = 0;
+    int                                   netCount     = 0;
+    bool                                  modified     = false;
+    uint64_t                              revision     = 0;
+    std::chrono::steady_clock::time_point builtAt{};
+    nlohmann::json                        summary;
+    bool                                  valid        = false;
+};
+
+static uint64_t g_lixteenBoardSummaryRevision = 1;
+} // namespace
+
 void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, bool& aHandled )
 {
     BOARD* board = GetBoard();
     (void)board;
+    auto toUtf8 = []( const wxString& s ) -> std::string
+    {
+        const wxScopedCharBuffer u = s.ToUTF8();
+        return u ? std::string( u.data(), u.length() ) : std::string();
+    };
     do
     {
         if( payload == "LIXTEEN_GET_LAYER_STRIP"
@@ -341,6 +379,17 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                 if( routingActive && routerTool->Router() )
                     diffPairRoute = ( routerTool->Router()->Mode() == PNS::PNS_MODE_ROUTE_DIFF_PAIR );
             }
+            bool        tuningActive = false;
+            std::string tuningModeStr = "single";
+            if( DRAWING_TOOL* drawTool = m_toolManager ? m_toolManager->GetTool<DRAWING_TOOL>() : nullptr )
+            {
+                tuningActive = drawTool->IsTuningModeActive();
+                if( tuningActive )
+                {
+                    const int tm = drawTool->GetActiveTuningMode();
+                    tuningModeStr = ( tm == 1 ) ? "diff" : ( tm == 2 ? "skew" : "single" );
+                }
+            }
 
             const LIXTEEN_MEASURE_RUNTIME& mrt = LixteenGetMeasureRuntime();
             const bool measureToolOpen = mrt.active && ( mrt.editor == "pcb" );
@@ -363,6 +412,8 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                 { "current_tool", CurrentToolName() },
                 { "routing_active", routingActive },
                 { "diff_pair_route", diffPairRoute },
+                { "tuning_active", tuningActive },
+                { "tuning_mode", tuningModeStr },
                 { "measure_active", measureToolOpen },
                 { "text_active", textActive },
                 { "draw_preset_active", drawPresetActive },
@@ -391,6 +442,23 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
             if( routerTool )
                 routingActive = m_toolManager->IsToolActive( routerTool->GetId() );
 
+            DRAWING_TOOL* drawTool = m_toolManager ? m_toolManager->GetTool<DRAWING_TOOL>() : nullptr;
+            const bool    tuningToolActive = drawTool && drawTool->IsTuningModeActive();
+            PCB_TUNING_PATTERN* singleTuningPat = nullptr;
+            if( !tuningToolActive && m_toolManager )
+            {
+                if( PCB_SELECTION_TOOL* st = m_toolManager->GetTool<PCB_SELECTION_TOOL>() )
+                {
+                    if( st->GetSelection().GetSize() == 1 )
+                    {
+                        EDA_ITEM* firstSel = st->GetSelection().Front();
+                        if( firstSel && firstSel->Type() == PCB_GENERATOR_T )
+                            singleTuningPat = dynamic_cast<PCB_TUNING_PATTERN*>( firstSel );
+                    }
+                }
+            }
+            const bool tuningActive = tuningToolActive || ( singleTuningPat != nullptr );
+
             LixteenSyncPcbMeasureAnchors( this );
             const LIXTEEN_MEASURE_RUNTIME& mrt = LixteenGetMeasureRuntime();
             const bool measureToolOpen = mrt.active && ( mrt.editor == "pcb" );
@@ -414,8 +482,75 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                 { "measure_active", measureActive },
                 { "selection_count", 0 },
                 { "routing_active", routingActive },
+                { "tuning_active", tuningActive },
+                { "is_single_tuning", singleTuningPat != nullptr },
                 { "unit_system", EDA_UNIT_UTILS::IsImperialUnit( GetUserUnits() ) ? "mil" : "mm" },
             };
+
+            if( tuningActive && GetBoard() )
+            {
+                const BOARD_DESIGN_SETTINGS& bds = GetBoard()->GetDesignSettings();
+                int modeIdx = 0;
+                if( singleTuningPat )
+                    modeIdx = static_cast<int>( singleTuningPat->GetTuningMode() );
+                else if( drawTool )
+                    modeIdx = drawTool->GetActiveTuningMode();
+
+                const PNS::MEANDER_SETTINGS& ms = singleTuningPat
+                                                      ? singleTuningPat->GetSettings()
+                                                      : ( modeIdx == 1 ? bds.m_DiffPairMeanderSettings
+                                                        : ( modeIdx == 2 ? bds.m_SkewMeanderSettings
+                                                                         : bds.m_SingleTrackMeanderSettings ) );
+
+                double targetMm = 0.0;
+                double tolMm    = 0.10;
+                bool   unconstrained = true;
+                if( modeIdx == 2 )
+                {
+                    if( !ms.m_targetSkew.IsNull() && ms.m_targetSkew.Opt() != PNS::MEANDER_SETTINGS::SKEW_UNCONSTRAINED )
+                    {
+                        unconstrained = false;
+                        targetMm = pcbIUScale.IUTomm( ms.m_targetSkew.Opt() );
+                        tolMm    = std::max( 0.01, pcbIUScale.IUTomm( ms.m_targetSkew.Max() - ms.m_targetSkew.Min() ) * 0.5 );
+                    }
+                }
+                else
+                {
+                    if( !ms.m_targetLength.IsNull() && ms.m_targetLength.Opt() != PNS::MEANDER_SETTINGS::LENGTH_UNCONSTRAINED )
+                    {
+                        unconstrained = false;
+                        targetMm = pcbIUScale.IUTomm( ms.m_targetLength.Opt() );
+                        tolMm    = std::max( 0.01, pcbIUScale.IUTomm( ms.m_targetLength.Max() - ms.m_targetLength.Min() ) * 0.5 );
+                    }
+                }
+
+                std::string cornerStyle = "round";
+                if( ms.m_cornerStyle == PNS::MEANDER_STYLE_CHAMFER ) cornerStyle = "chamfer";
+                else if( ms.m_cornerStyle == PNS::MEANDER_STYLE_SAWTOOTH ) cornerStyle = "sawtooth";
+
+                std::string netName;
+                if( singleTuningPat )
+                    netName = toUtf8( singleTuningPat->GetLastNetName() );
+                else if( drawTool && drawTool->GetActiveTuningPattern() )
+                    netName = toUtf8( drawTool->GetActiveTuningPattern()->GetLastNetName() );
+
+                reply["meander"] = {
+                    { "mode", modeIdx == 1 ? "diff" : ( modeIdx == 2 ? "skew" : "single" ) },
+                    { "is_selected_item", singleTuningPat != nullptr },
+                    { "net_name", netName },
+                    { "unconstrained", unconstrained },
+                    { "target_length_mm", targetMm },
+                    { "tolerance_mm", tolMm },
+                    { "min_amp_mm", pcbIUScale.IUTomm( ms.m_minAmplitude ) },
+                    { "max_amp_mm", pcbIUScale.IUTomm( ms.m_maxAmplitude ) },
+                    { "spacing_mm", pcbIUScale.IUTomm( ms.m_spacing ) },
+                    { "step_mm", pcbIUScale.IUTomm( ms.m_step ) },
+                    { "radius_pct", ms.m_cornerRadiusPercentage },
+                    { "corner_style", cornerStyle },
+                    { "single_sided", ms.m_singleSided },
+                    { "override_rules", ms.m_overrideCustomRules },
+                };
+            }
 
             if( drawPresetActive && GetBoard() )
             {
@@ -771,9 +906,46 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
 
             if( BOARD* brd = GetBoard() )
             {
+                // Cache board_summary across 320 ms inspector polling ticks: on dense 14-layer
+                // boards (100k+ tracks, 2k+ footprints, 2.6k+ nets), re-scanning every item and
+                // re-reading RigidFlex JSON from disk 3x/sec caused severe UI/zoom stutters.
+                static LixteenBoardSummaryCache s_summaryCache;
+                const std::string curBoardPath = toUtf8( brd->GetFileName() );
+                const PCB_LAYER_ID actLyr      = GetActiveLayer();
+                const int curCopperLayers      = brd->GetCopperLayerCount();
+                const int curThicknessIU       = brd->GetDesignSettings().GetBoardThickness();
+                const size_t curFpCount        = brd->Footprints().size();
+                const size_t curTrkCount       = brd->Tracks().size();
+                const size_t curZoneCount      = brd->Zones().size();
+                const int curNetCount          = static_cast<int>( brd->GetNetCount() );
+                const bool curModified         = IsContentModified();
+                const auto nowTp               = std::chrono::steady_clock::now();
+                const auto ttlMs               = curModified
+                                                         ? std::chrono::milliseconds( 1500 )
+                                                         : std::chrono::milliseconds( 5000 );
+
+                const bool cacheHit = s_summaryCache.valid
+                                      && s_summaryCache.boardPtr == brd
+                                      && s_summaryCache.boardPath == curBoardPath
+                                      && s_summaryCache.activeLayer == static_cast<int>( actLyr )
+                                      && s_summaryCache.copperLayers == curCopperLayers
+                                      && s_summaryCache.thicknessIU == curThicknessIU
+                                      && s_summaryCache.fpCount == curFpCount
+                                      && s_summaryCache.trkCount == curTrkCount
+                                      && s_summaryCache.zoneCount == curZoneCount
+                                      && s_summaryCache.netCount == curNetCount
+                                      && s_summaryCache.modified == curModified
+                                      && s_summaryCache.revision == g_lixteenBoardSummaryRevision
+                                      && ( nowTp - s_summaryCache.builtAt ) < ttlMs;
+
+                if( cacheHit )
+                {
+                    reply["board_summary"] = s_summaryCache.summary;
+                }
+                else
+                {
                 const BOX2I      edgeBox = brd->GetBoardEdgesBoundingBox();
                 const wxFileName bfn( brd->GetFileName() );
-                const PCB_LAYER_ID actLyr = GetActiveLayer();
                 const double bwMm = edgeBox.GetWidth() > 0 ? pcbIUScale.IUTomm( edgeBox.GetWidth() ) : 0.0;
                 const double bhMm = edgeBox.GetHeight() > 0 ? pcbIUScale.IUTomm( edgeBox.GetHeight() ) : 0.0;
                 const double areaCm2 = ( bwMm > 0.05 && bhMm > 0.05 ) ? ( bwMm * bhMm / 100.0 ) : 0.0;
@@ -979,6 +1151,112 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                     { "rigid_flex", std::move( rfJson ) },
                     { "rigid_flex_drc", std::move( rfDrcArr ) },
                 };
+
+                s_summaryCache.boardPtr     = brd;
+                s_summaryCache.boardPath    = curBoardPath;
+                s_summaryCache.activeLayer  = static_cast<int>( actLyr );
+                s_summaryCache.copperLayers = curCopperLayers;
+                s_summaryCache.thicknessIU  = curThicknessIU;
+                s_summaryCache.fpCount      = curFpCount;
+                s_summaryCache.trkCount     = curTrkCount;
+                s_summaryCache.zoneCount    = curZoneCount;
+                s_summaryCache.netCount     = curNetCount;
+                s_summaryCache.modified     = curModified;
+                s_summaryCache.revision     = g_lixteenBoardSummaryRevision;
+                s_summaryCache.builtAt      = nowTp;
+                s_summaryCache.summary      = reply["board_summary"];
+                s_summaryCache.valid        = true;
+                }
+
+                // Always emit live PCB Page & Title Block state (1:1 parity with Schematic)
+                {
+                    const PAGE_INFO&   pi        = brd->GetPageSettings();
+                    const TITLE_BLOCK& tb        = brd->GetTitleBlock();
+                    const bool         showFrame = brd->IsElementVisible( LAYER_DRAWINGSHEET );
+                    const auto         tbDefs    = lixteen::sch::GetActiveTitleBlockDefaults();
+                    const auto         tbMetrics = lixteen::sch::ComputeTitleBlockLayoutMetrics(
+                            pi.GetWidthMM(), pi.GetHeightMM(), tbDefs.config );
+
+                    double bMinX = 0.0, bMinY = 0.0, bMaxX = 0.0, bMaxY = 0.0;
+                    const bool hasBoard = LixteenGetBoardContentBoxMm( bMinX, bMinY, bMaxX, bMaxY );
+                    const auto colInfo  = lixteen::sch::EvaluateBoardFrameCollision(
+                            pi.GetWidthMM(), pi.GetHeightMM(), tbDefs.config, hasBoard,
+                            bMinX, bMinY, bMaxX, bMaxY, showFrame );
+
+                    static const std::string s_osUser  = lixteen::sch::DetectSystemUserName();
+                    static const std::string s_gitUser = lixteen::sch::DetectGitUserName();
+
+                    lixteen::sch::TitleBlockFields rawTb;
+                    rawTb.sheetTitle  = toUtf8( tb.GetTitle() );
+                    rawTb.company     = toUtf8( tb.GetCompany() );
+                    rawTb.revision    = toUtf8( tb.GetRevision() );
+                    rawTb.date        = toUtf8( tb.GetDate() );
+                    rawTb.author      = toUtf8( tb.GetComment( 0 ) );
+                    rawTb.projectName = toUtf8( tb.GetComment( 1 ) );
+                    rawTb.reviewer    = toUtf8( tb.GetComment( 2 ) );
+                    rawTb.notes       = toUtf8( tb.GetComment( 3 ) );
+
+                    lixteen::sch::TitleBlockAutoContext tbCtx;
+                    tbCtx.projectName        = toUtf8( Prj().GetProjectName() );
+                    tbCtx.sheetName          = toUtf8( GetScreenDesc() );
+                    tbCtx.fileNameStem       = toUtf8( wxFileName( brd->GetFileName() ).GetName() );
+                    tbCtx.osUserName         = s_osUser;
+                    tbCtx.gitUserName        = s_gitUser;
+                    tbCtx.rememberedCompany  = tbDefs.company;
+                    tbCtx.rememberedAuthor   = tbDefs.author;
+                    tbCtx.rememberedReviewer = tbDefs.reviewer;
+                    tbCtx.rememberedNotes    = tbDefs.notes;
+                    tbCtx.defaultDateMode    = tbDefs.defaultDateMode;
+
+                    const auto  resTb       = lixteen::sch::ResolveTitleBlockFields( rawTb, tbCtx );
+                    std::string dateDisplay = resTb.effective.date;
+                    if( resTb.effective.dateMode == lixteen::sch::TitleBlockDateMode::AutoDate )
+                        dateDisplay = lixteen::sch::FormatCurrentLocalDateIso();
+                    else if( resTb.effective.dateMode == lixteen::sch::TitleBlockDateMode::AutoDateTime )
+                        dateDisplay = lixteen::sch::FormatCurrentLocalDateTime();
+
+                    reply["page"] = {
+                        { "type", toUtf8( pi.GetTypeAsString() ) },
+                        { "is_custom", pi.IsCustom() },
+                        { "portrait", pi.IsPortrait() },
+                        { "width_mm", pi.GetWidthMM() },
+                        { "height_mm", pi.GetHeightMM() },
+                        { "show_frame", showFrame },
+                        { "has_board", hasBoard },
+                        { "content_w_mm", hasBoard ? std::max( 0.0, bMaxX - bMinX ) : 0.0 },
+                        { "content_h_mm", hasBoard ? std::max( 0.0, bMaxY - bMinY ) : 0.0 },
+                        { "hits_title_block", colInfo.hitsTitleBlock },
+                        { "outside_frame", colInfo.outsideFrame },
+                        { "page_warn", showFrame && ( colInfo.hitsTitleBlock || colInfo.outsideFrame ) },
+                        { "page_number", "1" },
+                        { "page_count", 1 },
+                        { "title", resTb.effective.sheetTitle },
+                        { "title_auto", resTb.sheetTitleAuto },
+                        { "project_name", resTb.effective.projectName },
+                        { "project_name_auto", resTb.projectNameAuto },
+                        { "company", resTb.effective.company },
+                        { "company_auto", resTb.companyAuto },
+                        { "rev", resTb.effective.revision },
+                        { "rev_auto", resTb.revisionAuto },
+                        { "author", resTb.effective.author },
+                        { "author_auto", resTb.authorAuto },
+                        { "reviewer", resTb.effective.reviewer },
+                        { "reviewer_auto", resTb.reviewerAuto },
+                        { "date", dateDisplay },
+                        { "date_mode", lixteen::sch::TitleBlockDateModeToString( resTb.effective.dateMode ) },
+                        { "date_auto", resTb.dateAuto },
+                        { "notes", resTb.effective.notes },
+                        { "notes_auto", resTb.notesAuto },
+                        { "tb_style", lixteen::sch::TitleBlockStyleToString( tbDefs.config.style ) },
+                        { "tb_lang", lixteen::sch::TitleBlockLangToString( tbDefs.config.lang ) },
+                        { "tb_zones", tbDefs.config.showZones },
+                        { "tb_auto_scale", tbDefs.config.autoScale },
+                        { "tb_user_scale", tbDefs.config.userScale },
+                        { "tb_width_mm", tbMetrics.tbWidthMm },
+                        { "tb_height_mm", tbMetrics.tbHeightMm },
+                        { "has_custom_wks", !Prj().GetProjectFile().m_BoardDrawingSheetFile.IsEmpty() },
+                    };
+                }
             }
 
             PCB_TEXT* selectedSingleText = nullptr;
@@ -1275,14 +1553,43 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                         reply["model_3d_count"] = static_cast<int>( singleFp->Models().size() );
 
                         const int attrs = singleFp->GetAttributes();
-                        std::string mtype = "Other";
-                        if( attrs & FP_SMD ) mtype = "SMD";
-                        else if( attrs & FP_THROUGH_HOLE ) mtype = "THT";
-                        reply["mount_type"]       = mtype;
-                        reply["dnp"]              = singleFp->IsDNP();
-                        reply["exclude_from_bom"] = singleFp->IsExcludedFromBOM();
-                        reply["exclude_from_pos"] = singleFp->IsExcludedFromPosFiles();
+                        int physSmdCnt = 0;
+                        int physPthCnt = 0;
+                        nlohmann::json padNetsObj = nlohmann::json::object();
+                        for( const PAD* p : singleFp->Pads() )
+                        {
+                            if( !p )
+                                continue;
+                            const PAD_ATTRIB pa = p->GetAttribute();
+                            if( pa == PAD_ATTRIB::SMD )
+                                ++physSmdCnt;
+                            else if( pa == PAD_ATTRIB::PTH || ( pa == PAD_ATTRIB::CONN && p->HasHole() ) )
+                                ++physPthCnt;
+
+                            const std::string pnum = toUtf8( p->GetNumber() );
+                            const std::string pnet = toUtf8( p->GetNetname() );
+                            if( !pnum.empty() && !pnet.empty() && !padNetsObj.contains( pnum ) )
+                                padNetsObj[pnum] = pnet;
+                        }
+                        const std::string fpValStr = toUtf8( singleFp->GetValue() );
+                        const bool fpValNc = lixteen::pcb::IsComponentValueMarkedNc( fpValStr );
+                        const bool fpEffDnp = singleFp->IsDNP() || fpValNc;
+                        reply["mount_type"] = lixteen::pcb::DerivePhysicalMountType(
+                                physSmdCnt, physPthCnt,
+                                ( attrs & FP_BOARD_ONLY ) != 0,
+                                ( attrs & FP_SMD ) != 0,
+                                ( attrs & FP_THROUGH_HOLE ) != 0 );
+                        reply["dnp"]              = fpEffDnp;
+                        reply["dnp_from_nc"]      = fpValNc;
+                        reply["exclude_from_bom"] = singleFp->IsExcludedFromBOM() || fpEffDnp;
+                        reply["exclude_from_pos"] = singleFp->IsExcludedFromPosFiles() || fpEffDnp;
+                        reply["pad_nets"]         = std::move( padNetsObj );
                         reply["sheet_path"]       = toUtf8( singleFp->GetSheetfile() );
+                        if( const PCB_FIELD* origFld = singleFp->GetField(
+                                    wxString::FromUTF8( lixteen::pcb::kLixteenOrigValueField ) ) )
+                            reply["orig_value"] = toUtf8( origFld->GetText() );
+                        else
+                            reply["orig_value"] = "";
 
                         if( const PCB_FIELD* pidFld = singleFp->GetField( wxS( "PartID" ) ) )
                             reply["part_id"] = toUtf8( pidFld->GetText() );
@@ -1299,7 +1606,7 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                                 fid == FIELD_T::FOOTPRINT || fid == FIELD_T::DESCRIPTION )
                                 continue;
                             const std::string fname = toUtf8( fld->GetCanonicalName() );
-                            if( fname.empty() )
+                            if( fname.empty() || fname == lixteen::pcb::kLixteenOrigValueField )
                                 continue;
                             fieldsArr.push_back( {
                                 { "name", fname },
@@ -1496,6 +1803,251 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
 
             if( GetBoard() && req.is_object() )
             {
+                // 0. PCB Page Size, Drawing Sheet & Adaptive Title Block controls (1:1 parity with Schematic)
+                if( req.value( "target", std::string() ) == "page" )
+                {
+                    if( req.value( "open_page_setup_dialog", false ) )
+                    {
+                        if( m_toolManager )
+                            m_toolManager->RunAction( ACTIONS::pageSettings, true );
+                        EmitLixteenPcbLinkContext( this );
+                        reply["ok"] = true;
+                        payload     = reply.dump();
+                        break;
+                    }
+
+                    if( req.value( "focus_title_block", false ) )
+                    {
+                        LixteenFocusTitleBlockCorner();
+                        reply["ok"] = true;
+                        payload     = reply.dump();
+                        break;
+                    }
+
+                    BOARD*      brd     = GetBoard();
+                    bool        changed = false;
+                    std::string statusMsg;
+
+                    if( req.contains( "show_frame" ) && req["show_frame"].is_boolean() )
+                    {
+                        const bool vis = req["show_frame"].get<bool>();
+                        brd->SetElementVisibility( LAYER_DRAWINGSHEET, vis );
+                        if( APPEARANCE_CONTROLS* ap = GetAppearancePanel() )
+                            ap->SetObjectVisible( LAYER_DRAWINGSHEET, vis );
+                        if( GetCanvas() && GetCanvas()->GetView() )
+                        {
+                            GetCanvas()->GetView()->SetLayerVisible( LAYER_DRAWINGSHEET, vis );
+                            GetCanvas()->Refresh();
+                        }
+                        changed   = true;
+                        statusMsg = vis ? "已显示 PCB 图框与标题栏" : "已隐藏 PCB 图框与标题栏";
+                    }
+
+                    const bool hasTbStyleOp = req.contains( "tb_style" ) || req.contains( "tb_lang" )
+                                              || req.contains( "tb_zones" ) || req.contains( "tb_auto_scale" )
+                                              || req.contains( "tb_user_scale" );
+                    if( hasTbStyleOp )
+                    {
+                        auto defs = lixteen::sch::GetActiveTitleBlockDefaults();
+                        if( req.contains( "tb_style" ) && req["tb_style"].is_string() )
+                            defs.config.style = lixteen::sch::TitleBlockStyleFromString( req["tb_style"].get<std::string>() );
+                        if( req.contains( "tb_lang" ) && req["tb_lang"].is_string() )
+                            defs.config.lang = lixteen::sch::TitleBlockLangFromString( req["tb_lang"].get<std::string>() );
+                        if( req.contains( "tb_zones" ) && req["tb_zones"].is_boolean() )
+                            defs.config.showZones = req["tb_zones"].get<bool>();
+                        if( req.contains( "tb_auto_scale" ) && req["tb_auto_scale"].is_boolean() )
+                            defs.config.autoScale = req["tb_auto_scale"].get<bool>();
+                        if( req.contains( "tb_user_scale" ) && req["tb_user_scale"].is_number() )
+                            defs.config.userScale = std::clamp( req["tb_user_scale"].get<double>(), 0.75, 1.50 );
+                        lixteen::sch::SetActiveTitleBlockDefaults( defs, true );
+                        if( GetCanvas() && GetCanvas()->GetView() )
+                        {
+                            GetCanvas()->GetView()->MarkDirty();
+                            GetCanvas()->GetView()->UpdateAllItems( KIGFX::REPAINT );
+                            GetCanvas()->Refresh();
+                        }
+                        changed = true;
+                    }
+
+                    if( req.value( "reset_auto_fields", false ) )
+                    {
+                        TITLE_BLOCK tb = brd->GetTitleBlock();
+                        tb.SetTitle( wxEmptyString );
+                        tb.SetRevision( wxEmptyString );
+                        tb.SetDate( wxEmptyString );
+                        tb.SetComment( 0, wxEmptyString );
+                        tb.SetComment( 1, wxEmptyString );
+                        brd->SetTitleBlock( tb );
+                        OnModify();
+                        if( GetCanvas() && GetCanvas()->GetView() )
+                        {
+                            GetCanvas()->GetView()->MarkDirty();
+                            GetCanvas()->Refresh();
+                        }
+                        changed   = true;
+                        statusMsg = "已恢复自动生成 PCB 标题栏信息";
+                    }
+
+                    if( req.value( "sync_from_sch", false ) )
+                    {
+                        lixteen::sch::TitleBlockFields schF;
+                        if( LixteenQuerySchematicSharedTitleBlock( schF ) )
+                        {
+                            TITLE_BLOCK tb   = brd->GetTitleBlock();
+                            auto        defs = lixteen::sch::GetActiveTitleBlockDefaults();
+                            if( !schF.projectName.empty() )
+                                tb.SetComment( 1, wxString::FromUTF8( schF.projectName ) );
+                            if( !schF.company.empty() )
+                            {
+                                tb.SetCompany( wxString::FromUTF8( schF.company ) );
+                                defs.company = schF.company;
+                            }
+                            if( !schF.revision.empty() )
+                                tb.SetRevision( wxString::FromUTF8( schF.revision ) );
+                            if( !schF.author.empty() )
+                            {
+                                tb.SetComment( 0, wxString::FromUTF8( schF.author ) );
+                                defs.author = schF.author;
+                            }
+                            if( !schF.reviewer.empty() )
+                            {
+                                tb.SetComment( 2, wxString::FromUTF8( schF.reviewer ) );
+                                defs.reviewer = schF.reviewer;
+                            }
+                            if( !schF.notes.empty() )
+                            {
+                                tb.SetComment( 3, wxString::FromUTF8( schF.notes ) );
+                                defs.notes = schF.notes;
+                            }
+                            lixteen::sch::SetActiveTitleBlockDefaults( defs, true );
+                            brd->SetTitleBlock( tb );
+                            OnModify();
+                            if( GetCanvas() && GetCanvas()->GetView() )
+                            {
+                                GetCanvas()->GetView()->MarkDirty();
+                                GetCanvas()->Refresh();
+                            }
+                            changed   = true;
+                            statusMsg = "已从当前工程原理图同步标题栏共享信息";
+                        }
+                        else
+                        {
+                            reply["ok"]    = false;
+                            reply["error"] = "未找到同工程原理图文件或标题栏信息";
+                            payload        = reply.dump();
+                            break;
+                        }
+                    }
+
+                    const bool hasTbFieldOp = req.contains( "title" ) || req.contains( "project_name" )
+                                              || req.contains( "company" ) || req.contains( "rev" )
+                                              || req.contains( "author" ) || req.contains( "reviewer" )
+                                              || req.contains( "date" ) || req.contains( "date_mode" )
+                                              || req.contains( "notes" );
+                    if( hasTbFieldOp )
+                    {
+                        TITLE_BLOCK tb        = brd->GetTitleBlock();
+                        auto        defs      = lixteen::sch::GetActiveTitleBlockDefaults();
+                        bool        defsDirty = false;
+
+                        if( req.contains( "title" ) && req["title"].is_string() )
+                            tb.SetTitle( wxString::FromUTF8( req["title"].get<std::string>() ) );
+                        if( req.contains( "project_name" ) && req["project_name"].is_string() )
+                            tb.SetComment( 1, wxString::FromUTF8( req["project_name"].get<std::string>() ) );
+                        if( req.contains( "rev" ) && req["rev"].is_string() )
+                            tb.SetRevision( wxString::FromUTF8( req["rev"].get<std::string>() ) );
+                        if( req.contains( "company" ) && req["company"].is_string() )
+                        {
+                            const std::string v = req["company"].get<std::string>();
+                            tb.SetCompany( wxString::FromUTF8( v ) );
+                            defs.company = v;
+                            defsDirty    = true;
+                        }
+                        if( req.contains( "author" ) && req["author"].is_string() )
+                        {
+                            const std::string v = req["author"].get<std::string>();
+                            tb.SetComment( 0, wxString::FromUTF8( v ) );
+                            defs.author = v;
+                            defsDirty   = true;
+                        }
+                        if( req.contains( "reviewer" ) && req["reviewer"].is_string() )
+                        {
+                            const std::string v = req["reviewer"].get<std::string>();
+                            tb.SetComment( 2, wxString::FromUTF8( v ) );
+                            defs.reviewer = v;
+                            defsDirty     = true;
+                        }
+                        if( req.contains( "notes" ) && req["notes"].is_string() )
+                        {
+                            const std::string v = req["notes"].get<std::string>();
+                            tb.SetComment( 3, wxString::FromUTF8( v ) );
+                            defs.notes = v;
+                            defsDirty  = true;
+                        }
+                        if( req.contains( "date_mode" ) && req["date_mode"].is_string() )
+                        {
+                            const auto mode = lixteen::sch::TitleBlockDateModeFromString( req["date_mode"].get<std::string>() );
+                            const std::string fixedVal = req.value( "date", lixteen::sch::FormatCurrentLocalDateTime() );
+                            tb.SetDate( wxString::FromUTF8( lixteen::sch::DateStringForMode( mode, fixedVal ) ) );
+                            if( mode != lixteen::sch::TitleBlockDateMode::Fixed )
+                            {
+                                defs.defaultDateMode = mode;
+                                defsDirty            = true;
+                            }
+                        }
+                        else if( req.contains( "date" ) && req["date"].is_string() )
+                        {
+                            tb.SetDate( wxString::FromUTF8( req["date"].get<std::string>() ) );
+                        }
+
+                        if( defsDirty )
+                            lixteen::sch::SetActiveTitleBlockDefaults( defs, true );
+
+                        brd->SetTitleBlock( tb );
+                        OnModify();
+                        if( GetCanvas() && GetCanvas()->GetView() )
+                        {
+                            GetCanvas()->GetView()->MarkDirty();
+                            GetCanvas()->Refresh();
+                        }
+                        changed = true;
+                    }
+
+                    const std::string autoFit = req.value( "auto_fit", std::string() );
+                    const bool hasPageSizeOp = !autoFit.empty() || req.contains( "size_code" )
+                                               || req.contains( "portrait" )
+                                               || req.contains( "width_mm" )
+                                               || req.contains( "height_mm" );
+                    if( hasPageSizeOp )
+                    {
+                        const PAGE_INFO&  cur      = brd->GetPageSettings();
+                        const std::string sizeCode = req.value( "size_code", std::string() );
+                        const bool        portrait = req.value( "portrait", cur.IsPortrait() );
+                        const double      wMm      = req.value( "width_mm", cur.GetWidthMM() );
+                        const double      hMm      = req.value( "height_mm", cur.GetHeightMM() );
+                        const bool        keepCrd  = req.value( "keep_coords", true );
+
+                        const bool ok = LixteenApplyQuickPageSize( sizeCode, portrait, wMm, hMm,
+                                                                   autoFit, keepCrd, &statusMsg );
+                        reply["ok"]      = ok;
+                        reply["message"] = statusMsg;
+                        if( !ok )
+                            reply["error"] = statusMsg;
+                        EmitLixteenPcbLinkContext( this );
+                        payload = reply.dump();
+                        break;
+                    }
+
+                    if( changed )
+                    {
+                        EmitLixteenPcbLinkContext( this );
+                        reply["ok"]      = true;
+                        reply["message"] = statusMsg;
+                    }
+                    payload = reply.dump();
+                    break;
+                }
+
                 // 1. Live Measurement Tool controls (Allegro snap filters / Mode / Select / Delete / Inline Edit / Clear / Exit)
                 if( req.contains( "measure_clear" ) && req["measure_clear"].is_boolean() && req["measure_clear"].get<bool>() )
                 {
@@ -1593,6 +2145,7 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                     if( ms.contains( "keep_history" ) && ms["keep_history"].is_boolean() )
                         opt.keepHistory = ms["keep_history"].get<bool>();
                     ++LixteenGetMeasureRuntime().version;
+                    LixteenSyncGlobalFromMeasureSnap();
                     if( GetCanvas() )
                         GetCanvas()->Refresh();
                     reply["ok"] = true;
@@ -2754,8 +3307,66 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                     }
                     if( req.contains( "ref_visible" ) && req["ref_visible"].is_boolean() )
                         fp->Reference().SetVisible( req["ref_visible"].get<bool>() );
+                    auto setFpOrigValBackup = [&]( FOOTPRINT* aFp, const std::string& aOrig )
+                    {
+                        const wxString origName = wxString::FromUTF8( lixteen::pcb::kLixteenOrigValueField );
+                        if( PCB_FIELD* of = aFp->GetField( origName ) )
+                        {
+                            of->SetText( wxString::FromUTF8( aOrig ) );
+                            of->SetVisible( false );
+                        }
+                        else if( !aOrig.empty() )
+                        {
+                            auto* nf = new PCB_FIELD( aFp, FIELD_T::USER, origName );
+                            nf->SetText( wxString::FromUTF8( aOrig ) );
+                            nf->SetVisible( false );
+                            aFp->Add( nf );
+                        }
+                    };
+                    auto getFpOrigValBackup = [&]( FOOTPRINT* aFp ) -> std::string
+                    {
+                        const wxString origName = wxString::FromUTF8( lixteen::pcb::kLixteenOrigValueField );
+                        if( const PCB_FIELD* of = aFp->GetField( origName ) )
+                            return toUtf8( of->GetText() );
+                        return {};
+                    };
+
+                    bool dnpChangedFor3D = false;
                     if( req.contains( "value" ) && req["value"].is_string() )
-                        fp->SetValue( wxString::FromUTF8( req["value"].get<std::string>() ) );
+                    {
+                        const std::string newValStr  = req["value"].get<std::string>();
+                        const std::string prevValStr = toUtf8( fp->GetValue() );
+                        fp->SetValue( wxString::FromUTF8( newValStr ) );
+
+                        if( !req.contains( "dnp" ) )
+                        {
+                            const bool nowNc = lixteen::pcb::IsComponentValueMarkedNc( newValStr );
+                            const bool wasNc = lixteen::pcb::IsComponentValueMarkedNc( prevValStr );
+                            if( nowNc )
+                            {
+                                if( !wasNc && !prevValStr.empty() )
+                                    setFpOrigValBackup( fp, prevValStr );
+                                fp->SetDNP( true );
+                                fp->SetExcludedFromBOM( true );
+                                fp->SetExcludedFromPosFiles( true );
+                                dnpChangedFor3D         = true;
+                                reply["sync_dnp_ref"]   = toUtf8( fp->GetReference() );
+                                reply["sync_dnp_val"]   = true;
+                                reply["sync_dnp_orig"]  = getFpOrigValBackup( fp );
+                            }
+                            else if( wasNc || fp->IsDNP() )
+                            {
+                                setFpOrigValBackup( fp, "" );
+                                fp->SetDNP( false );
+                                fp->SetExcludedFromBOM( false );
+                                fp->SetExcludedFromPosFiles( false );
+                                dnpChangedFor3D         = true;
+                                reply["sync_dnp_ref"]   = toUtf8( fp->GetReference() );
+                                reply["sync_dnp_val"]   = false;
+                                reply["sync_dnp_orig"]  = newValStr;
+                            }
+                        }
+                    }
                     if( req.contains( "value_visible" ) && req["value_visible"].is_boolean() )
                         fp->Value().SetVisible( req["value_visible"].get<bool>() );
                     if( req.contains( "description" ) && req["description"].is_string() )
@@ -2765,17 +3376,26 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                         if( PCB_FIELD* df = fp->GetField( FIELD_T::DESCRIPTION ) )
                             df->SetText( dWx );
                     }
-                    if( req.contains( "mount_type" ) && req["mount_type"].is_string() )
-                    {
-                        const std::string mt = req["mount_type"].get<std::string>();
-                        int attrs = fp->GetAttributes();
-                        attrs &= ~( FP_SMD | FP_THROUGH_HOLE );
-                        if( mt == "SMD" ) attrs |= FP_SMD;
-                        else if( mt == "THT" ) attrs |= FP_THROUGH_HOLE;
-                        fp->SetAttributes( attrs );
-                    }
+                    // Note: SMD/THT mount type is intrinsic to physical pads and intentionally read-only.
                     if( req.contains( "dnp" ) && req["dnp"].is_boolean() )
-                        fp->SetDNP( req["dnp"].get<bool>() );
+                    {
+                        const bool wantDnp   = req["dnp"].get<bool>();
+                        const std::string curValStr = toUtf8( fp->GetValue() );
+                        const std::string savedOrig = getFpOrigValBackup( fp );
+                        std::string nextVal;
+                        std::string nextSaved;
+                        lixteen::pcb::FormatValueForNcState( curValStr, savedOrig, wantDnp, nextVal, nextSaved );
+                        setFpOrigValBackup( fp, nextSaved );
+                        if( !nextVal.empty() )
+                            fp->SetValue( wxString::FromUTF8( nextVal ) );
+                        fp->SetDNP( wantDnp );
+                        fp->SetExcludedFromBOM( wantDnp );
+                        fp->SetExcludedFromPosFiles( wantDnp );
+                        dnpChangedFor3D         = true;
+                        reply["sync_dnp_ref"]   = toUtf8( fp->GetReference() );
+                        reply["sync_dnp_val"]   = wantDnp;
+                        reply["sync_dnp_orig"]  = wantDnp ? nextSaved : nextVal;
+                    }
                     if( req.contains( "exclude_from_bom" ) && req["exclude_from_bom"].is_boolean() )
                         fp->SetExcludedFromBOM( req["exclude_from_bom"].get<bool>() );
                     if( req.contains( "exclude_from_pos" ) && req["exclude_from_pos"].is_boolean() )
@@ -2816,6 +3436,11 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                         GetCanvas()->GetView()->Update( fp, KIGFX::ALL );
                         GetCanvas()->Refresh();
                     }
+                    if( dnpChangedFor3D )
+                    {
+                        if( EDA_3D_VIEWER_FRAME* v3d = Get3DViewerFrame() )
+                            v3d->ReloadRequest();
+                    }
                     UpdateProperties();
                     reply["ok"] = true;
                 }
@@ -2846,6 +3471,38 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
 
                     if( payload == "LIXTEEN_SYNC_PREFS" )
                     {
+                        if( BOARD* brd = GetBoard() )
+                        {
+                            for( BOARD_ITEM* item : brd->Drawings() )
+                            {
+                                if( auto* txt = dynamic_cast<EDA_TEXT*>( item ) )
+                                {
+                                    txt->ClearRenderCache();
+                                    txt->ClearBoundingBoxCache();
+                                }
+                            }
+                            for( FOOTPRINT* fp : brd->Footprints() )
+                            {
+                                if( !fp )
+                                    continue;
+                                for( PCB_FIELD* f : fp->GetFields() )
+                                {
+                                    if( f )
+                                    {
+                                        f->ClearRenderCache();
+                                        f->ClearBoundingBoxCache();
+                                    }
+                                }
+                                for( BOARD_ITEM* item : fp->GraphicalItems() )
+                                {
+                                    if( auto* txt = dynamic_cast<EDA_TEXT*>( item ) )
+                                    {
+                                        txt->ClearRenderCache();
+                                        txt->ClearBoundingBoxCache();
+                                    }
+                                }
+                            }
+                        }
                         view->UpdateAllItems( KIGFX::ALL );
                         view->RecacheAllItems();
                     }
@@ -3028,6 +3685,7 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                 if( det.detected_flex && !brdPath.empty() )
                 {
                     lixteen::pcb::SaveRigidFlexConfig( brdPath, det.config );
+                    ++g_lixteenBoardSummaryRevision;
                     refresh2dAnd3d();
                 }
 
@@ -3056,6 +3714,7 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                 if( lixteen::pcb::DeserializeRigidFlexConfigJson( req["config"].dump(), cfg ) )
                 {
                     const bool saved = !brdPath.empty() && lixteen::pcb::SaveRigidFlexConfig( brdPath, cfg );
+                    ++g_lixteenBoardSummaryRevision;
                     refresh2dAnd3d();
 
                     nlohmann::json drcArr = nlohmann::json::array();
@@ -3098,6 +3757,475 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
             }
 
             payload = out.dump();
+            break;
+        }
+
+        if( payload.rfind( "LIXTEEN_SYNC_PCB_DNP_FROM_SCH:", 0 ) == 0 )
+        {
+            aHandled = true;
+            const nlohmann::json req = nlohmann::json::parse( payload.substr( 30 ), nullptr, false );
+            nlohmann::json       reply = { { "ok", false }, { "updated", 0 } };
+
+            if( board && req.is_object() )
+            {
+                const std::string targetRef = req.value( "ref", std::string() );
+                const bool        wantDnp   = req.value( "dnp", false );
+                const std::string schValue  = req.value( "value", std::string() );
+
+                if( !targetRef.empty() )
+                {
+                    const wxString targetRefWx = wxString::FromUTF8( targetRef );
+                    const wxString origFldName = wxString::FromUTF8( lixteen::pcb::kLixteenOrigValueField );
+                    BOARD_COMMIT   commit( this );
+                    int            updated = 0;
+
+                    for( FOOTPRINT* fp : board->Footprints() )
+                    {
+                        if( !fp || !fp->GetReference().IsSameAs( targetRefWx, false ) )
+                            continue;
+
+                        commit.Modify( fp );
+                        const std::string curValStr = toUtf8( fp->GetValue() );
+                        std::string savedOrig;
+                        if( const PCB_FIELD* of = fp->GetField( origFldName ) )
+                            savedOrig = toUtf8( of->GetText() );
+
+                        std::string nextVal;
+                        std::string nextSaved;
+                        lixteen::pcb::FormatValueForNcState( curValStr, savedOrig, wantDnp, nextVal, nextSaved );
+                        if( !schValue.empty() )
+                            nextVal = schValue;
+
+                        if( PCB_FIELD* of = fp->GetField( origFldName ) )
+                        {
+                            of->SetText( wxString::FromUTF8( nextSaved ) );
+                            of->SetVisible( false );
+                        }
+                        else if( !nextSaved.empty() )
+                        {
+                            auto* nf = new PCB_FIELD( fp, FIELD_T::USER, origFldName );
+                            nf->SetText( wxString::FromUTF8( nextSaved ) );
+                            nf->SetVisible( false );
+                            fp->Add( nf );
+                        }
+
+                        if( !nextVal.empty() )
+                            fp->SetValue( wxString::FromUTF8( nextVal ) );
+                        fp->SetDNP( wantDnp );
+                        fp->SetExcludedFromBOM( wantDnp );
+                        fp->SetExcludedFromPosFiles( wantDnp );
+                        ++updated;
+
+                        if( GetCanvas() && GetCanvas()->GetView() )
+                            GetCanvas()->GetView()->Update( fp, KIGFX::ALL );
+                    }
+
+                    if( updated > 0 )
+                    {
+                        commit.Push( wxString::FromUTF8( "原理图同步器件不贴装 (NC) 状态" ) );
+                        OnModify();
+                        if( GetCanvas() )
+                            GetCanvas()->Refresh();
+                        if( EDA_3D_VIEWER_FRAME* v3d = Get3DViewerFrame() )
+                            v3d->ReloadRequest();
+                        UpdateProperties();
+                    }
+                    reply["ok"]      = ( updated > 0 );
+                    reply["updated"] = updated;
+                }
+            }
+            payload = reply.dump();
+            break;
+        }
+
+        if( payload == "LIXTEEN_QUERY_PCB_PREFS" )
+        {
+            aHandled = true;
+            nlohmann::json reply;
+            reply["ok"] = false;
+            if( PCBNEW_SETTINGS* cfg = GetPcbNewSettings() )
+            {
+                auto* winCfg = GetWindowSettings( cfg );
+                reply["ok"] = true;
+                reply["op_track_pct"] = static_cast<int>( std::lround( ( 1.0 - cfg->m_Display.m_DefaultTrackOpacity ) * 100.0 ) );
+                reply["op_via_pct"] = static_cast<int>( std::lround( ( 1.0 - cfg->m_Display.m_DefaultViaOpacity ) * 100.0 ) );
+                reply["op_pad_pct"] = static_cast<int>( std::lround( ( 1.0 - cfg->m_Display.m_DefaultPadOpacity ) * 100.0 ) );
+                reply["op_zone_pct"] = static_cast<int>( std::lround( ( 1.0 - cfg->m_Display.m_DefaultZoneOpacity ) * 100.0 ) );
+                reply["op_shape_pct"] = static_cast<int>( std::lround( ( 1.0 - cfg->m_Display.m_DefaultFilledShapeOpacity ) * 100.0 ) );
+                reply["op_image_pct"] = static_cast<int>( std::lround( ( 1.0 - cfg->m_Display.m_DefaultImageOpacity ) * 100.0 ) );
+                reply["override_all_opacity"] = cfg->m_Display.m_OverrideAllBoardOpacity;
+                reply["net_names"] = cfg->m_Display.m_NetNames;
+                reply["track_clearance_mode"] = static_cast<int>( cfg->m_Display.m_TrackClearance );
+                reply["curved_ratsnest"] = cfg->m_Display.m_DisplayRatsnestLinesCurved;
+                reply["pad_numbers"] = cfg->m_ViewersDisplay.m_DisplayPadNumbers;
+                reply["live_3d_refresh"] = cfg->m_Display.m_Live3DRefresh;
+                reply["display_origin"] = static_cast<int>( cfg->m_Display.m_DisplayOrigin );
+                reply["invert_y_axis"] = cfg->m_Display.m_DisplayInvertYAxis;
+                reply["polar_coords"] = cfg->m_PolarCoords;
+                reply["magnetic_pads"] = static_cast<int>( cfg->m_MagneticItems.pads );
+                reply["magnetic_tracks"] = static_cast<int>( cfg->m_MagneticItems.tracks );
+                reply["track_drag_action"] = static_cast<int>( cfg->m_TrackDragAction );
+                reply["flip_direction"] = static_cast<int>( cfg->m_FlipDirection );
+                reply["ctrl_click_highlight"] = cfg->m_CtrlClickHighlight;
+                reply["esc_clears_highlight"] = cfg->m_ESCClearsNetHighlight;
+                reply["color_theme"] = cfg->m_ColorTheme.ToStdString();
+                if( winCfg )
+                {
+                    reply["grid_show"] = winCfg->grid.show;
+                    reply["grid_style"] = winCfg->grid.style;
+                }
+                if( BOARD* brd = GetBoard() )
+                {
+                    BOARD_DESIGN_SETTINGS& bds = brd->GetDesignSettings();
+                    const ZONE_SETTINGS& zs = bds.GetDefaultZoneSettings();
+                    const ZONE_CONNECTION pc = zs.GetPadConnection();
+                    reply["pad_connection"] = ( pc == ZONE_CONNECTION::NONE ) ? 0
+                                            : ( pc == ZONE_CONNECTION::FULL ) ? 2 : 1;
+                    reply["spoke_width_mm"] = pcbIUScale.IUTomm( zs.m_ThermalReliefSpokeWidth );
+                    reply["thermal_gap_mm"] = pcbIUScale.IUTomm( zs.m_ThermalReliefGap );
+                    reply["min_width_mm"] = pcbIUScale.IUTomm( zs.m_ZoneMinThickness );
+                    reply["clearance_mm"] = pcbIUScale.IUTomm( zs.m_ZoneClearance );
+                    const ISLAND_REMOVAL_MODE im = zs.GetIslandRemovalMode();
+                    reply["island_mode"] = ( im == ISLAND_REMOVAL_MODE::AREA ) ? 1
+                                         : ( im == ISLAND_REMOVAL_MODE::NEVER ) ? 2 : 0;
+                    const double iuPerMmSq = static_cast<double>( pcbIUScale.IU_PER_MM ) *
+                                             static_cast<double>( pcbIUScale.IU_PER_MM );
+                    reply["min_island_mm2"] = std::max( 0.1, static_cast<double>( zs.GetMinIslandArea() ) / iuPerMmSq );
+                    reply["corner_style"] = zs.GetCornerSmoothingType();
+                    reply["corner_radius_mm"] = pcbIUScale.IUTomm( zs.GetCornerRadius() );
+
+                    auto serializeMeander = [&]( const PNS::MEANDER_SETTINGS& m ) -> nlohmann::json
+                    {
+                        return {
+                            { "min_a_mm", pcbIUScale.IUTomm( m.m_minAmplitude ) },
+                            { "max_a_mm", pcbIUScale.IUTomm( m.m_maxAmplitude ) },
+                            { "spacing_mm", pcbIUScale.IUTomm( m.m_spacing ) },
+                            { "step_mm", pcbIUScale.IUTomm( m.m_step ) },
+                            { "radius_pct", m.m_cornerRadiusPercentage },
+                            { "rounded", m.m_cornerStyle == PNS::MEANDER_STYLE_ROUND },
+                            { "single_sided", m.m_singleSided },
+                        };
+                    };
+                    reply["meander_single"] = serializeMeander( bds.m_SingleTrackMeanderSettings );
+                    reply["meander_diff"]   = serializeMeander( bds.m_DiffPairMeanderSettings );
+                    reply["meander_skew"]   = serializeMeander( bds.m_SkewMeanderSettings );
+                }
+            }
+            payload = reply.dump();
+            break;
+        }
+
+        if( payload.rfind( "LIXTEEN_APPLY_PCB_PREFS:", 0 ) == 0 )
+        {
+            aHandled = true;
+            nlohmann::json reply;
+            reply["ok"] = false;
+            const nlohmann::json req = nlohmann::json::parse(
+                    payload.substr( sizeof( "LIXTEEN_APPLY_PCB_PREFS:" ) - 1 ), nullptr, false );
+            if( req.is_object() && GetPcbNewSettings() )
+            {
+                PCBNEW_SETTINGS* cfg = GetPcbNewSettings();
+                auto pctToOpacity = []( int aPct ) -> double
+                {
+                    return std::clamp( 1.0 - ( static_cast<double>( std::clamp( aPct, 0, 95 ) ) / 100.0 ), 0.05, 1.0 );
+                };
+                if( req.contains( "op_track_pct" ) )
+                    cfg->m_Display.m_DefaultTrackOpacity = pctToOpacity( req["op_track_pct"].get<int>() );
+                if( req.contains( "op_via_pct" ) )
+                    cfg->m_Display.m_DefaultViaOpacity = pctToOpacity( req["op_via_pct"].get<int>() );
+                if( req.contains( "op_pad_pct" ) )
+                    cfg->m_Display.m_DefaultPadOpacity = pctToOpacity( req["op_pad_pct"].get<int>() );
+                if( req.contains( "op_zone_pct" ) )
+                    cfg->m_Display.m_DefaultZoneOpacity = pctToOpacity( req["op_zone_pct"].get<int>() );
+                if( req.contains( "op_shape_pct" ) )
+                    cfg->m_Display.m_DefaultFilledShapeOpacity = pctToOpacity( req["op_shape_pct"].get<int>() );
+                if( req.contains( "op_image_pct" ) )
+                    cfg->m_Display.m_DefaultImageOpacity = pctToOpacity( req["op_image_pct"].get<int>() );
+                if( req.contains( "override_all_opacity" ) )
+                    cfg->m_Display.m_OverrideAllBoardOpacity = req["override_all_opacity"].get<bool>();
+                if( req.contains( "net_names" ) )
+                    cfg->m_Display.m_NetNames = std::clamp( req["net_names"].get<int>(), 0, 3 );
+                if( req.contains( "track_clearance_mode" ) )
+                    cfg->m_Display.m_TrackClearance = static_cast<TRACK_CLEARANCE_MODE>( std::clamp( req["track_clearance_mode"].get<int>(), 0, 4 ) );
+                if( req.contains( "curved_ratsnest" ) )
+                    cfg->m_Display.m_DisplayRatsnestLinesCurved = req["curved_ratsnest"].get<bool>();
+                if( req.contains( "pad_numbers" ) )
+                    cfg->m_ViewersDisplay.m_DisplayPadNumbers = req["pad_numbers"].get<bool>();
+                if( req.contains( "live_3d_refresh" ) )
+                    cfg->m_Display.m_Live3DRefresh = req["live_3d_refresh"].get<bool>();
+                if( req.contains( "display_origin" ) )
+                    cfg->m_Display.m_DisplayOrigin = static_cast<PCB_DISPLAY_ORIGIN>( std::clamp( req["display_origin"].get<int>(), 0, 2 ) );
+                if( req.contains( "invert_y_axis" ) )
+                    cfg->m_Display.m_DisplayInvertYAxis = req["invert_y_axis"].get<bool>();
+                if( req.contains( "polar_coords" ) )
+                    cfg->m_PolarCoords = req["polar_coords"].get<bool>();
+                if( req.contains( "magnetic_pads" ) )
+                    cfg->m_MagneticItems.pads = static_cast<MAGNETIC_OPTIONS>( std::clamp( req["magnetic_pads"].get<int>(), 0, 2 ) );
+                if( req.contains( "magnetic_tracks" ) )
+                    cfg->m_MagneticItems.tracks = static_cast<MAGNETIC_OPTIONS>( std::clamp( req["magnetic_tracks"].get<int>(), 0, 2 ) );
+                if( req.contains( "track_drag_action" ) )
+                    cfg->m_TrackDragAction = static_cast<TRACK_DRAG_ACTION>( std::clamp( req["track_drag_action"].get<int>(), 0, 2 ) );
+                if( req.contains( "flip_direction" ) )
+                    cfg->m_FlipDirection = static_cast<FLIP_DIRECTION>( std::clamp( req["flip_direction"].get<int>(), 0, 1 ) );
+                if( req.contains( "ctrl_click_highlight" ) )
+                    cfg->m_CtrlClickHighlight = req["ctrl_click_highlight"].get<bool>();
+                if( req.contains( "esc_clears_highlight" ) )
+                    cfg->m_ESCClearsNetHighlight = req["esc_clears_highlight"].get<bool>();
+                if( req.contains( "color_theme" ) && req["color_theme"].is_string() )
+                {
+                    const std::string ct = req["color_theme"].get<std::string>();
+                    if( !ct.empty() )
+                        cfg->m_ColorTheme = wxString::FromUTF8( ct );
+                }
+                if( auto* winCfg = GetWindowSettings( cfg ) )
+                {
+                    if( req.contains( "grid_show" ) )
+                        winCfg->grid.show = req["grid_show"].get<bool>();
+                    if( req.contains( "grid_style" ) )
+                        winCfg->grid.style = std::clamp( req["grid_style"].get<int>(), 0, 2 );
+                }
+
+                if( BOARD* brd = GetBoard() )
+                {
+                    BOARD_DESIGN_SETTINGS& bds = brd->GetDesignSettings();
+                    ZONE_SETTINGS zs = bds.GetDefaultZoneSettings();
+                    if( req.contains( "pad_connection" ) )
+                    {
+                        const int pc = req["pad_connection"].get<int>();
+                        zs.SetPadConnection( pc == 0 ? ZONE_CONNECTION::NONE
+                                           : ( pc == 2 ? ZONE_CONNECTION::FULL : ZONE_CONNECTION::THERMAL ) );
+                    }
+                    if( req.contains( "spoke_width_mm" ) )
+                        zs.m_ThermalReliefSpokeWidth = pcbIUScale.mmToIU( std::max( 0.05, req["spoke_width_mm"].get<double>() ) );
+                    if( req.contains( "thermal_gap_mm" ) )
+                        zs.m_ThermalReliefGap = pcbIUScale.mmToIU( std::max( 0.05, req["thermal_gap_mm"].get<double>() ) );
+                    if( req.contains( "min_width_mm" ) )
+                        zs.m_ZoneMinThickness = pcbIUScale.mmToIU( std::max( 0.05, req["min_width_mm"].get<double>() ) );
+                    if( req.contains( "clearance_mm" ) )
+                        zs.m_ZoneClearance = pcbIUScale.mmToIU( std::max( 0.05, req["clearance_mm"].get<double>() ) );
+                    if( req.contains( "island_mode" ) )
+                    {
+                        const int im = req["island_mode"].get<int>();
+                        zs.SetIslandRemovalMode( im == 1 ? ISLAND_REMOVAL_MODE::AREA
+                                               : ( im == 2 ? ISLAND_REMOVAL_MODE::NEVER : ISLAND_REMOVAL_MODE::ALWAYS ) );
+                    }
+                    if( req.contains( "min_island_mm2" ) )
+                    {
+                        const double mm2 = std::max( 0.1, req["min_island_mm2"].get<double>() );
+                        const double iuPerMmSq = static_cast<double>( pcbIUScale.IU_PER_MM ) *
+                                                 static_cast<double>( pcbIUScale.IU_PER_MM );
+                        zs.SetMinIslandArea( static_cast<long long int>( std::llround( mm2 * iuPerMmSq ) ) );
+                    }
+                    if( req.contains( "corner_style" ) )
+                        zs.SetCornerSmoothingType( std::clamp( req["corner_style"].get<int>(), 0, 2 ) );
+                    if( req.contains( "corner_radius_mm" ) )
+                        zs.SetCornerRadius( pcbIUScale.mmToIU( std::max( 0.0, req["corner_radius_mm"].get<double>() ) ) );
+                    bds.SetDefaultZoneSettings( zs );
+
+                    auto applyMeander = [&]( const char* aKey, PNS::MEANDER_SETTINGS& aDst )
+                    {
+                        if( !req.contains( aKey ) || !req[aKey].is_object() )
+                            return;
+                        const auto& j = req[aKey];
+                        if( j.contains( "min_a_mm" ) )
+                            aDst.m_minAmplitude = pcbIUScale.mmToIU( std::max( 0.05, j["min_a_mm"].get<double>() ) );
+                        if( j.contains( "max_a_mm" ) )
+                            aDst.m_maxAmplitude = pcbIUScale.mmToIU( std::max( 0.10, j["max_a_mm"].get<double>() ) );
+                        if( j.contains( "spacing_mm" ) )
+                            aDst.m_spacing = pcbIUScale.mmToIU( std::max( 0.05, j["spacing_mm"].get<double>() ) );
+                        if( j.contains( "step_mm" ) )
+                            aDst.m_step = pcbIUScale.mmToIU( std::max( 0.01, j["step_mm"].get<double>() ) );
+                        if( j.contains( "radius_pct" ) )
+                            aDst.m_cornerRadiusPercentage = std::clamp( j["radius_pct"].get<int>(), 10, 100 );
+                        if( j.contains( "rounded" ) )
+                            aDst.m_cornerStyle = j["rounded"].get<bool>() ? PNS::MEANDER_STYLE_ROUND : PNS::MEANDER_STYLE_CHAMFER;
+                        if( j.contains( "single_sided" ) )
+                            aDst.m_singleSided = j["single_sided"].get<bool>();
+                    };
+                    applyMeander( "meander_single", bds.m_SingleTrackMeanderSettings );
+                    applyMeander( "meander_diff",   bds.m_DiffPairMeanderSettings );
+                    applyMeander( "meander_skew",   bds.m_SkewMeanderSettings );
+
+                    if( cfg->m_Display.m_OverrideAllBoardOpacity )
+                    {
+                        PCB_DISPLAY_OPTIONS opts = GetDisplayOptions();
+                        opts.m_TrackOpacity       = std::clamp( cfg->m_Display.m_DefaultTrackOpacity, 0.0, 1.0 );
+                        opts.m_ViaOpacity         = std::clamp( cfg->m_Display.m_DefaultViaOpacity, 0.0, 1.0 );
+                        opts.m_PadOpacity         = std::clamp( cfg->m_Display.m_DefaultPadOpacity, 0.0, 1.0 );
+                        opts.m_ZoneOpacity        = std::clamp( cfg->m_Display.m_DefaultZoneOpacity, 0.0, 1.0 );
+                        opts.m_FilledShapeOpacity = std::clamp( cfg->m_Display.m_DefaultFilledShapeOpacity, 0.0, 1.0 );
+                        opts.m_ImageOpacity       = std::clamp( cfg->m_Display.m_DefaultImageOpacity, 0.0, 1.0 );
+                        Prj().GetLocalSettings().m_HasCustomOpacity = false;
+                        SetDisplayOptions( opts );
+                    }
+                    OnModify();
+                }
+
+                if( TOOL_MANAGER* tm = GetToolManager() )
+                {
+                    if( auto* rt = tm->GetTool<ROUTER_TOOL>(); rt && rt->Router() )
+                    {
+                        PNS::ROUTING_SETTINGS& rs = rt->Router()->Settings();
+                        if( req.contains( "pns_obstacle_mode" ) )
+                        {
+                            const int m = req["pns_obstacle_mode"].get<int>();
+                            rs.SetMode( m == 0 ? PNS::RM_MarkObstacles
+                                      : ( m == 1 ? PNS::RM_Walkaround : PNS::RM_Shove ) );
+                        }
+                        if( req.contains( "pns_remove_loops" ) )
+                        {
+                            rs.SetRemoveLoops( req["pns_remove_loops"].get<bool>() );
+                        }
+                        if( req.contains( "pns_corner_mode" ) )
+                        {
+                            const int cm = req["pns_corner_mode"].get<int>();
+                            rs.SetFreeAngleMode( false );
+                            if( cm == 1 )
+                                rs.SetCornerMode( DIRECTION_45::CORNER_MODE::ROUNDED_45 );
+                            else if( cm == 2 )
+                                rs.SetCornerMode( DIRECTION_45::CORNER_MODE::MITERED_90 );
+                            else
+                                rs.SetCornerMode( DIRECTION_45::CORNER_MODE::MITERED_45 );
+                        }
+                    }
+                }
+
+                Pgm().GetSettingsManager().Save( cfg );
+                CommonSettingsChanged( 0 );
+                if( GetCanvas() )
+                {
+                    GetCanvas()->Refresh();
+                }
+                reply["ok"] = true;
+            }
+            payload = reply.dump();
+            break;
+        }
+
+        if( payload.rfind( "LIXTEEN_SET_MEANDER_RULES:", 0 ) == 0 )
+        {
+            aHandled = true;
+            nlohmann::json reply;
+            reply["ok"] = false;
+            const nlohmann::json req = nlohmann::json::parse(
+                    payload.substr( sizeof( "LIXTEEN_SET_MEANDER_RULES:" ) - 1 ), nullptr, false );
+            if( req.is_object() && GetBoard() )
+            {
+                BOARD*                 brd = GetBoard();
+                BOARD_DESIGN_SETTINGS& bds = brd->GetDesignSettings();
+
+                const std::string modeStr = req.value( "mode", "single" );
+                PNS::MEANDER_SETTINGS& dst = ( modeStr == "diff" ) ? bds.m_DiffPairMeanderSettings
+                                           : ( modeStr == "skew" ) ? bds.m_SkewMeanderSettings
+                                                                   : bds.m_SingleTrackMeanderSettings;
+
+                auto applyFields = [&]( PNS::MEANDER_SETTINGS& s )
+                {
+                    if( req.contains( "min_amp_mm" ) )
+                        s.m_minAmplitude = pcbIUScale.mmToIU( std::max( 0.05, req["min_amp_mm"].get<double>() ) );
+                    if( req.contains( "max_amp_mm" ) )
+                        s.m_maxAmplitude = pcbIUScale.mmToIU( std::max( 0.10, req["max_amp_mm"].get<double>() ) );
+                    if( s.m_maxAmplitude < s.m_minAmplitude )
+                        s.m_maxAmplitude = s.m_minAmplitude;
+                    if( req.contains( "spacing_mm" ) )
+                        s.m_spacing = pcbIUScale.mmToIU( std::max( 0.05, req["spacing_mm"].get<double>() ) );
+                    if( req.contains( "step_mm" ) )
+                        s.m_step = pcbIUScale.mmToIU( std::max( 0.01, req["step_mm"].get<double>() ) );
+                    if( req.contains( "radius_pct" ) )
+                        s.m_cornerRadiusPercentage = std::clamp( req["radius_pct"].get<int>(), 10, 100 );
+                    if( req.contains( "corner_style" ) && req["corner_style"].is_string() )
+                    {
+                        const std::string cs = req["corner_style"].get<std::string>();
+                        if( cs == "chamfer" ) s.m_cornerStyle = PNS::MEANDER_STYLE_CHAMFER;
+                        else if( cs == "sawtooth" ) s.m_cornerStyle = PNS::MEANDER_STYLE_SAWTOOTH;
+                        else s.m_cornerStyle = PNS::MEANDER_STYLE_ROUND;
+                    }
+                    if( req.contains( "single_sided" ) )
+                        s.m_singleSided = req["single_sided"].get<bool>();
+
+                    if( req.contains( "unconstrained" ) && req["unconstrained"].get<bool>() )
+                    {
+                        s.m_overrideCustomRules = false;
+                        if( modeStr == "skew" )
+                            s.SetTargetSkew( PNS::MEANDER_SETTINGS::SKEW_UNCONSTRAINED );
+                        else
+                            s.SetTargetLength( PNS::MEANDER_SETTINGS::LENGTH_UNCONSTRAINED );
+                    }
+                    else if( req.contains( "target_length_mm" ) )
+                    {
+                        const double tgtMm = req["target_length_mm"].get<double>();
+                        const double tolMm = std::max( 0.01, req.value( "tolerance_mm", 0.10 ) );
+                        s.m_isTimeDomain = false;
+                        if( modeStr == "skew" )
+                        {
+                            const int optIU = pcbIUScale.mmToIU( tgtMm );
+                            const int tolIU = pcbIUScale.mmToIU( tolMm );
+                            s.m_targetSkew.SetMin( optIU - tolIU );
+                            s.m_targetSkew.SetOpt( optIU );
+                            s.m_targetSkew.SetMax( optIU + tolIU );
+                            s.m_overrideCustomRules = true;
+                        }
+                        else if( tgtMm > 0.05 )
+                        {
+                            const long long optIU = pcbIUScale.mmToIU( tgtMm );
+                            const long long tolIU = pcbIUScale.mmToIU( tolMm );
+                            s.m_targetLength.SetMin( std::max<long long>( 0, optIU - tolIU ) );
+                            s.m_targetLength.SetOpt( optIU );
+                            s.m_targetLength.SetMax( optIU + tolIU );
+                            s.m_overrideCustomRules = true;
+                        }
+                        else
+                        {
+                            s.SetTargetLength( PNS::MEANDER_SETTINGS::LENGTH_UNCONSTRAINED );
+                            s.m_overrideCustomRules = false;
+                        }
+                    }
+                };
+
+                applyFields( dst );
+
+                // If user is editing an already-placed selected PCB_TUNING_PATTERN, update & regenerate it live!
+                if( m_toolManager )
+                {
+                    if( DRAWING_TOOL* dt = m_toolManager->GetTool<DRAWING_TOOL>();
+                        dt && dt->GetActiveTuningPattern() )
+                    {
+                        applyFields( dt->GetActiveTuningPattern()->GetSettings() );
+                    }
+                    else if( PCB_SELECTION_TOOL* st = m_toolManager->GetTool<PCB_SELECTION_TOOL>();
+                             st && st->GetSelection().GetSize() == 1 )
+                    {
+                        EDA_ITEM* firstSel = st->GetSelection().Front();
+                        if( firstSel && firstSel->Type() == PCB_GENERATOR_T )
+                        {
+                            if( auto* pat = dynamic_cast<PCB_TUNING_PATTERN*>( firstSel ) )
+                            {
+                                if( auto* genTool = m_toolManager->GetTool<GENERATOR_TOOL>() )
+                                {
+                                    BOARD_COMMIT commit( this );
+                                    commit.Modify( pat );
+                                    applyFields( pat->GetSettings() );
+                                    pat->EditStart( genTool, brd, &commit );
+                                    pat->Update( genTool, brd, &commit );
+                                    pat->EditFinish( genTool, brd, &commit );
+                                    commit.Push( wxS( "更新蛇形等长规则" ) );
+                                    brd->BuildConnectivity();
+                                }
+                            }
+                        }
+                    }
+                }
+
+                OnModify();
+                if( GetCanvas() )
+                {
+                    if( auto* v = GetCanvas()->GetView() )
+                        v->UpdateItems();
+                    GetCanvas()->Refresh();
+                }
+                reply["ok"] = true;
+            }
+            payload = reply.dump();
             break;
         }
 

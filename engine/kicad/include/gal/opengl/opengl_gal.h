@@ -355,10 +355,11 @@ private:
     static GLuint           g_fontTexture;      ///< Bitmap font texture handle (shared)
 
     // Vertex buffer objects related fields
-    typedef std::unordered_map< unsigned int, std::shared_ptr<VERTEX_ITEM> > GROUPS_MAP;
+    typedef std::vector<std::unique_ptr<VERTEX_ITEM>> GROUPS_TABLE;
 
-    GROUPS_MAP              m_groups;           ///< Stores information about VBO objects (groups)
-    unsigned int            m_groupCounter;     ///< Counter used for generating keys for groups
+    GROUPS_TABLE              m_groups;         ///< Direct-indexed VBO group table (O(1) DrawGroup)
+    std::vector<unsigned int> m_freeGroupIds;   ///< Recycled group IDs for O(1) allocation
+    unsigned int              m_groupCounter;   ///< Legacy counter kept for reset tracking
     VERTEX_MANAGER*         m_currentManager;   ///< Currently used VERTEX_MANAGER (for storing
                                                 ///< VERTEX_ITEMs).
     VERTEX_MANAGER*         m_cachedManager;    ///< Container for storing cached VERTEX_ITEMs
@@ -413,6 +414,9 @@ private:
 
     ///< Update handler for OpenGL settings
     bool updatedGalDisplayOptions( const GAL_DISPLAY_OPTIONS& aOptions ) override;
+
+    ///< Resolve adaptive 2D anti-aliasing mode for AUTO profile (avoids 8K SSAA FBOs on 4K/HiDPI)
+    GAL_ANTIALIASING_MODE resolveEffectiveAutoAaMode() const;
 
     /**
      * Draw a quad for the line.

@@ -1,6 +1,20 @@
 #include <lixteen_ui_fonts.h>
 
+#include <wx/button.h>
+#include <wx/checkbox.h>
+#include <wx/choice.h>
+#include <wx/combobox.h>
+#include <wx/dataview.h>
+#include <wx/dc.h>
+#include <wx/fontutil.h>
+#include <wx/grid.h>
+#include <wx/listctrl.h>
+#include <wx/radiobut.h>
+#include <wx/spinctrl.h>
+#include <wx/stattext.h>
 #include <wx/statusbr.h>
+#include <wx/textctrl.h>
+#include <wx/treectrl.h>
 #include <wx/window.h>
 
 #ifdef __WXMSW__
@@ -21,9 +35,12 @@ namespace
 {
 std::atomic<int>  g_activeUiFontTenths{ 115 }; // Default 11.5pt (continuous 9.0..14.0pt)
 std::atomic<bool> g_privateFontsChecked{ false };
+std::atomic<bool> g_roundedUiLoaded{ false };
+std::atomic<bool> g_roundedMediumLoaded{ false };
 std::atomic<bool> g_sarasaUiLoaded{ false };
-std::mutex        g_sarasaFaceMutex;
-std::wstring      g_resolvedSarasaUiFace;
+std::mutex        g_uiFaceMutex;
+std::wstring      g_resolvedUiFace;
+std::wstring      g_resolvedUiMediumFace;
 }  // namespace
 
 void LixteenEnsurePrivateUiFontsLoaded()
@@ -50,30 +67,51 @@ void LixteenEnsurePrivateUiFontsLoaded()
         exeDir / L".." / L".." / L".." / L"assets" / L"fonts",
     };
 
-    bool loadedAny = false;
+    bool loadedRounded       = false;
+    bool loadedRoundedMedium = false;
+    bool loadedSarasa        = false;
     std::error_code ec;
     for( const auto& dir : candidates )
     {
-        const auto regPath  = dir / L"SarasaUiSC-Regular.ttf";
-        const auto boldPath = dir / L"SarasaUiSC-Bold.ttf";
-        if( std::filesystem::exists( regPath, ec ) )
+        // Primary: Resource Han Rounded CN (SIL OFL 1.1, full Mainland SC rounded UI font)
+        const auto rhrReg  = dir / L"ResourceHanRoundedCN-Regular.ttf";
+        const auto rhrMed  = dir / L"ResourceHanRoundedCN-Medium.ttf";
+        const auto rhrBold = dir / L"ResourceHanRoundedCN-Bold.ttf";
+        if( std::filesystem::exists( rhrReg, ec ) )
         {
-            if( ::AddFontResourceExW( regPath.c_str(), FR_PRIVATE, nullptr ) > 0 )
-                loadedAny = true;
-            if( std::filesystem::exists( boldPath, ec ) )
-            {
-                ::AddFontResourceExW( boldPath.c_str(), FR_PRIVATE, nullptr );
-            }
-            break;
+            if( ::AddFontResourceExW( rhrReg.c_str(), FR_PRIVATE, nullptr ) > 0 )
+                loadedRounded = true;
+            if( std::filesystem::exists( rhrMed, ec ) &&
+                ::AddFontResourceExW( rhrMed.c_str(), FR_PRIVATE, nullptr ) > 0 )
+                loadedRoundedMedium = true;
+            if( std::filesystem::exists( rhrBold, ec ) )
+                ::AddFontResourceExW( rhrBold.c_str(), FR_PRIVATE, nullptr );
         }
+
+        // Secondary fallback: Sarasa UI SC (retained for legacy project compatibility)
+        const auto sarReg  = dir / L"SarasaUiSC-Regular.ttf";
+        const auto sarBold = dir / L"SarasaUiSC-Bold.ttf";
+        if( std::filesystem::exists( sarReg, ec ) )
+        {
+            if( ::AddFontResourceExW( sarReg.c_str(), FR_PRIVATE, nullptr ) > 0 )
+                loadedSarasa = true;
+            if( std::filesystem::exists( sarBold, ec ) )
+                ::AddFontResourceExW( sarBold.c_str(), FR_PRIVATE, nullptr );
+        }
+
+        if( loadedRounded || loadedSarasa )
+            break;
     }
 
-    if( loadedAny )
+    if( loadedRounded )
     {
-        // On Chinese Windows (zh-CN), Win32 GDI registers SarasaUiSC under its localized
-        // family name "\u66F4\u7EB1\u9ED1\u4F53 UI SC" rather than "Sarasa UI SC".
-        // Probe EnumFontFamiliesExW so wxFont/CreateFontIndirectW binds the exact native GDI face
-        // instead of falling back to SimSun.
+        std::lock_guard<std::mutex> lk( g_uiFaceMutex );
+        g_resolvedUiFace       = L"Resource Han Rounded CN";
+        g_resolvedUiMediumFace = loadedRoundedMedium ? L"Resource Han Rounded CN Medium"
+                                                     : L"Resource Han Rounded CN";
+    }
+    else if( loadedSarasa )
+    {
         struct SarasaProbeCtx
         {
             std::wstring exactEn;
@@ -111,29 +149,44 @@ void LixteenEnsurePrivateUiFontsLoaded()
                             : !ctx.partial.empty() ? ctx.partial
                                                    : std::wstring( L"Sarasa UI SC" );
         {
-            std::lock_guard<std::mutex> lk( g_sarasaFaceMutex );
-            g_resolvedSarasaUiFace = std::move( chosen );
+            std::lock_guard<std::mutex> lk( g_uiFaceMutex );
+            g_resolvedUiFace       = chosen;
+            g_resolvedUiMediumFace = std::move( chosen );
         }
     }
-    g_sarasaUiLoaded.store( loadedAny, std::memory_order_release );
+    g_roundedUiLoaded.store( loadedRounded, std::memory_order_release );
+    g_roundedMediumLoaded.store( loadedRoundedMedium, std::memory_order_release );
+    g_sarasaUiLoaded.store( loadedSarasa, std::memory_order_release );
 #endif
 }
 
 wxString LixteenGetUiFontFaceName()
 {
     LixteenEnsurePrivateUiFontsLoaded();
-    if( g_sarasaUiLoaded.load( std::memory_order_acquire ) )
+    if( g_roundedUiLoaded.load( std::memory_order_acquire ) ||
+        g_sarasaUiLoaded.load( std::memory_order_acquire ) )
     {
-        std::lock_guard<std::mutex> lk( g_sarasaFaceMutex );
-        if( !g_resolvedSarasaUiFace.empty() )
-            return wxString( g_resolvedSarasaUiFace );
-        return wxS( "Sarasa UI SC" );
+        std::lock_guard<std::mutex> lk( g_uiFaceMutex );
+        if( !g_resolvedUiFace.empty() )
+            return wxString( g_resolvedUiFace );
     }
 #ifdef __WXMSW__
     return wxS( "Microsoft YaHei UI" );
 #else
     return wxEmptyString;
 #endif
+}
+
+wxString LixteenGetUiMediumFontFaceName()
+{
+    LixteenEnsurePrivateUiFontsLoaded();
+    if( g_roundedMediumLoaded.load( std::memory_order_acquire ) )
+    {
+        std::lock_guard<std::mutex> lk( g_uiFaceMutex );
+        if( !g_resolvedUiMediumFace.empty() )
+            return wxString( g_resolvedUiMediumFace );
+    }
+    return LixteenGetUiFontFaceName();
 }
 
 namespace
@@ -299,17 +352,162 @@ int LixteenScaleUiDip( int aMediumDip )
     return std::max( 1, static_cast<int>( std::lround( scaled ) ) );
 }
 
+namespace
+{
+struct WindowFontOverride
+{
+    double       deltaPt        = 0.0;
+    wxFontWeight weightOverride = wxFONTWEIGHT_INVALID;
+};
+
+std::unordered_map<wxWindow*, WindowFontOverride>& GetWindowFontOverrides()
+{
+    static std::unordered_map<wxWindow*, WindowFontOverride> s_map;
+    return s_map;
+}
+
+void ApplySmoothAntialiasedQuality( wxFont& aFont )
+{
+#ifdef __WXMSW__
+    if( !aFont.IsOk() )
+        return;
+    if( const wxNativeFontInfo* info = aFont.GetNativeFontInfo() )
+    {
+        wxNativeFontInfo copy = *info;
+        // CLEARTYPE_NATURAL_QUALITY preserves smooth subpixel antialiasing across all pixel
+        // sizes (100%..200% DPI) and avoids the TTF 'gasp' table dropping CJK rounded glyphs
+        // to jagged 1-bit monochrome bitmaps under ANTIALIASED_QUALITY at 13..16px.
+#ifdef CLEARTYPE_NATURAL_QUALITY
+        copy.lf.lfQuality = CLEARTYPE_NATURAL_QUALITY;
+#else
+        copy.lf.lfQuality = CLEARTYPE_QUALITY;
+#endif
+        aFont.SetNativeFontInfo( copy );
+    }
+#else
+    (void)aFont;
+#endif
+}
+
+void RegisterWindowFontOverride( wxWindow* aWin, double aDeltaPt, wxFontWeight aWeightOverride )
+{
+    if( !aWin )
+        return;
+    auto& map = GetWindowFontOverrides();
+    const bool first = ( map.find( aWin ) == map.end() );
+    map[aWin] = WindowFontOverride{ std::clamp( aDeltaPt, -3.5, 8.0 ), aWeightOverride };
+    if( first )
+    {
+        aWin->Bind( wxEVT_DESTROY, [w = aWin]( wxWindowDestroyEvent& aEvt )
+        {
+            if( aEvt.GetWindow() == w )
+                GetWindowFontOverrides().erase( w );
+            aEvt.Skip();
+        } );
+    }
+}
+}  // namespace
+
+double LixteenGetFontRoleDeltaPt( LIXTEEN_FONT_ROLE aRole )
+{
+    switch( aRole )
+    {
+    case LIXTEEN_FONT_ROLE::HERO_TITLE:     return +5.0;
+    case LIXTEEN_FONT_ROLE::DIALOG_TITLE:   return +2.5;
+    case LIXTEEN_FONT_ROLE::SECTION_TITLE:  return +0.5;
+    case LIXTEEN_FONT_ROLE::BODY_PRIMARY:   return -0.5;
+    case LIXTEEN_FONT_ROLE::CONTROL:        return -1.0;
+    case LIXTEEN_FONT_ROLE::BODY_SECONDARY: return -1.5;
+    case LIXTEEN_FONT_ROLE::CAPTION:        return -2.0;
+    case LIXTEEN_FONT_ROLE::BADGE_MICRO:    return -2.5;
+    case LIXTEEN_FONT_ROLE::MONO_CODE:      return -1.2;
+    default:                                return -0.5;
+    }
+}
+
+wxFontWeight LixteenGetFontRoleDefaultWeight( LIXTEEN_FONT_ROLE aRole )
+{
+    switch( aRole )
+    {
+    case LIXTEEN_FONT_ROLE::HERO_TITLE:
+    case LIXTEEN_FONT_ROLE::DIALOG_TITLE:
+    case LIXTEEN_FONT_ROLE::BADGE_MICRO:
+        return wxFONTWEIGHT_BOLD;
+    case LIXTEEN_FONT_ROLE::SECTION_TITLE:
+    case LIXTEEN_FONT_ROLE::CONTROL:
+        return wxFONTWEIGHT_SEMIBOLD;
+    default:
+        return wxFONTWEIGHT_NORMAL;
+    }
+}
+
 wxFont LixteenMakeUiFont( wxFontWeight aWeight, double aDeltaPt )
 {
     LixteenEnsurePrivateUiFontsLoaded();
-    const double targetPt = std::max( 8.0, LixteenGetUiBaseFontPt() + aDeltaPt );
-    wxFont       f( wxFontInfo( targetPt ).Family( wxFONTFAMILY_SWISS ).Weight( aWeight ) );
-    const wxString face = LixteenGetUiFontFaceName();
+    const double targetPt = std::max( 8.5, LixteenGetUiBaseFontPt() + aDeltaPt );
+    const bool   useNativeMedium =
+        g_roundedMediumLoaded.load( std::memory_order_acquire ) &&
+        ( aWeight == wxFONTWEIGHT_MEDIUM || aWeight == wxFONTWEIGHT_SEMIBOLD );
+    const wxFontWeight effectiveWeight = useNativeMedium ? wxFONTWEIGHT_NORMAL : aWeight;
+    const wxString     face = useNativeMedium ? LixteenGetUiMediumFontFaceName() : LixteenGetUiFontFaceName();
+
+    wxFont f( wxFontInfo( targetPt ).Family( wxFONTFAMILY_SWISS ).Weight( effectiveWeight ) );
     if( !face.IsEmpty() )
     {
         f.SetFaceName( face );
     }
+    ApplySmoothAntialiasedQuality( f );
     return f;
+}
+
+wxFont LixteenScaleFontForMemoryDC( const wxWindow* aWin, const wxDC& aMemDc, const wxFont& aFont )
+{
+    if( !aWin || !aFont.IsOk() )
+        return aFont;
+    const int winDpi = aWin->GetDPI().y;
+    const int dcDpi  = aMemDc.GetPPI().y;
+    if( winDpi > 0 && dcDpi > 0 && winDpi != dcDpi )
+    {
+        wxFont       scaled( aFont );
+        const double ratio = static_cast<double>( winDpi ) / static_cast<double>( dcDpi );
+        scaled.SetFractionalPointSize( aFont.GetFractionalPointSize() * ratio );
+        return scaled;
+    }
+    return aFont;
+}
+
+wxFont LixteenMakeRoleFont( LIXTEEN_FONT_ROLE aRole, wxFontWeight aWeightOverride )
+{
+    const wxFontWeight wt = ( aWeightOverride != wxFONTWEIGHT_INVALID )
+                                ? aWeightOverride
+                                : LixteenGetFontRoleDefaultWeight( aRole );
+    return LixteenMakeUiFont( wt, LixteenGetFontRoleDeltaPt( aRole ) );
+}
+
+void LixteenSetWindowFontRole( wxWindow* aWin, LIXTEEN_FONT_ROLE aRole, wxFontWeight aWeightOverride )
+{
+    if( !aWin )
+        return;
+    const wxFontWeight wt    = ( aWeightOverride != wxFONTWEIGHT_INVALID )
+                                   ? aWeightOverride
+                                   : LixteenGetFontRoleDefaultWeight( aRole );
+    const double       delta = LixteenGetFontRoleDeltaPt( aRole );
+    RegisterWindowFontOverride( aWin, delta, wt );
+    aWin->SetFont( LixteenMakeUiFont( wt, delta ) );
+    aWin->InvalidateBestSize();
+}
+
+void LixteenSetWindowFontDelta( wxWindow* aWin, double aDeltaPt, wxFontWeight aWeightOverride )
+{
+    if( !aWin )
+        return;
+    const wxFont cur = aWin->GetFont();
+    const wxFontWeight wt = ( aWeightOverride != wxFONTWEIGHT_INVALID )
+                                ? aWeightOverride
+                                : ( cur.IsOk() ? cur.GetWeight() : wxFONTWEIGHT_NORMAL );
+    RegisterWindowFontOverride( aWin, aDeltaPt, aWeightOverride );
+    aWin->SetFont( LixteenMakeUiFont( wt, aDeltaPt ) );
+    aWin->InvalidateBestSize();
 }
 
 void LixteenApplyUiFontToWindowTree( wxWindow* aRoot )
@@ -317,63 +515,135 @@ void LixteenApplyUiFontToWindowTree( wxWindow* aRoot )
     if( !aRoot )
         return;
 
-    static std::unordered_map<wxWindow*, double> s_windowFontDeltaPt;
-
-    const double basePt = LixteenGetUiBaseFontPt();
-    const wxString face = LixteenGetUiFontFaceName();
+    auto&          overrides = GetWindowFontOverrides();
+    const double   basePt    = LixteenGetUiBaseFontPt();
+    const wxString face      = LixteenGetUiFontFaceName();
+    const wxString medFace   = LixteenGetUiMediumFontFaceName();
+    const bool     hasNativeMedium = g_roundedMediumLoaded.load( std::memory_order_acquire );
 
     auto walk = [&]( wxWindow* aWin, auto& self ) -> void
     {
         if( !aWin )
             return;
 
-        wxFont cur = aWin->GetFont();
-        double deltaPt = 0.0;
-        auto   it      = s_windowFontDeltaPt.find( aWin );
-        if( it != s_windowFontDeltaPt.end() )
+        wxFont       cur     = aWin->GetFont();
+        double       deltaPt = -0.5;  // BODY_PRIMARY default
+        wxFontWeight wt      = cur.IsOk() ? cur.GetWeight() : wxFONTWEIGHT_NORMAL;
+        if( cur.IsOk() && hasNativeMedium && !medFace.IsEmpty() &&
+            cur.GetFaceName().CmpNoCase( medFace ) == 0 && wt == wxFONTWEIGHT_NORMAL )
         {
-            deltaPt = it->second;
+            wt = wxFONTWEIGHT_SEMIBOLD;
+        }
+
+        auto it = overrides.find( aWin );
+        if( it != overrides.end() )
+        {
+            deltaPt = it->second.deltaPt;
+            if( it->second.weightOverride != wxFONTWEIGHT_INVALID )
+            {
+                wt = it->second.weightOverride;
+            }
         }
         else
         {
+            const wxString curFace = cur.IsOk() ? cur.GetFaceName() : wxString();
+            const bool alreadyLixteenFace =
+                !curFace.IsEmpty() &&
+                ( ( !face.IsEmpty() && curFace.CmpNoCase( face ) == 0 ) ||
+                  ( !medFace.IsEmpty() && curFace.CmpNoCase( medFace ) == 0 ) );
+            const double curPt = cur.IsOk() ? cur.GetFractionalPointSize() : 0.0;
+
             if( wxDynamicCast( aWin, wxStatusBar ) )
             {
-                deltaPt = -0.5;
+                deltaPt = LixteenGetFontRoleDeltaPt( LIXTEEN_FONT_ROLE::BODY_SECONDARY );
             }
-            else if( cur.IsOk() )
+            else if( alreadyLixteenFace && curPt >= 6.5 && std::abs( curPt - basePt ) >= 0.2 )
             {
-                const double curPt = cur.GetFractionalPointSize();
-                // Preserve intentional heading/caption hierarchy relative to the 9.5pt neutral baseline
-                if( curPt >= 12.5 )
+                // Preserve BOTH intentional positive headings and negative secondary/caption deltas
+                // already set via LixteenMakeUiFont / LixteenMakeRoleFont before tree sync.
+                deltaPt = std::clamp( curPt - basePt, -3.5, 8.0 );
+            }
+            else if( wxDynamicCast( aWin, wxButton ) ||
+                     wxDynamicCast( aWin, wxChoice ) ||
+                     wxDynamicCast( aWin, wxComboBox ) )
+            {
+                deltaPt = LixteenGetFontRoleDeltaPt( LIXTEEN_FONT_ROLE::CONTROL );
+            }
+            else if( wxDynamicCast( aWin, wxCheckBox ) || wxDynamicCast( aWin, wxRadioButton ) )
+            {
+                deltaPt = -1.2;
+            }
+            else if( wxDynamicCast( aWin, wxTextCtrl ) ||
+                     wxDynamicCast( aWin, wxSpinCtrl ) ||
+                     wxDynamicCast( aWin, wxSpinCtrlDouble ) )
+            {
+                deltaPt = -0.8;
+            }
+            else if( wxDynamicCast( aWin, wxGrid ) ||
+                     wxDynamicCast( aWin, wxListCtrl ) ||
+                     wxDynamicCast( aWin, wxTreeCtrl ) ||
+                     wxDynamicCast( aWin, wxDataViewCtrl ) )
+            {
+                deltaPt = LixteenGetFontRoleDeltaPt( LIXTEEN_FONT_ROLE::CONTROL );
+            }
+            else if( wxDynamicCast( aWin, wxStaticText ) )
+            {
+                if( aWin->GetName() == wxS( "LixteenMacMuted" ) )
+                {
+                    deltaPt = LixteenGetFontRoleDeltaPt( LIXTEEN_FONT_ROLE::BODY_SECONDARY );
+                }
+                else if( curPt >= 12.5 )
                 {
                     deltaPt = std::clamp( curPt - 9.5, 2.0, 8.0 );
                 }
-                else if( curPt >= 11.0 && cur.GetWeight() >= wxFONTWEIGHT_SEMIBOLD )
+                else if( curPt >= 11.0 && wt >= wxFONTWEIGHT_SEMIBOLD )
                 {
-                    deltaPt = std::clamp( curPt - 9.5, 1.0, 3.0 );
+                    deltaPt = std::clamp( curPt - 9.5, 0.5, 3.0 );
+                }
+                else
+                {
+                    deltaPt = LixteenGetFontRoleDeltaPt( LIXTEEN_FONT_ROLE::BODY_PRIMARY );
                 }
             }
-            s_windowFontDeltaPt.emplace( aWin, deltaPt );
-            aWin->Bind( wxEVT_DESTROY, [w = aWin]( wxWindowDestroyEvent& aEvt )
+            else if( curPt >= 12.5 )
             {
-                if( aEvt.GetWindow() == w )
-                    s_windowFontDeltaPt.erase( w );
-                aEvt.Skip();
-            } );
+                deltaPt = std::clamp( curPt - 9.5, 2.0, 8.0 );
+            }
+            else if( curPt >= 11.0 && wt >= wxFONTWEIGHT_SEMIBOLD )
+            {
+                deltaPt = std::clamp( curPt - 9.5, 0.5, 3.0 );
+            }
+
+            RegisterWindowFontOverride( aWin, deltaPt, wxFONTWEIGHT_INVALID );
         }
 
-        const wxFontWeight wt = cur.IsOk() ? cur.GetWeight() : wxFONTWEIGHT_NORMAL;
-        const wxFontStyle  st = cur.IsOk() ? cur.GetStyle() : wxFONTSTYLE_NORMAL;
+        const wxFontStyle st = cur.IsOk() ? cur.GetStyle() : wxFONTSTYLE_NORMAL;
+        const bool useMed =
+            hasNativeMedium && ( wt == wxFONTWEIGHT_MEDIUM || wt == wxFONTWEIGHT_SEMIBOLD );
+        const wxFontWeight effWt   = useMed ? wxFONTWEIGHT_NORMAL : wt;
+        const wxString&    effFace = useMed ? medFace : face;
         wxFont updated( wxFontInfo( std::max( 8.0, basePt + deltaPt ) )
                             .Family( wxFONTFAMILY_SWISS )
-                            .Weight( wt ) );
+                            .Weight( effWt ) );
         updated.SetStyle( st );
-        if( !face.IsEmpty() )
+        if( !effFace.IsEmpty() )
         {
-            updated.SetFaceName( face );
+            updated.SetFaceName( effFace );
         }
+        ApplySmoothAntialiasedQuality( updated );
         aWin->SetFont( updated );
-        if( wxStatusBar* sb = wxDynamicCast( aWin, wxStatusBar ) )
+
+        if( wxGrid* grid = wxDynamicCast( aWin, wxGrid ) )
+        {
+            wxFont hdrFont = LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_SEMIBOLD );
+            grid->SetDefaultCellFont( updated );
+            grid->SetLabelFont( hdrFont );
+            const int rowH = grid->FromDIP( LixteenScaleUiDip( 28 ) );
+            const int colH = grid->FromDIP( LixteenScaleUiDip( 26 ) );
+            grid->SetDefaultRowSize( rowH, true );
+            grid->SetColLabelSize( colH );
+        }
+        else if( wxStatusBar* sb = wxDynamicCast( aWin, wxStatusBar ) )
         {
             sb->SetMinHeight( sb->FromDIP( LixteenScaleUiDip( 26 ) ) );
         }

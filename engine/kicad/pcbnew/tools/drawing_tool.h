@@ -64,6 +64,13 @@ public:
     /// @copydoc TOOL_INTERACTIVE::Reset()
     void Reset( RESET_REASON aReason ) override;
 
+    bool IsTuningModeActive() const { return m_mode == MODE::TUNING; }
+    int  GetActiveTuningMode() const { return m_lixteenTuningMode; }
+    PCB_TUNING_PATTERN* GetActiveTuningPattern() const
+    {
+        return ( m_mode == MODE::TUNING ) ? m_tuningPattern : nullptr;
+    }
+
     ///< The possible drawing modes of DRAWING_TOOL
     enum class MODE
     {
@@ -407,6 +414,7 @@ private:
     PCB_SELECTION             m_preview;
     BOARD_CONNECTED_ITEM*     m_pickerItem;
     PCB_TUNING_PATTERN*       m_tuningPattern;
+    int                       m_lixteenTuningMode = 0;
 
     static const unsigned int WIDTH_STEP;          // Amount of width change for one -/+ key press
     static const unsigned int COORDS_PADDING;      // Padding from coordinates limits for this tool

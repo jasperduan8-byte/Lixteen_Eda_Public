@@ -37,7 +37,11 @@ class EDA_LIST_DIALOG;
 namespace PCB { struct IFACE; }     // A KIFACE coded in pcbnew.cpp
 
 
-namespace lixteen::fp_studio { class LixteenFpStudioBar; }
+namespace lixteen::fp_studio
+{
+class LixteenFpStudioBar;
+class LixteenFpLeftDockHost;
+}
 
 class FOOTPRINT_EDIT_FRAME : public PCB_BASE_EDIT_FRAME
 {
@@ -356,8 +360,9 @@ private:
 
     std::unique_ptr<FOOTPRINT>            m_originalFootprintCopy;
     wxString                              m_footprintNameWhenLoaded;
-    std::map<KIID, KIID>                  m_boardFootprintUuids;
-    lixteen::fp_studio::LixteenFpStudioBar* m_lixteenFpStudioBar = nullptr;
+    std::map<KIID, KIID>                      m_boardFootprintUuids;
+    lixteen::fp_studio::LixteenFpStudioBar*   m_lixteenFpStudioBar = nullptr;
+    lixteen::fp_studio::LixteenFpLeftDockHost* m_lixteenLeftDock   = nullptr;
 };
 
 #endif      // FOOTPRINT_EDIT_FRAME_H

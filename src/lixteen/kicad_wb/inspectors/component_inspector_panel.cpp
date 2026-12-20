@@ -1,7 +1,11 @@
 #include "kicad_wb/inspectors/inspector_panels.h"
 #include "kicad_wb/inspectors/inspector_common.h"
+#include "kicad_wb/lixteen_sequoia_confirm.h"
+#include "lixteen/pcb/component_dnp_policy.h"
 
+#include <algorithm>
 #include <cctype>
+#include <map>
 
 namespace lixteen::wb
 {
@@ -41,6 +45,153 @@ std::string ExtractPackageFamilyTag(const std::string& aFpShort)
     }
     return {};
 }
+
+/// Two-state colored tactile toggle button ("正常贴装" emerald green / "不贴装" crimson red).
+class MountStateToggleBtn final : public wxPanel
+{
+public:
+    enum class Tone
+    {
+        NormalGreen,
+        DnpRed
+    };
+
+    MountStateToggleBtn(wxWindow*             aParent,
+                        const std::string&    aLabel,
+                        Tone                  aTone,
+                        bool                  aDark,
+                        bool                  aActive,
+                        std::function<void()> aOnClick)
+        : wxPanel(aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER)
+        , m_label(wxString::FromUTF8(aLabel))
+        , m_tone(aTone)
+        , m_dark(aDark)
+        , m_active(aActive)
+        , m_onClick(std::move(aOnClick))
+    {
+        SetName(wxS("LixteenSkipTheme"));
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        SetMinSize(FromDIP(wxSize(68, 26)));
+        SetCursor(wxCursor(wxCURSOR_HAND));
+        Bind(wxEVT_PAINT, &MountStateToggleBtn::onPaint, this);
+        Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
+        Bind(wxEVT_ENTER_WINDOW, [this](wxMouseEvent&) { m_hover = true; Refresh(false); });
+        Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) { m_hover = false; Refresh(false); });
+        Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent&) {
+            if (m_onClick) m_onClick();
+        });
+    }
+
+    void SetActive(bool aActive)
+    {
+        if (m_active != aActive)
+        {
+            m_active = aActive;
+            Refresh(false);
+        }
+    }
+
+    void ApplyTheme(bool aDark)
+    {
+        m_dark = aDark;
+        Refresh(false);
+    }
+
+private:
+    void onPaint(wxPaintEvent&)
+    {
+        wxAutoBufferedPaintDC dc(this);
+        const wxSize sz = GetClientSize();
+        if (sz.x <= 2 || sz.y <= 2) return;
+
+        const SequoiaInspectorColors c = GetSequoiaInspectorColors();
+        const bool isEyeCare = (!m_dark && c.chromeBg.Green() > c.chromeBg.Blue() + 4);
+
+        dc.SetBackground(wxBrush(c.cardBg));
+        dc.Clear();
+
+        wxColour bg, border, fg, dot;
+        if (m_active)
+        {
+            if (m_tone == Tone::NormalGreen)
+            {
+                if (m_dark)
+                {
+                    bg = wxColour(22, 58, 40); border = wxColour(46, 139, 87); fg = wxColour(134, 239, 172); dot = fg;
+                }
+                else if (isEyeCare)
+                {
+                    bg = wxColour(220, 238, 225); border = wxColour(142, 201, 162); fg = wxColour(26, 110, 59); dot = fg;
+                }
+                else
+                {
+                    bg = wxColour(220, 252, 231); border = wxColour(134, 239, 172); fg = wxColour(21, 128, 61); dot = fg;
+                }
+            }
+            else
+            {
+                if (m_dark)
+                {
+                    bg = wxColour(74, 29, 36); border = wxColour(185, 56, 72); fg = wxColour(252, 165, 165); dot = fg;
+                }
+                else if (isEyeCare)
+                {
+                    bg = wxColour(251, 220, 220); border = wxColour(230, 158, 158); fg = wxColour(161, 27, 27); dot = fg;
+                }
+                else
+                {
+                    bg = wxColour(254, 226, 226); border = wxColour(252, 165, 165); fg = wxColour(185, 28, 28); dot = fg;
+                }
+            }
+        }
+        else
+        {
+            bg     = m_hover ? c.inputFocusBg : c.inputBg;
+            border = m_hover ? c.cardBorder : c.inputBorder;
+            fg     = m_hover ? c.textPrimary : c.textSecondary;
+            dot    = c.textSecondary;
+        }
+
+        std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+        if (!gc) return;
+        gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
+
+        const double r = static_cast<double>(FromDIP(7));
+        gc->SetBrush(wxBrush(bg));
+        gc->SetPen(wxPen(border, m_active ? 1.25 : 1.0));
+        gc->DrawRoundedRectangle(0.5, 0.5, sz.x - 1.0, sz.y - 1.0, r);
+
+        wxFont f = LixteenMakeUiFont(m_active ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL, -0.5);
+        gc->SetFont(f, fg);
+        double tw = 0.0, th = 0.0, td = 0.0, te = 0.0;
+        gc->GetTextExtent(m_label, &tw, &th, &td, &te);
+
+        const double dotD = static_cast<double>(FromDIP(6));
+        const double gap  = static_cast<double>(FromDIP(5));
+        const double totW = dotD + gap + tw;
+        const double sx   = std::max<double>(FromDIP(4), (sz.x - totW) * 0.5);
+
+        gc->SetBrush(wxBrush(dot));
+        gc->SetPen(*wxTRANSPARENT_PEN);
+        gc->DrawEllipse(sx, (sz.y - dotD) * 0.5, dotD, dotD);
+        gc->DrawText(m_label, sx + dotD + gap, (sz.y - th) * 0.5);
+    }
+
+    wxString              m_label;
+    Tone                  m_tone;
+    bool                  m_dark   = true;
+    bool                  m_active = false;
+    bool                  m_hover  = false;
+    std::function<void()> m_onClick;
+};
+
+struct PcbPinVerifyRow
+{
+    std::string number;
+    std::string name;
+    std::string type;
+    std::string net;
+};
 
 class ComponentInspectorPanelImpl final : public LIXTEEN_COMPONENT_INSPECTOR_PANEL
 {
@@ -84,7 +235,7 @@ public:
 
         // 3. Vertical-Only Clamped Scrollable Form Container (ZERO horizontal clipping!)
         m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
-                                        wxVSCROLL | wxNO_BORDER);
+                                        wxVSCROLL | wxNO_BORDER | wxCLIP_CHILDREN);
         SetupSequoiaVerticalScroll(m_scroll);
         auto* scrollSz = new wxBoxSizer(wxVERTICAL);
 
@@ -146,11 +297,13 @@ public:
             if (!ref.empty()) title += " · " + ref;
 
             std::string badge;
+            const bool isDnpHdr = aState.value("dnp", false) || lixteen::pcb::IsComponentValueMarkedNc(val);
             if (m_isPcb)
             {
                 const std::string mt = aState.value("mount_type", std::string("SMD"));
                 const int         pc = aState.value("pad_count", 0);
                 badge = (pc > 0) ? (mt + " · " + std::to_string(pc) + "P") : mt;
+                if (isDnpHdr) badge = "NC · " + badge;
             }
             else
             {
@@ -170,6 +323,7 @@ public:
                     badge = "单元 " + std::to_string(u) + "/" + std::to_string(uc);
                 else
                     badge = "标准器件";
+                if (isDnpHdr) badge = "NC · " + badge;
             }
             m_header->SetTitleAndBadge(title, badge);
         }
@@ -183,7 +337,7 @@ public:
 
         // Coordinates & rotation
         const std::string unitTag = m_imperial ? "mil" : "mm";
-        if (m_unitLbl) m_unitLbl->SetLabel(wxString::FromUTF8("坐标 " + unitTag));
+        SetStaticTextIfChanged(m_unitLbl, wxString::FromUTF8("坐标 " + unitTag));
         setTextSafe(m_xInput.ctrl, FormatCoordForUnit(aState.value("x_mm", 0.0), m_imperial));
         setTextSafe(m_yInput.ctrl, FormatCoordForUnit(aState.value("y_mm", 0.0), m_imperial));
 
@@ -221,34 +375,45 @@ public:
         setTextSafe(m_descInput.ctrl, desc);
         SyncMultilineInputHeight(m_descInput);
 
+        const bool effDnp    = aState.value("dnp", false) || lixteen::pcb::IsComponentValueMarkedNc(val);
+        const bool dnpFromNc = aState.value("dnp_from_nc", false) || lixteen::pcb::IsComponentValueMarkedNc(val);
+        if (m_mountNormalBtn) m_mountNormalBtn->SetActive(!effDnp);
+        if (m_mountDnpBtn) m_mountDnpBtn->SetActive(effDnp);
+        if (m_dnpHintLbl)
+        {
+            const SequoiaInspectorColors c = GetSequoiaInspectorColors();
+            if (effDnp)
+            {
+                const wxColour fg = m_dark ? wxColour(252, 165, 165) : wxColour(185, 28, 28);
+                SetStaticTextIfChanged(m_dnpHintLbl, wxString::FromUTF8(
+                    dnpFromNc ? "已识别原理图 NC · 不计入 BOM 且 3D 仅留焊盘"
+                              : "不贴装 (NC) · 已同步原理图，排除 BOM 且 3D 仅留焊盘"), &fg);
+            }
+            else
+            {
+                SetStaticTextIfChanged(m_dnpHintLbl, wxString::FromUTF8("正常贴装 · 计入 BOM 与 3D 完整模型"),
+                                       &c.textSecondary);
+            }
+        }
+
         // PCB-specific fields
         if (m_isPcb)
         {
             const std::string layer = aState.value("layer", std::string("F.Cu"));
             if (m_layerSeg) m_layerSeg->SetSelectedIndex(layer == "B.Cu" ? 1 : 0);
 
+            const bool isLocked = aState.value("locked", false);
+            if (m_pcbLockIcon) m_pcbLockIcon->SetActive(isLocked);
+            if (m_xInput.ctrl && m_xInput.ctrl->IsEnabled() != !isLocked) m_xInput.ctrl->Enable(!isLocked);
+            if (m_yInput.ctrl && m_yInput.ctrl->IsEnabled() != !isLocked) m_yInput.ctrl->Enable(!isLocked);
+
             if (m_areaLbl)
             {
                 char ab[96]{};
                 std::snprintf(ab, sizeof(ab), "%.2f mm²  ·  %d 个焊盘",
                               aState.value("area_mm2", 0.0), aState.value("pad_count", 0));
-                m_areaLbl->SetLabel(wxString::FromUTF8(ab));
+                SetStaticTextIfChanged(m_areaLbl, wxString::FromUTF8(ab));
             }
-            if (m_mountSeg)
-            {
-                const std::string mt = aState.value("mount_type", std::string("SMD"));
-                m_mountSeg->SetSelectedIndex(mt == "SMD" ? 0 : (mt == "THT" ? 1 : 2));
-            }
-            auto syncFlag = [&](MacToolbarButton* aBtn, const char* aKey) {
-                if (!aBtn) return;
-                const bool v = aState.value(aKey, false);
-                aBtn->SetStatusDot(true, v);
-                aBtn->SetActive(v);
-            };
-            syncFlag(m_pcbDnpBtn, "dnp");
-            syncFlag(m_pcbNoBomBtn, "exclude_from_bom");
-            syncFlag(m_pcbNoPosBtn, "exclude_from_pos");
-            syncFlag(m_pcbLockBtn, "locked");
 
             const std::string fpNameOnly = aState.value("footprint_name", ShortFootprintDisplay(fp));
             const std::string fpLibOnly  = aState.value("footprint_lib", std::string());
@@ -261,14 +426,11 @@ public:
                 m_fpInput.ctrl->SetToolTip(tip);
                 if (m_fpInput.shell) m_fpInput.shell->SetToolTip(tip);
             }
-            if (m_fpLibLbl)
-            {
-                m_fpLibLbl->SetLabel(wxString::FromUTF8(fpLibOnly.empty() ? "工程内嵌封装" : fpLibOnly));
-            }
+            SetStaticTextIfChanged(m_fpLibLbl, wxString::FromUTF8(fpLibOnly.empty() ? "工程内嵌封装" : fpLibOnly));
             if (m_schLinkLbl)
             {
                 const std::string sp = aState.value("sheet_path", std::string());
-                m_schLinkLbl->SetLabel(wxString::FromUTF8("位号 " + ref + (sp.empty() ? "" : (" · " + sp))));
+                SetStaticTextIfChanged(m_schLinkLbl, wxString::FromUTF8("位号 " + ref + (sp.empty() ? "" : (" · " + sp))));
             }
         }
         else
@@ -277,18 +439,15 @@ public:
             {
                 const int u  = aState.value("unit", 1);
                 const int uc = std::max(1, aState.value("unit_count", 1));
-                m_schUnitLbl->SetLabel(wxString::FromUTF8("第 " + std::to_string(u) + " 单元 / 共 " + std::to_string(uc) + " 单元"));
+                SetStaticTextIfChanged(m_schUnitLbl, wxString::FromUTF8("第 " + std::to_string(u) + " 单元 / 共 " + std::to_string(uc) + " 单元"));
             }
-            if (m_schLibLbl) m_schLibLbl->SetLabel(wxString::FromUTF8(libId.empty() ? "-" : libId));
-            auto syncFlag = [&](MacToolbarButton* aBtn, const char* aKey) {
-                if (!aBtn) return;
-                const bool v = aState.value(aKey, false);
-                aBtn->SetStatusDot(true, v);
-                aBtn->SetActive(v);
-            };
-            syncFlag(m_schDnpBtn, "dnp");
-            syncFlag(m_schNoBomBtn, "exclude_from_bom");
-            syncFlag(m_schNoSimBtn, "exclude_from_sim");
+            SetStaticTextIfChanged(m_schLibLbl, wxString::FromUTF8(libId.empty() ? "-" : libId));
+            if (m_schNoSimBtn)
+            {
+                const bool v = aState.value("exclude_from_sim", false);
+                m_schNoSimBtn->SetStatusDot(true, v);
+                m_schNoSimBtn->SetActive(v);
+            }
 
             const std::string fpShort = ShortFootprintDisplay(fp);
             if (m_fpInput.ctrl)
@@ -301,9 +460,17 @@ public:
             if (m_fpEye) m_fpEye->SetActive(aState.value("footprint_visible", false));
         }
 
-        // Update embedded 2D/3D Footprint Preview Canvas
-        updateEmbeddedFootprintPreview(aState, fp, aState.value("part_id", std::string()), ref, val, libId);
+        // PCB mode: Live Schematic Symbol Preview + Pinout Verification; Schematic mode: Footprint Preview
+        if (m_isPcb)
+        {
+            updatePcbSymbolPreviewAndPins(aState, ref, val, fp, effDnp);
+        }
+        else
+        {
+            updateEmbeddedFootprintPreview(aState, fp, aState.value("part_id", std::string()), ref, val, libId);
+        }
 
+        bool layoutChanged = false;
         // Rebuild dynamic Parameters rows if fields changed
         const nlohmann::json fields = aState.contains("fields") && aState["fields"].is_array()
                                           ? aState["fields"]
@@ -313,6 +480,7 @@ public:
         {
             m_lastFieldsSig = fieldsSig;
             rebuildParametersList(fields);
+            layoutChanged = true;
         }
 
         // Rebuild schematic Pins table if pins changed
@@ -326,12 +494,15 @@ public:
             {
                 m_lastPinsSig = pinsSig;
                 rebuildPinsTable(pins);
+                layoutChanged = true;
             }
         }
 
         m_syncing = false;
-        RefreshSequoiaVerticalScroll(m_scroll);
-        Layout();
+        if (layoutChanged)
+        {
+            RefreshSequoiaVerticalScroll(m_scroll);
+        }
     }
 
     void ApplyTheme(bool aDark) override
@@ -396,12 +567,29 @@ public:
             }
         }
         if (m_fpCanvas) m_fpCanvas->ApplyTheme(aDark);
+        if (m_symCanvas) m_symCanvas->ApplyTheme(aDark);
+        if (m_mountNormalBtn) m_mountNormalBtn->ApplyTheme(aDark);
+        if (m_mountDnpBtn) m_mountDnpBtn->ApplyTheme(aDark);
+        if (m_dnpHintLbl) m_dnpHintLbl->SetBackgroundColour(c.cardBg);
+        if (m_pcbSymTitleLbl)
+        {
+            m_pcbSymTitleLbl->SetBackgroundColour(c.cardBg);
+            m_pcbSymTitleLbl->SetForegroundColour(c.textPrimary);
+        }
+        if (m_pcbSymUnitLbl)
+        {
+            m_pcbSymUnitLbl->SetBackgroundColour(c.cardBg);
+            m_pcbSymUnitLbl->SetForegroundColour(c.softBlueFg);
+        }
+        if (m_pcbPinListScroll) m_pcbPinListScroll->SetBackgroundColour(c.cardBg);
+        if (m_pcbPinListPanel) m_pcbPinListPanel->SetBackgroundColour(c.cardBg);
         if (m_schFpBlock) m_schFpBlock->SetBackgroundColour(c.cardBg);
         if (m_paramsContainer) m_paramsContainer->SetBackgroundColour(c.cardBg);
         if (m_pinsPanel) m_pinsPanel->SetBackgroundColour(c.cardBg);
 
         m_lastFieldsSig.clear();
         m_lastPinsSig.clear();
+        m_lastSymPreviewSig.clear();
         if (m_state.is_object() && m_state.value("is_single_component", false))
         {
             UpdateFromStateJson(m_state);
@@ -437,9 +625,7 @@ private:
         auto* hdr = new InspectorSectionHeader(
             aParent, aTitle, m_dark, aDefaultExpanded,
             [this, card](bool aExp) {
-                card->Show(aExp);
-                RefreshSequoiaVerticalScroll(m_scroll);
-                Layout();
+                ToggleInspectorSectionSmooth(m_scroll, this, card, aExp);
             });
         aTargetSz->Add(hdr, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(6));
         aTargetSz->Add(card, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(4));
@@ -568,7 +754,7 @@ private:
         idOut->Add(idSz, 1, wxEXPAND | wxALL, FromDIP(10));
         idCard->SetSizer(idOut);
 
-        // ---- Card 2: Coordinates, Rotation & PCB Layer ----
+        // ---- Card 2: Coordinates (+ Lock Icon), Rotation, PCB Layer & Mount State (Normal / DNP) ----
         auto* locCard = addPlainCard(m_generalPanel, genSz, 8);
         auto* locSz   = new wxBoxSizer(wxVERTICAL);
 
@@ -580,7 +766,13 @@ private:
         m_allInputs.push_back(m_xInput);
         m_allInputs.push_back(m_yInput);
         xyRow->Add(m_xInput.shell, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
-        xyRow->Add(m_yInput.shell, 1, wxALIGN_CENTER_VERTICAL);
+        xyRow->Add(m_yInput.shell, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+        m_pcbLockIcon = new MiniVectorToggleIcon(
+            locCard, MiniVectorToggleIcon::Kind::Lock, m_dark, false,
+            "锁定 / 解锁器件位置",
+            [this](bool aLocked) { commitPatch({{"locked", aLocked}}); });
+        m_iconToggles.push_back(m_pcbLockIcon);
+        xyRow->Add(m_pcbLockIcon, 0, wxALIGN_CENTER_VERTICAL);
         locSz->Add(xyRow, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
 
         auto* rotRow = new wxBoxSizer(wxHORIZONTAL);
@@ -621,72 +813,92 @@ private:
         });
         m_innerSegs.push_back(m_layerSeg);
         layRow->Add(m_layerSeg, 1, wxALIGN_CENTER_VERTICAL);
-        locSz->Add(layRow, 0, wxEXPAND);
+        locSz->Add(layRow, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
+
+        // Mount State: Two-state colored buttons ("正常贴装" emerald green / "不贴装" crimson red)
+        auto* dnpRow = new wxBoxSizer(wxHORIZONTAL);
+        dnpRow->Add(makeFormLabel(locCard, "贴装状态", 52), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+        m_mountNormalBtn = new MountStateToggleBtn(
+            locCard, "正常贴装", MountStateToggleBtn::Tone::NormalGreen, m_dark, true,
+            [this]() {
+                const bool curDnp = m_state.value("dnp", false) ||
+                                    lixteen::pcb::IsComponentValueMarkedNc(m_state.value("value", std::string()));
+                if (curDnp) commitPatch({{"dnp", false}});
+            });
+        m_mountDnpBtn = new MountStateToggleBtn(
+            locCard, "不贴装", MountStateToggleBtn::Tone::DnpRed, m_dark, false,
+            [this]() {
+                const bool curDnp = m_state.value("dnp", false) ||
+                                    lixteen::pcb::IsComponentValueMarkedNc(m_state.value("value", std::string()));
+                if (!curDnp) commitPatch({{"dnp", true}});
+            });
+        dnpRow->Add(m_mountNormalBtn, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+        dnpRow->Add(m_mountDnpBtn, 1, wxALIGN_CENTER_VERTICAL);
+        locSz->Add(dnpRow, 0, wxEXPAND | wxBOTTOM, FromDIP(4));
+
+        m_dnpHintLbl = new wxStaticText(locCard, wxID_ANY, wxString::FromUTF8("正常贴装 · 计入 BOM 与 3D 完整模型"),
+                                        wxDefaultPosition, wxDefaultSize, wxALIGN_RIGHT | wxST_ELLIPSIZE_END);
+        m_dnpHintLbl->SetMinSize(wxSize(0, -1));
+        m_dnpHintLbl->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.5));
+        locSz->Add(m_dnpHintLbl, 0, wxEXPAND);
 
         auto* locOut = new wxBoxSizer(wxVERTICAL);
         locOut->Add(locSz, 1, wxEXPAND | wxALL, FromDIP(10));
         locCard->SetSizer(locOut);
 
-        // ---- Disclosure 1 (Collapsed by default): Real Board Footprint Geometry Preview ----
-        auto* fpCard = addCollapsibleSection(m_generalPanel, genSz, "封装实时预览（实板几何）", false);
-        auto* fpSz   = new wxBoxSizer(wxVERTICAL);
-        m_fpCanvas   = new FootprintPreviewCanvas(fpCard, 124, m_dark, true);
-        fpSz->Add(m_fpCanvas, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
-        auto* fplRow = new wxBoxSizer(wxHORIZONTAL);
-        fplRow->Add(makeFormLabel(fpCard, "封装库", 44), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
-        m_fpLibLbl = makeValLabel(fpCard, "-");
-        fplRow->Add(m_fpLibLbl, 1, wxALIGN_CENTER_VERTICAL);
-        fpSz->Add(fplRow, 0, wxEXPAND);
-        auto* fpOut = new wxBoxSizer(wxVERTICAL);
-        fpOut->Add(fpSz, 1, wxEXPAND | wxALL, FromDIP(8));
-        fpCard->SetSizer(fpOut);
+        // ---- Disclosure 1 (Expanded by default in PCB): Live Schematic Symbol Preview & Pinout Verification ----
+        auto* symCard = addCollapsibleSection(m_generalPanel, genSz, "符号实时预览（引脚定义核对）", true);
+        auto* symSz   = new wxBoxSizer(wxVERTICAL);
 
-        // ---- Disclosure 2 (Collapsed by default): Manufacturing, Description & Advanced ----
-        auto* mfgCard = addCollapsibleSection(m_generalPanel, genSz, "制造、描述与高级（默认折叠）", false);
+        auto* symTopRow = new wxBoxSizer(wxHORIZONTAL);
+        m_pcbSymTitleLbl = new wxStaticText(symCard, wxID_ANY, wxString::FromUTF8("原理图符号"),
+                                            wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
+        m_pcbSymTitleLbl->SetMinSize(wxSize(0, -1));
+        m_pcbSymTitleLbl->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_BOLD, -0.5));
+        m_pcbSymUnitLbl = new wxStaticText(symCard, wxID_ANY, wxString::FromUTF8("-"),
+                                           wxDefaultPosition, wxDefaultSize, wxALIGN_RIGHT);
+        m_pcbSymUnitLbl->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.0));
+        symTopRow->Add(m_pcbSymTitleLbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+        symTopRow->Add(m_pcbSymUnitLbl, 0, wxALIGN_CENTER_VERTICAL);
+        symSz->Add(symTopRow, 0, wxEXPAND | wxBOTTOM, FromDIP(5));
+
+        m_symCanvas = new PartSymbolPreviewCanvas(symCard, 154, m_dark, true);
+        symSz->Add(m_symCanvas, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
+
+        m_pcbPinFilter = MakeRoundedInput(symCard, m_dark, "搜索引脚号 / 定义 / 网络...", nullptr, 40);
+        if (m_pcbPinFilter.ctrl)
+        {
+            m_pcbPinFilter.ctrl->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { rebuildPcbPinVerifyList(); });
+        }
+        m_allInputs.push_back(m_pcbPinFilter);
+        symSz->Add(m_pcbPinFilter.shell, 0, wxEXPAND | wxBOTTOM, FromDIP(5));
+
+        m_pcbPinListScroll = new wxScrolledWindow(symCard, wxID_ANY, wxDefaultPosition,
+                                                  FromDIP(wxSize(-1, 132)), wxVSCROLL | wxNO_BORDER);
+        m_pcbPinListScroll->SetScrollRate(0, FromDIP(14));
+        m_pcbPinListScroll->SetMinSize(FromDIP(wxSize(0, 96)));
+        m_pcbPinListScroll->SetMaxSize(FromDIP(wxSize(-1, 152)));
+        auto* plScrollSz = new wxBoxSizer(wxVERTICAL);
+        m_pcbPinListPanel = new wxPanel(m_pcbPinListScroll, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+        m_pcbPinListSizer = new wxBoxSizer(wxVERTICAL);
+        m_pcbPinListPanel->SetSizer(m_pcbPinListSizer);
+        plScrollSz->Add(m_pcbPinListPanel, 1, wxEXPAND);
+        m_pcbPinListScroll->SetSizer(plScrollSz);
+        symSz->Add(m_pcbPinListScroll, 0, wxEXPAND);
+
+        auto* symOut = new wxBoxSizer(wxVERTICAL);
+        symOut->Add(symSz, 1, wxEXPAND | wxALL, FromDIP(8));
+        symCard->SetSizer(symOut);
+
+        // ---- Disclosure 2 (Collapsed by default): Package Info, Description & Advanced ----
+        auto* mfgCard = addCollapsibleSection(m_generalPanel, genSz, "封装、描述与高级（默认折叠）", false);
         auto* mSz     = new wxBoxSizer(wxVERTICAL);
 
-        auto* mtRow = new wxBoxSizer(wxHORIZONTAL);
-        mtRow->Add(makeFormLabel(mfgCard, "安装工艺", 52), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
-        m_mountSeg = new MacSegmentedControl(mfgCard, wxID_ANY, {
-            {MacIconId::None, wxString::FromUTF8("SMD"), wxEmptyString},
-            {MacIconId::None, wxString::FromUTF8("THT"), wxEmptyString},
-            {MacIconId::None, wxString::FromUTF8("其他"), wxEmptyString},
-        });
-        m_mountSeg->SetUseParentBg(true);
-        m_mountSeg->SetSegmentMetricsDip(34, 22);
-        m_mountSeg->SetFlexibleWidth(true, 92);
-        m_mountSeg->SetOnChanged([this](int aIdx) {
-            commitPatch({{"mount_type", aIdx == 0 ? "SMD" : (aIdx == 1 ? "THT" : "Other")}});
-        });
-        m_innerSegs.push_back(m_mountSeg);
-        mtRow->Add(m_mountSeg, 1, wxALIGN_CENTER_VERTICAL);
-        mSz->Add(mtRow, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
-
-        auto makeFlagPill = [&](const std::string& aLbl, const std::string& aKey) -> MacToolbarButton* {
-            auto* b = new MacToolbarButton(mfgCard, wxID_ANY, wxString::FromUTF8(aLbl),
-                                           MacIconId::None, MacButtonVariant::Capsule);
-            b->SetMinHeightDip(24);
-            b->SetFlexibleWidth(true, 56);
-            b->SetStatusDot(true, false);
-            b->Bind(wxEVT_BUTTON, [this, aKey](wxCommandEvent&) {
-                commitPatch({{aKey, !m_state.value(aKey, false)}});
-            });
-            m_innerBtns.push_back(b);
-            return b;
-        };
-        auto* flgRow1 = new wxBoxSizer(wxHORIZONTAL);
-        m_pcbDnpBtn   = makeFlagPill("不贴装", "dnp");
-        m_pcbNoBomBtn = makeFlagPill("免BOM", "exclude_from_bom");
-        flgRow1->Add(m_pcbDnpBtn, 1, wxRIGHT, FromDIP(6));
-        flgRow1->Add(m_pcbNoBomBtn, 1);
-        mSz->Add(flgRow1, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
-
-        auto* flgRow2 = new wxBoxSizer(wxHORIZONTAL);
-        m_pcbNoPosBtn = makeFlagPill("免坐标", "exclude_from_pos");
-        m_pcbLockBtn  = makeFlagPill("锁定位置", "locked");
-        flgRow2->Add(m_pcbNoPosBtn, 1, wxRIGHT, FromDIP(6));
-        flgRow2->Add(m_pcbLockBtn, 1);
-        mSz->Add(flgRow2, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
+        auto* fplRow = new wxBoxSizer(wxHORIZONTAL);
+        fplRow->Add(makeFormLabel(mfgCard, "封装库", 52), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+        m_fpLibLbl = makeValLabel(mfgCard, "-");
+        fplRow->Add(m_fpLibLbl, 1, wxALIGN_CENTER_VERTICAL);
+        mSz->Add(fplRow, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
 
         auto* areaRow = new wxBoxSizer(wxHORIZONTAL);
         areaRow->Add(makeFormLabel(mfgCard, "占板面积", 52), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
@@ -713,7 +925,7 @@ private:
         // Advanced view launchers: Custom Parameters / Native Full Properties
         auto* advBtns = new wxBoxSizer(wxHORIZONTAL);
         auto* paramBtn = new MacToolbarButton(mfgCard, wxID_ANY, wxString::FromUTF8("自定义参数"),
-                                              MacIconId::None, MacButtonVariant::TintedAccent);
+                                              MacIconId::None, MacButtonVariant::Capsule);
         paramBtn->SetMinHeightDip(25);
         paramBtn->SetFlexibleWidth(true, 64);
         paramBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { setSubView(1); });
@@ -861,7 +1073,34 @@ private:
         });
         m_innerBtns.push_back(rot90Btn);
         rotRow->Add(rot90Btn, 0, wxALIGN_CENTER_VERTICAL);
-        locSz->Add(rotRow, 0, wxEXPAND);
+        locSz->Add(rotRow, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
+
+        // Mount State: Two-state colored buttons ("正常贴装" emerald green / "不贴装" crimson red)
+        auto* schDnpRow = new wxBoxSizer(wxHORIZONTAL);
+        schDnpRow->Add(makeFormLabel(locCard, "贴装状态", 52), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+        m_mountNormalBtn = new MountStateToggleBtn(
+            locCard, "正常贴装", MountStateToggleBtn::Tone::NormalGreen, m_dark, true,
+            [this]() {
+                const bool curDnp = m_state.value("dnp", false) ||
+                                    lixteen::pcb::IsComponentValueMarkedNc(m_state.value("value", std::string()));
+                if (curDnp) commitPatch({{"dnp", false}});
+            });
+        m_mountDnpBtn = new MountStateToggleBtn(
+            locCard, "不贴装", MountStateToggleBtn::Tone::DnpRed, m_dark, false,
+            [this]() {
+                const bool curDnp = m_state.value("dnp", false) ||
+                                    lixteen::pcb::IsComponentValueMarkedNc(m_state.value("value", std::string()));
+                if (!curDnp) commitPatch({{"dnp", true}});
+            });
+        schDnpRow->Add(m_mountNormalBtn, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+        schDnpRow->Add(m_mountDnpBtn, 1, wxALIGN_CENTER_VERTICAL);
+        locSz->Add(schDnpRow, 0, wxEXPAND | wxBOTTOM, FromDIP(4));
+
+        m_dnpHintLbl = new wxStaticText(locCard, wxID_ANY, wxString::FromUTF8("正常贴装 · 计入 BOM 与 3D 完整模型"),
+                                        wxDefaultPosition, wxDefaultSize, wxALIGN_RIGHT | wxST_ELLIPSIZE_END);
+        m_dnpHintLbl->SetMinSize(wxSize(0, -1));
+        m_dnpHintLbl->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.5));
+        locSz->Add(m_dnpHintLbl, 0, wxEXPAND);
 
         auto* locOut = new wxBoxSizer(wxVERTICAL);
         locOut->Add(locSz, 1, wxEXPAND | wxALL, FromDIP(10));
@@ -881,7 +1120,7 @@ private:
         auto* fpVisRow = new wxBoxSizer(wxHORIZONTAL);
         auto* qSwapBtn = new MacToolbarButton(
             fpCard, wxID_ANY, wxString::FromUTF8("按值/封装快速替换器件..."),
-            MacIconId::PartsDb, MacButtonVariant::TintedAccent);
+            MacIconId::PartsDb, MacButtonVariant::Capsule);
         qSwapBtn->SetMinHeightDip(26);
         qSwapBtn->SetFlexibleWidth(true, 80);
         qSwapBtn->SetToolTip(wxString::FromUTF8(
@@ -962,38 +1201,28 @@ private:
         descRow->Add(m_descInput.shell, 1, wxEXPAND);
         mSz->Add(descRow, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
 
-        auto makeSchFlag = [&](const std::string& aLbl, const std::string& aKey) -> MacToolbarButton* {
-            auto* b = new MacToolbarButton(mfgCard, wxID_ANY, wxString::FromUTF8(aLbl),
-                                           MacIconId::None, MacButtonVariant::Capsule);
-            b->SetMinHeightDip(24);
-            b->SetFlexibleWidth(true, 46);
-            b->SetStatusDot(true, false);
-            b->Bind(wxEVT_BUTTON, [this, aKey](wxCommandEvent&) {
-                commitPatch({{aKey, !m_state.value(aKey, false)}});
-            });
-            m_innerBtns.push_back(b);
-            return b;
-        };
-        auto* flgRow  = new wxBoxSizer(wxHORIZONTAL);
-        m_schDnpBtn   = makeSchFlag("不贴装", "dnp");
-        m_schNoBomBtn = makeSchFlag("免BOM", "exclude_from_bom");
-        m_schNoSimBtn = makeSchFlag("免仿真", "exclude_from_sim");
-        flgRow->Add(m_schDnpBtn, 1, wxRIGHT, FromDIP(4));
-        flgRow->Add(m_schNoBomBtn, 1, wxRIGHT, FromDIP(4));
-        flgRow->Add(m_schNoSimBtn, 1);
-        mSz->Add(flgRow, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
+        m_schNoSimBtn = new MacToolbarButton(mfgCard, wxID_ANY, wxString::FromUTF8("免仿真"),
+                                             MacIconId::None, MacButtonVariant::Capsule);
+        m_schNoSimBtn->SetMinHeightDip(24);
+        m_schNoSimBtn->SetFlexibleWidth(true, 56);
+        m_schNoSimBtn->SetStatusDot(true, false);
+        m_schNoSimBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            commitPatch({{"exclude_from_sim", !m_state.value("exclude_from_sim", false)}});
+        });
+        m_innerBtns.push_back(m_schNoSimBtn);
+        mSz->Add(m_schNoSimBtn, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
 
         // Advanced view launchers: Custom Params / Pins / Native Full Properties
         auto* advRow1 = new wxBoxSizer(wxHORIZONTAL);
         auto* paramBtn = new MacToolbarButton(mfgCard, wxID_ANY, wxString::FromUTF8("扩展参数"),
-                                              MacIconId::None, MacButtonVariant::TintedAccent);
+                                              MacIconId::None, MacButtonVariant::Capsule);
         paramBtn->SetMinHeightDip(25);
         paramBtn->SetFlexibleWidth(true, 56);
         paramBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { setSubView(3); });
         m_innerBtns.push_back(paramBtn);
 
         auto* pinsBtn = new MacToolbarButton(mfgCard, wxID_ANY, wxString::FromUTF8("引脚清单"),
-                                             MacIconId::None, MacButtonVariant::TintedAccent);
+                                             MacIconId::None, MacButtonVariant::Capsule);
         pinsBtn->SetMinHeightDip(25);
         pinsBtn->SetFlexibleWidth(true, 56);
         pinsBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { setSubView(1); });
@@ -1046,7 +1275,7 @@ private:
         auto* pcOut = new wxBoxSizer(wxVERTICAL);
 
         auto* addBtn = new MacToolbarButton(paramCard, wxID_ANY, wxString::FromUTF8("+ 添加自定义参数"),
-                                            MacIconId::None, MacButtonVariant::TintedAccent);
+                                            MacIconId::None, MacButtonVariant::Capsule);
         addBtn->SetMinHeightDip(26);
         addBtn->SetFlexibleWidth(true, 80);
         addBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { promptAddCustomField(); });
@@ -1090,6 +1319,308 @@ private:
             RefreshSequoiaVerticalScroll(m_scroll);
         }
         Layout();
+    }
+
+    void updatePcbSymbolPreviewAndPins(const nlohmann::json& aState,
+                                       const std::string&    aRef,
+                                       const std::string&    aVal,
+                                       const std::string&    aFpKey,
+                                       bool                  aDnp)
+    {
+        if (!m_symCanvas || !m_host) return;
+        const std::string uuid = aState.value("uuid", std::string());
+        const std::string padNetsSig = aState.contains("pad_nets") ? aState["pad_nets"].dump() : "";
+        const std::string sig = uuid + "|" + aRef + "|" + aVal + "|" + (aDnp ? "1" : "0") + "|" + padNetsSig;
+        if (sig == m_lastSymPreviewSig) return;
+        m_lastSymPreviewSig = sig;
+        m_selectedPinNum.clear();
+        m_symCanvas->SetHighlightedPinNumber("");
+        m_pcbPinRows.clear();
+
+        // Map PCB pad_number -> net_name as authoritative board net fallback
+        std::map<std::string, std::string> pcbPadNets;
+        if (aState.contains("pad_nets") && aState["pad_nets"].is_object())
+        {
+            for (auto it = aState["pad_nets"].begin(); it != aState["pad_nets"].end(); ++it)
+            {
+                if (it.value().is_string())
+                    pcbPadNets[it.key()] = it.value().get<std::string>();
+            }
+        }
+
+        nlohmann::json symPrev;
+        const bool gotLiveSch = !aRef.empty() && m_host->QuerySchematicSymbolPreviewByRefJson(aRef, symPrev);
+
+        if (gotLiveSch)
+        {
+            RealKiCadSymbolGeom geom;
+            geom.hidePinNames   = symPrev.value("hide_pin_names", false);
+            geom.hidePinNumbers = symPrev.value("hide_pin_nums", false);
+
+            if (symPrev.contains("rects") && symPrev["rects"].is_array())
+            {
+                for (const auto& r : symPrev["rects"])
+                {
+                    if (!r.is_object()) continue;
+                    RealKiCadSymRect rr;
+                    rr.x1 = r.value("x1", 0.0); rr.y1 = r.value("y1", 0.0);
+                    rr.x2 = r.value("x2", 0.0); rr.y2 = r.value("y2", 0.0);
+                    rr.fillType = r.value("fill", 0);
+                    rr.unit     = r.value("unit", 0);
+                    geom.rects.push_back(rr);
+                }
+            }
+            if (symPrev.contains("polylines") && symPrev["polylines"].is_array())
+            {
+                for (const auto& pl : symPrev["polylines"])
+                {
+                    if (!pl.is_object() || !pl.contains("pts") || !pl["pts"].is_array()) continue;
+                    RealKiCadSymPolyline rp;
+                    rp.fillType = pl.value("fill", 0);
+                    rp.unit     = pl.value("unit", 0);
+                    for (const auto& pt : pl["pts"])
+                    {
+                        if (pt.is_array() && pt.size() >= 2)
+                            rp.pts.emplace_back(pt[0].get<double>(), pt[1].get<double>());
+                    }
+                    if (rp.pts.size() >= 2) geom.polylines.push_back(std::move(rp));
+                }
+            }
+            if (symPrev.contains("circles") && symPrev["circles"].is_array())
+            {
+                for (const auto& c : symPrev["circles"])
+                {
+                    if (!c.is_object()) continue;
+                    RealKiCadSymCircle rc;
+                    rc.cx = c.value("cx", 0.0); rc.cy = c.value("cy", 0.0); rc.r = c.value("r", 0.0);
+                    rc.fillType = c.value("fill", 0);
+                    rc.unit     = c.value("unit", 0);
+                    geom.circles.push_back(rc);
+                }
+            }
+            if (symPrev.contains("arcs") && symPrev["arcs"].is_array())
+            {
+                for (const auto& a : symPrev["arcs"])
+                {
+                    if (!a.is_object()) continue;
+                    RealKiCadSymArc ra;
+                    ra.sx = a.value("sx", 0.0); ra.sy = a.value("sy", 0.0);
+                    ra.mx = a.value("mx", 0.0); ra.my = a.value("my", 0.0);
+                    ra.ex = a.value("ex", 0.0); ra.ey = a.value("ey", 0.0);
+                    ra.fillType = a.value("fill", 0);
+                    ra.unit     = a.value("unit", 0);
+                    geom.arcs.push_back(ra);
+                }
+            }
+            if (symPrev.contains("pins") && symPrev["pins"].is_array())
+            {
+                for (const auto& p : symPrev["pins"])
+                {
+                    if (!p.is_object()) continue;
+                    RealKiCadSymPin rp;
+                    rp.x      = p.value("x", 0.0);
+                    rp.y      = p.value("y", 0.0);
+                    rp.angDeg = p.value("ang", 0.0);
+                    rp.length = p.value("len", 2.54);
+                    rp.number = p.value("number", std::string());
+                    rp.name   = p.value("name", std::string());
+                    rp.unit   = std::max(1, p.value("unit", 1));
+                    rp.hidden = p.value("hidden", false);
+                    geom.pins.push_back(rp);
+
+                    PcbPinVerifyRow row;
+                    row.number = rp.number;
+                    row.name   = rp.name;
+                    row.type   = p.value("type", std::string());
+                    row.net    = p.value("net", std::string());
+                    auto itPcb = pcbPadNets.find(row.number);
+                    if (itPcb != pcbPadNets.end() && !itPcb->second.empty())
+                        row.net = itPcb->second;
+                    m_pcbPinRows.push_back(std::move(row));
+                }
+            }
+
+            geom.valid = !geom.pins.empty() || !geom.rects.empty() || !geom.polylines.empty() ||
+                         !geom.circles.empty() || !geom.arcs.empty();
+
+            const std::string libIdStr = symPrev.value("lib_id", std::string());
+            const std::string shortSym = ShortFootprintDisplay(libIdStr);
+            const int unit     = std::max(1, symPrev.value("unit", 1));
+            const int unitCnt  = std::max(1, symPrev.value("unit_count", 1));
+
+            if (m_pcbSymTitleLbl)
+            {
+                m_pcbSymTitleLbl->SetLabel(wxString::FromUTF8(shortSym.empty() ? aRef : shortSym));
+                m_pcbSymTitleLbl->SetToolTip(wxString::FromUTF8("原理图符号: " + (libIdStr.empty() ? aRef : libIdStr)));
+            }
+            if (m_pcbSymUnitLbl)
+            {
+                std::string ut = "Unit " + std::to_string(unit) + "/" + std::to_string(unitCnt) +
+                                 " · " + std::to_string(m_pcbPinRows.size()) + "P";
+                m_pcbSymUnitLbl->SetLabel(wxString::FromUTF8(ut));
+            }
+            m_symCanvas->SetLiveSymbolGeom(geom, libIdStr, aVal, unit, aDnp);
+        }
+        else
+        {
+            // Fallback when PCB has no linked schematic open: look up in unified PartsDatabase
+            auto& db = m_host->GetPartsDatabase();
+            const std::string partId = aState.value("part_id", std::string());
+            const library::PartRecord* part = !partId.empty() ? db.FindPart(partId) : nullptr;
+            if (!part && !aVal.empty())
+                part = db.MatchBestPart(aRef, aVal, aFpKey);
+            if (part)
+            {
+                const std::string symPath = m_host->ResolveGlobalSymbolLibPath(part->symbol_lib_id);
+                m_symCanvas->SetPartSymbol(part, 1, symPath);
+                m_symCanvas->SetDnpOverlay(aDnp);
+                if (m_pcbSymTitleLbl) m_pcbSymTitleLbl->SetLabel(wxString::FromUTF8(ShortFootprintDisplay(part->symbol_lib_id)));
+            }
+            else
+            {
+                m_symCanvas->SetSymbolById(aVal.empty() ? aRef : aVal, aVal, 1, {});
+                m_symCanvas->SetDnpOverlay(aDnp);
+                if (m_pcbSymTitleLbl) m_pcbSymTitleLbl->SetLabel(wxString::FromUTF8(aRef + "（未关联原理图）"));
+            }
+
+            for (const auto& kv : pcbPadNets)
+            {
+                PcbPinVerifyRow row;
+                row.number = kv.first;
+                row.name   = "-";
+                row.net    = kv.second;
+                m_pcbPinRows.push_back(std::move(row));
+            }
+            if (m_pcbSymUnitLbl)
+            {
+                m_pcbSymUnitLbl->SetLabel(wxString::FromUTF8(std::to_string(m_pcbPinRows.size()) + " 焊盘"));
+            }
+        }
+
+        // Natural numeric sort by pin number (1, 2, ..., 10, 25, A1, B1)
+        std::sort(m_pcbPinRows.begin(), m_pcbPinRows.end(),
+                  [](const PcbPinVerifyRow& a, const PcbPinVerifyRow& b) {
+                      auto toInt = [](const std::string& s, int& out) -> bool {
+                          if (s.empty()) return false;
+                          for (char ch : s) if (!std::isdigit(static_cast<unsigned char>(ch))) return false;
+                          out = std::atoi(s.c_str());
+                          return true;
+                      };
+                      int ia = 0, ib = 0;
+                      const bool na = toInt(a.number, ia);
+                      const bool nb = toInt(b.number, ib);
+                      if (na && nb) return ia < ib;
+                      if (na != nb) return na;
+                      return a.number < b.number;
+                  });
+        rebuildPcbPinVerifyList();
+    }
+
+    void rebuildPcbPinVerifyList()
+    {
+        if (!m_pcbPinListPanel || !m_pcbPinListSizer) return;
+        m_pcbPinListPanel->Freeze();
+        SafeClearSizer(m_pcbPinListSizer);
+
+        const SequoiaInspectorColors c = GetSequoiaInspectorColors();
+        m_pcbPinListPanel->SetBackgroundColour(c.cardBg);
+
+        std::string query;
+        if (m_pcbPinFilter.ctrl)
+        {
+            query = TrimAsciiCopy(SafeUtf8(m_pcbPinFilter.ctrl->GetValue()));
+            for (char& ch : query) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        }
+
+        // Column header
+        auto* hdr    = new wxBoxSizer(wxHORIZONTAL);
+        auto  addHdr = [&](const char* t, int wDip, int prop, long align = 0) {
+            auto* st = new wxStaticText(m_pcbPinListPanel, wxID_ANY, wxString::FromUTF8(t),
+                                        wxDefaultPosition,
+                                        wDip > 0 ? FromDIP(wxSize(wDip, -1)) : wxDefaultSize,
+                                        align | wxST_ELLIPSIZE_END);
+            if (prop > 0) st->SetMinSize(wxSize(0, -1));
+            st->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_BOLD, -1.5));
+            st->SetBackgroundColour(c.cardBg);
+            st->SetForegroundColour(c.textSecondary);
+            hdr->Add(st, prop, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+        };
+        addHdr("脚", 28, 0);
+        addHdr("符号定义", 0, 1);
+        addHdr("网络", 0, 1, wxALIGN_RIGHT);
+        m_pcbPinListSizer->Add(hdr, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(4));
+
+        int shown = 0;
+        for (const auto& row : m_pcbPinRows)
+        {
+            if (!query.empty())
+            {
+                auto lower = [](std::string s) {
+                    for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    return s;
+                };
+                if (lower(row.number).find(query) == std::string::npos &&
+                    lower(row.name).find(query) == std::string::npos &&
+                    lower(row.net).find(query) == std::string::npos)
+                    continue;
+            }
+
+            const bool isSel = (!m_selectedPinNum.empty() && m_selectedPinNum == row.number);
+            const wxColour rBg = isSel ? c.softBlueBg : ((shown % 2 == 0) ? c.cardBg : c.inputBg);
+            ++shown;
+
+            auto* rPanel = new wxPanel(m_pcbPinListPanel, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+            rPanel->SetBackgroundColour(rBg);
+            rPanel->SetCursor(wxCursor(wxCURSOR_HAND));
+            auto* rSz = new wxBoxSizer(wxHORIZONTAL);
+
+            const std::string pnumCopy = row.number;
+            auto onClickPin = [this, pnumCopy](wxMouseEvent&) {
+                m_selectedPinNum = (m_selectedPinNum == pnumCopy) ? std::string() : pnumCopy;
+                if (m_symCanvas) m_symCanvas->SetHighlightedPinNumber(m_selectedPinNum);
+                rebuildPcbPinVerifyList();
+            };
+            rPanel->Bind(wxEVT_LEFT_DOWN, onClickPin);
+
+            auto addCell = [&](const std::string& txt, int wDip, int prop, const wxColour& fg,
+                               bool bold = false, long align = 0) {
+                auto* st = new wxStaticText(rPanel, wxID_ANY, wxString::FromUTF8(txt.empty() ? "-" : txt),
+                                            wxDefaultPosition,
+                                            wDip > 0 ? FromDIP(wxSize(wDip, -1)) : wxDefaultSize,
+                                            align | wxST_ELLIPSIZE_END | (wDip > 0 ? wxST_NO_AUTORESIZE : 0));
+                if (prop > 0) st->SetMinSize(wxSize(0, -1));
+                st->SetFont(LixteenMakeUiFont(bold ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL, -1.2));
+                st->SetBackgroundColour(rBg);
+                st->SetForegroundColour(fg);
+                st->SetCursor(wxCursor(wxCURSOR_HAND));
+                st->Bind(wxEVT_LEFT_DOWN, onClickPin);
+                rSz->Add(st, prop, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+            };
+            addCell(row.number, 28, 0, isSel ? c.softBlueFg : c.textPrimary, true);
+            addCell(row.name, 0, 1, isSel ? c.softBlueFg : c.textPrimary, isSel);
+            addCell(row.net, 0, 1, row.net.empty() ? c.textSecondary : c.softBlueFg, !row.net.empty(), wxALIGN_RIGHT);
+
+            rPanel->SetSizer(rSz);
+            m_pcbPinListSizer->Add(rPanel, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(2));
+        }
+
+        if (shown == 0)
+        {
+            auto* emp = new wxStaticText(m_pcbPinListPanel, wxID_ANY,
+                                         wxString::FromUTF8(m_pcbPinRows.empty() ? "未检测到对应原理图引脚信息" : "无匹配引脚"));
+            emp->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.0));
+            emp->SetBackgroundColour(c.cardBg);
+            emp->SetForegroundColour(c.textSecondary);
+            m_pcbPinListSizer->Add(emp, 0, wxALL, FromDIP(4));
+        }
+
+        m_pcbPinListPanel->Layout();
+        m_pcbPinListPanel->Thaw();
+        if (m_pcbPinListScroll)
+        {
+            m_pcbPinListScroll->FitInside();
+            m_pcbPinListScroll->Layout();
+        }
     }
 
     void updateEmbeddedFootprintPreview(const nlohmann::json& aState,
@@ -1359,16 +1890,20 @@ private:
 
     void promptAddCustomField()
     {
-        wxTextEntryDialog nameDlg(this, wxString::FromUTF8("请输入参数名称（例如 LCSC、MPN、Manufacturer、Specs）："),
-                                  wxString::FromUTF8("添加器件参数"));
-        if (nameDlg.ShowModal() != wxID_OK) return;
-        const std::string fn = TrimAsciiCopy(SafeUtf8(nameDlg.GetValue()));
+        std::string rawName;
+        if (!ShowSequoiaTextPrompt(this, "添加器件参数",
+                                   "请输入参数名称（例如 LCSC、MPN、Manufacturer、Specs）：",
+                                   "", rawName, "下一步"))
+            return;
+        const std::string fn = TrimAsciiCopy(rawName);
         if (fn.empty()) return;
 
-        wxTextEntryDialog valDlg(this, wxString::FromUTF8("请输入参数「" + fn + "」的值："),
-                                 wxString::FromUTF8("添加器件参数"));
-        if (valDlg.ShowModal() != wxID_OK) return;
-        const std::string fv = TrimAsciiCopy(SafeUtf8(valDlg.GetValue()));
+        std::string rawVal;
+        if (!ShowSequoiaTextPrompt(this, "添加器件参数",
+                                   "请输入参数「" + fn + "」的值：",
+                                   "", rawVal, "添加"))
+            return;
+        const std::string fv = TrimAsciiCopy(rawVal);
         commitPatch({{"set_field", {{"name", fn}, {"value", fv}, {"visible", false}}}});
     }
 
@@ -1396,6 +1931,9 @@ private:
     int                       m_paramFilterMode = 0;
     nlohmann::json            m_state;
     std::string               m_lastFpPreviewSig;
+    std::string               m_lastSymPreviewSig;
+    std::string               m_selectedPinNum;
+    std::vector<PcbPinVerifyRow> m_pcbPinRows;
     std::string               m_lastFieldsSig;
     std::string               m_lastPinsSig;
     std::function<void(bool)> m_onWantNativeMode;
@@ -1413,6 +1951,9 @@ private:
     wxBoxSizer*             m_paramsSizer     = nullptr;
     wxPanel*                m_pinsPanel       = nullptr;
     wxBoxSizer*             m_pinsSizer       = nullptr;
+    wxScrolledWindow*       m_pcbPinListScroll = nullptr;
+    wxPanel*                m_pcbPinListPanel  = nullptr;
+    wxBoxSizer*             m_pcbPinListSizer  = nullptr;
 
     wxStaticText*           m_unitLbl         = nullptr;
     wxStaticText*           m_areaLbl         = nullptr;
@@ -1420,6 +1961,9 @@ private:
     wxStaticText*           m_schLinkLbl      = nullptr;
     wxStaticText*           m_schUnitLbl      = nullptr;
     wxStaticText*           m_schLibLbl       = nullptr;
+    wxStaticText*           m_dnpHintLbl      = nullptr;
+    wxStaticText*           m_pcbSymTitleLbl  = nullptr;
+    wxStaticText*           m_pcbSymUnitLbl   = nullptr;
 
     RoundedInputBox         m_xInput;
     RoundedInputBox         m_yInput;
@@ -1428,23 +1972,22 @@ private:
     RoundedInputBox         m_valInput;
     RoundedInputBox         m_fpInput;
     RoundedInputBox         m_descInput;
+    RoundedInputBox         m_pcbPinFilter;
 
     MiniVectorToggleIcon*   m_refEye          = nullptr;
     MiniVectorToggleIcon*   m_valEye          = nullptr;
     MiniVectorToggleIcon*   m_fpEye           = nullptr;
+    MiniVectorToggleIcon*   m_pcbLockIcon     = nullptr;
+
+    MountStateToggleBtn*    m_mountNormalBtn  = nullptr;
+    MountStateToggleBtn*    m_mountDnpBtn     = nullptr;
 
     MacSegmentedControl*    m_layerSeg        = nullptr;
-    MacSegmentedControl*    m_mountSeg        = nullptr;
     MacSegmentedControl*    m_schRotSeg       = nullptr;
     MacToolbarButton*       m_schMirrorBtn    = nullptr;
-    MacToolbarButton*       m_pcbDnpBtn       = nullptr;
-    MacToolbarButton*       m_pcbNoBomBtn     = nullptr;
-    MacToolbarButton*       m_pcbNoPosBtn     = nullptr;
-    MacToolbarButton*       m_pcbLockBtn      = nullptr;
-    MacToolbarButton*       m_schDnpBtn       = nullptr;
-    MacToolbarButton*       m_schNoBomBtn     = nullptr;
     MacToolbarButton*       m_schNoSimBtn     = nullptr;
     FootprintPreviewCanvas* m_fpCanvas        = nullptr;
+    PartSymbolPreviewCanvas* m_symCanvas      = nullptr;
 
     std::vector<InspectorSectionHeader*>       m_secHeaders;
     std::vector<MacCardPanel*>                 m_sectionCards;

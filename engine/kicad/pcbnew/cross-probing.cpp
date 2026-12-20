@@ -1260,13 +1260,24 @@ void PCB_EDIT_FRAME::KiwayMailIn( KIWAY_MAIL_EVENT& mail )
             break;
         }
 
-        BOARD_ITEM* item = nullptr;
+        BOARD_ITEM* item    = nullptr;
+        BOARD_ITEM* auxItem = nullptr;
 
         if( !target->item_uuid.empty() )
             item = board->ResolveItem( KIID( target->item_uuid ), true );
 
-        if( !item && !target->aux_item_uuid.empty() )
-            item = board->ResolveItem( KIID( target->aux_item_uuid ), true );
+        if( !target->aux_item_uuid.empty() )
+            auxItem = board->ResolveItem( KIID( target->aux_item_uuid ), true );
+
+        if( item == DELETED_BOARD_ITEM::GetInstance() )
+            item = nullptr;
+        if( auxItem == DELETED_BOARD_ITEM::GetInstance() )
+            auxItem = nullptr;
+        if( !item && auxItem )
+        {
+            item    = auxItem;
+            auxItem = nullptr;
+        }
 
         PCB_LAYER_ID layer = UNDEFINED_LAYER;
 
@@ -1284,24 +1295,72 @@ void PCB_EDIT_FRAME::KiwayMailIn( KIWAY_MAIL_EVENT& mail )
                 SetActiveLayer( layer );
         }
 
-        if( item && item != DELETED_BOARD_ITEM::GetInstance() )
+        const bool     hasExactPos = ( target->pos_x_iu != 0 || target->pos_y_iu != 0 );
+        const VECTOR2I exactPt( static_cast<int>( target->pos_x_iu ),
+                                static_cast<int>( target->pos_y_iu ) );
+
+        PCB_SELECTION_TOOL* selTool =
+                m_toolManager ? m_toolManager->GetTool<PCB_SELECTION_TOOL>() : nullptr;
+
+        if( item )
         {
-            if( PCB_SELECTION_TOOL* selTool = m_toolManager ? m_toolManager->GetTool<PCB_SELECTION_TOOL>() : nullptr )
+            EnsurePcbItemLayersVisible( this, item );
+            if( auxItem )
+                EnsurePcbItemLayersVisible( this, auxItem );
+
+            if( selTool )
             {
                 selTool->ClearSelection( true );
                 selTool->AddItemToSel( item, false );
+                if( auxItem && auxItem != item )
+                    selTool->AddItemToSel( auxItem, false );
             }
 
-            FocusOnItem( item, layer, true );
-            lixteen::wb::LixteenTriggerTargetBeacon( this, ComputePcbTightFocusBBox( item ) );
+            ClearNeedsInitialZoomFit();
+
+            BOX2I focusBox = ComputePcbTightFocusBBox( item );
+            if( auxItem && auxItem != item )
+                focusBox.Merge( ComputePcbTightFocusBBox( auxItem ) );
+
+            // When a precise DRC violation coordinate is available (e.g. pad-to-hole clearance),
+            // clamp zoom tightly around the exact violation point so the engineer sees the exact gap!
+            const int maxSpanIU = pcbIUScale.mmToIU( 16.0 );
+            if( hasExactPos && ( focusBox.GetWidth() > maxSpanIU || focusBox.GetHeight() > maxSpanIU ) )
+            {
+                focusBox = BOX2I( exactPt, VECTOR2I( 0, 0 ) );
+                focusBox.Inflate( pcbIUScale.mmToIU( 2.2 ), pcbIUScale.mmToIU( 2.2 ) );
+            }
+            else if( hasExactPos )
+            {
+                focusBox.Merge( exactPt );
+            }
+
+            if( selTool )
+                selTool->ZoomFitCrossProbeBBox( PadPcbZoomBox( focusBox ) );
+
+            if( hasExactPos )
+                FocusOnLocation( exactPt, true );
+            else
+                FocusOnItem( item, layer, true );
+
+            BOX2I beaconBox = focusBox;
+            if( hasExactPos )
+            {
+                beaconBox = BOX2I( exactPt, VECTOR2I( 0, 0 ) );
+                beaconBox.Inflate( pcbIUScale.mmToIU( 1.2 ), pcbIUScale.mmToIU( 1.2 ) );
+            }
+            lixteen::wb::LixteenTriggerTargetBeacon( this, beaconBox );
         }
         else
         {
-            const VECTOR2I targetPt( static_cast<int>( target->pos_x_iu ),
-                                     static_cast<int>( target->pos_y_iu ) );
-            FocusOnLocation( targetPt, true );
-            BOX2I beaconBox( targetPt, VECTOR2I( 0, 0 ) );
-            beaconBox.Inflate( pcbIUScale.mmToIU( 1.0 ), pcbIUScale.mmToIU( 1.0 ) );
+            ClearNeedsInitialZoomFit();
+            BOX2I focusBox( exactPt, VECTOR2I( 0, 0 ) );
+            focusBox.Inflate( pcbIUScale.mmToIU( 2.2 ), pcbIUScale.mmToIU( 2.2 ) );
+            if( selTool )
+                selTool->ZoomFitCrossProbeBBox( PadPcbZoomBox( focusBox ) );
+            FocusOnLocation( exactPt, true );
+            BOX2I beaconBox( exactPt, VECTOR2I( 0, 0 ) );
+            beaconBox.Inflate( pcbIUScale.mmToIU( 1.2 ), pcbIUScale.mmToIU( 1.2 ) );
             lixteen::wb::LixteenTriggerTargetBeacon( this, beaconBox );
         }
 

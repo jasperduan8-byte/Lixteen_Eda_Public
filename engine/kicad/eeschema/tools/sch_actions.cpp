@@ -1150,6 +1150,38 @@ TOOL_ACTION SCH_ACTIONS::lixteenFormatBrush( TOOL_ACTION_ARGS()
         .Tooltip( _( "吸取源器件的数值、封装与 DNP 属性，一键批量刷入目标器件" ) )
         .Icon( BITMAPS::copy ) );
 
+TOOL_ACTION SCH_ACTIONS::lixteenPackRepeatModule( TOOL_ACTION_ARGS()
+        .Name( "eeschema.InteractiveEdit.lixteenPackRepeatModule" )
+        .Scope( AS_GLOBAL )
+        .DefaultHotkey( MD_CTRL + MD_ALT + 'M' )
+        .FriendlyName( _( "打包为复用模块 (单块 ×N 折叠)..." ) )
+        .Tooltip( _( "将框选电路折叠打包为单个紧凑复用模块块（角标 ×N 路，双击直进内部编辑，BOM/PCB 自动展开全套器件）" ) )
+        .Icon( BITMAPS::add_hierarchical_subsheet ) );
+
+TOOL_ACTION SCH_ACTIONS::lixteenConfigRepeatModule( TOOL_ACTION_ARGS()
+        .Name( "eeschema.InteractiveEdit.lixteenConfigRepeatModule" )
+        .Scope( AS_GLOBAL )
+        .DefaultHotkey( MD_CTRL + MD_SHIFT + 'M' )
+        .FriendlyName( _( "复用模块设置 (路数/位号/展开)..." ) )
+        .Tooltip( _( "调整复用模块通道数 ×N、位号规则、端口方位，或一键展开还原为平铺电路" ) )
+        .Icon( BITMAPS::edit ) );
+
+TOOL_ACTION SCH_ACTIONS::lixteenFanoutModuleToPins( TOOL_ACTION_ARGS()
+        .Name( "eeschema.InteractiveEdit.lixteenFanoutModuleToPins" )
+        .Scope( AS_GLOBAL )
+        .DefaultHotkey( MD_ALT + MD_SHIFT + 'W' )
+        .FriendlyName( _( "从复用模块批量挂接引脚 (补齐漏连)..." ) )
+        .Tooltip( _( "将复用模块的通道总线（如 PWM_1..N）一键批量扇出挂接到所选 MCU 或连接器引脚，支持仅补齐漏连" ) )
+        .Icon( BITMAPS::add_bus ) );
+
+TOOL_ACTION SCH_ACTIONS::lixteenAuditRepeatModules( TOOL_ACTION_ARGS()
+        .Name( "eeschema.InteractiveEdit.lixteenAuditRepeatModules" )
+        .Scope( AS_GLOBAL )
+        .DefaultHotkey( MD_ALT + MD_SHIFT + 'M' )
+        .FriendlyName( _( "复用模块防漏连体检" ) )
+        .Tooltip( _( "扫描全工程复用模块，检查是否存在未接外部器件的单端悬空通道并刷新画布状态徽标" ) )
+        .Icon( BITMAPS::erc ) );
+
 TOOL_ACTION SCH_ACTIONS::cycleBodyStyle( TOOL_ACTION_ARGS()
         .Name( "eeschema.InteractiveEdit.toggleDeMorgan" )
         .Scope( AS_GLOBAL )
@@ -1798,7 +1830,7 @@ TOOL_ACTION SCH_ACTIONS::move( TOOL_ACTION_ARGS()
 TOOL_ACTION SCH_ACTIONS::drag( TOOL_ACTION_ARGS()
         .Name( "eeschema.InteractiveMove.drag" )
         .Scope( AS_GLOBAL )
-        .DefaultHotkey( 'G' )
+        .DefaultHotkey( MD_SHIFT + 'D' )
         .LegacyHotkeyName( "Drag Item" )
         .FriendlyName( _( "Drag" ) )
         .Tooltip( _( "Move items while keeping their connections" ) )

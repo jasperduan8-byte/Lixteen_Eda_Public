@@ -1,5 +1,7 @@
 #include "kicad_wb/widgets/mac_widgets_internal.h"
 
+#include <chrono>
+
 namespace lixteen::wb
 {
 using namespace mac_widgets_detail;
@@ -8,6 +10,19 @@ namespace
 {
 
 std::atomic<bool> g_macRuntimeDark{true};
+
+struct PopupDismissGuard
+{
+    std::chrono::steady_clock::time_point tick{};
+    wxPoint                               screenPt{-10000, -10000};
+    wxWindow*                             anchor = nullptr;
+};
+
+static PopupDismissGuard& LastPopupDismissGuard()
+{
+    static PopupDismissGuard s_guard;
+    return s_guard;
+}
 
 class LixteenPopupMenuCard;
 class LixteenPopupMenuSession;
@@ -53,6 +68,7 @@ public:
     int FilterEvent(wxEvent& aEvent) override;
 
     std::vector<LixteenPopupMenuCard*> m_cards;
+    wxWindow*                          m_anchor = nullptr;
     bool                               m_dismissed = false;
     bool                               m_filterInstalled = false;
 };
@@ -422,9 +438,7 @@ private:
         wxDisplay disp(dispIdx != wxNOT_FOUND ? static_cast<unsigned>(dispIdx) : 0U);
         const wxRect work   = disp.GetClientArea();
         const int    maxH   = std::max(FromDIP(160), work.GetHeight() - FromDIP(20));
-        const int    height = std::min(m_contentHeight, maxH);
-        m_maxScrollY        = std::max(0, m_contentHeight - height);
-        m_scrollY           = std::clamp(m_scrollY, 0, m_maxScrollY);
+        int          height = std::min(m_contentHeight, maxH);
 
         wxPoint finalPos;
         if (aInitialPos)
@@ -439,9 +453,20 @@ private:
             {
                 finalPos.x = work.GetLeft() + FromDIP(6);
             }
-            if (finalPos.y + height > work.GetBottom())
+            if (finalPos.y + height > work.GetBottom() - FromDIP(6))
             {
-                finalPos.y = std::max(work.GetTop() + FromDIP(6), work.GetBottom() - height - FromDIP(6));
+                // Flip cleanly ABOVE the anchor point so bottom-edge triggers (like the Grid picker)
+                // open upward and NEVER overlap the trigger button under the user's cursor.
+                const int availAbove = aPreferredPos.y - work.GetTop() - FromDIP(12);
+                if (availAbove >= FromDIP(180))
+                {
+                    height     = std::min(m_contentHeight, availAbove);
+                    finalPos.y = aPreferredPos.y - height - FromDIP(6);
+                }
+                else
+                {
+                    finalPos.y = std::max(work.GetTop() + FromDIP(6), work.GetBottom() - height - FromDIP(6));
+                }
             }
             if (finalPos.y < work.GetTop())
             {
@@ -473,6 +498,8 @@ private:
             }
         }
 
+        m_maxScrollY = std::max(0, m_contentHeight - height);
+        m_scrollY    = std::clamp(m_scrollY, 0, m_maxScrollY);
         SetSize(finalPos.x, finalPos.y, width, height);
     }
 
@@ -748,6 +775,7 @@ private:
 
     void onLeftDown(wxMouseEvent& aEvt)
     {
+        m_mousePressedInside = true;
         const wxPoint pos = aEvt.GetPosition();
         const int sIdx = hitTestSliderRow(pos);
         if (sIdx >= 0)
@@ -1094,8 +1122,15 @@ private:
         if (hitTestSliderRow(aEvt.GetPosition()) >= 0 ||
             hitTestSegmentedRow(aEvt.GetPosition()) >= 0)
         {
+            m_mousePressedInside = false;
             return;
         }
+        if (!m_mousePressedInside)
+        {
+            // Ignore stray mouse-up left over from clicking the opening trigger button!
+            return;
+        }
+        m_mousePressedInside = false;
         const int idx = hitTestRow(aEvt.GetPosition());
         if (idx < 0 || idx >= static_cast<int>(m_rows.size()))
         {
@@ -1762,6 +1797,7 @@ private:
     int                                      m_hoverSegmentIdx = -1;
     bool                                     m_pendingSliderCommit = false;
     int                                      m_pendingSliderRow = -1;
+    bool                                     m_mousePressedInside = false;
     wxTimer                                  m_hoverTimer;
     wxTimer                                  m_sliderApplyTimer;
 };
@@ -1836,6 +1872,10 @@ int LixteenPopupMenuSession::FilterEvent(wxEvent& aEvent)
         }
         if (!inside)
         {
+            auto& guard    = LastPopupDismissGuard();
+            guard.tick     = std::chrono::steady_clock::now();
+            guard.screenPt = screenPt;
+            guard.anchor   = m_anchor;
             DismissAll();
         }
     }
@@ -1863,6 +1903,23 @@ void ShowLixteenPopupMenu(wxWindow* aAnchor,
         return;
     }
 
+    // If the user just clicked the same trigger button to close an already-open popup
+    // (FilterEvent dismissed it milliseconds earlier on the same LEFT_DOWN), treat this click
+    // as a clean toggle-close instead of reopening the popup in a loop!
+    {
+        const auto& guard = LastPopupDismissGuard();
+        const auto  now   = std::chrono::steady_clock::now();
+        const auto  ms    = std::chrono::duration_cast<std::chrono::milliseconds>(now - guard.tick).count();
+        const wxPoint curPt = ::wxGetMousePosition();
+        if (guard.anchor == aAnchor && ms >= 0 && ms < 220 &&
+            std::abs(curPt.x - guard.screenPt.x) <= 10 &&
+            std::abs(curPt.y - guard.screenPt.y) <= 10)
+        {
+            LastPopupDismissGuard().anchor = nullptr;
+            return;
+        }
+    }
+
     if (auto& prev = ActivePopupSession())
     {
         prev->DismissAll();
@@ -1880,6 +1937,7 @@ void ShowLixteenPopupMenu(wxWindow* aAnchor,
     }
 
     auto session         = std::make_shared<LixteenPopupMenuSession>();
+    session->m_anchor    = aAnchor;
     ActivePopupSession() = session;
     wxWindow* cardParent = wxGetTopLevelParent(aAnchor);
     if (!cardParent)

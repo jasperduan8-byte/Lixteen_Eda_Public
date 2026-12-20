@@ -2,7 +2,7 @@
 
 Native Windows x64 Electronic Design Automation (EDA) software built on top of open-source **KiCad 10.0.6** (C++20).
 
-- **Version**: `1.0.19`
+- **Version**: `1.0.20`
 - **License**: GNU General Public License v3.0 or later ([LICENSE](./LICENSE))
 - **Website**: [eda.lixteen.com](https://eda.lixteen.com)
 
@@ -10,18 +10,19 @@ Native Windows x64 Electronic Design Automation (EDA) software built on top of o
 
 ## Core Capabilities
 
-- **Single-Window Multi-Document Workbench**: Embedded schematic, PCB, 3D viewer, project tree, property inspector, and diagnostics panes inside a unified desktop frame.
+- **Single-Window Multi-Document Workbench**: Embedded schematic, PCB, 3D viewer, project tree, property inspector, unified settings center, offline interactive help center (F1), and diagnostics panes inside a unified desktop frame.
 - **Multi-Format Design Import**: Direct import support for Altium Designer, EasyEDA / LCSC (Standard & Pro), OrCAD, Allegro, PADS, Eagle, and native KiCad projects with self-contained project libraries.
-- **Schematic, PCB & 3D Engineering Tools**: Unified library & part studio, stackup/impedance calculator, rigid-flex 3D modeling, DRC/ERC rule studio, one-click fabrication export (Gerber/Excellon/BOM/CPL), and optional AI/MCP integration.
+- **Schematic, PCB & 3D Engineering Tools**: Unified library & footprint/symbol studio, titleblock & modular layout tools, stackup/impedance calculator, rigid-flex 3D modeling, DRC/ERC rule studio, project PDF & one-click fabrication export (Gerber/Excellon/BOM/CPL), and optional AI/MCP integration.
 
 ---
 
 ## Repository Structure
 
 `	ext
-Lixteen-EDA/
+Lixteen_Eda_Public/
 ├── assets/
-│   ├── fonts/               # Bundled UI/canvas fonts and font licenses
+│   ├── fonts/               # Bundled UI/canvas fonts (Resource Han Rounded CN, etc.) and licenses
+│   ├── help/                # Offline interactive help center (F1)
 │   └── icons/               # Application icon resources
 ├── cmake/
 │   └── vcpkg-overlays/      # Windows build compatibility port overlays

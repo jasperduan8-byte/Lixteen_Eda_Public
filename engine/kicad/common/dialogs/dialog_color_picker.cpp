@@ -86,7 +86,14 @@ DIALOG_COLOR_PICKER::DIALOG_COLOR_PICKER( wxWindow* aParent, const COLOR4D& aCur
     APP_SETTINGS_BASE* cfg = Kiface().KifaceSettings();
     wxASSERT( cfg );
 
-    m_notebook->SetSelection( cfg->m_ColorPicker.default_tab );
+    // Lixteen UX: Rename tabs and always open on the 10x8 Preset Color Swatch Palette first
+    // so engineers can pick colors in 1 click without manually entering RGB values.
+    if( m_notebook->GetPageCount() >= 2 )
+    {
+        m_notebook->SetPageText( 0, wxString::FromUTF8( "自定义颜色 (RGB / HSV)" ) );
+        m_notebook->SetPageText( 1, wxString::FromUTF8( "常用预设色板" ) );
+        m_notebook->SetSelection( 1 );
+    }
 
     // Build the defined colors panel:
     initDefinedColors( aUserColors );
@@ -166,82 +173,118 @@ bool DIALOG_COLOR_PICKER::TransferDataToWindow()
 
 void DIALOG_COLOR_PICKER::initDefinedColors( CUSTOM_COLORS_LIST* aPredefinedColors )
 {
-    #define ID_COLOR_BLACK 2000 // colors_id = ID_COLOR_BLACK a ID_COLOR_BLACK + NBCOLORS-1
+    #define ID_COLOR_BLACK 2000 // colors_id = ID_COLOR_BLACK to ID_COLOR_BLACK + count-1
 
-    // Colors are built from the colorRefs() table (size NBCOLORS).
-    // The look is better when colorRefs() order is displayed in a grid matrix
-    // of 7 row and 5 columns, first filling a row, and after the next column.
-    // But the wxFlexGrid used here must be filled by columns, then next row
-    // the best interval colorRefs() from a matrix row to the next row is 6
-    // So when have to reorder the index used to explore colorRefs()
-    int grid_col = 0;
-    int grid_row = 0;
-    int table_row_count = 7;
-
-    wxSize  swatchSize = ConvertDialogToPixels( SWATCH_SIZE_LARGE_DU );
     wxSize  checkerboardSize = ConvertDialogToPixels( CHECKERBOARD_SIZE_DU );
     COLOR4D checkboardBackground = m_OldColorRect->GetParent()->GetBackgroundColour();
 
-    auto addSwatch =
-            [&]( int aId, COLOR4D aColor, const wxString& aColorName )
-            {
-                wxBitmap bm = COLOR_SWATCH::MakeBitmap( aColor, COLOR4D::WHITE,
-                                                        ToPhys( swatchSize ),
-                                                        ToPhys( checkerboardSize ),
-                                                        checkboardBackground );
-
-                bm.SetScaleFactor( GetDPIScaleFactor() );
-                wxStaticBitmap* swatch = new wxStaticBitmap( m_panelDefinedColors, aId, bm );
-
-                m_fgridColor->Add( swatch, 0, wxALIGN_CENTER_VERTICAL, 5 );
-
-                wxStaticText* label = new wxStaticText( m_panelDefinedColors, wxID_ANY, aColorName,
-                                                        wxDefaultPosition, wxDefaultSize, 0 );
-                m_fgridColor->Add( label, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 15 );
-
-                m_colorSwatches.push_back( swatch );
-
-                swatch->Connect( wxEVT_LEFT_DOWN,
-                                 wxMouseEventHandler( DIALOG_COLOR_PICKER::buttColorClick ),
-                                 nullptr, this );
-                swatch->Connect( wxEVT_LEFT_DCLICK,
-                                 wxMouseEventHandler( DIALOG_COLOR_PICKER::colorDClick ),
-                                 nullptr, this );
-            };
-
-    // If no predefined list is given, build the default predefined colors:
+    // If caller supplied custom named colors, keep the clean labeled grid
     if( aPredefinedColors )
     {
-        for( unsigned jj = 0; jj < aPredefinedColors->size() && jj < NBCOLORS; ++jj )
+        wxSize swatchSize = ConvertDialogToPixels( SWATCH_SIZE_LARGE_DU );
+        for( unsigned jj = 0; jj < aPredefinedColors->size(); ++jj )
         {
             CUSTOM_COLOR_ITEM* item = & *aPredefinedColors->begin() + jj;
-            int                butt_ID = ID_COLOR_BLACK + jj;
+            int                butt_ID = ID_COLOR_BLACK + static_cast<int>( jj );
 
-            addSwatch( butt_ID, item->m_Color, item->m_ColorName );
+            wxBitmap bm = COLOR_SWATCH::MakeBitmap( item->m_Color, COLOR4D::WHITE,
+                                                    ToPhys( swatchSize ),
+                                                    ToPhys( checkerboardSize ),
+                                                    checkboardBackground );
+            bm.SetScaleFactor( GetDPIScaleFactor() );
+            wxStaticBitmap* swatch = new wxStaticBitmap( m_panelDefinedColors, butt_ID, bm );
+            swatch->SetCursor( wxCursor( wxCURSOR_HAND ) );
+            m_fgridColor->Add( swatch, 0, wxALIGN_CENTER_VERTICAL, 5 );
+
+            wxStaticText* label = new wxStaticText( m_panelDefinedColors, wxID_ANY, item->m_ColorName,
+                                                    wxDefaultPosition, wxDefaultSize, 0 );
+            m_fgridColor->Add( label, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 15 );
+
+            m_colorSwatches.push_back( swatch );
             m_Color4DList.push_back( item->m_Color );
+
+            swatch->Connect( wxEVT_LEFT_DOWN,
+                             wxMouseEventHandler( DIALOG_COLOR_PICKER::buttColorClick ),
+                             nullptr, this );
+            swatch->Connect( wxEVT_LEFT_DCLICK,
+                             wxMouseEventHandler( DIALOG_COLOR_PICKER::colorDClick ),
+                             nullptr, this );
         }
+        return;
     }
-    else
+
+    // Lixteen 10x8 Theme Preset Palette Matrix (Grayscale + 10 Vivid Standard + 6 Tint/Shade Ramps)
+    static constexpr const char* kPresetHex[80] = {
+        // Row 1: 10 Grayscale (Black -> White)
+        "#000000", "#333333", "#595959", "#808080", "#999999", "#B3B3B3", "#CCCCCC", "#DFDFDF", "#F0F0F0", "#FFFFFF",
+        // Row 2: 10 Vivid Standard Colors
+        "#980000", "#FF0000", "#FF9900", "#FFFF00", "#00FF00", "#00FFFF", "#4A86E8", "#0000FF", "#9900FF", "#FF00FF",
+        // Row 3: Tint 80%
+        "#E6B8AF", "#F4CCCC", "#FCE5CD", "#FFF2CC", "#D9EAD3", "#D0E0E3", "#C9DAF8", "#CFE2F3", "#D9D2E9", "#EAD1DC",
+        // Row 4: Tint 60%
+        "#DD7E6B", "#EA9999", "#F9CB9C", "#FFE599", "#B6D7A8", "#A2C4C9", "#A4C2F4", "#9FC5E8", "#B4A7D6", "#D5A6BD",
+        // Row 5: Tint 40%
+        "#CC4125", "#E06666", "#F6B26B", "#FFD966", "#93C47D", "#76A5AF", "#6D9EEB", "#6FA8DC", "#8E7CC3", "#C27BA0",
+        // Row 6: Shade 25%
+        "#A61C00", "#CC0000", "#E69138", "#F1C232", "#6AA84F", "#45818E", "#3C78D8", "#3D85C6", "#674EA7", "#A64D79",
+        // Row 7: Shade 50%
+        "#85200C", "#990000", "#B45F06", "#BF9000", "#38761D", "#134F5C", "#1155CC", "#0B5394", "#351C75", "#741B47",
+        // Row 8: Shade 70%
+        "#5B0F00", "#660000", "#783F04", "#7F6000", "#274E13", "#0C343D", "#1C4587", "#073763", "#20124D", "#4C1130"
+    };
+
+    wxBoxSizer* outer = new wxBoxSizer( wxVERTICAL );
+
+    wxStaticText* hdr = new wxStaticText(
+            m_panelDefinedColors, wxID_ANY,
+            wxString::FromUTF8( "主题与常用预设颜色（单击选中 · 双击色块直接应用）" ) );
+    outer->Add( hdr, 0, wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
+
+    auto* grid = new wxFlexGridSizer( 8, 10, FromDIP( 5 ), FromDIP( 6 ) );
+    const wxSize tileSz = FromDIP( wxSize( 30, 24 ) );
+    m_Color4DList.clear();
+    m_Color4DList.reserve( 80 );
+
+    for( int i = 0; i < 80; ++i )
     {
-        m_Color4DList.assign( NBCOLORS, COLOR4D( 0.0, 0.0, 0.0, 1.0 ) );
+        unsigned int r = 0, g = 0, b = 0;
+        std::sscanf( kPresetHex[ i ] + 1, "%02x%02x%02x", &r, &g, &b );
+        COLOR4D c( r / 255.0, g / 255.0, b / 255.0, 1.0 );
 
-        for( int jj = 0; jj < NBCOLORS; ++jj, grid_col++ )
-        {
-            if( grid_col * table_row_count >= NBCOLORS )
-            {
-                // the current grid row is filled, and we must fill the next grid row
-                grid_col = 0;
-                grid_row++;
-            }
+        wxBitmap bm = COLOR_SWATCH::MakeBitmap( c, COLOR4D( 0.55, 0.58, 0.64, 1.0 ),
+                                                ToPhys( tileSz ),
+                                                ToPhys( checkerboardSize ),
+                                                checkboardBackground );
+        bm.SetScaleFactor( GetDPIScaleFactor() );
 
-            int     ii = grid_row + ( grid_col * table_row_count ); // The index in colorRefs()
-            int     butt_ID = ID_COLOR_BLACK + ii;
-            COLOR4D buttcolor = COLOR4D( colorRefs()[ii].m_Numcolor );
+        const int       buttId = ID_COLOR_BLACK + i;
+        wxStaticBitmap* swatch = new wxStaticBitmap( m_panelDefinedColors, buttId, bm );
+        swatch->SetCursor( wxCursor( wxCURSOR_HAND ) );
+        swatch->SetToolTip( wxString::FromUTF8( std::string( kPresetHex[ i ] ) + " · 双击直接应用" ) );
 
-            addSwatch( butt_ID, buttcolor, wxGetTranslation( colorRefs()[ii].m_ColorName ) );
-            m_Color4DList[ butt_ID - ID_COLOR_BLACK ] = buttcolor;
-        }
+        const int topGap = ( i >= 10 && i < 20 ) ? FromDIP( 4 ) : ( ( i >= 20 && i < 30 ) ? FromDIP( 4 ) : 0 );
+        grid->Add( swatch, 0, wxTOP, topGap );
+
+        m_colorSwatches.push_back( swatch );
+        m_Color4DList.push_back( c );
+
+        swatch->Connect( wxEVT_LEFT_DOWN,
+                         wxMouseEventHandler( DIALOG_COLOR_PICKER::buttColorClick ),
+                         nullptr, this );
+        swatch->Connect( wxEVT_LEFT_DCLICK,
+                         wxMouseEventHandler( DIALOG_COLOR_PICKER::colorDClick ),
+                         nullptr, this );
     }
+
+    outer->Add( grid, 0, wxALIGN_CENTER_HORIZONTAL | wxALL, FromDIP( 10 ) );
+
+    wxStaticText* tip = new wxStaticText(
+            m_panelDefinedColors, wxID_ANY,
+            wxString::FromUTF8( "需要精确 HEX / RGB / 透明度时，可切换上方「自定义颜色 (RGB / HSV)」页签。" ) );
+    outer->Add( tip, 0, wxLEFT | wxRIGHT | wxBOTTOM, FromDIP( 10 ) );
+
+    m_panelDefinedColors->SetSizer( outer, true );
+    m_panelDefinedColors->Layout();
 }
 
 
@@ -602,15 +645,18 @@ void DIALOG_COLOR_PICKER::colorDClick( wxMouseEvent& event )
 
 void DIALOG_COLOR_PICKER::buttColorClick( wxMouseEvent& event )
 {
-    int id = event.GetId();
-    COLOR4D color( m_Color4DList[id - ID_COLOR_BLACK] );
+    int idx = event.GetId() - ID_COLOR_BLACK;
+    if( idx < 0 || idx >= static_cast<int>( m_Color4DList.size() ) )
+        return;
+
+    COLOR4D color( m_Color4DList[ idx ] );
     m_newColor4D.r = color.r;
     m_newColor4D.g = color.g;
     m_newColor4D.b = color.b;
-    m_newColor4D.a = color.a;
+    m_newColor4D.a = ( color.a > 0.0 ) ? color.a : 1.0;
 
     m_newColor4D.ToHSV( m_hue, m_sat, m_val, true );
-    SetEditVals( ALL_CHANGED, false );
+    SetEditVals( ALL_CHANGED, true );
 
     drawAll();
 

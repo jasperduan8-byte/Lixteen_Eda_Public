@@ -123,6 +123,7 @@ void SCH_VIEW::DisplaySheet( const SCH_SCREEN *aScreen )
     m_drawingSheet->SetFileName( TO_UTF8( aScreen->GetFileName() ) );
     m_drawingSheet->SetColorLayer( LAYER_SCHEMATIC_DRAWINGSHEET );
     m_drawingSheet->SetPageBorderColorLayer( LAYER_SCHEMATIC_PAGE_LIMITS );
+    m_drawingSheet->SetDrawingSheetFile( aScreen->Schematic()->Settings().m_SchDrawingSheetFileName );
 
     wxString currentVariant = aScreen->Schematic()->GetCurrentVariant();
     wxString variantDesc = aScreen->Schematic()->GetVariantDescription( currentVariant );

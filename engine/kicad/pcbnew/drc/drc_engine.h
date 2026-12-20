@@ -27,7 +27,9 @@
 #include <mutex>
 #include <shared_mutex>
 #include <vector>
+#include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <kiid.h>
 #include <layer_ids.h>
@@ -160,6 +162,11 @@ public:
         m_debugOverlay = aOverlay;
     }
 
+    void SetEnabledProviders( const std::unordered_set<std::string>* aEnabled )
+    {
+        m_enabledProviders = aEnabled;
+    }
+
     std::shared_ptr<KIGFX::VIEW_OVERLAY> GetDebugOverlay() const { return m_debugOverlay; }
 
     /**
@@ -204,6 +211,16 @@ public:
      */
     void RunTests( EDA_UNITS aUnits, bool aReportAllTrackErrors, bool aTestFootprints,
                    BOARD_COMMIT* aCommit = nullptr );
+
+    void SetDisabledProviders( const std::unordered_set<std::string>& aDisabled )
+    {
+        m_disabledProviders = aDisabled;
+    }
+
+    void ClearDisabledProviders()
+    {
+        m_disabledProviders.clear();
+    }
 
     bool IsErrorLimitExceeded( int error_code );
 
@@ -370,6 +387,7 @@ protected:
     std::vector<std::shared_ptr<DRC_RULE>>  m_rules;
     bool                                    m_rulesValid;
     std::vector<DRC_TEST_PROVIDER*>         m_testProviders;
+    std::unordered_set<std::string>         m_disabledProviders;
 
     std::vector<int>           m_errorLimits;
     mutable std::mutex         m_errorLimitsMutex;
@@ -402,4 +420,5 @@ protected:
     bool m_hasGeometryDependentRules = false;
     bool m_hasDiffPairClearanceOverrides = false;
     std::map<DRC_CONSTRAINT_T, std::vector<DRC_ENGINE_CONSTRAINT*>> m_explicitConstraints;
+    const std::unordered_set<std::string>*                          m_enabledProviders = nullptr;
 };

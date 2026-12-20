@@ -43,6 +43,7 @@
 #include <pgm_base.h>
 #include <settings/color_settings.h>
 #include <settings/settings_manager.h>
+#include <lixteen/pcb/component_dnp_policy.h>
 #include <pcb_track.h>
 #include <pcbnew_settings.h>
 #include <zone.h>
@@ -290,7 +291,9 @@ bool BOARD_ADAPTER::IsFootprintShown( const FOOTPRINT* aFootprint ) const
 
     const wxString variantName = m_board ? m_board->GetCurrentVariant() : wxString();
     const bool     excludedFromPos = aFootprint->GetExcludedFromPosFilesForVariant( variantName );
-    const bool     dnp = aFootprint->GetDNPForVariant( variantName );
+    const wxScopedCharBuffer fpValUtf8 = aFootprint->GetValue().ToUTF8();
+    const bool     valueMarkedNc = ( fpValUtf8 && lixteen::pcb::IsComponentValueMarkedNc( fpValUtf8.data() ) );
+    const bool     dnp = aFootprint->GetDNPForVariant( variantName ) || valueMarkedNc;
     const auto     attributes = static_cast<FOOTPRINT_ATTR_T>( aFootprint->GetAttributes() );
 
     if( excludedFromPos )

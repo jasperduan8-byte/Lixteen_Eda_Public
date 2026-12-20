@@ -144,14 +144,15 @@ public:
         m_headerPanel->SetSizer(hdrOuter);
         root->Add(m_headerPanel, 0, wxEXPAND);
 
-        m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxNO_BORDER);
+        m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                        wxVSCROLL | wxNO_BORDER | wxCLIP_CHILDREN);
         SetupSequoiaVerticalScroll(m_scroll);
         auto* sSz = new wxBoxSizer(wxVERTICAL);
 
         auto makeCard = [&](const char* title, wxBoxSizer*& outInner) -> MacCardPanel* {
             auto* card = new MacCardPanel(m_scroll, 10);
             auto* hdr  = new InspectorSectionHeader(m_scroll, title, m_dark, true,
-                [this, card](bool aExp) { card->Show(aExp); SyncScrollWidthClamp(m_scroll); Layout(); });
+                [this, card](bool aExp) { ToggleInspectorSectionSmooth(m_scroll, this, card, aExp); });
             sSz->Add(hdr, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(5));
             sSz->Add(card, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(3));
             m_secHeaders.push_back(hdr);
@@ -168,10 +169,7 @@ public:
         auto* readCard = makeCard("测量结果 (AD 动态视图)", readSz);
 
         m_distHeroLbl = new wxStaticText(readCard, wxID_ANY, wxString::FromUTF8("0.000 mm  (0.00 mil)"));
-        wxFont hf = m_distHeroLbl->GetFont();
-        hf.SetPointSize(12);
-        hf.SetWeight(wxFONTWEIGHT_BOLD);
-        m_distHeroLbl->SetFont(hf);
+        LixteenSetWindowFontRole(m_distHeroLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
         if (m_isPcb)
         {
             m_distHeroLbl->SetCursor(wxCursor(wxCURSOR_HAND));
@@ -186,11 +184,11 @@ public:
             auto* r = new wxBoxSizer(wxHORIZONTAL);
             auto* k = new wxStaticText(readCard, wxID_ANY, wxString::FromUTF8(key),
                                        wxDefaultPosition, FromDIP(wxSize(62, -1)));
-            wxFont kf = k->GetFont(); kf.SetPointSize(8); k->SetFont(kf);
+            LixteenSetWindowFontRole(k, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
             m_mutedLabels.push_back(k);
             outVal = new wxStaticText(readCard, wxID_ANY, wxString::FromUTF8("—"),
                                       wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-            wxFont vf = outVal->GetFont(); vf.SetPointSize(9); vf.SetWeight(wxFONTWEIGHT_BOLD); outVal->SetFont(vf);
+            LixteenSetWindowFontRole(outVal, LIXTEEN_FONT_ROLE::MONO_CODE, wxFONTWEIGHT_BOLD);
             m_primaryLabels.push_back(outVal);
             if (m_isPcb && dblAxis && dblAxis[0])
             {
@@ -214,7 +212,7 @@ public:
 
         // Display axis mode selector synced with Space key (All / D / X / Y, muted guides kept)
         auto* modeTitle = new wxStaticText(readCard, wxID_ANY, wxString::FromUTF8("主显坐标轴 (Space 切换 · 其余轴淡色保留)"));
-        wxFont mtf = modeTitle->GetFont(); mtf.SetPointSize(8); modeTitle->SetFont(mtf);
+        LixteenSetWindowFontRole(modeTitle, LIXTEEN_FONT_ROLE::CAPTION);
         m_mutedLabels.push_back(modeTitle);
         readSz->Add(modeTitle, 0, wxEXPAND | wxTOP | wxBOTTOM, FromDIP(3));
 
@@ -254,9 +252,9 @@ public:
         actRow->Add(m_clearBtn, 1);
         readSz->Add(actRow, 0, wxEXPAND | wxTOP, FromDIP(2));
 
-        // Card 2: Allegro Snap Target Filters
+        // Card 2: Geometric Snap Target Filters
         wxBoxSizer* snapSz = nullptr;
-        auto* snapCard = makeCard("抓取中心选择 (Allegro 吸附)", snapSz);
+        auto* snapCard = makeCard("抓取点选择", snapSz);
 
         auto* grid = new wxFlexGridSizer(0, 2, FromDIP(5), FromDIP(5));
         grid->AddGrowableCol(0, 1);
@@ -320,7 +318,7 @@ public:
 
         m_tipLbl = new wxStaticText(snapCard, wxID_ANY,
             wxString::FromUTF8("提示：Space 切轴(其余淡色保留) · 双击 X/Y/D 改距移器件 · Delete 删单条 · Shift+C 全清"));
-        wxFont tipF = m_tipLbl->GetFont(); tipF.SetPointSize(8); m_tipLbl->SetFont(tipF);
+        LixteenSetWindowFontRole(m_tipLbl, LIXTEEN_FONT_ROLE::CAPTION);
         m_tipLbl->Wrap(FromDIP(230));
         m_mutedLabels.push_back(m_tipLbl);
         snapSz->Add(m_tipLbl, 0, wxEXPAND);
@@ -357,7 +355,7 @@ public:
         if (m_exitBtn)
             m_exitBtn->SetLabel(wxString::FromUTF8(toolActive ? "退出 Esc" : "取消选中"));
 
-        m_statusLbl->SetLabel(wxString::FromUTF8(
+        SetStaticTextIfChanged(m_statusLbl, wxString::FromUTF8(
             measuring ? "测距中… 点击终点锁定 · Space 切显示轴"
                       : (toolActive
                              ? (hasVal ? "已锁定 · 双击 X/Y/D 改距移对象 · Esc 退出保留" : "点击画布起点开始测量")
@@ -378,20 +376,20 @@ public:
             return wxString::Format("%.3f mm  (%.2f mil)", mm, mil);
         };
 
-        m_distHeroLbl->SetLabel(fmtDual(dist));
-        m_dxLbl->SetLabel(fmtDual(dx));
-        m_dyLbl->SetLabel(fmtDual(dy));
-        m_angleLbl->SetLabel(wxString::Format("%.2f°", ang));
+        SetStaticTextIfChanged(m_distHeroLbl, fmtDual(dist));
+        SetStaticTextIfChanged(m_dxLbl, fmtDual(dx));
+        SetStaticTextIfChanged(m_dyLbl, fmtDual(dy));
+        SetStaticTextIfChanged(m_angleLbl, wxString::Format("%.2f°", ang));
 
         const std::string hlbl = m.value("hover_label", std::string("—"));
-        m_hoverSnapLbl->SetLabel(wxString::FromUTF8(hlbl.empty() ? "—" : hlbl));
+        SetStaticTextIfChanged(m_hoverSnapLbl, wxString::FromUTF8(hlbl.empty() ? "—" : hlbl));
 
         const std::string s1 = m.value("start_snap", std::string());
         const std::string s2 = m.value("end_snap", std::string());
         if (hasVal && (!s1.empty() || !s2.empty()))
-            m_endpointsLbl->SetLabel(wxString::FromUTF8(s1 + " → " + s2));
+            SetStaticTextIfChanged(m_endpointsLbl, wxString::FromUTF8(s1 + " → " + s2));
         else
-            m_endpointsLbl->SetLabel(wxString::FromUTF8("—"));
+            SetStaticTextIfChanged(m_endpointsLbl, wxString::FromUTF8("—"));
 
         if (m.contains("snap") && m["snap"].is_object())
         {
@@ -438,10 +436,8 @@ public:
 
                     auto* rowLbl = new wxStaticText(rowPnl, wxID_ANY, line,
                                                     wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-                    wxFont rf = rowLbl->GetFont();
-                    rf.SetPointSize(8);
-                    if (isSel) rf.SetWeight(wxFONTWEIGHT_BOLD);
-                    rowLbl->SetFont(rf);
+                    LixteenSetWindowFontRole(rowLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY,
+                                             isSel ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL);
                     rowLbl->SetBackgroundColour(isSel ? pal.accentBlueSoftBg : pal.cardBg);
                     rowLbl->SetForegroundColour(isSel ? pal.accentBlue : pal.textPrimary);
                     rowLbl->SetCursor(wxCursor(wxCURSOR_HAND));
@@ -456,10 +452,7 @@ public:
                     }
 
                     auto* delLbl = new wxStaticText(rowPnl, wxID_ANY, wxString::FromUTF8(" × "));
-                    wxFont df = delLbl->GetFont();
-                    df.SetPointSize(9);
-                    df.SetWeight(wxFONTWEIGHT_BOLD);
-                    delLbl->SetFont(df);
+                    LixteenSetWindowFontRole(delLbl, LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_BOLD);
                     delLbl->SetBackgroundColour(isSel ? pal.accentBlueSoftBg : pal.cardBg);
                     delLbl->SetForegroundColour(pal.textSecondary);
                     delLbl->SetCursor(wxCursor(wxCURSOR_HAND));
@@ -494,13 +487,13 @@ public:
             else
             {
                 auto* empty = new wxStaticText(m_histPanel, wxID_ANY, wxString::FromUTF8("暂无画布测量标注"));
-                wxFont ef = empty->GetFont(); ef.SetPointSize(8); empty->SetFont(ef);
+                LixteenSetWindowFontRole(empty, LIXTEEN_FONT_ROLE::CAPTION);
                 empty->SetForegroundColour(pal.textSecondary);
                 m_histSz->Add(empty, 0);
             }
+            wxWindowUpdateLocker lockHist(m_scroll);
             m_histPanel->Layout();
-            m_scroll->FitInside();
-            Layout();
+            RefreshSequoiaVerticalScroll(m_scroll);
         }
     }
 

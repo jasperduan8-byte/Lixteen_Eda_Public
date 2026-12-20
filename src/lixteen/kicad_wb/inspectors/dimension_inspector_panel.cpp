@@ -57,7 +57,8 @@ public:
         m_headerPanel->SetSizer(hdrSz);
         root->Add(m_headerPanel, 0, wxEXPAND);
 
-        m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxNO_BORDER);
+        m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                        wxVSCROLL | wxNO_BORDER | wxCLIP_CHILDREN);
         m_scroll->SetScrollRate(0, FromDIP(14));
         auto* sSz = new wxBoxSizer(wxVERTICAL);
 
@@ -73,7 +74,7 @@ public:
         auto addCard = [&](const char* title, wxBoxSizer*& outInner) -> MacCardPanel* {
             auto* card = new MacCardPanel(m_scroll, 10);
             auto* hdr  = new InspectorSectionHeader(m_scroll, title, m_dark, true,
-                [this, card](bool aExp) { card->Show(aExp); SyncScrollWidthClamp(m_scroll); Layout(); },
+                [this, card](bool aExp) { ToggleInspectorSectionSmooth(m_scroll, this, card, aExp); },
                 !m_secHeaders.empty());
             sSz->Add(hdr, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(5));
             sSz->Add(card, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(3));
@@ -310,8 +311,8 @@ public:
 
         const std::string kind = d.value("kind", std::string("尺寸标注"));
         const std::string shown = d.value("text", std::string());
-        m_titleLbl->SetLabel(wxString::FromUTF8(shown.empty() ? kind : shown));
-        m_subLbl->SetLabel(wxString::FromUTF8(kind));
+        SetStaticTextIfChanged(m_titleLbl, wxString::FromUTF8(shown.empty() ? kind : shown));
+        SetStaticTextIfChanged(m_subLbl, wxString::FromUTF8(kind));
 
         const std::string ufmt = d.value("units_format", std::string("bare"));
         m_unitsFmtSeg->SetSelectedIndex(ufmt == "none" ? 0 : (ufmt == "paren" ? 2 : 1));
@@ -320,7 +321,7 @@ public:
         m_unitsModeSeg->SetSelectedIndex(um == "mm" ? 1 : (um == "mil" ? 2 : (um == "inch" ? 3 : 0)));
 
         m_precSeg->SetSelectedIndex(std::clamp(d.value("precision", 2), 0, 4));
-        m_suppressZeroChk->SetValue(d.value("suppress_zeroes", true));
+        SetCheckBoxIfChanged(m_suppressZeroChk, d.value("suppress_zeroes", true));
 
         auto setTextIfUnfocused = [](wxTextCtrl* c, const std::string& v) {
             if (!c || wxWindow::FindFocus() == c) return;
@@ -329,7 +330,7 @@ public:
         };
         setTextIfUnfocused(m_prefixInput.ctrl, d.value("prefix", std::string()));
         setTextIfUnfocused(m_suffixInput.ctrl, d.value("suffix", std::string()));
-        m_overrideChk->SetValue(d.value("override_enabled", false));
+        SetCheckBoxIfChanged(m_overrideChk, d.value("override_enabled", false));
         setTextIfUnfocused(m_overrideInput.ctrl, d.value("override_text", std::string()));
 
         const std::string lay = d.value("layer", std::string("User.Drawings"));
@@ -348,11 +349,9 @@ public:
 
         const std::string tp = d.value("text_position", std::string("outside"));
         m_textPosSeg->SetSelectedIndex(tp == "inline" ? 1 : (tp == "manual" ? 2 : 0));
-        m_keepAlignedChk->SetValue(d.value("keep_aligned", true));
+        SetCheckBoxIfChanged(m_keepAlignedChk, d.value("keep_aligned", true));
 
         m_syncing = false;
-        SyncScrollWidthClamp(m_scroll);
-        Layout();
     }
 
     void ApplyTheme(bool aDark) override

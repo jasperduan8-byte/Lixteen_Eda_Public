@@ -29,6 +29,7 @@
 #include <tools/pcb_selection_tool.h>
 #include <tools/drc_tool.h>
 #include <kiface_base.h>
+#include <kiway.h>
 #include <dialog_drc.h>
 #include <footprint.h>
 #include <board_commit.h>
@@ -75,6 +76,17 @@ void DRC_TOOL::Reset( RESET_REASON aReason )
 
 void DRC_TOOL::ShowDRCDialog( wxWindow* aParent )
 {
+    // In Lixteen embedded workbench mode, open the unified one-screen DRC Check Configurator
+    // instead of the legacy modal/floating DIALOG_DRC so results always flow to the left sidebar.
+    if( !aParent && m_editFrame && m_editFrame->HasKiway() )
+    {
+        if( KIWAY_EMBEDDED_HOST* host = m_editFrame->Kiway().GetEmbeddedHost() )
+        {
+            host->NotifyEditorLinkContext( FRAME_PCB_EDITOR, R"({"editor":"pcb","action":"open_drc_config"})" );
+            return;
+        }
+    }
+
     bool show_dlg_modal = true;
 
     // the dialog needs a parent frame. if it is not specified, this is the PCB editor frame
@@ -153,31 +165,37 @@ void DRC_TOOL::RunTests( PROGRESS_REPORTER* aProgressReporter, bool aRefillZones
 
     m_drcRunning = true;
 
-    if( m_drcDialog )
+    wxWindow* progressParent = m_drcDialog ? static_cast<wxWindow*>( m_drcDialog )
+                                           : static_cast<wxWindow*>( m_editFrame );
+
+    if( aRefillZones && zoneFiller )
     {
-        if( aRefillZones )
-        {
+        if( aProgressReporter )
             aProgressReporter->AdvancePhase( _( "Refilling all zones..." ) );
 
-            zoneFiller->FillAllZones( m_drcDialog, aProgressReporter );
-        }
+        zoneFiller->FillAllZones( progressParent, aProgressReporter );
+    }
 
+    if( m_editFrame && m_editFrame->GetCanvas() )
         m_drcEngine->SetDrawingSheet( m_editFrame->GetCanvas()->GetDrawingSheet() );
 
-        if( aTestFootprints && !Kiface().IsSingle() )
+    if( aTestFootprints && !Kiface().IsSingle() )
+    {
+        if( m_editFrame->FetchNetlistFromSchematic( netlist,
+                                                    _( "Schematic parity tests require a "
+                                                       "fully annotated schematic." ) ) )
         {
-            if( m_editFrame->FetchNetlistFromSchematic( netlist,
-                                                        _( "Schematic parity tests require a "
-                                                           "fully annotated schematic." ) ) )
-            {
-                netlistFetched = true;
-            }
-
-            if( m_drcDialog )
-                m_drcDialog->Raise();
-
-            m_drcEngine->SetSchematicNetlist( &netlist );
+            netlistFetched = true;
         }
+
+        if( m_drcDialog )
+            m_drcDialog->Raise();
+
+        m_drcEngine->SetSchematicNetlist( &netlist );
+    }
+    else
+    {
+        m_drcEngine->SetSchematicNetlist( nullptr );
     }
 
     m_drcEngine->SetProgressReporter( aProgressReporter );

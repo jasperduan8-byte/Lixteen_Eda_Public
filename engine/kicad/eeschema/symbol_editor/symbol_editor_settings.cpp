@@ -85,7 +85,7 @@ SYMBOL_EDITOR_SETTINGS::SYMBOL_EDITOR_SETTINGS() :
             &m_ShowPinAltIcons, true ) );
 
     m_params.emplace_back( new PARAM<bool>( "show_hidden_lib_fields",
-            &m_ShowHiddenFields, true ) );
+            &m_ShowHiddenFields, false ) );
 
     m_params.emplace_back( new PARAM<bool>( "show_hidden_lib_pins",
             &m_ShowHiddenPins, true ) );

@@ -1,5 +1,7 @@
 #include "kicad_wb/lixteen_context_toolbar.h"
 
+#include "kicad_wb/cloud/lixteen_cloud_account_panel.h"
+#include "kicad_wb/cloud/lixteen_cloud_avatar_widgets.h"
 #include "kicad_wb/lixteen_canvas_link_bar.h"
 #include "kicad_wb/lixteen_mac_widgets.h"
 #include "kicad_wb/lixteen_split_workspace.h"
@@ -836,12 +838,12 @@ LIXTEEN_CONTEXT_TOOLBAR::LIXTEEN_CONTEXT_TOOLBAR(wxWindow* aParent, LIXTEEN_WORK
     m_syncEcoBtn->SetMinHeightDip(26);
     m_syncEcoBtn->SetSemanticTint(MacSemanticTint::Teal);
     m_syncEcoBtn->SetSplitDropdown(true);
-    m_syncEcoBtn->SetToolTip(wxString::FromUTF8("一键静默同步原理图到 PCB (F8 · 无弹窗) · 下拉打开高级预览弹窗 (Shift+F8) 或反向同步"));
+    m_syncEcoBtn->SetToolTip(wxString::FromUTF8("原理图 → PCB 同步与变更审查 (F8) · 勾选变更项、先审查 (绿/红点) 再同步"));
     m_syncEcoBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
     {
         if (m_host)
         {
-            (void)m_host->RunSilentOneClickEcoSync(true);
+            (void)m_host->OpenInteractiveEcoSyncDialog(true);
         }
     });
     m_syncEcoBtn->SetOnDropdown([this]()
@@ -867,15 +869,15 @@ LIXTEEN_CONTEXT_TOOLBAR::LIXTEEN_CONTEXT_TOOLBAR(wxWindow* aParent, LIXTEEN_WORK
         }
         if (m_currentKind == lixteen::workbench::DocumentKind::Schematic)
         {
-            m_host->RunLiveChecks(true, false);
+            m_host->OpenInteractiveErcDialog();
         }
         else if (m_currentKind == lixteen::workbench::DocumentKind::Pcb)
         {
-            m_host->RunLiveChecks(false, true);
+            m_host->OpenInteractiveDrcDialog();
         }
         else
         {
-            m_host->RunLiveChecks(true, true);
+            m_host->OpenInteractiveDrcDialog();
         }
     });
     m_checkBtn->SetOnDropdown([this]()
@@ -887,7 +889,7 @@ LIXTEEN_CONTEXT_TOOLBAR::LIXTEEN_CONTEXT_TOOLBAR(wxWindow* aParent, LIXTEEN_WORK
 
     m_aiCheckBtn = new MacToolbarButton(
         m_engActionTray, wxID_ANY, wxString::FromUTF8("AI审查"),
-        MacIconId::AiSparkles, MacButtonVariant::TintedAccent);
+        MacIconId::AiSparkles, MacButtonVariant::QuickChip);
     m_aiCheckBtn->SetUseParentBg(true);
     m_aiCheckBtn->SetMinHeightDip(26);
     m_aiCheckBtn->SetSemanticTint(MacSemanticTint::Violet);
@@ -995,6 +997,19 @@ LIXTEEN_CONTEXT_TOOLBAR::LIXTEEN_CONTEXT_TOOLBAR(wxWindow* aParent, LIXTEEN_WORK
     m_staticButtons.push_back(m_settingsBtn);
     utilRow->Add(m_settingsBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(2));
 
+    m_accountBtn = new lixteen::wb::LixteenTopbarAvatarButton(m_utilityTray, false);
+    m_accountBtn->SetSignedOut(true, "登录");
+    m_accountBtn->SetToolTip(wxString::FromUTF8("Lixteen 账号（头像与 Lixteen Browser 实时同步）· 点击登录或管理云同步"));
+    m_accountBtn->SetOnClick([this]()
+    {
+        if (!m_host || !m_accountBtn) return;
+        m_accountBtn->SetActive(true);
+        lixteen::wb::ShowLixteenCloudAccountPopover(m_accountBtn, m_host);
+        m_accountBtn->SetActive(false);
+        SyncChromeState(false);
+    });
+    utilRow->Add(m_accountBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(2));
+
     m_agentBtn = new MacToolbarButton(
         m_utilityTray, wxID_ANY, wxString::FromUTF8("AI"),
         MacIconId::SidebarRight, MacButtonVariant::QuickChip);
@@ -1060,6 +1075,10 @@ void LIXTEEN_CONTEXT_TOOLBAR::HandleDpiChanged()
     m_tooltipsClean     = false;
     m_pendingTopBarLayout = true;
     lixteen::wb::PropagateLixteenDpiChanged(this);
+    if (m_accountBtn)
+    {
+        m_accountBtn->HandleDpiChanged();
+    }
     syncSubBarAndQuickPartsVisibility(true);
     updateResponsiveCompactMode(GetClientSize().x, true);
     SyncChromeState(false);
@@ -1269,6 +1288,10 @@ void LIXTEEN_CONTEXT_TOOLBAR::ApplyTheme(bool aDark)
             b->ApplyTheme(aDark);
         }
     }
+    if (m_accountBtn)
+    {
+        m_accountBtn->ApplyTheme(aDark);
+    }
     for (MacToolbarButton* b : m_contextButtons)
     {
         if (b)
@@ -1308,9 +1331,10 @@ void LIXTEEN_CONTEXT_TOOLBAR::ApplyTheme(bool aDark)
 
 void LIXTEEN_CONTEXT_TOOLBAR::SyncChromeState(bool aDeferLayout)
 {
-    bool docNavNeedsLayout = false;
+    bool docNavNeedsLayout  = false;
     bool engTrayNeedsLayout = false;
-    bool topBarNeedsLayout = m_pendingTopBarLayout;
+    bool utilTrayNeedsLayout = false;
+    bool topBarNeedsLayout  = m_pendingTopBarLayout;
 
     if (m_viewSegmented)
     {
@@ -1355,6 +1379,40 @@ void LIXTEEN_CONTEXT_TOOLBAR::SyncChromeState(bool aDeferLayout)
     if (m_agentBtn)
     {
         m_agentBtn->SetActive(m_host && m_host->IsAgentPaneShown());
+    }
+    if (m_accountBtn && m_host)
+    {
+        const auto   sess      = m_host->GetCloudAccountSession();
+        const bool   signedIn  = sess.has_value() && !sess->session_token.empty();
+        const bool   showLabel = (m_responsiveCompactTier == 0);
+        const wxSize prevBest  = m_accountBtn->GetBestSize();
+        if (signedIn)
+        {
+            using Dot = lixteen::wb::LixteenTopbarAvatarButton::SyncDotTone;
+            Dot tone  = Dot::SyncedGreen;
+            if (m_host->IsCloudSyncBusy())
+                tone = Dot::SyncingBlue;
+            else if (m_host->HasCloudSyncConflict())
+                tone = Dot::ConflictAmber;
+
+            m_accountBtn->SetSignedIn(sess->user.name, sess->user.email, sess->user.image, tone, showLabel);
+            m_accountBtn->SetToolTip(wxString::FromUTF8(
+                "Lixteen 账号：" + (sess->user.name.empty() ? sess->user.email : sess->user.name) +
+                " (" + sess->user.email + ")\n" + m_host->GetCloudSyncStatusSummary() +
+                "\n头像与 Lixteen Browser 同步 · 点击打开账号卡片"));
+        }
+        else
+        {
+            m_accountBtn->SetSignedOut(showLabel, "登录");
+            m_accountBtn->SetToolTip(wxString::FromUTF8(
+                "登录 Lixteen 账号（与 Lixteen Browser 共用头像与昵称），开启设置与快捷键云同步"));
+        }
+        if (m_accountBtn->GetBestSize() != prevBest)
+        {
+            if (m_utilityTray) m_utilityTray->InvalidateBestSize();
+            utilTrayNeedsLayout = true;
+            topBarNeedsLayout   = true;
+        }
     }
     if (m_checkBtn && m_host)
     {
@@ -1701,6 +1759,10 @@ void LIXTEEN_CONTEXT_TOOLBAR::SyncChromeState(bool aDeferLayout)
         {
             m_engActionTray->Layout();
         }
+        if ((utilTrayNeedsLayout || topBarNeedsLayout) && m_utilityTray && m_utilityTray->IsShown())
+        {
+            m_utilityTray->Layout();
+        }
     }
     else
     {
@@ -1876,6 +1938,7 @@ bool LIXTEEN_CONTEXT_TOOLBAR::syncSubBarAndQuickPartsVisibility(bool aDeferParen
                 if (!aDeferParentAuiUpdate)
                 {
                     aui.Update();
+                    mgr->Refresh(true);
                 }
             }
         }
@@ -2280,9 +2343,9 @@ void LIXTEEN_CONTEXT_TOOLBAR::showPcbSettingsMenu(MacToolbarButton* aAnchor)
     };
 
     std::vector<LixteenMenuEntry> items = {
-        MakeHeader("PCB 规则、网络与高速等长 (AD / Allegro)", MacSemanticTint::Copper),
-        addSetupPage("安全间距与铺铜连接 (AD 矩阵)...", "constraints", MacIconId::DesignRules, MacSemanticTint::Copper),
-        addSetupPage("网络对与阻抗 (Allegro 视图)...", "netclasses", MacIconId::DiffPair, MacSemanticTint::Teal),
+        MakeHeader("PCB 规则、网络与高速等长", MacSemanticTint::Copper),
+        addSetupPage("安全间距与铺铜连接规则矩阵...", "constraints", MacIconId::DesignRules, MacSemanticTint::Copper),
+        addSetupPage("网络类、差分对与阻抗视图...", "netclasses", MacIconId::DiffPair, MacSemanticTint::Teal),
         addSetupPage("线宽、过孔与盲埋孔...", "tracks_vias", MacIconId::RouteTrack, MacSemanticTint::Blue),
         addSetupPage("等长组与 xSignal (跨串阻/过孔 Z 轴)...", "tuning_profiles", MacIconId::MeasureRuler, MacSemanticTint::Violet),
         addSetupPage("器件与图纸分组...", "component_classes", MacIconId::PartsDb, MacSemanticTint::Blue),
@@ -2312,14 +2375,11 @@ void LIXTEEN_CONTEXT_TOOLBAR::showSyncEcoMenu(MacToolbarButton* aAnchor)
     const bool isPcb = (m_currentKind == lixteen::workbench::DocumentKind::Pcb);
 
     std::vector<LixteenMenuEntry> items = {
-        MakeHeader("原理图 ⇄ PCB 设计同步", MacSemanticTint::Teal),
+        MakeHeader("原理图 ⇄ PCB 设计同步 (ECO)", MacSemanticTint::Teal),
     };
-    items.push_back(MakeAction("一键静默同步原理图到 PCB (含阻抗重算)",
-                               [h = m_host]() { (void)h->RunSilentOneClickEcoSync(true); },
+    items.push_back(MakeAction("原理图 → PCB 同步与变更审查 (ECO)...",
+                               [h = m_host]() { (void)h->OpenInteractiveEcoSyncDialog(true); },
                                MacIconId::SyncEco, MacSemanticTint::Teal, "F8"));
-    items.push_back(MakeAction("同步预览选项 (高级 ECO 弹窗)...",
-                               [h = m_host]() { h->RunEditorAction(FRAME_SCH, "common.Control.updatePcbFromSchematic", true); },
-                               MacIconId::DesignRules, MacSemanticTint::Blue, "Shift+F8"));
     if (!isSch)
     {
         items.push_back(MakeAction("将 PCB 修改反向更新回原理图...",
@@ -2359,7 +2419,7 @@ void LIXTEEN_CONTEXT_TOOLBAR::showCheckVerifyMenu(MacToolbarButton* aAnchor)
     if (isSch)
     {
         items.push_back(MakeHeader("原理图电气规则检查 (ERC)", MacSemanticTint::Teal));
-        items.push_back(MakeAction("运行原理图电气检查 (ERC)", [h = m_host]() { h->RunLiveChecks(true, false); },
+        items.push_back(MakeAction("运行原理图电气检查 (ERC)...", [h = m_host]() { h->OpenInteractiveErcDialog(); },
                                    MacIconId::Schematic, MacSemanticTint::Teal, "F7"));
         items.push_back(MakeSep());
         items.push_back(MakeAction("电气检查报错级别设置...", [h = m_host]() { h->OpenSchematicSetupDialog("severities"); },
@@ -2368,7 +2428,7 @@ void LIXTEEN_CONTEXT_TOOLBAR::showCheckVerifyMenu(MacToolbarButton* aAnchor)
     else if (isPcb)
     {
         items.push_back(MakeHeader("PCB 规则与阻抗检查 (DRC)", MacSemanticTint::Green));
-        items.push_back(MakeAction("运行 PCB 规则与阻抗检查 (DRC)", [h = m_host]() { h->RunLiveChecks(false, true); },
+        items.push_back(MakeAction("运行 PCB 规则与阻抗检查 (DRC)...", [h = m_host]() { h->OpenInteractiveDrcDialog(); },
                                    MacIconId::PcbBoard, MacSemanticTint::Blue, "F7"));
         items.push_back(MakeAction("一键清除在线 DRC 标记", [h = m_host]() { h->ClearPcbOnlineDrc(); },
                                    MacIconId::DeleteEraser, MacSemanticTint::Red));
@@ -2381,9 +2441,9 @@ void LIXTEEN_CONTEXT_TOOLBAR::showCheckVerifyMenu(MacToolbarButton* aAnchor)
     else
     {
         items.push_back(MakeHeader("电气检查与设计规则验证", MacSemanticTint::Green));
-        items.push_back(MakeAction("运行原理图电气检查 (ERC)", [h = m_host]() { h->RunLiveChecks(true, false); },
+        items.push_back(MakeAction("运行原理图电气检查 (ERC)...", [h = m_host]() { h->OpenInteractiveErcDialog(); },
                                    MacIconId::Schematic, MacSemanticTint::Teal));
-        items.push_back(MakeAction("运行 PCB 设计规则检查 (DRC)", [h = m_host]() { h->RunLiveChecks(false, true); },
+        items.push_back(MakeAction("运行 PCB 设计规则检查 (DRC)...", [h = m_host]() { h->OpenInteractiveDrcDialog(); },
                                    MacIconId::PcbBoard, MacSemanticTint::Blue));
     }
 
@@ -2392,9 +2452,9 @@ void LIXTEEN_CONTEXT_TOOLBAR::showCheckVerifyMenu(MacToolbarButton* aAnchor)
                               m_host->IsCheckInspectorPaneShown(), false,
                               [h = m_host]() { h->ToggleCheckInspectorPane(); },
                               MacIconId::RuleCheck, MacSemanticTint::Red, "Ctrl+Alt+C"));
-    items.push_back(MakeCheck("底部消息栏", m_host->IsMessagesPaneShown(), false,
+    items.push_back(MakeCheck("系统消息栏", m_host->IsMessagesPaneShown(), false,
                               [h = m_host]() { h->ToggleMessagesPane(); },
-                              MacIconId::SidebarBottom, MacSemanticTint::None));
+                              MacIconId::SidebarRight, MacSemanticTint::None));
     if (!isSch && !isPcb)
     {
         items.push_back(MakeAction("清除在线 DRC", [h = m_host]() { h->ClearPcbOnlineDrc(); },
@@ -2421,8 +2481,10 @@ void LIXTEEN_CONTEXT_TOOLBAR::showFabExportMenu(MacToolbarButton* aAnchor)
     if (isSch)
     {
         items.push_back(MakeHeader("原理图文档与 BOM 导出", MacSemanticTint::Teal));
-        items.push_back(MakeAction("导出全套原理图 PDF...", [h = m_host]() { h->PromptExportSchematicPdf(); },
+        items.push_back(MakeAction("导出原理图 / 工程 PDF...", [h = m_host]() { h->OpenProjectPdfExportDialog(true, false, 0); },
                                    MacIconId::DocumentSheet, MacSemanticTint::Blue));
+        items.push_back(MakeAction("全套原理图 PDF (快捷全页导出)...", [h = m_host]() { h->PromptQuickExportAllSchematicPdf(); },
+                                   MacIconId::DocumentSheet, MacSemanticTint::Teal));
         items.push_back(MakeAction("导出标准化 BOM 物料清单 (.csv)...", [h = m_host]() { h->PromptExportStandaloneBomCsv(); },
                                    MacIconId::FabPackage, MacSemanticTint::Teal));
         items.push_back(MakeAction("一键导出 Altium Designer 工程 (.PrjPcb / .SchDoc / .PcbDoc)...",
@@ -2464,15 +2526,16 @@ void LIXTEEN_CONTEXT_TOOLBAR::showFabExportMenu(MacToolbarButton* aAnchor)
         pdfSub.label = wxString::FromUTF8("PDF 图纸输出");
         pdfSub.icon  = MacIconId::DocumentSheet;
         pdfSub.tint  = MacSemanticTint::Blue;
-        if (!isPcb)
-        {
-            pdfSub.children.push_back(MakeAction("全套原理图 PDF...", [h = m_host]() { h->PromptExportSchematicPdf(); },
-                                                 MacIconId::Schematic, MacSemanticTint::Blue));
-        }
-        pdfSub.children.push_back(MakeAction("PCB 装配位号图 PDF...", [h = m_host]() { h->PromptExportPcbAssemblyRefDesPdf(); },
-                                             MacIconId::DocumentSheet, MacSemanticTint::Copper));
-        pdfSub.children.push_back(MakeAction("PCB 分层图纸 PDF...", [h = m_host]() { h->PromptExportPcbLayeredPdf(); },
+        pdfSub.children.push_back(MakeAction("导出 PCB / 工程 PDF (自定义组合层)...",
+                                             [h = m_host, isPcb]() { h->OpenProjectPdfExportDialog(!isPcb, true, 1); },
                                              MacIconId::LayersStack, MacSemanticTint::Blue));
+        pdfSub.children.push_back(MakeAction("全套原理图 PDF (快捷全页导出)...",
+                                             [h = m_host]() { h->PromptQuickExportAllSchematicPdf(); },
+                                             MacIconId::Schematic, MacSemanticTint::Teal));
+        pdfSub.children.push_back(MakeAction("PCB 装配位号图 PDF (快捷)...", [h = m_host]() { h->PromptExportPcbAssemblyRefDesPdf(); },
+                                             MacIconId::DocumentSheet, MacSemanticTint::Copper));
+        pdfSub.children.push_back(MakeAction("PCB 分层图纸 PDF (快捷)...", [h = m_host]() { h->PromptExportPcbLayeredPdf(); },
+                                             MacIconId::LayersStack, MacSemanticTint::None));
         items.push_back(std::move(pdfSub));
 
         LixteenMenuEntry bomSub;
@@ -2540,6 +2603,7 @@ void LIXTEEN_CONTEXT_TOOLBAR::showCrossProbeMenu(MacToolbarButton* aAnchor)
     }
 
     const bool        cpOn     = m_host->GetUiPreferences().cross_probing_enabled;
+    const bool        autoHlOn = m_host->GetUiPreferences().pcb_click_auto_highlight_net;
     const std::string jumpSc   = m_host->GetEffectiveShortcut("lixteen.cross_probe_shuttle");
     const std::string schSc    = m_host->GetEffectiveShortcut("lixteen.switch_sch");
     const std::string pcbSc    = m_host->GetEffectiveShortcut("lixteen.switch_pcb");
@@ -2564,10 +2628,15 @@ void LIXTEEN_CONTEXT_TOOLBAR::showCrossProbeMenu(MacToolbarButton* aAnchor)
         pcbSc.empty() ? nullptr : pcbSc.c_str()));
     items.push_back(MakeSep());
     items.push_back(MakeCheck(
-        "开启实时交叉高亮与 3D 联动同步",
+        "开启原理图 ⇄ PCB 交叉定位与 3D 联动同步",
         cpOn, false,
         [h = m_host, cpOn]() { h->SetCrossProbingEnabled(!cpOn); },
         MacIconId::CrossProbe, MacSemanticTint::Teal));
+    items.push_back(MakeCheck(
+        "点击 PCB 走线/过孔自动高亮整条网络（默认关闭）",
+        autoHlOn, false,
+        [h = m_host, autoHlOn]() { h->SetPcbClickAutoHighlightNet(!autoHlOn); },
+        MacIconId::HighlightNet, MacSemanticTint::Amber));
     items.push_back(MakeAction(
         "原理图 ⇄ PCB 左右双屏对照",
         [h = m_host]() { h->ToggleQuickSplitView(); },
@@ -2674,15 +2743,19 @@ void LIXTEEN_CONTEXT_TOOLBAR::showAppearanceMenu(MacToolbarButton* aAnchor)
     }
 
     items.push_back(MakeSep());
-    items.push_back(MakeHeader("画布字体（默认 Sarasa UI SC）", MacSemanticTint::Teal));
+    items.push_back(MakeHeader("画布字体（默认 资源圆体 CN）", MacSemanticTint::Teal));
 
     const auto& fonts = LIXTEEN_WORKBENCH_HOST::SupportedCanvasFonts();
     for (const auto& fName : fonts)
     {
         std::string label = fName;
-        if (fName == "Sarasa UI SC")
+        if (fName == "Resource Han Rounded CN")
         {
-            label += " (更纱黑体 · 默认)";
+            label += " (资源圆体 · 默认)";
+        }
+        else if (fName == "Sarasa UI SC")
+        {
+            label += " (更纱黑体)";
         }
         else if (fName == "Microsoft YaHei")
         {
@@ -2717,6 +2790,8 @@ void LIXTEEN_CONTEXT_TOOLBAR::buildGlobalSettingsEntries(std::vector<lixteen::wb
     LIXTEEN_WORKBENCH_HOST* const hostPtr = m_host;
     const LixteenUiPreferences&   prefs   = hostPtr->GetUiPreferences();
     aOut.push_back(MakeHeader("软件与编辑器设置", MacSemanticTint::Blue));
+    aOut.push_back(MakeAction("Lixteen 账号与云同步...", [h = hostPtr]() { h->OpenCloudAccountDialog(); },
+                              MacIconId::CloudSync, MacSemanticTint::Blue));
     aOut.push_back(MakeAction("通用设置...", [h = hostPtr]() { h->OpenWorkbenchCommonPreferencesDialog(); },
                               MacIconId::SettingsGear, MacSemanticTint::None));
     aOut.push_back(MakeAction("原理图设置...", [h = hostPtr]() { h->OpenSchematicPreferencesDialog(); },
@@ -2729,39 +2804,8 @@ void LIXTEEN_CONTEXT_TOOLBAR::buildGlobalSettingsEntries(std::vector<lixteen::wb
                               MacIconId::CommandKey, MacSemanticTint::Blue));
     aOut.push_back(MakeAction("快捷键中心...", [h = hostPtr]() { h->ShowShortcutsDialog(); },
                               MacIconId::CommandKey, MacSemanticTint::None, "Ctrl+Alt+K"));
-    {
-        LixteenMenuEntry habitSub;
-        habitSub.kind     = LixteenMenuEntry::Kind::Submenu;
-        habitSub.label    = wxString::FromUTF8("操作习惯与迁移预设 (AD/Allegro/PADS/立创)");
-        habitSub.icon     = MacIconId::CommandKey;
-        habitSub.tint     = MacSemanticTint::Teal;
-        habitSub.children = {
-            MakeCheck("Altium Designer 习惯 (默认 · 空格旋转/右键平移)",
-                      prefs.hotkey_profile.empty() || prefs.hotkey_profile == "ad", true,
-                      [h = hostPtr]() { h->SetHotkeyProfile("ad"); },
-                      MacIconId::CommandKey, MacSemanticTint::Teal),
-            MakeCheck("Cadence Allegro 习惯 (F3布线/F4移动/ix iy)",
-                      prefs.hotkey_profile == "allegro", true,
-                      [h = hostPtr]() { h->SetHotkeyProfile("allegro"); },
-                      MacIconId::CommandKey, MacSemanticTint::Blue),
-            MakeCheck("PADS 习惯 (F2走线/Ctrl+E移动/Ctrl+R旋转)",
-                      prefs.hotkey_profile == "pads", true,
-                      [h = hostPtr]() { h->SetHotkeyProfile("pads"); },
-                      MacIconId::CommandKey, MacSemanticTint::Amber),
-            MakeCheck("立创 EDA 习惯 (W连线/Alt+W布线/空格旋转)",
-                      prefs.hotkey_profile == "lceda", true,
-                      [h = hostPtr]() { h->SetHotkeyProfile("lceda"); },
-                      MacIconId::CommandKey, MacSemanticTint::Green),
-            MakeCheck("KiCad 原生习惯",
-                      prefs.hotkey_profile == "kicad", true,
-                      [h = hostPtr]() { h->SetHotkeyProfile("kicad"); },
-                      MacIconId::CommandKey, MacSemanticTint::None),
-            MakeSep(),
-            MakeCheck("右键拖动平移画布", prefs.ad_right_drag_pan, false,
-                      [h = hostPtr, v = !prefs.ad_right_drag_pan]() { h->SetAdRightDragPan(v); }),
-        };
-        aOut.push_back(std::move(habitSub));
-    }
+    aOut.push_back(MakeCheck("右键拖动平移画布", prefs.ad_right_drag_pan, false,
+                             [h = hostPtr, v = !prefs.ad_right_drag_pan]() { h->SetAdRightDragPan(v); }));
 
     aOut.push_back(MakeSep());
     aOut.push_back(MakeHeader("库与路径", MacSemanticTint::Blue));
@@ -2877,7 +2921,7 @@ void LIXTEEN_CONTEXT_TOOLBAR::refreshDynamicTooltips()
     if (m_syncEcoBtn)
     {
         m_syncEcoBtn->SetToolTip(
-            fmtWithSc("更新原理图到 PCB", syncSc, " · 下拉支持反向同步、自动编号与封装关联"));
+            fmtWithSc("原理图 → PCB 同步与变更审查", syncSc, " · 勾选变更项、先审查 (绿/红点) 再同步，下拉支持反向更新"));
     }
     if (m_checkBtn)
     {

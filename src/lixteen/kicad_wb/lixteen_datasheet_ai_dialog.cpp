@@ -375,18 +375,13 @@ LIXTEEN_DATASHEET_AI_DIALOG::LIXTEEN_DATASHEET_AI_DIALOG(wxWindow*              
     // Header
     {
         m_titleLbl = new wxStaticText(this, wxID_ANY, Wx("AI 规格书一键建库（符号 + 封装 + 3D 模型）"));
-        wxFont tf = m_titleLbl->GetFont();
-        tf.SetPointSize(tf.GetPointSize() + 3);
-        tf.SetWeight(wxFONTWEIGHT_BOLD);
-        m_titleLbl->SetFont(tf);
+        LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
         root->Add(m_titleLbl, 0, wxLEFT | wxRIGHT | wxTOP, FromDIP(14));
 
         m_subtitleLbl = new wxStaticText(
             this, wxID_ANY,
             Wx("导入本地 PDF / 在线规格书链接，AI 识别分类参数、按电路拓扑排布引脚与大芯片分区；IPC-7351 数学引擎精准生成标准/高密封装与 STEP/VRML 3D 模型"));
-        wxFont sf = m_subtitleLbl->GetFont();
-        sf.SetPointSize(std::max(8, sf.GetPointSize() - 1));
-        m_subtitleLbl->SetFont(sf);
+        LixteenSetWindowFontRole(m_subtitleLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         root->Add(m_subtitleLbl, 0, wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(10));
     }
 

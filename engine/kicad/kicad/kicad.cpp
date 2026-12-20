@@ -76,6 +76,15 @@
 #ifdef __WXMSW__
 #include <wx/msw/wrapwin.h>
 #include <shellapi.h>
+
+// Hint Windows hybrid graphics drivers (NVIDIA Optimus / AMD Switchable Graphics)
+// to bind Lixteen-EDA.exe OpenGL contexts to the discrete high-performance GPU
+// rather than falling back to CPU iGPU or virtual display adapters.
+extern "C"
+{
+    __declspec( dllexport ) unsigned long NvOptimusEnablement = 0x00000001;
+    __declspec( dllexport ) int           AmdPowerXpressRequestHighPerformance = 1;
+}
 #endif
 
 #include <kiplatform/app.h>

@@ -166,9 +166,7 @@ bool LIXTEEN_WORKBENCH_HOST::ShowNewProjectModal(bool aAutoCancelForTest,
             std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
             if (!gc) return;
 
-            wxFont capFont = GetFont();
-            capFont.SetPointSize(std::max(8, capFont.GetPointSize() - 1));
-            capFont.SetWeight(wxFONTWEIGHT_SEMIBOLD);
+            const wxFont capFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_SEMIBOLD);
             gc->SetFont(capFont, m_pal.textSecondary);
             gc->DrawText(Wx("存储位置"), FromDIP(8), FromDIP(4));
 
@@ -804,9 +802,7 @@ bool LIXTEEN_WORKBENCH_HOST::ShowNewProjectModal(bool aAutoCancelForTest,
     // Live generated path / validation line
     auto* previewLbl = new wxStaticText(formCard, wxID_ANY, wxEmptyString,
                                         wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_MIDDLE);
-    wxFont smallFont = previewLbl->GetFont();
-    smallFont.SetPointSize(std::max(8, smallFont.GetPointSize() - 1));
-    previewLbl->SetFont(smallFont);
+    LixteenSetWindowFontRole(previewLbl, LIXTEEN_FONT_ROLE::CAPTION);
     previewLbl->SetBackgroundColour(pal.surfaceBg);
     previewLbl->SetForegroundColour(pal.textSecondary);
     formSizer->Add(previewLbl, 0, wxEXPAND | wxBOTTOM, dlg.FromDIP(14));
@@ -832,7 +828,7 @@ bool LIXTEEN_WORKBENCH_HOST::ShowNewProjectModal(bool aAutoCancelForTest,
     gitSizer->Add(gitInitBtn, 0, wxEXPAND | wxBOTTOM, dlg.FromDIP(8));
 
     auto* gitRemoteLbl = new wxStaticText(gitPanel, wxID_ANY, Wx("远端仓库地址（可选）"));
-    gitRemoteLbl->SetFont(smallFont);
+    LixteenSetWindowFontRole(gitRemoteLbl, LIXTEEN_FONT_ROLE::CAPTION);
     gitRemoteLbl->SetBackgroundColour(pal.surfaceBg);
     gitRemoteLbl->SetForegroundColour(pal.textSecondary);
     gitSizer->Add(gitRemoteLbl, 0, wxBOTTOM, dlg.FromDIP(4));
@@ -951,7 +947,7 @@ bool LIXTEEN_WORKBENCH_HOST::ShowNewProjectModal(bool aAutoCancelForTest,
     {
         auto* col = new wxBoxSizer(wxVERTICAL);
         auto* lbl = new wxStaticText(paramsBody, wxID_ANY, Wx(aLabel));
-        lbl->SetFont(smallFont);
+        LixteenSetWindowFontRole(lbl, LIXTEEN_FONT_ROLE::CAPTION);
         lbl->SetBackgroundColour(pal.surfaceBg);
         lbl->SetForegroundColour(pal.textSecondary);
         col->Add(lbl, 0, wxBOTTOM, dlg.FromDIP(4));

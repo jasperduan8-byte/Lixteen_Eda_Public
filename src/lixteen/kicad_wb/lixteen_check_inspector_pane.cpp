@@ -350,17 +350,18 @@ private:
         gc->SetBrush(wxBrush(dotCol));
         gc->SetPen(*wxTRANSPARENT_PEN);
         gc->DrawEllipse(dotX, dotY, dotR * 2.0, dotR * 2.0);
+        gc.reset();
 
-        wxFont f = GetFont();
-        f.SetWeight(wxFONTWEIGHT_SEMIBOLD);
-        gc->SetFont(f, fgCol);
-
-        const double   txtX = dotX + dotR * 2.0 + FromDIP(7);
-        const double   maxW = std::max(12.0, sz.x - txtX - FromDIP(8));
-        const wxString draw = FitTextEndEllipsis(*gc, text, maxW);
-        double         tw = 0.0, th = 0.0, td = 0.0, te = 0.0;
-        gc->GetTextExtent(draw, &tw, &th, &td, &te);
-        gc->DrawText(draw, txtX, (sz.y - th) * 0.5);
+        const wxFont f    = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_SEMIBOLD);
+        const int    txtX = static_cast<int>(std::lround(dotX + dotR * 2.0)) + FromDIP(8);
+        const int    maxW = std::max(16, sz.x - txtX - FromDIP(10));
+        dc.SetFont(f);
+        dc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
+        dc.SetTextForeground(fgCol);
+        const wxString draw = wxControl::Ellipsize(text, dc, wxELLIPSIZE_END, maxW);
+        int tw = 0, th = 0;
+        dc.GetTextExtent(draw, &tw, &th);
+        dc.DrawText(draw, txtX, (sz.y - th) / 2);
     }
 
     lixteen::workbench::DiagnosticCounts m_counts;
@@ -423,7 +424,7 @@ public:
                     wxNO_BORDER | wxFULL_REPAINT_ON_RESIZE)
     {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
-        SetMinSize(FromDIP(wxSize(120, 58)));
+        SetMinSize(FromDIP(wxSize(120, LixteenScaleUiDip(70))));
         Bind(wxEVT_PAINT, &DetailCardCtrl::onPaint, this);
         Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
     }
@@ -460,50 +461,100 @@ private:
         gc->SetPen(wxPen(pal.hairline, 1.0));
         gc->DrawRoundedRectangle(0.5, 0.5, sz.x - 1.0, sz.y - 1.0, FromDIP(8));
 
-        const double padX = FromDIP(9);
-        const double padY = FromDIP(6);
-        const double maxW = std::max(24.0, sz.x - padX * 2.0);
+        const int padX = FromDIP(10);
+        const int padY = FromDIP(8);
+        const int maxW = std::max(28, sz.x - padX * 2);
+
+        wxColour accentCol, fillCol, fgCol;
+        if (m_entry.has_value())
+        {
+            SeverityPaletteTokens(m_entry->severity, pal, accentCol, fillCol, fgCol);
+            gc->SetBrush(wxBrush(accentCol));
+            gc->SetPen(*wxTRANSPARENT_PEN);
+            gc->DrawRoundedRectangle(FromDIP(2), FromDIP(8), FromDIP(3), sz.y - FromDIP(16), 1.5);
+        }
+
+        // Wrap text cleanly with airy 1.42x line height using crisp native GDI rounded font
+        auto wrapDcLines = [](wxDC& aDc, const wxString& aText, int aMaxW, size_t aMaxLines) -> std::vector<wxString>
+        {
+            std::vector<wxString> out;
+            if (aText.IsEmpty() || aMaxW <= 16 || aMaxLines == 0) return out;
+            wxString norm = aText;
+            norm.Replace(wxS("\r\n"), wxS(" "));
+            norm.Replace(wxS("\n"), wxS(" · "));
+            size_t pos = 0;
+            while (pos < norm.length() && out.size() < aMaxLines)
+            {
+                size_t lo = pos + 1, hi = norm.length();
+                while (lo < hi)
+                {
+                    const size_t mid = (lo + hi + 1) / 2;
+                    int tw = 0, th = 0;
+                    aDc.GetTextExtent(norm.Mid(pos, mid - pos), &tw, &th);
+                    if (tw <= aMaxW) lo = mid; else hi = mid - 1;
+                }
+                size_t takeEnd = lo;
+                if (takeEnd < norm.length())
+                {
+                    for (size_t back = takeEnd; back > pos + 4; --back)
+                    {
+                        const wxUniChar ch = norm[back - 1];
+                        if (ch == ' ' || ch == ',' || ch == ';' || ch == '|') { takeEnd = back; break; }
+                    }
+                }
+                wxString ln = norm.Mid(pos, takeEnd - pos).Trim(false);
+                pos = takeEnd;
+                while (pos < norm.length() && norm[pos] == ' ') ++pos;
+                if (out.size() + 1 == aMaxLines && pos < norm.length())
+                {
+                    ln = wxControl::Ellipsize(ln + norm.Mid(pos), aDc, wxELLIPSIZE_END, aMaxW);
+                }
+                out.push_back(std::move(ln));
+            }
+            return out;
+        };
+
+        gc.reset();
+        dc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
 
         if (!m_entry.has_value())
         {
-            wxFont hintFont = GetFont();
-            hintFont.SetPointSize(8);
-            gc->SetFont(hintFont, pal.textSecondary);
-            const wxString hint = wxString::FromUTF8("选中任意规则条目即可在此查看完整诊断详情并高亮定位画布");
-            const auto     lines = WrapWxLines(*gc, hint, maxW, 2);
-            double         y     = padY + FromDIP(6);
+            const wxFont hintFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_SECONDARY);
+            dc.SetFont(hintFont);
+            dc.SetTextForeground(pal.textSecondary);
+            int dummyW = 0, th = 0;
+            dc.GetTextExtent(wxS("Ag"), &dummyW, &th);
+            const int lineH = std::max(th + FromDIP(5), static_cast<int>(std::lround(th * 1.42)));
+            const wxString hint = wxString::FromUTF8("单击查看完整诊断详情 · 双击违规项直接跳转并缩放定位到画布");
+            const auto lines = wrapDcLines(dc, hint, maxW, 2);
+            int y = padY + FromDIP(2);
             for (const wxString& ln : lines)
             {
-                gc->DrawText(ln, padX, y);
-                y += FromDIP(16);
+                dc.DrawText(ln, padX, y);
+                y += lineH;
             }
             return;
         }
 
-        wxColour accentCol, fillCol, fgCol;
-        SeverityPaletteTokens(m_entry->severity, pal, accentCol, fillCol, fgCol);
-        gc->SetBrush(wxBrush(accentCol));
-        gc->SetPen(*wxTRANSPARENT_PEN);
-        gc->DrawRoundedRectangle(FromDIP(2), FromDIP(7), FromDIP(3), sz.y - FromDIP(14), 1.5);
-
-        const std::string body =
-            !m_entry->detail.empty() ? m_entry->detail : m_entry->title;
+        const std::string body = !m_entry->detail.empty() ? m_entry->detail : m_entry->title;
         std::string full = body;
         if (!m_entry->location.empty())
         {
             full += "  [位置: " + m_entry->location + "]";
         }
 
-        wxFont bodyFont = GetFont();
-        bodyFont.SetPointSize(8);
-        gc->SetFont(bodyFont, pal.textPrimary);
-
-        const auto lines = WrapWxLines(*gc, wxString::FromUTF8(full), maxW - FromDIP(4), 3);
-        double     y     = padY;
+        const wxFont bodyFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_SECONDARY);
+        dc.SetFont(bodyFont);
+        dc.SetTextForeground(pal.textPrimary);
+        int dummyW = 0, th = 0;
+        dc.GetTextExtent(wxS("Ag"), &dummyW, &th);
+        const int lineH = std::max(th + FromDIP(5), static_cast<int>(std::lround(th * 1.42)));
+        const auto lines = wrapDcLines(dc, wxString::FromUTF8(full), maxW - FromDIP(4), 3);
+        int y = padY;
         for (const wxString& ln : lines)
         {
-            gc->DrawText(ln, padX + FromDIP(2), y);
-            y += FromDIP(15);
+            dc.DrawText(ln, padX + FromDIP(4), y);
+            y += lineH;
         }
     }
 
@@ -549,7 +600,7 @@ public:
                     return;
                 }
                 SetSelection(hit);
-                m_owner->onRowActivated(hit, true);
+                m_owner->onRowActivated(hit, false);
                 return;
             }
             aEvt.Skip();
@@ -639,9 +690,9 @@ protected:
     {
         if (m_owner && aN < m_owner->m_rows.size() && m_owner->m_rows[aN].is_group)
         {
-            return FromDIP(30);
+            return FromDIP(LixteenScaleUiDip(32));
         }
-        return FromDIP(44);
+        return FromDIP(LixteenScaleUiDip(50));
     }
 
     void OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aN) const override
@@ -687,12 +738,43 @@ protected:
         }
         gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
 
+        const wxFont tagFont   = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BADGE_MICRO);
+        const wxFont grpFont   = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_SEMIBOLD);
+        const wxFont priFont   = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_PRIMARY, wxFONTWEIGHT_SEMIBOLD);
+        const wxFont subFont   = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
+
         if (row.is_group)
         {
             const bool collapsed =
                 m_owner->m_collapsedKeys.find(grp.group_key) != m_owner->m_collapsedKeys.end();
 
-            // Vector disclosure chevron
+            wxString srcLabel;
+            wxColour srcFill, srcFg;
+            SourceBadgeTokens(grp.source, pal, srcLabel, srcFill, srcFg);
+
+            wxColour sevAccent, sevFill, sevFg;
+            SeverityPaletteTokens(grp.worst_severity, pal, sevAccent, sevFill, sevFg);
+            std::string sevShort = "建议 ";
+            if (grp.worst_severity == lixteen::workbench::DiagnosticSeverity::Error)
+                sevShort = "错误 ";
+            else if (grp.worst_severity == lixteen::workbench::DiagnosticSeverity::Warning)
+                sevShort = "警告 ";
+            else if (grp.worst_severity == lixteen::workbench::DiagnosticSeverity::Unconnected)
+                sevShort = "未连 ";
+            const wxString cntText = wxString::FromUTF8(sevShort + std::to_string(grp.counts.total));
+
+            aDc.SetFont(tagFont);
+            int stw = 0, sth = 0, ctw = 0, cth = 0;
+            aDc.GetTextExtent(srcLabel, &stw, &sth);
+            aDc.GetTextExtent(cntText, &ctw, &cth);
+            const int pillH = FromDIP(LixteenScaleUiDip(18));
+            const int pillY = aRect.y + (aRect.height - pillH) / 2;
+            const int srcW  = stw + FromDIP(12);
+            const int srcX  = aRect.x + FromDIP(22);
+            const int cntW  = ctw + FromDIP(12);
+            const int cntX  = aRect.GetRight() - cntW - FromDIP(8);
+
+            // Vector chevron + badge shapes
             const double cx = aRect.x + FromDIP(12);
             const double cy = aRect.y + aRect.height * 0.5;
             const double r  = static_cast<double>(FromDIP(3));
@@ -712,49 +794,31 @@ protected:
             }
             gc->StrokePath(chev);
 
-            wxFont tagFont = GetFont();
-            tagFont.SetPointSize(8);
-            tagFont.SetWeight(wxFONTWEIGHT_BOLD);
+            gc->SetBrush(wxBrush(srcFill));
+            gc->SetPen(*wxTRANSPARENT_PEN);
+            gc->DrawRoundedRectangle(srcX, pillY, srcW, pillH, FromDIP(5));
 
-            wxString srcLabel;
-            wxColour srcFill, srcFg;
-            SourceBadgeTokens(grp.source, pal, srcLabel, srcFill, srcFg);
-            double srcW = 0.0;
-            DrawCompactBadge(*gc, tagFont, srcLabel,
-                             aRect.x + FromDIP(22), aRect.y + FromDIP(6), FromDIP(18),
-                             srcFill, wxColour(), srcFg, FromDIP(5), &srcW);
+            gc->SetBrush(wxBrush(sevFill));
+            gc->SetPen(wxPen(sevAccent, 1.0));
+            gc->DrawRoundedRectangle(cntX + 0.5, pillY + 0.5, cntW - 1.0, pillH - 1.0, FromDIP(5));
+            gc.reset();
 
-            wxColour sevAccent, sevFill, sevFg;
-            SeverityPaletteTokens(grp.worst_severity, pal, sevAccent, sevFill, sevFg);
-            std::string sevShort = "建议 ";
-            if (grp.worst_severity == lixteen::workbench::DiagnosticSeverity::Error)
-                sevShort = "错误 ";
-            else if (grp.worst_severity == lixteen::workbench::DiagnosticSeverity::Warning)
-                sevShort = "警告 ";
-            else if (grp.worst_severity == lixteen::workbench::DiagnosticSeverity::Unconnected)
-                sevShort = "未连 ";
+            aDc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
+            aDc.SetFont(tagFont);
+            aDc.SetTextForeground(srcFg);
+            aDc.DrawText(srcLabel, srcX + (srcW - stw) / 2, pillY + (pillH - sth) / 2);
+            aDc.SetTextForeground(sevFg);
+            aDc.DrawText(cntText, cntX + (cntW - ctw) / 2, pillY + (pillH - cth) / 2);
 
-            const wxString cntText = wxString::FromUTF8(sevShort + std::to_string(grp.counts.total));
-            gc->SetFont(tagFont, sevFg);
-            double ctw = 0.0, cth = 0.0, cd = 0.0, ce = 0.0;
-            gc->GetTextExtent(cntText, &ctw, &cth, &cd, &ce);
-            const double cntW = ctw + FromDIP(10);
-            const double cntX = aRect.GetRight() - cntW - FromDIP(8);
-
-            DrawCompactBadge(*gc, tagFont, cntText,
-                             cntX, aRect.y + FromDIP(6), FromDIP(18),
-                             sevFill, sevAccent, sevFg, FromDIP(5), nullptr);
-
-            wxFont titleFont = GetFont();
-            titleFont.SetWeight(wxFONTWEIGHT_SEMIBOLD);
-            gc->SetFont(titleFont, pal.textPrimary);
-            const double titleX = aRect.x + FromDIP(28) + srcW;
-            const double titleW = std::max(24.0, cntX - titleX - FromDIP(6));
-            const wxString titleDraw =
-                FitTextEndEllipsis(*gc, wxString::FromUTF8(grp.display_title), titleW);
-            double ttw = 0.0, tth = 0.0, td = 0.0, te = 0.0;
-            gc->GetTextExtent(titleDraw, &ttw, &tth, &td, &te);
-            gc->DrawText(titleDraw, titleX, aRect.y + (aRect.height - tth) * 0.5);
+            aDc.SetFont(grpFont);
+            aDc.SetTextForeground(pal.textPrimary);
+            const int titleX = srcX + srcW + FromDIP(7);
+            const int titleW = std::max(24, cntX - titleX - FromDIP(8));
+            const wxString titleDraw = wxControl::Ellipsize(
+                wxString::FromUTF8(grp.display_title), aDc, wxELLIPSIZE_END, titleW);
+            int ttw = 0, tth = 0;
+            aDc.GetTextExtent(titleDraw, &ttw, &tth);
+            aDc.DrawText(titleDraw, titleX, aRect.y + (aRect.height - tth) / 2);
             return;
         }
 
@@ -768,49 +832,52 @@ protected:
         wxColour sevAccent, sevFill, sevFg;
         SeverityPaletteTokens(entry.severity, pal, sevAccent, sevFill, sevFg);
 
-        // 3 DIP left severity accent stripe
+        const wxString sevText = wxString::FromUTF8(
+            std::string(lixteen::workbench::DiagnosticSeverityLabel(entry.severity)));
+        aDc.SetFont(tagFont);
+        int btw = 0, bth = 0;
+        aDc.GetTextExtent(sevText, &btw, &bth);
+        const int pillH = FromDIP(LixteenScaleUiDip(17));
+        const int pillW = btw + FromDIP(10);
+        const int row1Y = aRect.y + FromDIP(6);
+
+        // 3 DIP left severity stripe + badge pill
         gc->SetBrush(wxBrush(sel ? pal.accent : sevAccent));
         gc->SetPen(*wxTRANSPARENT_PEN);
         gc->DrawRoundedRectangle(aRect.x + FromDIP(5), aRect.y + FromDIP(6),
                                  FromDIP(3), aRect.height - FromDIP(12), 1.5);
+        gc->SetBrush(wxBrush(sevFill));
+        gc->DrawRoundedRectangle(aRect.x + FromDIP(14), row1Y, pillW, pillH, FromDIP(4));
+        gc.reset();
 
-        wxFont badgeFont = GetFont();
-        badgeFont.SetPointSize(8);
-        badgeFont.SetWeight(wxFONTWEIGHT_BOLD);
-
-        const wxString sevText = wxString::FromUTF8(
-            std::string(lixteen::workbench::DiagnosticSeverityLabel(entry.severity)));
-        double sevW = 0.0;
-        DrawCompactBadge(*gc, badgeFont, sevText,
-                         aRect.x + FromDIP(14), aRect.y + FromDIP(5), FromDIP(16),
-                         sevFill, wxColour(), sevFg, FromDIP(4), &sevW);
+        aDc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
+        aDc.SetFont(tagFont);
+        aDc.SetTextForeground(sevFg);
+        aDc.DrawText(sevText, aRect.x + FromDIP(14) + (pillW - btw) / 2, row1Y + (pillH - bth) / 2);
 
         const std::string primary = !entry.title.empty() ? entry.title : entry.detail;
-        wxFont            priFont = GetFont();
-        priFont.SetWeight(sel ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL);
-        gc->SetFont(priFont, pal.textPrimary);
+        aDc.SetFont(priFont);
+        aDc.SetTextForeground(pal.textPrimary);
+        const int priX    = aRect.x + FromDIP(20) + pillW;
+        const int priMaxW = std::max(24, aRect.GetRight() - priX - FromDIP(8));
+        const wxString priDraw = wxControl::Ellipsize(wxString::FromUTF8(primary), aDc, wxELLIPSIZE_END, priMaxW);
+        int ptw = 0, pth = 0;
+        aDc.GetTextExtent(priDraw, &ptw, &pth);
+        aDc.DrawText(priDraw, priX, row1Y + (pillH - pth) / 2);
 
-        const double   priX    = aRect.x + FromDIP(19) + sevW;
-        const double   priMaxW = std::max(24.0, aRect.GetRight() - priX - FromDIP(8));
-        const wxString priDraw = FitTextEndEllipsis(*gc, wxString::FromUTF8(primary), priMaxW);
-        gc->DrawText(priDraw, priX, aRect.y + FromDIP(4));
-
-        // Second line: location / detail snippet + [code]
+        // Second line with clean 5 DIP inter-line breathing gap
         std::string subLine = !entry.location.empty() ? entry.location : entry.detail;
         if (!entry.code.empty() && entry.code != primary)
         {
-            if (!subLine.empty())
-            {
-                subLine += " · ";
-            }
+            if (!subLine.empty()) subLine += " · ";
             subLine += entry.code;
         }
-        wxFont subFont = GetFont();
-        subFont.SetPointSize(8);
-        gc->SetFont(subFont, pal.textSecondary);
-        const double   subMaxW = std::max(24.0, static_cast<double>(aRect.width - FromDIP(22)));
-        const wxString subDraw = FitTextEndEllipsis(*gc, wxString::FromUTF8(subLine), subMaxW);
-        gc->DrawText(subDraw, aRect.x + FromDIP(14), aRect.y + FromDIP(24));
+        aDc.SetFont(subFont);
+        aDc.SetTextForeground(pal.textSecondary);
+        const int subMaxW = std::max(24, aRect.width - FromDIP(24));
+        const wxString subDraw = wxControl::Ellipsize(wxString::FromUTF8(subLine), aDc, wxELLIPSIZE_END, subMaxW);
+        const int row2Y = row1Y + std::max(pillH, pth) + FromDIP(5);
+        aDc.DrawText(subDraw, aRect.x + FromDIP(14), row2Y);
     }
 
 private:
@@ -856,16 +923,21 @@ LIXTEEN_CHECK_INSPECTOR_PANE::LIXTEEN_CHECK_INSPECTOR_PANE(
 
     m_runBothBtn = new MacToolbarButton(
         this, wxID_ANY, wxString::FromUTF8("ERC+DRC"),
-        MacIconId::RuleCheck, MacButtonVariant::QuickChip);
+        MacIconId::RuleCheck, MacButtonVariant::TintedAccent);
     m_runBothBtn->SetUseParentBg(true);
-    m_runBothBtn->SetMinHeightDip(25);
+    m_runBothBtn->SetMinHeightDip(26);
     m_runBothBtn->SetSemanticTint(MacSemanticTint::Green);
     m_runBothBtn->SetToolTip(wxString::FromUTF8("运行原理图 ERC + PCB DRC 联合检查 (F7)"));
     m_runBothBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
     {
         if (m_host)
         {
-            m_host->RunLiveChecks(true, true);
+            if (m_editorContext == EditorCheckContext::SchematicErc)
+                m_host->OpenInteractiveErcDialog();
+            else if (m_editorContext == EditorCheckContext::PcbDrc)
+                m_host->OpenInteractiveDrcDialog();
+            else
+                m_host->RunLiveChecks(true, true);
         }
     });
     m_buttons.push_back(m_runBothBtn);
@@ -881,18 +953,34 @@ LIXTEEN_CHECK_INSPECTOR_PANE::LIXTEEN_CHECK_INSPECTOR_PANE(
     {
         if (m_host)
         {
-            m_host->RunLiveChecks(true, false);
+            m_host->OpenInteractiveErcDialog();
         }
     });
     m_buttons.push_back(m_runErcBtn);
     actionRow->Add(m_runErcBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(2));
+
+    m_drcConfigBtn = new MacToolbarButton(
+        this, wxID_ANY, wxString::FromUTF8("检查项..."),
+        MacIconId::None, MacButtonVariant::Capsule);
+    m_drcConfigBtn->SetUseParentBg(true);
+    m_drcConfigBtn->SetMinHeightDip(25);
+    m_drcConfigBtn->SetToolTip(wxString::FromUTF8("配置本次要执行的 PCB DRC 检查项（运行完自动同步到左侧检查栏）"));
+    m_drcConfigBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
+    {
+        if (m_host)
+        {
+            m_host->OpenPcbDrcConfigDialog();
+        }
+    });
+    m_buttons.push_back(m_drcConfigBtn);
+    actionRow->Add(m_drcConfigBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
 
     m_runDrcBtn = new MacToolbarButton(
         this, wxID_ANY, wxString::FromUTF8("DRC"),
         MacIconId::None, MacButtonVariant::Ghost);
     m_runDrcBtn->SetUseParentBg(true);
     m_runDrcBtn->SetMinHeightDip(25);
-    m_runDrcBtn->SetToolTip(wxString::FromUTF8("仅运行 PCB 设计规则检查 (DRC)"));
+    m_runDrcBtn->SetToolTip(wxString::FromUTF8("按上次已选检查项一键静默重跑 PCB DRC 并刷新列表"));
     m_runDrcBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
     {
         if (m_host)
@@ -910,8 +998,8 @@ LIXTEEN_CHECK_INSPECTOR_PANE::LIXTEEN_CHECK_INSPECTOR_PANE(
         MacIconId::None, MacButtonVariant::Capsule);
     m_aiScopeBtn->SetUseParentBg(true);
     m_aiScopeBtn->SetHasDropdown(true);
-    m_aiScopeBtn->SetMinHeightDip(25);
-    m_aiScopeBtn->SetFlexibleWidth(true, 54);
+    m_aiScopeBtn->SetMinHeightDip(26);
+    m_aiScopeBtn->SetFlexibleWidth(true, 76);
     m_aiScopeBtn->SetToolTip(wxString::FromUTF8("选择 AI 审查范围：按设计进度自动判断 / 仅原理图 / 仅 PCB / 原理图+PCB"));
     m_aiScopeBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { onAiScopeDropdown(); });
     m_buttons.push_back(m_aiScopeBtn);
@@ -966,6 +1054,7 @@ LIXTEEN_CHECK_INSPECTOR_PANE::LIXTEEN_CHECK_INSPECTOR_PANE(
 
     m_searchInput = new wxTextCtrl(m_filterCard, wxID_ANY, wxEmptyString,
                                    wxDefaultPosition, wxSize(FromDIP(64), -1), wxBORDER_NONE);
+    LixteenSetWindowFontRole(m_searchInput, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
     m_searchInput->SetHint(wxString::FromUTF8("过滤规则或位号…"));
     m_searchInput->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { RefreshFromBoard(); });
     filterRow->Add(m_searchInput, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
@@ -1138,6 +1227,10 @@ void LIXTEEN_CHECK_INSPECTOR_PANE::updateResponsiveWidthLayout(int aWidthPx, boo
         const bool isSch = (m_editorContext == EditorCheckContext::SchematicErc);
         changed |= setLbl(m_runErcBtn, wxString::FromUTF8((isSch && nextTier == 0) ? "运行 ERC" : "ERC"));
     }
+    if (m_drcConfigBtn)
+    {
+        changed |= setLbl(m_drcConfigBtn, wxString::FromUTF8(nextTier >= 1 ? "项" : "检查项..."));
+    }
     if (m_runDrcBtn)
     {
         const bool isPcb = (m_editorContext == EditorCheckContext::PcbDrc);
@@ -1308,6 +1401,10 @@ void LIXTEEN_CHECK_INSPECTOR_PANE::SetEditorCheckContext(EditorCheckContext aCon
             m_runErcBtn->SetVariant(MacButtonVariant::Ghost);
             m_runErcBtn->SetSemanticTint(MacSemanticTint::None);
         }
+    }
+    if (m_drcConfigBtn)
+    {
+        m_drcConfigBtn->Show(isPcb || isAll);
     }
     if (m_runDrcBtn)
     {

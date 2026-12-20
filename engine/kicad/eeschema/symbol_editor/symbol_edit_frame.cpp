@@ -143,6 +143,10 @@ SYMBOL_EDIT_FRAME::SYMBOL_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
 
     m_settings = GetAppSettings<SYMBOL_EDITOR_SETTINGS>( "symbol_editor" );
     LoadSettings( m_settings );
+    // Default hidden fields OFF on open so metadata text never piles over symbol geometry
+    // (1-click toggle available in Sequoia header bar Row 1).
+    m_settings->m_ShowHiddenFields = false;
+    GetRenderSettings()->m_ShowHiddenFields = false;
 
     m_libMgr = new LIB_SYMBOL_LIBRARY_MANAGER( *this );
 
@@ -193,12 +197,13 @@ SYMBOL_EDIT_FRAME::SYMBOL_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
                       .Top().Layer( 6 ) );
 
     m_lixteenSymStudioBar = new lixteen::sym_studio::LixteenSymStudioBar( this );
+    const int symStudioBarH = m_lixteenSymStudioBar->GetPreferredHeightPx();
     m_auimgr.AddPane( m_lixteenSymStudioBar, wxAuiPaneInfo().Name( "LixteenSymStudioBar" )
                       .ToolbarPane().Top().Layer( 5 ).Row( 0 ).Position( 0 )
                       .Gripper( false ).CaptionVisible( false ).CloseButton( false )
                       .Floatable( false ).DockFixed( true )
-                      .MinSize( FromDIP( wxSize( 420, 34 ) ) )
-                      .BestSize( FromDIP( wxSize( 960, 34 ) ) ) );
+                      .MinSize( wxSize( FromDIP( 460 ), symStudioBarH ) )
+                      .BestSize( wxSize( FromDIP( 1280 ), symStudioBarH ) ) );
 
     Bind( wxEVT_CHAR_HOOK, [this]( wxKeyEvent& aEvt ) {
         if( m_lixteenSymStudioBar && m_lixteenSymStudioBar->HandleCharHook( aEvt ) )
@@ -236,23 +241,36 @@ SYMBOL_EDIT_FRAME::SYMBOL_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
     // in config, broken settings can happen.
     RestoreAuiLayout();
 
-    // Protect against broken saved Perspective() due to bugs in previous version
-    // This is currently a workaround.
-    m_auimgr.GetPane( "TopMainToolbar" ).Top().Layer( 6 ).Position(0).Show( true );
-    m_auimgr.GetPane( "LixteenSymStudioBar" ).Top().Layer( 5 ).Show( true );
-    m_auimgr.GetPane( "LeftToolbar" ).Position(0).Show( true );
-    m_auimgr.GetPane( "RightToolbar" ).Show( true );
+    // Unify with Lixteen Sequoia main workbench: use the dual-row Sequoia Studio bar by default
+    // and hide cluttered legacy KiCad toolbars & bottom MsgPanel (restorable via "侧栏 ▾" menu).
+    m_auimgr.GetPane( "TopMainToolbar" ).Top().Layer( 6 ).Position( 0 ).Show( false );
+    m_auimgr.GetPane( "LixteenSymStudioBar" ).Top().Layer( 5 ).Row( 0 ).Position( 0 )
+            .MinSize( wxSize( FromDIP( 460 ), symStudioBarH ) )
+            .BestSize( wxSize( FromDIP( 1280 ), symStudioBarH ) )
+            .Show( true );
+    m_auimgr.GetPane( "LeftToolbar" ).Position( 0 ).Show( false );
+    m_auimgr.GetPane( "RightToolbar" ).Show( false );
+    m_auimgr.GetPane( "MsgPanel" ).Show( false );
 
     // Show or hide m_propertiesPanel depending on current settings:
     wxAuiPaneInfo& propertiesPaneInfo = m_auimgr.GetPane( PropertiesPaneName() );
     wxAuiPaneInfo& selectionFilterPane = m_auimgr.GetPane( wxS( "SelectionFilter" ) );
-    // The selection filter doesn't need to grow in the vertical direction when docked
+    // Guarantee Selection Filter renders every row with zero vertical clipping
+    const wxSize sfBest = m_selectionFilterPanel->GetBestSize();
+    const int    sfH    = std::max( FromDIP( LixteenScaleUiDip( 156 ) ), sfBest.y + FromDIP( 6 ) );
+    selectionFilterPane.Right().Layer( 3 ).Position( 1 )
+                       .MinSize( FromDIP( 220 ), sfH )
+                       .BestSize( FromDIP( 268 ), sfH );
     selectionFilterPane.dock_proportion = 0;
 
     propertiesPaneInfo.Show( m_settings->m_AuiPanels.show_properties );
     updateSelectionFilterVisbility();
 
     FinishAUIInitialization();
+    LixteenApplyWindowChromeTheme( this );
+    LixteenApplyUiFontToWindowTree( this );
+    if( m_lixteenSymStudioBar )
+        m_lixteenSymStudioBar->ApplyTheme();
 
     // Can't put this in LoadSettings, because it has to be called before setupTools :/
     SCH_SELECTION_TOOL* selTool = GetToolManager()->GetTool<SCH_SELECTION_TOOL>();

@@ -14,24 +14,30 @@
 #include <pad.h>
 #include <pcb_field.h>
 #include <pcb_shape.h>
+#include <settings/color_settings.h>
 #include <tool/actions.h>
 #include <tool/tool_manager.h>
 #include <tools/pcb_actions.h>
 #include <tools/pcb_selection_tool.h>
 #include <view/view.h>
 #include <view/view_item.h>
+#include <widgets/lixteen_sequoia_studio_bar_base.h>
 #include <widgets/wx_infobar.h>
 
 #include <wx/button.h>
 #include <wx/dcbuffer.h>
+#include <wx/dialog.h>
 #include <wx/graphics.h>
+#include <wx/menu.h>
 #include <wx/panel.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <functional>
 #include <iomanip>
 #include <memory>
 #include <sstream>
@@ -47,7 +53,6 @@ inline std::vector<library::PadGeometryInfo> CollectFootprintPads( const FOOTPRI
     if( !aFp )
         return pads;
 
-    // Identify center thermal EP pad heuristically (largest SMD pad near center with area >= 3x median)
     std::vector<double> areas;
     for( const PAD* pad : aFp->Pads() )
     {
@@ -72,10 +77,9 @@ inline std::vector<library::PadGeometryInfo> CollectFootprintPads( const FOOTPRI
         g.x_mm    = pcbIUScale.IUTomm( pos.x );
         g.y_mm    = pcbIUScale.IUTomm( pos.y );
 
-        // Compute axis-aligned bounding size accounting for 90deg pad rotation
-        const double rawW = pcbIUScale.IUTomm( pad->GetSize( F_Cu ).x );
-        const double rawH = pcbIUScale.IUTomm( pad->GetSize( F_Cu ).y );
-        const double deg  = std::fmod( std::abs( pad->GetOrientationDegrees() ), 180.0 );
+        const double rawW  = pcbIUScale.IUTomm( pad->GetSize( F_Cu ).x );
+        const double rawH  = pcbIUScale.IUTomm( pad->GetSize( F_Cu ).y );
+        const double deg   = std::fmod( std::abs( pad->GetOrientationDegrees() ), 180.0 );
         const bool   rot90 = ( deg > 45.0 && deg < 135.0 );
         g.w_mm    = rot90 ? rawH : rawW;
         g.h_mm    = rot90 ? rawW : rawH;
@@ -151,6 +155,294 @@ inline std::vector<library::Segment2D> CollectSilkSegments( const FOOTPRINT* aFp
 }
 
 // ============================================================================
+// Left Single-Column Switchable Dock Host: [ 封装库 | 外观图层 ]
+// Matches Lixteen EDA Main PCB Workbench (Left: Library/Layers, Right: Properties/Filter)
+// ============================================================================
+class LixteenFpLeftDockHost final : public wxPanel
+{
+public:
+    LixteenFpLeftDockHost( wxWindow* aParent, wxWindow* aLibTreePane, wxWindow* aAppearancePane )
+        : wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN ),
+          m_libPane( aLibTreePane ),
+          m_layersPane( aAppearancePane )
+    {
+        auto* root = new wxBoxSizer( wxVERTICAL );
+        m_contentHost = new wxPanel( this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                     wxNO_BORDER | wxCLIP_CHILDREN );
+        auto* contentSz = new wxBoxSizer( wxVERTICAL );
+
+        if( m_libPane )
+        {
+            m_libPane->Reparent( m_contentHost );
+            m_libPane->Show( true );
+            contentSz->Add( m_libPane, 1, wxEXPAND );
+        }
+        if( m_layersPane )
+        {
+            m_layersPane->Reparent( m_contentHost );
+            m_layersPane->Show( false );
+            contentSz->Add( m_layersPane, 1, wxEXPAND );
+        }
+        m_contentHost->SetSizer( contentSz );
+        root->Add( m_contentHost, 1, wxEXPAND );
+
+        m_tabStrip = new BottomTabStrip( this );
+        root->Add( m_tabStrip, 0, wxEXPAND );
+
+        SetSizer( root );
+        ApplyTheme();
+    }
+
+    void SetActiveTab( int aIdx, bool aNotify = true )
+    {
+        const int clamped = std::clamp( aIdx, 0, 1 );
+        m_activeTab = clamped;
+        if( m_libPane )    m_libPane->Show( clamped == 0 );
+        if( m_layersPane ) m_layersPane->Show( clamped == 1 );
+        if( m_tabStrip )   m_tabStrip->SetActiveIndex( clamped );
+        if( m_contentHost ) m_contentHost->Layout();
+        Layout();
+        Refresh( false );
+        if( aNotify && m_onTabChanged )
+            m_onTabChanged( clamped );
+    }
+
+    int GetActiveTab() const { return m_activeTab; }
+
+    void SetOnTabChanged( std::function<void( int )> aCb )
+    {
+        m_onTabChanged = std::move( aCb );
+    }
+
+    void ApplyTheme()
+    {
+        const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
+        SetBackgroundColour( pal.surfaceBg );
+        if( m_contentHost ) m_contentHost->SetBackgroundColour( pal.surfaceBg );
+        if( m_tabStrip )    m_tabStrip->RefreshMetricsAndPaint();
+        Refresh( false );
+    }
+
+private:
+    class BottomTabStrip final : public wxPanel
+    {
+    public:
+        explicit BottomTabStrip( LixteenFpLeftDockHost* aOwner )
+            : wxPanel( aOwner, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                       wxNO_BORDER | wxFULL_REPAINT_ON_RESIZE ),
+              m_owner( aOwner )
+        {
+            SetName( wxS( "LixteenSkipTheme" ) );
+            SetBackgroundStyle( wxBG_STYLE_PAINT );
+            SetCursor( wxCursor( wxCURSOR_HAND ) );
+            m_labels[0] = wxString::FromUTF8( "封装库" );
+            m_labels[1] = wxString::FromUTF8( "外观图层" );
+            RefreshMetricsAndPaint();
+
+            Bind( wxEVT_PAINT, &BottomTabStrip::onPaint, this );
+            Bind( wxEVT_ERASE_BACKGROUND, []( wxEraseEvent& ) {} );
+            Bind( wxEVT_MOTION, [this]( wxMouseEvent& e ) {
+                const int h = hitTab( e.GetPosition() );
+                if( h != m_hoverIdx )
+                {
+                    m_hoverIdx = h;
+                    Refresh( false );
+                }
+            } );
+            Bind( wxEVT_LEAVE_WINDOW, [this]( wxMouseEvent& ) {
+                if( m_hoverIdx != -1 )
+                {
+                    m_hoverIdx = -1;
+                    Refresh( false );
+                }
+            } );
+            Bind( wxEVT_LEFT_DOWN, [this]( wxMouseEvent& e ) {
+                const int h = hitTab( e.GetPosition() );
+                if( h >= 0 && m_owner )
+                    m_owner->SetActiveTab( h, true );
+            } );
+            Bind( wxEVT_DPI_CHANGED, [this]( wxDPIChangedEvent& e ) {
+                e.Skip();
+                RefreshMetricsAndPaint();
+                if( wxWindow* p = GetParent() ) p->Layout();
+            } );
+        }
+
+        void RefreshMetricsAndPaint()
+        {
+            const int h = FromDIP( LixteenScaleUiDip( 36 ) );
+            SetMinSize( wxSize( FromDIP( 140 ), h ) );
+            SetMaxSize( wxSize( -1, h ) );
+            InvalidateBestSize();
+            Refresh( false );
+        }
+
+        void SetActiveIndex( int aIdx )
+        {
+            const int c = std::clamp( aIdx, 0, 1 );
+            if( m_activeIdx != c )
+            {
+                m_activeIdx = c;
+                Refresh( false );
+            }
+        }
+
+    private:
+        int hitTab( const wxPoint& aPt ) const
+        {
+            const wxSize sz = GetClientSize();
+            const int padX = FromDIP( 6 );
+            const int padY = FromDIP( 4 );
+            const int avail = std::max( 60, sz.x - padX * 2 );
+            const int half = avail / 2;
+            if( aPt.y < padY || aPt.y > sz.y - padY ) return -1;
+            if( aPt.x >= padX && aPt.x < padX + half ) return 0;
+            if( aPt.x >= padX + half && aPt.x <= sz.x - padX ) return 1;
+            return -1;
+        }
+
+        void onPaint( wxPaintEvent& )
+        {
+            wxAutoBufferedPaintDC dc( this );
+            const wxSize sz = GetClientSize();
+            if( sz.x <= 6 || sz.y <= 6 ) return;
+
+            const LIXTEEN_UI_PALETTE& pal    = LixteenGetActiveUiPalette();
+            const bool                isDark = pal.dark;
+
+            dc.SetPen( *wxTRANSPARENT_PEN );
+            dc.SetBrush( wxBrush( pal.subBarBg ) );
+            dc.DrawRectangle( 0, 0, sz.x, sz.y );
+
+            struct Run { wxString txt; wxFont fn; wxColour col; int x; int y; };
+            std::vector<Run> runs;
+            {
+                std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+                if( !gc ) return;
+                gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
+
+                gc->SetPen( wxPen( pal.hairline, 1.0 ) );
+                gc->StrokeLine( 0.0, 0.5, static_cast<double>( sz.x ), 0.5 );
+
+                const int padX = FromDIP( 6 );
+                const int padY = FromDIP( 4 );
+                const double trackX = static_cast<double>( padX );
+                const double trackY = static_cast<double>( padY );
+                const double trackW = std::max( 60.0, static_cast<double>( sz.x - padX * 2 ) );
+                const double trackH = std::max( 20.0, static_cast<double>( sz.y - padY * 2 ) );
+                const double trRad  = std::min( static_cast<double>( FromDIP( 8 ) ), trackH * 0.35 );
+
+                gc->SetBrush( wxBrush( pal.pillSlotBg ) );
+                gc->SetPen( *wxTRANSPARENT_PEN );
+                gc->DrawRoundedRectangle( trackX, trackY, trackW, trackH, trRad );
+
+                const double innerPad = FromDIP( 2 );
+                const double segW     = std::max( 24.0, ( trackW - innerPad * 2.0 ) * 0.5 );
+                const double segH     = std::max( 16.0, trackH - innerPad * 2.0 );
+                const double segRad   = std::max( 4.5, trRad - 1.5 );
+
+                for( int i = 0; i < 2; ++i )
+                {
+                    const double rx = trackX + innerPad + i * segW;
+                    const double ry = trackY + innerPad;
+                    const bool active = ( i == m_activeIdx );
+                    const bool hover  = ( i == m_hoverIdx );
+
+                    if( active )
+                    {
+                        if( !isDark )
+                        {
+                            gc->SetBrush( wxBrush( wxColour( 0, 0, 0, 14 ) ) );
+                            gc->SetPen( *wxTRANSPARENT_PEN );
+                            gc->DrawRoundedRectangle( rx, ry + 1.0, segW, segH, segRad );
+                        }
+                        gc->SetBrush( wxBrush( pal.pillActiveBg ) );
+                        gc->SetPen( wxPen( isDark ? wxColour( 255, 255, 255, 24 ) : pal.pillActiveBorder, 1.0 ) );
+                        gc->DrawRoundedRectangle( rx + 0.5, ry + 0.5, segW - 1.0, segH - 1.0, segRad );
+                    }
+                    else if( hover )
+                    {
+                        gc->SetBrush( wxBrush( pal.btnHoverBg ) );
+                        gc->SetPen( *wxTRANSPARENT_PEN );
+                        gc->DrawRoundedRectangle( rx + 1.0, ry + 1.0, segW - 2.0, segH - 2.0, segRad );
+                    }
+
+                    const wxFont   fn = LixteenMakeUiFont( active ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL, -0.8 );
+                    const wxColour fg = active ? ( isDark ? pal.accentBlueSoftFg : pal.accentBlue )
+                                               : ( hover ? pal.textPrimary : pal.textToolbarIdle );
+                    dc.SetFont( fn );
+                    int tw = 0, th = 0;
+                    dc.GetTextExtent( m_labels[static_cast<size_t>( i )], &tw, &th );
+
+                    const double icoSz = static_cast<double>( FromDIP( LixteenScaleUiDip( 12 ) ) );
+                    const double gap   = static_cast<double>( FromDIP( 4 ) );
+                    const bool   showI = ( segW >= static_cast<double>( FromDIP( 76 ) ) );
+                    const double cw    = ( showI ? ( icoSz + gap ) : 0.0 ) + tw;
+                    const double x0    = rx + std::max( static_cast<double>( FromDIP( 4 ) ), ( segW - cw ) * 0.5 );
+                    const double cy    = ry + segH * 0.5;
+
+                    if( showI )
+                    {
+                        gc->SetPen( wxPen( fg, 1.3 ) );
+                        gc->SetBrush( *wxTRANSPARENT_BRUSH );
+                        if( i == 0 )
+                        {
+                            // Footprint IC chip icon
+                            gc->DrawRoundedRectangle( x0 + FromDIP( 2 ), cy - FromDIP( 4 ),
+                                                      icoSz - FromDIP( 4 ), FromDIP( 8 ), FromDIP( 1.5 ) );
+                            gc->StrokeLine( x0, cy - FromDIP( 2 ), x0 + FromDIP( 2 ), cy - FromDIP( 2 ) );
+                            gc->StrokeLine( x0, cy + FromDIP( 2 ), x0 + FromDIP( 2 ), cy + FromDIP( 2 ) );
+                            gc->StrokeLine( x0 + icoSz - FromDIP( 2 ), cy - FromDIP( 2 ), x0 + icoSz, cy - FromDIP( 2 ) );
+                            gc->StrokeLine( x0 + icoSz - FromDIP( 2 ), cy + FromDIP( 2 ), x0 + icoSz, cy + FromDIP( 2 ) );
+                        }
+                        else
+                        {
+                            // Stacked layers diamond icon
+                            const double icx = x0 + icoSz * 0.5;
+                            wxGraphicsPath p1 = gc->CreatePath();
+                            p1.MoveToPoint( icx, cy - icoSz * 0.36 );
+                            p1.AddLineToPoint( x0 + icoSz * 0.92, cy - icoSz * 0.06 );
+                            p1.AddLineToPoint( icx, cy + icoSz * 0.24 );
+                            p1.AddLineToPoint( x0 + icoSz * 0.08, cy - icoSz * 0.06 );
+                            p1.CloseSubpath();
+                            gc->StrokePath( p1 );
+                            wxGraphicsPath p2 = gc->CreatePath();
+                            p2.MoveToPoint( x0 + icoSz * 0.14, cy + icoSz * 0.20 );
+                            p2.AddLineToPoint( icx, cy + icoSz * 0.44 );
+                            p2.AddLineToPoint( x0 + icoSz * 0.86, cy + icoSz * 0.20 );
+                            gc->StrokePath( p2 );
+                        }
+                    }
+                    const double tx = showI ? ( x0 + icoSz + gap ) : x0;
+                    runs.push_back( { m_labels[static_cast<size_t>( i )], fn, fg,
+                                      static_cast<int>( std::lround( tx ) ),
+                                      static_cast<int>( std::lround( cy - th * 0.5 ) ) } );
+                }
+            }
+            dc.SetBackgroundMode( wxBRUSHSTYLE_TRANSPARENT );
+            for( const auto& r : runs )
+            {
+                dc.SetFont( r.fn );
+                dc.SetTextForeground( r.col );
+                dc.DrawText( r.txt, r.x, r.y );
+            }
+        }
+
+        LixteenFpLeftDockHost* m_owner = nullptr;
+        std::array<wxString, 2> m_labels;
+        int m_activeIdx = 0;
+        int m_hoverIdx  = -1;
+    };
+
+    wxPanel*                  m_contentHost = nullptr;
+    wxWindow*                 m_libPane     = nullptr;
+    wxWindow*                 m_layersPane  = nullptr;
+    BottomTabStrip*           m_tabStrip    = nullptr;
+    int                       m_activeTab   = 0;
+    std::function<void( int )> m_onTabChanged;
+};
+
+// ============================================================================
 // Live OpenGL/Cairo GAL Overlay for Key Footprint Dimensions (D key)
 // ============================================================================
 class LixteenFpDimOverlay final : public KIGFX::VIEW_ITEM
@@ -162,11 +454,7 @@ public:
     {
     }
 
-    void SetEnabled( bool aEnable )
-    {
-        m_enabled = aEnable;
-    }
-
+    void SetEnabled( bool aEnable ) { m_enabled = aEnable; }
     bool IsEnabled() const { return m_enabled; }
 
     wxString GetClass() const override { return wxT( "LixteenFpDimOverlay" ); }
@@ -178,10 +466,7 @@ public:
         return b;
     }
 
-    std::vector<int> ViewGetLayers() const override
-    {
-        return { LAYER_GP_OVERLAY };
-    }
+    std::vector<int> ViewGetLayers() const override { return { LAYER_GP_OVERLAY }; }
 
     void ViewDraw( int /*aLayer*/, KIGFX::VIEW* aView ) const override
     {
@@ -210,7 +495,6 @@ public:
         gal->SetLineWidth( pcbIUScale.mmToIU( 0.04 ) );
         gal->SetStrokeColor( KIGFX::COLOR4D( 0.22, 0.74, 0.97, 0.92 ) );
 
-        // Outer span Z dimension line above footprint
         gal->DrawLine( VECTOR2D( minX, topY ), VECTOR2D( maxX, topY ) );
         gal->DrawLine( VECTOR2D( minX, minY ), VECTOR2D( minX, topY ) );
         gal->DrawLine( VECTOR2D( maxX, minY ), VECTOR2D( maxX, topY ) );
@@ -220,14 +504,11 @@ public:
         gal->DrawLine( VECTOR2D( maxX, minY ), VECTOR2D( rightX, minY ) );
         gal->DrawLine( VECTOR2D( maxX, maxY ), VECTOR2D( rightX, maxY ) );
 
-        // Draw crisp dimension readout using GAL stroke text
         gal->SetGlyphSize( VECTOR2D( pcbIUScale.mmToIU( 0.32 ), pcbIUScale.mmToIU( 0.32 ) ) );
         gal->SetHorizontalJustify( GR_TEXT_H_ALIGN_CENTER );
         gal->SetVerticalJustify( GR_TEXT_V_ALIGN_BOTTOM );
 
-        auto fmtMm = []( double v ) -> wxString {
-            return wxString::Format( "%.2fmm", v );
-        };
+        auto fmtMm = []( double v ) -> wxString { return wxString::Format( "%.2fmm", v ); };
 
         gal->BitmapText( wxString::FromUTF8( "Z_X = " ) + fmtMm( metrics.outer_span_x_mm )
                              + wxString::FromUTF8( "  |  e = " ) + fmtMm( metrics.min_pitch_mm )
@@ -252,91 +533,23 @@ private:
 };
 
 // ============================================================================
-// Sleek Sequoia Studio Quickbar Mounted Inside FOOTPRINT_EDIT_FRAME
+// macOS Sequoia Dual-Row Workbench Header Bar Mounted Inside FOOTPRINT_EDIT_FRAME
 // ============================================================================
-class LixteenFpStudioBar final : public wxPanel
+class LixteenFpStudioBar final : public lixteen::studio_ui::LixteenSequoiaStudioBarBase
 {
 public:
     explicit LixteenFpStudioBar( FOOTPRINT_EDIT_FRAME* aFrame )
-        : wxPanel( aFrame, wxID_ANY, wxDefaultPosition, wxSize( -1, 34 ) ),
+        : LixteenSequoiaStudioBarBase( aFrame ),
           m_frame( aFrame )
     {
-        SetMinSize( wxSize( 420, 34 ) );
-        auto* sizer = new wxBoxSizer( wxHORIZONTAL );
-
-        auto addPill = [&]( const char* aLabel, const char* aTip, std::function<void()> aCb ) -> wxButton*
-        {
-            auto* btn = new wxButton( this, wxID_ANY, wxString::FromUTF8( aLabel ),
-                                      wxDefaultPosition, wxSize( -1, 24 ), wxBU_EXACTFIT );
-            btn->SetToolTip( wxString::FromUTF8( aTip ) );
-            btn->Bind( wxEVT_BUTTON, [cb = std::move( aCb )]( wxCommandEvent& ) { cb(); } );
-            m_buttons.push_back( btn );
-            sizer->Add( btn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 4 );
-            return btn;
-        };
-
-        addPill( "一焊盘阵列 (A)", "选中 1 个母焊盘一次生成双排 SOP / 四边 QFN+EP / BGA 镂空 / 单排阵列",
-                 [this]() { RunMultiSideArray(); } );
-        addPill( "焊盘栈 (Shift+P)", "可复用命名焊盘栈管理器，修改一处联动全封装同类焊盘并验算阻焊桥",
-                 [this]() { RunPadstackManager(); } );
-        addPill( "丝印裁切 (S)", "一键丝印避让焊盘裁切 (>=0.15mm) + 统一 0.10mm 细丝印 + 补齐 1 脚圆点",
-                 [this]() { RunSilkscreenClip(); } );
-        addPill( "占位+装配 (C)", "一键按当前密度余量生成标准 F.CrtYd 占位框与带 1 脚斜角 F.Fab 装配框",
-                 [this]() { RunCourtyardAndFab(); } );
-        addPill( "EP分窗 (Shift+V)", "为中心散热焊盘自动生成 62% 矩阵钢网开窗与防漏锡散热过孔阵列",
-                 [this]() { RunEpStencilAndVias(); } );
-        m_densityBtn = addPill( "密度: N (Alt+H)", "循环切换标准 N / 高密 _HD / 手焊 M 焊盘与占位尺寸",
-                                [this]() { CycleDensity(); } );
-        addPill( "原点归位 (Shift+O)", "一键将封装原点对齐至 SMD 焊盘中心或 THT 1 脚中心",
-                [this]() { RunOriginSnap(); } );
-        addPill( "一键规范 (Ctrl+Shift+K)", "一次执行原点归位 + 丝印避让裁切 + Courtyard/Fab + EP分窗 + 位号规范",
-                 [this]() { RunCleanAll(); } );
-        m_dimBtn = addPill( "标尺 (D)", "在画布实时叠加外跨距 Z / 内距 G / 间距 e / 阻焊桥尺寸标尺",
-                            [this]() { ToggleDimensionsOverlay(); } );
-        addPill( "mm/mil (Q)", "一键瞬切毫米与密耳单位",
-                 [this]() { ToggleUnitMmMil(); } );
-        addPill( "格点 (G)", "在 0.05 / 0.10 / 0.25 / 0.50 / 0.65 / 1.27 mm 封装常用格点间循环",
-                 [this]() { CycleGrid(); } );
-
-        sizer->AddStretchSpacer();
-
-        m_lrcBtn = new wxButton( this, wxID_ANY, wxString::FromUTF8( "LRC 体检 (F9)" ),
-                                 wxDefaultPosition, wxSize( -1, 24 ), wxBU_EXACTFIT );
-        m_lrcBtn->SetToolTip( wxString::FromUTF8( "点击运行 10 项封装实时体检 (阻焊桥 / 丝印 / 占位框 / 原点 / EP)" ) );
-        m_lrcBtn->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { RunLrcReport( true ); } );
-        sizer->Add( m_lrcBtn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 6 );
-
-        SetSizer( sizer );
+        buildItems();
+        StartStateSyncTimer( [this]() { syncLiveState(); }, 250 );
         ApplyTheme();
     }
 
     ~LixteenFpStudioBar() override
     {
         detachOverlay();
-    }
-
-    void ApplyTheme()
-    {
-        const LIXTEEN_THEME_MODE mode = LixteenGetActiveThemeMode();
-        const bool isDark = ( mode == LIXTEEN_THEME_MODE::DARK );
-        const bool isEye  = ( mode == LIXTEEN_THEME_MODE::EYECARE );
-
-        const wxColour bg  = isDark ? wxColour( 27, 31, 39 ) : ( isEye ? wxColour( 234, 242, 236 ) : wxColour( 245, 247, 250 ) );
-        const wxColour bbg = isDark ? wxColour( 40, 46, 58 ) : ( isEye ? wxColour( 244, 248, 245 ) : wxColour( 255, 255, 255 ) );
-        const wxColour fg  = isDark ? wxColour( 234, 239, 247 ) : wxColour( 24, 30, 42 );
-
-        SetBackgroundColour( bg );
-        for( wxButton* b : m_buttons )
-        {
-            b->SetBackgroundColour( bbg );
-            b->SetForegroundColour( fg );
-        }
-        if( m_lrcBtn )
-        {
-            m_lrcBtn->SetBackgroundColour( isDark ? wxColour( 22, 68, 52 ) : wxColour( 220, 252, 231 ) );
-            m_lrcBtn->SetForegroundColour( isDark ? wxColour( 110, 231, 183 ) : wxColour( 21, 128, 61 ) );
-        }
-        Refresh();
     }
 
     void RefreshLrcBadge()
@@ -395,6 +608,143 @@ public:
         return false;
     }
 
+    // ---- Dedicated One-Click Origin Actions (Center / Pin 1 / Interactive Pick / Custom XY) ----
+    void SetOriginToPadCenter()
+    {
+        FOOTPRINT* fp = getFootprint();
+        if( !fp ) return;
+        const auto pads = CollectFootprintPads( fp );
+        if( pads.empty() )
+        {
+            showBanner( wxString::FromUTF8( "当前封装没有焊盘，无法计算焊盘几何中心" ), wxICON_WARNING );
+            return;
+        }
+        const auto m = library::ComputeFootprintMetrics( pads );
+        const double cx = 0.5 * ( m.pad_bounds.min_x + m.pad_bounds.max_x );
+        const double cy = 0.5 * ( m.pad_bounds.min_y + m.pad_bounds.max_y );
+        if( std::hypot( cx, cy ) < 0.002 )
+        {
+            showBanner( wxString::FromUTF8( "封装原点已位于全部焊盘几何中心 (0, 0)" ) );
+            return;
+        }
+        shiftFootprintOriginByMm( fp, -cx, -cy, wxString::FromUTF8( "设置封装原点为焊盘几何中心" ) );
+        showBanner( wxString::Format(
+            wxString::FromUTF8( "封装原点已设为全部焊盘几何中心（平移 ΔX=%.3f, ΔY=%.3f mm）" ), -cx, -cy ) );
+    }
+
+    void SetOriginToPin1()
+    {
+        FOOTPRINT* fp = getFootprint();
+        if( !fp || fp->Pads().empty() )
+        {
+            showBanner( wxString::FromUTF8( "当前封装没有焊盘，无法定位 1 脚" ), wxICON_WARNING );
+            return;
+        }
+        PAD* pin1 = nullptr;
+        for( PAD* p : fp->Pads() )
+        {
+            if( p && p->GetNumber() == wxS( "1" ) ) { pin1 = p; break; }
+        }
+        if( !pin1 )
+        {
+            for( PAD* p : fp->Pads() )
+            {
+                if( p && p->GetNumber().Upper() == wxS( "A1" ) ) { pin1 = p; break; }
+            }
+        }
+        if( !pin1 )
+            pin1 = fp->Pads().front();
+        if( !pin1 )
+            return;
+
+        const double px = pcbIUScale.IUTomm( pin1->GetPosition().x );
+        const double py = pcbIUScale.IUTomm( pin1->GetPosition().y );
+        const wxString pNum = pin1->GetNumber().IsEmpty() ? wxString::FromUTF8( "首脚" ) : pin1->GetNumber();
+        if( std::hypot( px, py ) < 0.002 )
+        {
+            showBanner( wxString::Format( wxString::FromUTF8( "封装原点已位于 %s 脚焊盘中心" ), pNum ) );
+            return;
+        }
+        shiftFootprintOriginByMm( fp, -px, -py, wxString::FromUTF8( "设置封装原点为 1 脚焊盘中心" ) );
+        showBanner( wxString::Format(
+            wxString::FromUTF8( "封装原点已设为焊盘 [%s] 中心（平移 ΔX=%.3f, ΔY=%.3f mm）" ), pNum, -px, -py ) );
+    }
+
+    void PromptCustomOriginXY()
+    {
+        FOOTPRINT* fp = getFootprint();
+        if( !fp ) return;
+
+        const auto pads = CollectFootprintPads( fp );
+        double suggestX = 0.0, suggestY = 0.0;
+        if( !pads.empty() )
+        {
+            const auto m = library::ComputeFootprintMetrics( pads );
+            suggestX = 0.5 * ( m.pad_bounds.min_x + m.pad_bounds.max_x );
+            suggestY = 0.5 * ( m.pad_bounds.min_y + m.pad_bounds.max_y );
+        }
+
+        wxDialog dlg( m_frame, wxID_ANY, wxString::FromUTF8( "自定义设置封装原点 (mm)" ),
+                      wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE );
+        auto* root = new wxBoxSizer( wxVERTICAL );
+
+        auto* title = new wxStaticText( &dlg, wxID_ANY, wxString::FromUTF8( "输入目标新原点坐标（相对当前原点）" ) );
+        LixteenSetWindowFontRole( title, LIXTEEN_FONT_ROLE::SECTION_TITLE );
+        root->Add( title, 0, wxLEFT | wxRIGHT | wxTOP, dlg.FromDIP( 14 ) );
+
+        auto* hint = new wxStaticText( &dlg, wxID_ANY,
+            wxString::Format( wxString::FromUTF8( "当前焊盘几何中心约 (%.3f, %.3f) mm；确定后会将该坐标设为新原点 (0, 0)。" ),
+                              suggestX, suggestY ) );
+        LixteenSetWindowFontRole( hint, LIXTEEN_FONT_ROLE::BODY_SECONDARY );
+        root->Add( hint, 0, wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, dlg.FromDIP( 14 ) );
+
+        auto* grid = new wxFlexGridSizer( 2, 2, dlg.FromDIP( 8 ), dlg.FromDIP( 10 ) );
+        grid->AddGrowableCol( 1, 1 );
+
+        auto* lblX = new wxStaticText( &dlg, wxID_ANY, wxString::FromUTF8( "新原点 X (mm):" ) );
+        LixteenSetWindowFontRole( lblX, LIXTEEN_FONT_ROLE::BODY_PRIMARY );
+        auto* txtX = new wxTextCtrl( &dlg, wxID_ANY, wxString::Format( "%.3f", suggestX ),
+                                     wxDefaultPosition, wxSize( dlg.FromDIP( 180 ), -1 ) );
+        auto* lblY = new wxStaticText( &dlg, wxID_ANY, wxString::FromUTF8( "新原点 Y (mm):" ) );
+        LixteenSetWindowFontRole( lblY, LIXTEEN_FONT_ROLE::BODY_PRIMARY );
+        auto* txtY = new wxTextCtrl( &dlg, wxID_ANY, wxString::Format( "%.3f", suggestY ),
+                                     wxDefaultPosition, wxSize( dlg.FromDIP( 180 ), -1 ) );
+
+        grid->Add( lblX, 0, wxALIGN_CENTER_VERTICAL );
+        grid->Add( txtX, 1, wxEXPAND );
+        grid->Add( lblY, 0, wxALIGN_CENTER_VERTICAL );
+        grid->Add( txtY, 1, wxEXPAND );
+        root->Add( grid, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, dlg.FromDIP( 14 ) );
+
+        auto* btnRow = new wxBoxSizer( wxHORIZONTAL );
+        btnRow->AddStretchSpacer( 1 );
+        auto* cancelBtn = new wxButton( &dlg, wxID_CANCEL, wxString::FromUTF8( "取消" ) );
+        auto* okBtn     = new wxButton( &dlg, wxID_OK, wxString::FromUTF8( "设为原点" ) );
+        okBtn->SetDefault();
+        btnRow->Add( cancelBtn, 0, wxRIGHT, dlg.FromDIP( 8 ) );
+        btnRow->Add( okBtn, 0 );
+        root->Add( btnRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, dlg.FromDIP( 14 ) );
+
+        dlg.SetSizerAndFit( root );
+        LixteenApplyWindowChromeTheme( &dlg );
+        LixteenApplyRecursiveDialogTheme( &dlg, true );
+        LixteenApplyUiFontToWindowTree( &dlg );
+        dlg.CentreOnParent();
+
+        if( dlg.ShowModal() != wxID_OK )
+            return;
+
+        double targetX = 0.0, targetY = 0.0;
+        if( !txtX->GetValue().ToDouble( &targetX ) || !txtY->GetValue().ToDouble( &targetY ) )
+        {
+            showBanner( wxString::FromUTF8( "坐标格式无效，请输入合法的毫米数值（例如 0.000）" ), wxICON_WARNING );
+            return;
+        }
+        shiftFootprintOriginByMm( fp, -targetX, -targetY, wxString::FromUTF8( "自定义坐标设置封装原点" ) );
+        showBanner( wxString::Format(
+            wxString::FromUTF8( "已将原坐标 (%.3f, %.3f) mm 设为封装新原点 (0, 0)" ), targetX, targetY ) );
+    }
+
     void RunMultiSideArray()
     {
         FOOTPRINT* fp = getFootprint();
@@ -424,9 +774,7 @@ public:
 
         BOARD_COMMIT commit( m_frame );
         if( masterPad && res.value( "replace_selected_master", true ) )
-        {
             commit.Remove( masterPad );
-        }
 
         const double rrRatio = res.value( "roundrect_ratio", 0.25 );
         int          created = 0;
@@ -459,7 +807,7 @@ public:
 
             pad->SetNumber( wxString::FromUTF8( jp.value( "number", std::string( "1" ) ) ) );
             pad->SetSize( PADSTACK::ALL_LAYERS, VECTOR2I( pcbIUScale.mmToIU( jp.value( "w_mm", 0.85 ) ),
-                                    pcbIUScale.mmToIU( jp.value( "h_mm", 0.28 ) ) ) );
+                                                          pcbIUScale.mmToIU( jp.value( "h_mm", 0.28 ) ) ) );
             pad->SetPosition( VECTOR2I( pcbIUScale.mmToIU( jp.value( "x_mm", 0.0 ) ),
                                         pcbIUScale.mmToIU( jp.value( "y_mm", 0.0 ) ) ) );
             pad->SetLocalSolderMaskMargin( pcbIUScale.mmToIU( 0.05 ) );
@@ -467,7 +815,6 @@ public:
             ++created;
         }
 
-        // Add segmented paste apertures for EP if requested
         if( res.contains( "ep_paste_apertures" ) && res["ep_paste_apertures"].is_array() )
         {
             for( const auto& ap : res["ep_paste_apertures"] )
@@ -479,14 +826,13 @@ public:
                 pastePad->SetLayerSet( pasteOnly );
                 pastePad->SetShape( PADSTACK::ALL_LAYERS, PAD_SHAPE::RECTANGLE );
                 pastePad->SetSize( PADSTACK::ALL_LAYERS, VECTOR2I( pcbIUScale.mmToIU( ap.value( "w_mm", 0.8 ) ),
-                                             pcbIUScale.mmToIU( ap.value( "h_mm", 0.8 ) ) ) );
+                                                                   pcbIUScale.mmToIU( ap.value( "h_mm", 0.8 ) ) ) );
                 pastePad->SetPosition( VECTOR2I( pcbIUScale.mmToIU( ap.value( "x_mm", 0.0 ) ),
                                                  pcbIUScale.mmToIU( ap.value( "y_mm", 0.0 ) ) ) );
                 commit.Add( pastePad );
             }
         }
 
-        // Add thermal via pads inside EP if requested
         if( res.contains( "ep_thermal_vias" ) && res["ep_thermal_vias"].is_array() )
         {
             for( const auto& tv : res["ep_thermal_vias"] )
@@ -554,7 +900,6 @@ public:
         const bool   isCirc  = res.value( "is_circle", false );
 
         const VECTOR2I refSz = refPad->GetSize( F_Cu );
-        const auto     allInfo = CollectFootprintPads( fp );
 
         BOARD_COMMIT commit( m_frame );
         int          updated = 0;
@@ -578,7 +923,6 @@ public:
             }
             else
             {
-                // All non-EP pads
                 const double area = pcbIUScale.IUTomm( pad->GetSize( F_Cu ).x ) * pcbIUScale.IUTomm( pad->GetSize( F_Cu ).y );
                 match             = ( pad->GetLayerSet().test( F_Cu ) && area < 6.0 );
             }
@@ -589,7 +933,7 @@ public:
                                          && std::abs( pad->GetSize( F_Cu ).y - refSz.x ) < pcbIUScale.mmToIU( 0.04 )
                                          && std::abs( refSz.x - refSz.y ) > pcbIUScale.mmToIU( 0.04 ) );
             pad->SetSize( PADSTACK::ALL_LAYERS, VECTOR2I( pcbIUScale.mmToIU( padWasSwapped ? hMm : wMm ),
-                                    pcbIUScale.mmToIU( padWasSwapped ? wMm : hMm ) ) );
+                                                          pcbIUScale.mmToIU( padWasSwapped ? wMm : hMm ) ) );
             if( drillMm > 0.01 )
             {
                 pad->SetAttribute( PAD_ATTRIB::PTH );
@@ -653,18 +997,14 @@ public:
         showBanner( wxString::Format( wxString::FromUTF8( "已生成 %d 个 EP 分窗钢网与散热过孔" ), count ) );
     }
 
-    void CycleDensity()
+    void ApplyDensityLevel( library::FootprintDensityLevel aTarget )
     {
         FOOTPRINT* fp = getFootprint();
-        if( !fp ) return;
+        if( !fp || aTarget == m_density )
+            return;
 
         const auto prev = m_density;
-        if( m_density == library::FootprintDensityLevel::Nominal )
-            m_density = library::FootprintDensityLevel::HighDensity;
-        else if( m_density == library::FootprintDensityLevel::HighDensity )
-            m_density = library::FootprintDensityLevel::HandSolder;
-        else
-            m_density = library::FootprintDensityLevel::Nominal;
+        m_density = aTarget;
 
         double wf = 1.0, lf = 1.0, crtMm = 0.25;
         library::GetDensityScalingFactors( prev, m_density, wf, lf, crtMm );
@@ -696,13 +1036,26 @@ public:
         doCourtyardFabIntoCommit( fp, commit );
         commit.Push( wxString::FromUTF8( "切换封装密度等级" ) );
 
-        const char* lbl = ( m_density == library::FootprintDensityLevel::HighDensity )
-                              ? "密度: _HD (Alt+H)"
-                              : ( m_density == library::FootprintDensityLevel::HandSolder ? "密度: M (Alt+H)" : "密度: N (Alt+H)" );
-        if( m_densityBtn ) m_densityBtn->SetLabel( wxString::FromUTF8( lbl ) );
-        Layout();
+        if( auto* it = FindItem( "density" ) )
+        {
+            it->label = wxString::FromUTF8(
+                m_density == library::FootprintDensityLevel::HighDensity
+                    ? "密度: HD"
+                    : ( m_density == library::FootprintDensityLevel::HandSolder ? "密度: M" : "密度: N" ) );
+            MarkDirty();
+        }
         m_frame->GetCanvas()->ForceRefresh();
         RefreshLrcBadge();
+    }
+
+    void CycleDensity()
+    {
+        if( m_density == library::FootprintDensityLevel::Nominal )
+            ApplyDensityLevel( library::FootprintDensityLevel::HighDensity );
+        else if( m_density == library::FootprintDensityLevel::HighDensity )
+            ApplyDensityLevel( library::FootprintDensityLevel::HandSolder );
+        else
+            ApplyDensityLevel( library::FootprintDensityLevel::Nominal );
     }
 
     void RunOriginSnap()
@@ -731,7 +1084,6 @@ public:
         doCourtyardFabIntoCommit( fp, commit );
         doEpStencilIntoCommit( fp, commit );
 
-        // Standardize Reference & Value font sizes (0.80mm x 0.80mm, thickness 0.12mm)
         const auto m = library::ComputeFootprintMetrics( CollectFootprintPads( fp ) );
         if( PCB_FIELD* ref = fp->GetField( FIELD_T::REFERENCE ) )
         {
@@ -766,9 +1118,12 @@ public:
         m_dimOverlay->SetEnabled( !m_dimOverlay->IsEnabled() );
         m_frame->GetCanvas()->GetView()->Update( m_dimOverlay.get(), KIGFX::GEOMETRY | KIGFX::APPEARANCE );
         m_frame->GetCanvas()->ForceRefresh();
-        if( m_dimBtn )
-            m_dimBtn->SetLabel( wxString::FromUTF8( m_dimOverlay->IsEnabled() ? "标尺: 开 (D)" : "标尺 (D)" ) );
-        Layout();
+        if( auto* it = FindItem( "dim_ruler" ) )
+        {
+            it->active = m_dimOverlay->IsEnabled();
+            it->label  = wxString::FromUTF8( it->active ? "标尺: 开" : "标尺" );
+            MarkDirty();
+        }
     }
 
     void ToggleUnitMmMil()
@@ -777,28 +1132,50 @@ public:
         {
             const bool isMm = ( m_frame->GetUserUnits() == EDA_UNITS::MM );
             tm->RunAction( isMm ? ACTIONS::milsUnits : ACTIONS::millimetersUnits, true );
+            syncLiveState();
+        }
+    }
+
+    void SetGridMm( double aGridMm, int aIdx )
+    {
+        m_gridIdx = aIdx;
+        if( m_frame && m_frame->GetCanvas() && m_frame->GetCanvas()->GetGAL() )
+        {
+            m_frame->GetCanvas()->GetGAL()->SetGridSize(
+                VECTOR2D( pcbIUScale.mmToIU( aGridMm ), pcbIUScale.mmToIU( aGridMm ) ) );
+            m_frame->GetCanvas()->ForceRefresh();
+            if( auto* it = FindItem( "grid_sel" ) )
+            {
+                it->label = wxString::Format( wxString::FromUTF8( "%.2fmm" ), aGridMm );
+                MarkDirty();
+            }
+            showBanner( wxString::Format( wxString::FromUTF8( "封装格点已切换至 %.2f mm" ), aGridMm ) );
         }
     }
 
     void CycleGrid()
     {
         static constexpr double kGridsMm[] = { 0.05, 0.10, 0.25, 0.50, 0.65, 1.27 };
-        m_gridIdx = ( m_gridIdx + 1 ) % 6;
-        if( m_frame->GetCanvas() && m_frame->GetCanvas()->GetGAL() )
-        {
-            const double g = kGridsMm[ m_gridIdx ];
-            m_frame->GetCanvas()->GetGAL()->SetGridSize( VECTOR2D( pcbIUScale.mmToIU( g ), pcbIUScale.mmToIU( g ) ) );
-            m_frame->GetCanvas()->ForceRefresh();
-            showBanner( wxString::Format( wxString::FromUTF8( "封装格点已切换至 %.2f mm" ), g ) );
-        }
+        const int nextIdx = ( m_gridIdx + 1 ) % 6;
+        SetGridMm( kGridsMm[nextIdx], nextIdx );
     }
 
     void RunLrcReport( bool aShowBanner )
     {
+        using lixteen::studio_ui::StudioIcon;
+        using lixteen::studio_ui::StudioItemStyle;
+
+        auto* badge = FindItem( "lrc_badge" );
         FOOTPRINT* fp = getFootprint();
         if( !fp )
         {
-            if( m_lrcBtn ) m_lrcBtn->SetLabel( wxString::FromUTF8( "LRC 体检 (F9)" ) );
+            if( badge )
+            {
+                badge->label = wxString::FromUTF8( "LRC 体检" );
+                badge->icon  = StudioIcon::ShieldOk;
+                badge->style = StudioItemStyle::BadgeNeutral;
+                MarkDirty();
+            }
             return;
         }
         const auto pads = CollectFootprintPads( fp );
@@ -837,13 +1214,27 @@ public:
             }
         }
 
-        if( m_lrcBtn )
+        if( badge )
         {
             if( errs == 0 && warns == 0 )
-                m_lrcBtn->SetLabel( wxString::FromUTF8( "LRC 通过 ✓ (F9)" ) );
+            {
+                badge->label = wxString::FromUTF8( "LRC 通过" );
+                badge->icon  = StudioIcon::ShieldOk;
+                badge->style = StudioItemStyle::BadgeSuccess;
+            }
+            else if( errs > 0 )
+            {
+                badge->label = wxString::Format( wxString::FromUTF8( "LRC %d错/%d警" ), errs, warns );
+                badge->icon  = StudioIcon::ShieldErr;
+                badge->style = StudioItemStyle::BadgeError;
+            }
             else
-                m_lrcBtn->SetLabel( wxString::Format( wxString::FromUTF8( "LRC: %d错/%d警 (F9)" ), errs, warns ) );
-            Layout();
+            {
+                badge->label = wxString::Format( wxString::FromUTF8( "LRC %d警" ), warns );
+                badge->icon  = StudioIcon::ShieldWarn;
+                badge->style = StudioItemStyle::BadgeWarn;
+            }
+            MarkDirty();
         }
         if( aShowBanner )
         {
@@ -857,6 +1248,438 @@ public:
     }
 
 private:
+    void runAction( const TOOL_ACTION& aAction )
+    {
+        if( m_frame && m_frame->GetToolManager() )
+        {
+            m_frame->GetToolManager()->RunAction( aAction, true );
+            syncLiveState();
+        }
+    }
+
+    bool isClassicToolbarsShown() const
+    {
+        if( !m_frame ) return false;
+        wxAuiManager& aui = m_frame->GetAuiManager();
+        return aui.GetPane( "TopMainToolbar" ).IsShown()
+               || aui.GetPane( "LeftToolbar" ).IsShown()
+               || aui.GetPane( "RightToolbar" ).IsShown();
+    }
+
+    void setClassicToolbarsShown( bool aShow )
+    {
+        if( !m_frame ) return;
+        wxAuiManager& aui = m_frame->GetAuiManager();
+        aui.GetPane( "TopMainToolbar" ).Show( aShow );
+        aui.GetPane( "LeftToolbar" ).Show( aShow );
+        aui.GetPane( "RightToolbar" ).Show( aShow );
+        aui.GetPane( "MsgPanel" ).Show( aShow );
+        aui.Update();
+    }
+
+    static const char* layerShortName( PCB_LAYER_ID aLyr )
+    {
+        switch( aLyr )
+        {
+        case F_Cu:      return "F.Cu";
+        case B_Cu:      return "B.Cu";
+        case F_SilkS:   return "F.SilkS";
+        case B_SilkS:   return "B.SilkS";
+        case F_CrtYd:   return "F.CrtYd";
+        case B_CrtYd:   return "B.CrtYd";
+        case F_Fab:     return "F.Fab";
+        case B_Fab:     return "B.Fab";
+        case F_Mask:    return "F.Mask";
+        case B_Mask:    return "B.Mask";
+        case F_Paste:   return "F.Paste";
+        case B_Paste:   return "B.Paste";
+        case Edge_Cuts: return "Edge.Cuts";
+        default:        return "F.SilkS";
+        }
+    }
+
+    wxColour layerSwatchColour( PCB_LAYER_ID aLyr ) const
+    {
+        if( m_frame && m_frame->GetColorSettings() )
+        {
+            const KIGFX::COLOR4D c = m_frame->GetColorSettings()->GetColor( aLyr );
+            return wxColour( static_cast<unsigned char>( std::clamp( c.r * 255.0, 0.0, 255.0 ) ),
+                             static_cast<unsigned char>( std::clamp( c.g * 255.0, 0.0, 255.0 ) ),
+                             static_cast<unsigned char>( std::clamp( c.b * 255.0, 0.0, 255.0 ) ) );
+        }
+        return wxColour( 220, 88, 82 );
+    }
+
+    void shiftFootprintOriginByMm( FOOTPRINT* aFp, double aDxMm, double aDyMm, const wxString& aCommitTitle )
+    {
+        if( !aFp || !m_frame ) return;
+        BOARD_COMMIT commit( m_frame );
+        const VECTOR2I delta( pcbIUScale.mmToIU( aDxMm ), pcbIUScale.mmToIU( aDyMm ) );
+        for( PAD* p : aFp->Pads() )              { commit.Modify( p ); p->Move( delta ); }
+        for( BOARD_ITEM* g : aFp->GraphicalItems() ) { commit.Modify( g ); g->Move( delta ); }
+        for( PCB_FIELD* f : aFp->GetFields() )   { commit.Modify( f ); f->Move( delta ); }
+        commit.Push( aCommitTitle );
+        if( m_frame->GetCanvas() )
+            m_frame->GetCanvas()->ForceRefresh();
+        RefreshLrcBadge();
+    }
+
+    void buildItems()
+    {
+        using lixteen::studio_ui::StudioBarItem;
+        using lixteen::studio_ui::StudioIcon;
+        using lixteen::studio_ui::StudioItemStyle;
+
+        auto makeBtn = []( const char* aId, const char* aLbl, const char* aTip,
+                           StudioIcon aIco, StudioItemStyle aSt, bool aDrop,
+                           std::function<void( const wxRect& )> aCb ) {
+            StudioBarItem it;
+            it.id          = aId;
+            it.label       = wxString::FromUTF8( aLbl );
+            it.tooltip     = wxString::FromUTF8( aTip );
+            it.icon        = aIco;
+            it.style       = aSt;
+            it.hasDropdown = aDrop;
+            it.onClick     = std::move( aCb );
+            return it;
+        };
+
+        // ---- Row 1 Left: Core File / Edit / Properties / Layer / 3D / Update PCB ----
+        m_row1Left.clear();
+        m_row1Left.push_back( makeBtn( "new_fp", "新建", "新建空白封装或使用参数化封装生成向导",
+            StudioIcon::Plus, StudioItemStyle::Plain, true,
+            [this]( const wxRect& r ) {
+                wxMenu m;
+                m.Append( 1, wxString::FromUTF8( "新建空白封装 (Ctrl+N)" ) );
+                m.Append( 2, wxString::FromUTF8( "参数化封装生成向导..." ) );
+                m.Bind( wxEVT_MENU, [this]( wxCommandEvent& e ) {
+                    if( e.GetId() == 1 ) runAction( PCB_ACTIONS::newFootprint );
+                    else if( e.GetId() == 2 ) runAction( PCB_ACTIONS::createFootprint );
+                } );
+                ShowThemedPopupMenu( m, r );
+            } ) );
+        m_row1Left.push_back( makeBtn( "save_fp", "保存", "保存当前封装修改 (Ctrl+S)",
+            StudioIcon::Save, StudioItemStyle::Plain, false,
+            [this]( const wxRect& ) { runAction( ACTIONS::save ); } ) );
+        m_row1Left.push_back( MakeSeparator() );
+        m_row1Left.push_back( makeBtn( "undo", "撤销", "撤销上一步操作 (Ctrl+Z)",
+            StudioIcon::Undo, StudioItemStyle::Plain, false,
+            [this]( const wxRect& ) { runAction( ACTIONS::undo ); } ) );
+        m_row1Left.push_back( makeBtn( "redo", "重做", "重做操作 (Ctrl+Y)",
+            StudioIcon::Redo, StudioItemStyle::Plain, false,
+            [this]( const wxRect& ) { runAction( ACTIONS::redo ); } ) );
+        m_row1Left.push_back( makeBtn( "xform", "旋转/镜像", "旋转或翻转选中焊盘与图形",
+            StudioIcon::Rotate, StudioItemStyle::Plain, true,
+            [this]( const wxRect& r ) {
+                wxMenu m;
+                m.Append( 1, wxString::FromUTF8( "逆时针旋转 90° (R)" ) );
+                m.Append( 2, wxString::FromUTF8( "顺时针旋转 90°" ) );
+                m.AppendSeparator();
+                m.Append( 3, wxString::FromUTF8( "水平镜像" ) );
+                m.Append( 4, wxString::FromUTF8( "垂直镜像" ) );
+                m.Bind( wxEVT_MENU, [this]( wxCommandEvent& e ) {
+                    if( e.GetId() == 1 ) runAction( PCB_ACTIONS::rotateCcw );
+                    else if( e.GetId() == 2 ) runAction( PCB_ACTIONS::rotateCw );
+                    else if( e.GetId() == 3 ) runAction( PCB_ACTIONS::mirrorH );
+                    else if( e.GetId() == 4 ) runAction( PCB_ACTIONS::mirrorV );
+                } );
+                ShowThemedPopupMenu( m, r );
+            } ) );
+        m_row1Left.push_back( MakeSeparator() );
+        m_row1Left.push_back( makeBtn( "fp_props", "封装属性", "编辑封装名称、描述、3D 模型与制造属性",
+            StudioIcon::Props, StudioItemStyle::Plain, false,
+            [this]( const wxRect& ) { runAction( PCB_ACTIONS::footprintProperties ); } ) );
+        m_row1Left.push_back( makeBtn( "pad_table", "焊盘表", "以表格核对并批量编辑全部焊盘编号、尺寸与坐标 (Ctrl+Shift+P)",
+            StudioIcon::Table, StudioItemStyle::Plain, false,
+            [this]( const wxRect& ) { runAction( PCB_ACTIONS::padTable ); } ) );
+
+        StudioBarItem lyrItem = makeBtn( "cur_layer", "F.SilkS", "切换当前绘图的 PCB 目标层",
+            StudioIcon::None, StudioItemStyle::Capsule, true,
+            [this]( const wxRect& r ) {
+                static constexpr struct { PCB_LAYER_ID id; const char* lbl; } kLayers[] = {
+                    { F_Cu,      "F.Cu（顶层铜皮）" },
+                    { F_SilkS,   "F.SilkS（顶层丝印）" },
+                    { F_CrtYd,   "F.CrtYd（顶层占位框）" },
+                    { F_Fab,     "F.Fab（顶层装配图）" },
+                    { F_Mask,    "F.Mask（顶层阻焊）" },
+                    { F_Paste,   "F.Paste（顶层钢网）" },
+                    { Edge_Cuts, "Edge.Cuts（板框 / 开槽）" },
+                    { B_Cu,      "B.Cu（底层铜皮）" },
+                    { B_SilkS,   "B.SilkS（底层丝印）" },
+                    { B_CrtYd,   "B.CrtYd（底层占位框）" },
+                    { B_Fab,     "B.Fab（底层装配图）" },
+                };
+                wxMenu m;
+                const PCB_LAYER_ID cur = m_frame ? m_frame->GetActiveLayer() : F_SilkS;
+                for( int i = 0; i < static_cast<int>( std::size( kLayers ) ); ++i )
+                {
+                    auto* mi = m.AppendCheckItem( 200 + i, wxString::FromUTF8( kLayers[i].lbl ) );
+                    mi->Check( cur == kLayers[i].id );
+                }
+                m.Bind( wxEVT_MENU, [this]( wxCommandEvent& e ) {
+                    const int idx = e.GetId() - 200;
+                    if( m_frame && idx >= 0 && idx < static_cast<int>( std::size( kLayers ) ) )
+                    {
+                        m_frame->SetActiveLayer( kLayers[idx].id );
+                        syncLiveState();
+                    }
+                } );
+                ShowThemedPopupMenu( m, r );
+            } );
+        lyrItem.hasSwatch   = true;
+        lyrItem.swatchColor = layerSwatchColour( F_SilkS );
+        m_row1Left.push_back( std::move( lyrItem ) );
+
+        m_row1Left.push_back( makeBtn( "view_3d", "3D 预览", "在 3D 视图中检查当前封装与 3D 实体模型对齐 (Alt+3)",
+            StudioIcon::Cube3D, StudioItemStyle::Plain, false,
+            [this]( const wxRect& ) { runAction( ACTIONS::show3DViewer ); } ) );
+        m_row1Left.push_back( makeBtn( "save_to_pcb", "更新到 PCB", "将当前修改直接写回正在打开的 PCB 对应封装",
+            StudioIcon::SendToCanvas, StudioItemStyle::AccentSoft, false,
+            [this]( const wxRect& ) { runAction( PCB_ACTIONS::saveFpToBoard ); } ) );
+
+        // ---- Row 1 Right: Fit / Units / Grid / Sidebar / LRC Pill ----
+        m_row1Right.clear();
+        m_row1Right.push_back( makeBtn( "fit", "适配", "居中适配封装至画布全屏 (Home)",
+            StudioIcon::FitScreen, StudioItemStyle::Plain, false,
+            [this]( const wxRect& ) { runAction( ACTIONS::zoomFitScreen ); } ) );
+        m_row1Right.push_back( makeBtn( "unit_toggle", "mm", "一键瞬切毫米 (mm) 与密耳 (mil) 单位 (快捷键 Q)",
+            StudioIcon::Unit, StudioItemStyle::Plain, false,
+            [this]( const wxRect& ) { ToggleUnitMmMil(); } ) );
+        m_row1Right.push_back( makeBtn( "grid_sel", "0.50mm", "选择封装常用格点间距 (快捷键 G 循环)",
+            StudioIcon::Grid, StudioItemStyle::Plain, true,
+            [this]( const wxRect& r ) {
+                static constexpr double kGridsMm[] = { 0.05, 0.10, 0.25, 0.50, 0.65, 1.27 };
+                wxMenu m;
+                for( int i = 0; i < 6; ++i )
+                {
+                    auto* mi = m.AppendCheckItem( 300 + i, wxString::Format( wxString::FromUTF8( "%.2f mm" ), kGridsMm[i] ) );
+                    mi->Check( i == m_gridIdx );
+                }
+                m.AppendSeparator();
+                auto* miVis = m.AppendCheckItem( 399, wxString::FromUTF8( "显示背景栅格" ) );
+                miVis->Check( m_frame && m_frame->IsGridVisible() );
+                m.Bind( wxEVT_MENU, [this]( wxCommandEvent& e ) {
+                    if( e.GetId() == 399 )
+                    {
+                        runAction( ACTIONS::toggleGrid );
+                        return;
+                    }
+                    const int idx = e.GetId() - 300;
+                    if( idx >= 0 && idx < 6 )
+                        SetGridMm( kGridsMm[idx], idx );
+                } );
+                ShowThemedPopupMenu( m, r );
+            } ) );
+        m_row1Right.push_back( makeBtn( "panels", "侧栏", "控制左侧封装库/外观图层、右侧属性与经典工具栏显示",
+            StudioIcon::Sidebar, StudioItemStyle::Plain, true,
+            [this]( const wxRect& r ) {
+                wxMenu m;
+                wxAuiManager& aui = m_frame->GetAuiManager();
+                auto* miLib  = m.AppendCheckItem( 1, wxString::FromUTF8( "封装库（左侧）" ) );
+                auto* miLyr  = m.AppendCheckItem( 2, wxString::FromUTF8( "外观图层（左侧切换）" ) );
+                auto* miProp = m.AppendCheckItem( 3, wxString::FromUTF8( "属性与筛选栏（右侧）" ) );
+                m.AppendSeparator();
+                auto* miCls  = m.AppendCheckItem( 4, wxString::FromUTF8( "显示经典工具栏与信息栏" ) );
+                miLib->Check( m_frame->IsLibraryTreeShown() );
+                miLyr->Check( aui.GetPane( "LixteenFpLeftDock" ).IsShown() && !m_frame->IsLibraryTreeShown() );
+                miProp->Check( aui.GetPane( EDA_DRAW_FRAME::PropertiesPaneName() ).IsShown() );
+                miCls->Check( isClassicToolbarsShown() );
+                m.Bind( wxEVT_MENU, [this]( wxCommandEvent& e ) {
+                    if( e.GetId() == 1 ) runAction( ACTIONS::showLibraryTree );
+                    else if( e.GetId() == 2 ) runAction( PCB_ACTIONS::showLayersManager );
+                    else if( e.GetId() == 3 ) runAction( ACTIONS::showProperties );
+                    else if( e.GetId() == 4 ) setClassicToolbarsShown( !isClassicToolbarsShown() );
+                } );
+                ShowThemedPopupMenu( m, r );
+            } ) );
+        m_row1Right.push_back( makeBtn( "lrc_badge", "LRC 体检", "运行 10 项封装实时体检（阻焊桥 / 丝印 / 占位框 / 原点 / EP，快捷键 F9）",
+            StudioIcon::ShieldOk, StudioItemStyle::BadgeSuccess, false,
+            [this]( const wxRect& ) { RunLrcReport( true ); } ) );
+
+        // ---- Row 2 Left: Explicit Basic Drawing Tools Tray ----
+        m_row2Tools.clear();
+        m_row2Tools.push_back( makeBtn( "tool_select", "选择", "选择并编辑焊盘、丝印、图形或文字 (Esc)",
+            StudioIcon::Select, StudioItemStyle::ToolInTray, false,
+            [this]( const wxRect& ) { runAction( ACTIONS::selectionTool ); } ) );
+        m_row2Tools.push_back( makeBtn( "tool_pad", "焊盘", "放置贴片 SMD 或插件 PTH 焊盘 (快捷键 P)",
+            StudioIcon::Pad, StudioItemStyle::ToolInTray, false,
+            [this]( const wxRect& ) { runAction( PCB_ACTIONS::placePad ); } ) );
+        m_row2Tools.push_back( makeBtn( "tool_line", "线段", "在当前图层绘制丝印 / 装配 / 占位线段",
+            StudioIcon::Line, StudioItemStyle::ToolInTray, false,
+            [this]( const wxRect& ) { runAction( PCB_ACTIONS::drawLine ); } ) );
+        m_row2Tools.push_back( makeBtn( "tool_rect", "矩形", "绘制丝印外框、占位框或阻焊矩形",
+            StudioIcon::Rect, StudioItemStyle::ToolInTray, false,
+            [this]( const wxRect& ) { runAction( PCB_ACTIONS::drawRectangle ); } ) );
+        m_row2Tools.push_back( makeBtn( "tool_arc", "圆/弧", "绘制圆、圆弧或贝塞尔曲线",
+            StudioIcon::CircleArc, StudioItemStyle::ToolInTray, true,
+            [this]( const wxRect& r ) {
+                wxMenu m;
+                m.Append( 1, wxString::FromUTF8( "绘制圆" ) );
+                m.Append( 2, wxString::FromUTF8( "绘制圆弧" ) );
+                m.Append( 3, wxString::FromUTF8( "绘制贝塞尔曲线" ) );
+                m.Bind( wxEVT_MENU, [this]( wxCommandEvent& e ) {
+                    if( e.GetId() == 1 ) runAction( PCB_ACTIONS::drawCircle );
+                    else if( e.GetId() == 2 ) runAction( PCB_ACTIONS::drawArc );
+                    else if( e.GetId() == 3 ) runAction( PCB_ACTIONS::drawBezier );
+                } );
+                ShowThemedPopupMenu( m, r );
+            } ) );
+        m_row2Tools.push_back( makeBtn( "tool_poly", "区域", "绘制多边形图形或禁布/规则区域",
+            StudioIcon::Polygon, StudioItemStyle::ToolInTray, true,
+            [this]( const wxRect& r ) {
+                wxMenu m;
+                m.Append( 1, wxString::FromUTF8( "绘制图形多边形" ) );
+                m.Append( 2, wxString::FromUTF8( "绘制禁布 / 规则区域" ) );
+                m.Bind( wxEVT_MENU, [this]( wxCommandEvent& e ) {
+                    if( e.GetId() == 1 ) runAction( PCB_ACTIONS::drawPolygon );
+                    else if( e.GetId() == 2 ) runAction( PCB_ACTIONS::drawRuleArea );
+                } );
+                ShowThemedPopupMenu( m, r );
+            } ) );
+        m_row2Tools.push_back( makeBtn( "tool_text", "文本/标注", "放置文字、文本框或工程尺寸标注",
+            StudioIcon::Text, StudioItemStyle::ToolInTray, true,
+            [this]( const wxRect& r ) {
+                wxMenu m;
+                m.Append( 1, wxString::FromUTF8( "放置文本" ) );
+                m.Append( 2, wxString::FromUTF8( "绘制文本框" ) );
+                m.AppendSeparator();
+                m.Append( 3, wxString::FromUTF8( "正交尺寸标注" ) );
+                m.Append( 4, wxString::FromUTF8( "对齐尺寸标注" ) );
+                m.Bind( wxEVT_MENU, [this]( wxCommandEvent& e ) {
+                    if( e.GetId() == 1 ) runAction( PCB_ACTIONS::placeText );
+                    else if( e.GetId() == 2 ) runAction( PCB_ACTIONS::drawTextBox );
+                    else if( e.GetId() == 3 ) runAction( PCB_ACTIONS::drawOrthogonalDimension );
+                    else if( e.GetId() == 4 ) runAction( PCB_ACTIONS::drawAlignedDimension );
+                } );
+                ShowThemedPopupMenu( m, r );
+            } ) );
+        m_row2Tools.push_back( makeBtn( "tool_delete", "删除", "交互删除画布中的焊盘、丝印或标注",
+            StudioIcon::Delete, StudioItemStyle::ToolInTray, false,
+            [this]( const wxRect& ) { runAction( ACTIONS::deleteTool ); } ) );
+
+        // ---- Row 2 Right: Studio Intelligent Chips + Dedicated ⌖ 原点 ▾ Menu ----
+        m_row2Chips.clear();
+        m_row2Chips.push_back( makeBtn( "pad_array", "一焊盘阵列", "选中 1 个母焊盘一次生成双排 SOP / 四边 QFN+EP / BGA / 单排阵列 (快捷键 A)",
+            StudioIcon::None, StudioItemStyle::Capsule, false,
+            [this]( const wxRect& ) { RunMultiSideArray(); } ) );
+        m_row2Chips.push_back( makeBtn( "padstack", "焊盘栈", "命名焊盘栈联动修改全封装同类焊盘并验算阻焊桥 (Shift+P)",
+            StudioIcon::None, StudioItemStyle::Capsule, false,
+            [this]( const wxRect& ) { RunPadstackManager(); } ) );
+        m_row2Chips.push_back( makeBtn( "silk_clip", "丝印裁切", "丝印自动避让焊盘 >=0.15mm + 统一 0.10mm 细线 + 补齐 1 脚圆点 (快捷键 S)",
+            StudioIcon::None, StudioItemStyle::Capsule, false,
+            [this]( const wxRect& ) { RunSilkscreenClip(); } ) );
+        m_row2Chips.push_back( makeBtn( "crt_fab", "占位+装配", "按当前密度余量一键生成 F.CrtYd 占位框与 1 脚斜角 F.Fab 装配框 (快捷键 C)",
+            StudioIcon::None, StudioItemStyle::Capsule, false,
+            [this]( const wxRect& ) { RunCourtyardAndFab(); } ) );
+        m_row2Chips.push_back( makeBtn( "ep_stencil", "EP分窗", "为中心散热焊盘自动生成 62% 钢网分窗与防漏锡散热过孔阵列 (Shift+V)",
+            StudioIcon::None, StudioItemStyle::Capsule, false,
+            [this]( const wxRect& ) { RunEpStencilAndVias(); } ) );
+        m_row2Chips.push_back( makeBtn( "density", "密度: N", "按 IPC-7351 切换当前封装的标准 N / 高密 HD / 手焊 M 尺寸 (Alt+H)",
+            StudioIcon::None, StudioItemStyle::Capsule, true,
+            [this]( const wxRect& r ) {
+                wxMenu m;
+                auto* mN  = m.AppendCheckItem( 1, wxString::FromUTF8( "标准密度 N（IPC-7351B 通用推荐）" ) );
+                auto* mHD = m.AppendCheckItem( 2, wxString::FromUTF8( "高密紧凑 HD（高密度板 / 窄间距）" ) );
+                auto* mM  = m.AppendCheckItem( 3, wxString::FromUTF8( "手焊加长 M（便于手工焊接返修）" ) );
+                mN->Check( m_density == library::FootprintDensityLevel::Nominal );
+                mHD->Check( m_density == library::FootprintDensityLevel::HighDensity );
+                mM->Check( m_density == library::FootprintDensityLevel::HandSolder );
+                m.Bind( wxEVT_MENU, [this]( wxCommandEvent& e ) {
+                    if( e.GetId() == 1 ) ApplyDensityLevel( library::FootprintDensityLevel::Nominal );
+                    else if( e.GetId() == 2 ) ApplyDensityLevel( library::FootprintDensityLevel::HighDensity );
+                    else if( e.GetId() == 3 ) ApplyDensityLevel( library::FootprintDensityLevel::HandSolder );
+                } );
+                ShowThemedPopupMenu( m, r );
+            } ) );
+        m_row2Chips.push_back( makeBtn( "origin_menu", "原点", "一键设置封装原点：焊盘几何中心 / 1 脚焊盘中心 / 画布点选 / 自定义 X,Y 坐标 (Shift+O)",
+            StudioIcon::Anchor, StudioItemStyle::Capsule, true,
+            [this]( const wxRect& r ) {
+                wxMenu m;
+                m.Append( 1, wxString::FromUTF8( "设为全部焊盘几何中心（推荐 SMD / QFN / BGA）" ) );
+                m.Append( 2, wxString::FromUTF8( "设为 1 脚焊盘中心（推荐 THT / 连接器）" ) );
+                m.AppendSeparator();
+                m.Append( 3, wxString::FromUTF8( "自定义原点：在画布点击拾取位置" ) );
+                m.Append( 4, wxString::FromUTF8( "自定义原点：输入精确 X / Y 坐标..." ) );
+                m.Bind( wxEVT_MENU, [this]( wxCommandEvent& e ) {
+                    if( e.GetId() == 1 ) SetOriginToPadCenter();
+                    else if( e.GetId() == 2 ) SetOriginToPin1();
+                    else if( e.GetId() == 3 ) runAction( PCB_ACTIONS::setAnchor );
+                    else if( e.GetId() == 4 ) PromptCustomOriginXY();
+                } );
+                ShowThemedPopupMenu( m, r );
+            } ) );
+        m_row2Chips.push_back( makeBtn( "clean_all", "一键规范", "一次执行原点归位 + 丝印避让裁切 + 占位/装配框 + EP分窗 + 字体规范 (Ctrl+Shift+K)",
+            StudioIcon::Sparkle, StudioItemStyle::AccentSoft, false,
+            [this]( const wxRect& ) { RunCleanAll(); } ) );
+        m_row2Chips.push_back( makeBtn( "dim_ruler", "标尺", "在画布实时叠加外跨距 Z / 内距 G / 间距 e / 阻焊桥尺寸标尺 (快捷键 D)",
+            StudioIcon::Ruler, StudioItemStyle::Capsule, false,
+            [this]( const wxRect& ) { ToggleDimensionsOverlay(); } ) );
+    }
+
+    void syncLiveState()
+    {
+        if( !m_frame ) return;
+        bool changed = false;
+
+        auto setActive = [&]( const char* aId, bool aAct ) {
+            if( auto* it = FindItem( aId ) )
+            {
+                if( it->active != aAct ) { it->active = aAct; changed = true; }
+            }
+        };
+
+        const bool isPad  = m_frame->IsCurrentTool( PCB_ACTIONS::placePad );
+        const bool isLine = m_frame->IsCurrentTool( PCB_ACTIONS::drawLine );
+        const bool isRect = m_frame->IsCurrentTool( PCB_ACTIONS::drawRectangle );
+        const bool isArc  = m_frame->IsCurrentTool( PCB_ACTIONS::drawCircle )
+                            || m_frame->IsCurrentTool( PCB_ACTIONS::drawArc )
+                            || m_frame->IsCurrentTool( PCB_ACTIONS::drawBezier );
+        const bool isPoly = m_frame->IsCurrentTool( PCB_ACTIONS::drawPolygon )
+                            || m_frame->IsCurrentTool( PCB_ACTIONS::drawRuleArea );
+        const bool isText = m_frame->IsCurrentTool( PCB_ACTIONS::placeText )
+                            || m_frame->IsCurrentTool( PCB_ACTIONS::drawTextBox )
+                            || m_frame->IsCurrentTool( PCB_ACTIONS::drawOrthogonalDimension )
+                            || m_frame->IsCurrentTool( PCB_ACTIONS::drawAlignedDimension );
+        const bool isDel  = m_frame->IsCurrentTool( ACTIONS::deleteTool );
+        const bool isSel  = !( isPad || isLine || isRect || isArc || isPoly || isText || isDel );
+
+        setActive( "tool_select", isSel );
+        setActive( "tool_pad", isPad );
+        setActive( "tool_line", isLine );
+        setActive( "tool_rect", isRect );
+        setActive( "tool_arc", isArc );
+        setActive( "tool_poly", isPoly );
+        setActive( "tool_text", isText );
+        setActive( "tool_delete", isDel );
+        setActive( "origin_menu", m_frame->IsCurrentTool( PCB_ACTIONS::setAnchor ) );
+
+        if( auto* lyrIt = FindItem( "cur_layer" ) )
+        {
+            const PCB_LAYER_ID cur = m_frame->GetActiveLayer();
+            const wxString wantLbl = wxString::FromUTF8( layerShortName( cur ) );
+            const wxColour wantCol = layerSwatchColour( cur );
+            if( lyrIt->label != wantLbl || lyrIt->swatchColor != wantCol )
+            {
+                lyrIt->label       = wantLbl;
+                lyrIt->swatchColor = wantCol;
+                changed            = true;
+            }
+        }
+
+        if( auto* uIt = FindItem( "unit_toggle" ) )
+        {
+            const wxString wantU = ( m_frame->GetUserUnits() == EDA_UNITS::MM ) ? wxS( "mm" ) : wxS( "mil" );
+            if( uIt->label != wantU )
+            {
+                uIt->label = wantU;
+                changed    = true;
+            }
+        }
+
+        if( changed )
+            MarkDirty();
+    }
+
     FOOTPRINT* getFootprint() const
     {
         return ( m_frame && m_frame->GetBoard() ) ? m_frame->GetBoard()->GetFirstFootprint() : nullptr;
@@ -911,7 +1734,6 @@ private:
         bool hasCrt = false, hasFab = false, hasPin1 = false;
         const auto rawSegs = CollectSilkSegments( aFp, maxSilkW, hasCrt, hasFab, hasPin1 );
 
-        // Remove old F_SilkS segments/rectangles before inserting clipped clean 0.10mm segments
         std::vector<BOARD_ITEM*> toRemove;
         for( BOARD_ITEM* item : aFp->GraphicalItems() )
         {
@@ -931,7 +1753,6 @@ private:
         std::vector<library::Segment2D> sourceSegs = rawSegs;
         if( sourceSegs.empty() && !pads.empty() )
         {
-            // Synthesize clean outline around pad bounds before clipping
             const auto m = library::ComputeFootprintMetrics( pads );
             const double x0 = m.pad_bounds.min_x - 0.18, y0 = m.pad_bounds.min_y - 0.18;
             const double x1 = m.pad_bounds.max_x + 0.18, y1 = m.pad_bounds.max_y + 0.18;
@@ -949,7 +1770,6 @@ private:
             aCommit.Add( sh );
         }
 
-        // Ensure Pin 1 polarity dot exists outside Pin 1 pad
         if( !hasPin1 && pads.size() >= 3 )
         {
             const auto m = library::ComputeFootprintMetrics( pads );
@@ -972,7 +1792,6 @@ private:
         const auto pads = CollectFootprintPads( aFp );
         if( pads.empty() ) return;
 
-        // Replace existing F_CrtYd and F_Fab rectangles/segments
         std::vector<BOARD_ITEM*> toRemove;
         for( BOARD_ITEM* item : aFp->GraphicalItems() )
         {
@@ -990,7 +1809,6 @@ private:
         cfg.density  = m_density;
         const auto m = library::ComputeFootprintMetrics( pads, cfg );
 
-        // Add F_CrtYd rectangle
         auto* crt = new PCB_SHAPE( aFp, SHAPE_T::RECTANGLE );
         crt->SetLayer( F_CrtYd );
         crt->SetWidth( pcbIUScale.mmToIU( 0.05 ) );
@@ -1000,7 +1818,6 @@ private:
                                pcbIUScale.mmToIU( m.recommended_courtyard.max_y ) ) );
         aCommit.Add( crt );
 
-        // Add F_Fab body outline with Pin-1 45deg chamfer bevel
         const double x0 = m.recommended_fab.min_x, y0 = m.recommended_fab.min_y;
         const double x1 = m.recommended_fab.max_x, y1 = m.recommended_fab.max_y;
         const double bev = std::min( 0.50, std::min( x1 - x0, y1 - y0 ) * 0.20 );
@@ -1038,7 +1855,6 @@ private:
         }
         if( !epPad ) return 0;
 
-        // Remove any prior paste-only stencil pads
         std::vector<PAD*> oldPaste;
         for( PAD* p : aFp->Pads() )
         {
@@ -1095,11 +1911,7 @@ private:
 
     FOOTPRINT_EDIT_FRAME*                 m_frame      = nullptr;
     library::FootprintDensityLevel        m_density    = library::FootprintDensityLevel::Nominal;
-    int                                   m_gridIdx    = 1;
-    std::vector<wxButton*>                m_buttons;
-    wxButton*                             m_densityBtn = nullptr;
-    wxButton*                             m_dimBtn     = nullptr;
-    wxButton*                             m_lrcBtn     = nullptr;
+    int                                   m_gridIdx    = 3;  // 0.50mm default matching Footprint Editor
     std::unique_ptr<LixteenFpDimOverlay>  m_dimOverlay;
 };
 

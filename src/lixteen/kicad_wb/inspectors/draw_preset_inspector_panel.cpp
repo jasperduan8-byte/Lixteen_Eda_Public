@@ -64,7 +64,8 @@ public:
         m_headerPanel->SetSizer(hdrOuter);
         root->Add(m_headerPanel, 0, wxEXPAND);
 
-        m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxNO_BORDER);
+        m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                        wxVSCROLL | wxNO_BORDER | wxCLIP_CHILDREN);
         m_scroll->SetName(wxS("LixteenSkipTheme"));
         m_scroll->SetScrollRate(0, FromDIP(14));
         auto* sSz = new wxBoxSizer(wxVERTICAL);
@@ -76,7 +77,7 @@ public:
 
             auto* card = new MacCardPanel(outHolder, FromDIP(9));
             auto* hdr  = new InspectorSectionHeader(outHolder, title, m_dark, true,
-                [this, card](bool aExp) { card->Show(aExp); SyncScrollWidthClamp(m_scroll); Layout(); },
+                [this, card](bool aExp) { ToggleInspectorSectionSmooth(m_scroll, this, card, aExp); },
                 !m_secHeaders.empty());
             hSz->Add(hdr, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(5));
             hSz->Add(card, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(3));
@@ -377,36 +378,37 @@ public:
 
         if (isDyn)
         {
-            m_titleLbl->SetLabel(wxString::FromUTF8("动态覆铜 · Dynamic Copper"));
-            m_subLbl->SetLabel(wxString::FromUTF8("免弹窗绘制 · 闭合即局部重灌"));
+            SetStaticTextIfChanged(m_titleLbl, wxString::FromUTF8("动态覆铜 · Dynamic Copper"));
+            SetStaticTextIfChanged(m_subLbl, wxString::FromUTF8("免弹窗绘制 · 闭合即局部重灌"));
         }
         else if (isStatic)
         {
-            m_titleLbl->SetLabel(wxString::FromUTF8("静态实心铜皮 · Solid Region"));
-            m_subLbl->SetLabel(wxString::FromUTF8("自动吸附触碰网络 · 支持开窗加锡"));
+            SetStaticTextIfChanged(m_titleLbl, wxString::FromUTF8("静态实心铜皮 · Solid Region"));
+            SetStaticTextIfChanged(m_subLbl, wxString::FromUTF8("自动吸附触碰网络 · 支持开窗加锡"));
         }
         else if (isKo)
         {
-            m_titleLbl->SetLabel(wxString::FromUTF8("净空 / 禁布区 · Keepout"));
-            m_subLbl->SetLabel(wxString::FromUTF8("一键场景预设 · 支持矩形/圆形/多边形"));
+            SetStaticTextIfChanged(m_titleLbl, wxString::FromUTF8("净空 / 禁布区 · Keepout"));
+            SetStaticTextIfChanged(m_subLbl, wxString::FromUTF8("一键场景预设 · 支持矩形/圆形/多边形"));
         }
         else if (isCut)
         {
-            m_titleLbl->SetLabel(wxString::FromUTF8("挖空铜皮 · Zone Cutout"));
-            m_subLbl->SetLabel(wxString::FromUTF8("支持多边形 / 2点矩形 / 圆形挖空"));
+            SetStaticTextIfChanged(m_titleLbl, wxString::FromUTF8("挖空铜皮 · Zone Cutout"));
+            SetStaticTextIfChanged(m_subLbl, wxString::FromUTF8("支持多边形 / 2点矩形 / 圆形挖空"));
         }
         else
         {
-            m_titleLbl->SetLabel(wxString::FromUTF8("放置独立过孔 · Free Via"));
-            m_subLbl->SetLabel(wxString::FromUTF8("可锁网络 · 模板快选 · 左键连续放孔"));
+            SetStaticTextIfChanged(m_titleLbl, wxString::FromUTF8("放置独立过孔 · Free Via"));
+            SetStaticTextIfChanged(m_subLbl, wxString::FromUTF8("可锁网络 · 模板快选 · 左键连续放孔"));
         }
 
-        m_shapeHolder->Show(isDyn || isStatic || isKo || isCut);
-        m_copperHolder->Show(isDyn || isStatic);
-        m_dynOnlyPanel->Show(isDyn);
-        m_staticOnlyPanel->Show(isStatic);
-        m_keepoutHolder->Show(isKo);
-        m_viaHolder->Show(isVia);
+        bool layoutChanged = false;
+        if (SetWindowShownIfChanged(m_shapeHolder, isDyn || isStatic || isKo || isCut)) layoutChanged = true;
+        if (SetWindowShownIfChanged(m_copperHolder, isDyn || isStatic))                 layoutChanged = true;
+        if (SetWindowShownIfChanged(m_dynOnlyPanel, isDyn))                             layoutChanged = true;
+        if (SetWindowShownIfChanged(m_staticOnlyPanel, isStatic))                       layoutChanged = true;
+        if (SetWindowShownIfChanged(m_keepoutHolder, isKo))                             layoutChanged = true;
+        if (SetWindowShownIfChanged(m_viaHolder, isVia))                                layoutChanged = true;
 
         const std::string sh = dp.value("draw_shape", std::string("poly"));
         m_shapeSeg->SetSelectedIndex(sh == "rect" ? 1 : (sh == "circle" ? 2 : 0));
@@ -497,23 +499,23 @@ public:
             const wxString ps = wxString::Format("%d", dp.value("priority", 0));
             if (m_priorityInput.ctrl->GetValue() != ps) m_priorityInput.ctrl->ChangeValue(ps);
         }
-        m_autoFillChk->SetValue(dp.value("auto_fill", true));
-        m_skipModalChk->SetValue(dp.value("skip_modal", true));
-        m_staticMaskChk->SetValue(dp.value("static_soldermask", false));
+        SetCheckBoxIfChanged(m_autoFillChk, dp.value("auto_fill", true));
+        SetCheckBoxIfChanged(m_skipModalChk, dp.value("skip_modal", true));
+        SetCheckBoxIfChanged(m_staticMaskChk, dp.value("static_soldermask", false));
 
         const std::string koPre = dp.value("keepout_preset", std::string("all_copper"));
         for (auto& [k, b] : m_koPresetBtns)
             b->SetActive(k == koPre);
-        m_koAllCuChk->SetValue(dp.value("ko_all_cu", true));
-        m_koZonesChk->SetValue(dp.value("ko_no_zones", true));
-        m_koTracksChk->SetValue(dp.value("ko_no_tracks", false));
-        m_koViasChk->SetValue(dp.value("ko_no_vias", false));
-        m_koPadsChk->SetValue(dp.value("ko_no_pads", false));
-        m_koFpChk->SetValue(dp.value("ko_no_footprints", false));
+        SetCheckBoxIfChanged(m_koAllCuChk, dp.value("ko_all_cu", true));
+        SetCheckBoxIfChanged(m_koZonesChk, dp.value("ko_no_zones", true));
+        SetCheckBoxIfChanged(m_koTracksChk, dp.value("ko_no_tracks", false));
+        SetCheckBoxIfChanged(m_koViasChk, dp.value("ko_no_vias", false));
+        SetCheckBoxIfChanged(m_koPadsChk, dp.value("ko_no_pads", false));
+        SetCheckBoxIfChanged(m_koFpChk, dp.value("ko_no_footprints", false));
 
         const double vD = dp.value("via_diameter_mm", 0.50);
         const double vH = dp.value("via_drill_mm", 0.30);
-        m_viaLockNetChk->SetValue(dp.value("via_lock_net", false));
+        SetCheckBoxIfChanged(m_viaLockNetChk, dp.value("via_lock_net", false));
         setNum(m_viaDInput.ctrl, vD);
         setNum(m_viaHInput.ctrl, vH);
         m_viaTypeSeg->SetSelectedIndex(std::clamp(dp.value("via_type", 0), 0, 2));
@@ -521,8 +523,10 @@ public:
             t.btn->SetActive(std::abs(t.d - vD) < 0.015 && std::abs(t.h - vH) < 0.015);
 
         m_syncing = false;
-        SyncScrollWidthClamp(m_scroll);
-        Layout();
+        if (layoutChanged)
+        {
+            RefreshSequoiaVerticalScroll(m_scroll);
+        }
     }
 
     void ApplyTheme(bool aDark) override

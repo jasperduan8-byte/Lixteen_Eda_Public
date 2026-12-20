@@ -40,7 +40,12 @@ bool LIXTEEN_WORKBENCH_HOST::SaveAiEndpointConfig(const lixteen::ai::AiEndpointC
         m_agentPane->RefreshPaneState();
     }
     std::error_code ec;
-    return std::filesystem::exists(cfgPath, ec);
+    const bool      ok = std::filesystem::exists(cfgPath, ec);
+    if (ok)
+    {
+        const_cast<LIXTEEN_WORKBENCH_HOST*>(this)->ScheduleDebouncedCloudPush("ai_prefs");
+    }
+    return ok;
 }
 
 void LIXTEEN_WORKBENCH_HOST::OpenAiSettingsDialog(int aInitialPage)
@@ -515,11 +520,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptExportDiagnosticsReport()
 
 void LIXTEEN_WORKBENCH_HOST::ToggleAgentPane()
 {
-    if (m_managerFrame)
-    {
-        m_managerFrame->ToggleAgentPane();
-        SyncToolbarChromeState();
-    }
+    SetAgentPaneShown(!IsAgentPaneShown());
 }
 
 void LIXTEEN_WORKBENCH_HOST::SetExternalMcpEnabled(bool aEnabled)

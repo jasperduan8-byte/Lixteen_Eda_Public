@@ -297,7 +297,7 @@ COMMON_SETTINGS::COMMON_SETTINGS() :
             &m_Input.reverse_scroll_pan_h, false ) );
 
     m_params.emplace_back( new PARAM_ENUM<MOUSE_DRAG_ACTION>( "input.mouse_left",
-            &m_Input.drag_left, MOUSE_DRAG_ACTION::DRAG_SELECTED, MOUSE_DRAG_ACTION::DRAG_ANY,
+            &m_Input.drag_left, MOUSE_DRAG_ACTION::DRAG_ANY, MOUSE_DRAG_ACTION::DRAG_ANY,
             MOUSE_DRAG_ACTION::SELECT ) );
 
     m_params.emplace_back( new PARAM_ENUM<MOUSE_DRAG_ACTION>( "input.mouse_middle",

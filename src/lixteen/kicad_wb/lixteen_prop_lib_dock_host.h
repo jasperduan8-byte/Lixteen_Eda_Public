@@ -16,10 +16,12 @@ namespace lixteen::wb
 
 class LIXTEEN_COMPONENT_INSPECTOR_PANEL;
 class LIXTEEN_FIELD_INSPECTOR_PANEL;
+class LIXTEEN_SCH_TEXT_INSPECTOR_PANEL;
 class LIXTEEN_SCH_PAGE_INSPECTOR_PANEL;
 class LIXTEEN_DIMENSION_INSPECTOR_PANEL;
 class LIXTEEN_MEASURE_INSPECTOR_PANEL;
 class LIXTEEN_ROUTING_INSPECTOR_PANEL;
+class LIXTEEN_MEANDER_INSPECTOR_PANEL;
 class LIXTEEN_DRAW_PRESET_INSPECTOR_PANEL;
 class LIXTEEN_ZONE_INSPECTOR_PANEL;
 class LIXTEEN_PCB_TEXT_INSPECTOR_PANEL;
@@ -54,6 +56,8 @@ public:
 
     void           SetActiveTab(PropLibDockTab aTab, bool aNotify = true);
     PropLibDockTab ActiveTab() const { return m_activeTab; }
+    void           SetLibraryDetached(bool aDetached);
+    bool           IsLibraryDetached() const { return m_libraryDetached; }
 
     void SetLibraryFilter(const std::string& aCategory, const std::string& aQuery);
     void RefreshLibrary();
@@ -89,6 +93,7 @@ private:
     wxPanel*                            m_contentHost     = nullptr;
     wxPanel*                            m_propContainer   = nullptr;
     LIXTEEN_ROUTING_INSPECTOR_PANEL*    m_routingPanel    = nullptr;
+    LIXTEEN_MEANDER_INSPECTOR_PANEL*    m_meanderPanel    = nullptr;
     LIXTEEN_DRAW_PRESET_INSPECTOR_PANEL* m_drawPresetPanel = nullptr;
     LIXTEEN_ZONE_INSPECTOR_PANEL*       m_zoneInspector   = nullptr;
     LIXTEEN_PCB_TEXT_INSPECTOR_PANEL*   m_textInspector   = nullptr;
@@ -96,10 +101,11 @@ private:
     LIXTEEN_DIMENSION_INSPECTOR_PANEL*  m_dimInspector    = nullptr;
     LIXTEEN_COMPONENT_INSPECTOR_PANEL*  m_compInspector   = nullptr;
     LIXTEEN_FIELD_INSPECTOR_PANEL*      m_fieldInspector  = nullptr;
+    LIXTEEN_SCH_TEXT_INSPECTOR_PANEL*   m_schTextInspector = nullptr;
     LIXTEEN_SCH_PAGE_INSPECTOR_PANEL*   m_schPageInspector = nullptr;
     LIXTEEN_MULTI_ALIGN_BAR*            m_multiAlignBar   = nullptr;
     wxWindow*                           m_propertiesPanel = nullptr;
-    int                                 m_activePropMode  = 0; // 0=native, 1=component, 2=dimension, 3=measure, 4=routing, 5=field, 6=sch_page, 7=pcb_text, 8=draw_preset, 9=zone
+    int                                 m_activePropMode  = 0; // 0=native, 1=component, 2=dimension, 3=measure, 4=routing, 5=field, 6=sch_page, 7=pcb_text, 8=draw_preset, 9=zone, 10=sch_text
     int                                 m_lastNativeSelCount = -1;
     bool                                m_forceNativeView = false;
     bool                                m_lastAutoToolOn  = false;
@@ -109,6 +115,7 @@ private:
     LIXTEEN_PARTS_SIDEBAR_PANEL*        m_libraryPanel    = nullptr;
     BottomTabStrip*                     m_tabStrip        = nullptr;
     PropLibDockTab                      m_activeTab       = PropLibDockTab::Properties;
+    bool                                m_libraryDetached = false;
     std::function<void(PropLibDockTab)> m_onTabChanged;
 };
 

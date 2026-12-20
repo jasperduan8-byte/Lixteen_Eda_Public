@@ -194,6 +194,18 @@ void SYMBOL_EDIT_FRAME::doReCreateMenuBar()
     menuBar->Append( prefsMenu,   _( "P&references" ) );
     AddStandardHelpMenu( menuBar );
 
+    // Strip redundant " (&X)" / "(&X)" mnemonic suffixes so menu bar matches Sequoia workbench
+    for( size_t i = 0; i < menuBar->GetMenuCount(); ++i )
+    {
+        wxString lbl = menuBar->GetMenuLabel( i );
+        const int openPos = lbl.Find( wxS( "(&" ) );
+        if( openPos != wxNOT_FOUND )
+        {
+            lbl = lbl.Left( static_cast<size_t>( openPos ) ).Trim( true );
+            menuBar->SetMenuLabel( i, lbl );
+        }
+    }
+
     SetMenuBar( menuBar );
     delete oldMenuBar;
 }

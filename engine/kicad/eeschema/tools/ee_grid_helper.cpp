@@ -29,9 +29,13 @@
 #include <sch_group.h>
 #include <sch_item.h>
 #include <sch_line.h>
+#include <sch_shape.h>
+#include <sch_symbol.h>
 #include <sch_table.h>
 #include <sch_tablecell.h>
 #include <sch_painter.h>
+#include <lixteen_snap_runtime.h>
+#include <wx/utils.h>
 #include <tool/tool_manager.h>
 #include <sch_tool_base.h>
 #include <settings/app_settings.h>
@@ -153,7 +157,19 @@ VECTOR2I EE_GRID_HELPER::BestSnapAnchor( const VECTOR2I& aOrigin, GRID_HELPER_GR
 VECTOR2I EE_GRID_HELPER::BestSnapAnchor( const VECTOR2I& aOrigin, GRID_HELPER_GRIDS aGrid,
                                          const SCH_SELECTION& aSkip )
 {
-    constexpr int snapRange = SNAP_RANGE * schIUScale.IU_PER_MILS;
+    const lixteen::contracts::SnapConfigState snapCfg = LixteenGetSnapConfig();
+    const bool altBypass = wxGetKeyState( WXK_ALT );
+    const bool allowObjectSnap = m_enableSnap && snapCfg.master_enabled && !altBypass;
+    const bool allowGrid = canUseGrid() && snapCfg.sch.grid_snap && !altBypass;
+
+    constexpr int defaultSnapRange = SNAP_RANGE * schIUScale.IU_PER_MILS;
+    int snapRange = defaultSnapRange;
+    if( m_toolMgr && m_toolMgr->GetView() )
+    {
+        const double worldRad = m_toolMgr->GetView()->ToWorld( snapCfg.snap_radius_px );
+        if( worldRad > 0.0 )
+            snapRange = std::clamp( KiROUND( worldRad ), schIUScale.MilsToIU( 10 ), defaultSnapRange * 2 );
+    }
 
     VECTOR2I pt = aOrigin;
     VECTOR2I snapDist( snapRange, snapRange );
@@ -166,11 +182,14 @@ VECTOR2I EE_GRID_HELPER::BestSnapAnchor( const VECTOR2I& aOrigin, GRID_HELPER_GR
     clearAnchors();
     m_snapItem = std::nullopt;
 
-    for( SCH_ITEM* item : queryVisible( bb, aSkip ) )
-        computeAnchors( item, aOrigin );
+    if( allowObjectSnap )
+    {
+        for( SCH_ITEM* item : queryVisible( bb, aSkip ) )
+            computeAnchors( item, aOrigin, false, snapCfg.sch.text_char );
+    }
 
-    ANCHOR*  nearest = nearestAnchor( aOrigin, SNAPPABLE, aGrid );
-    VECTOR2I nearestGrid = Align( aOrigin, aGrid );
+    ANCHOR*  nearest = allowObjectSnap ? nearestAnchor( aOrigin, SNAPPABLE, aGrid ) : nullptr;
+    VECTOR2I nearestGrid = allowGrid ? Align( aOrigin, aGrid ) : aOrigin;
 
     if( KIGFX::ANCHOR_DEBUG* ad = enableAndGetAnchorDebug(); ad )
     {
@@ -182,34 +201,23 @@ VECTOR2I EE_GRID_HELPER::BestSnapAnchor( const VECTOR2I& aOrigin, GRID_HELPER_GR
         m_toolMgr->GetView()->Update( ad, KIGFX::GEOMETRY );
     }
 
-    showConstructionGeometry( m_enableSnap );
+    showConstructionGeometry( allowObjectSnap );
 
     SNAP_LINE_MANAGER& snapLineManager = getSnapManager().GetSnapLineManager();
     const VECTOR2D     gridSize = GetGridSize( aGrid );
 
     std::optional<VECTOR2I> guideSnap;
 
-    if( m_enableSnapLine )
+    if( allowObjectSnap && m_enableSnapLine )
         guideSnap = SnapToConstructionLines( aOrigin, nearestGrid, gridSize, snapRange );
 
-    if( m_enableSnap && nearest && nearest->Distance( aOrigin ) < snapDist.EuclideanNorm() )
+    if( allowObjectSnap && nearest && nearest->Distance( aOrigin ) < snapDist.EuclideanNorm() )
     {
-
-        if( canUseGrid() && ( nearestGrid - aOrigin ).EuclideanNorm() < snapDist.EuclideanNorm() )
-        {
-            pt = nearestGrid;
-            snapDist.x = std::abs( nearestGrid.x - aOrigin.x );
-            snapDist.y = std::abs( nearestGrid.y - aOrigin.y );
-            gridChecked = true;
-        }
-        else
-        {
-            pt = nearest->pos;
-            snapDist.x = std::abs( nearest->pos.x - aOrigin.x );
-            snapDist.y = std::abs( nearest->pos.y - aOrigin.y );
-            snappedToAnchor = true;
-            gridChecked = true;
-        }
+        pt = nearest->pos;
+        snapDist.x = std::abs( nearest->pos.x - aOrigin.x );
+        snapDist.y = std::abs( nearest->pos.y - aOrigin.y );
+        snappedToAnchor = true;
+        gridChecked = true;
     }
 
     if( guideSnap && m_skipPoint != *guideSnap )
@@ -238,7 +246,7 @@ VECTOR2I EE_GRID_HELPER::BestSnapAnchor( const VECTOR2I& aOrigin, GRID_HELPER_GR
 
     m_snapItem = std::nullopt;
 
-    if( canUseGrid() && !gridChecked )
+    if( allowGrid && !gridChecked )
         pt = nearestGrid;
 
     snapLineManager.SetSnapLineEnd( std::nullopt );
@@ -441,6 +449,10 @@ GRID_HELPER_GRIDS EE_GRID_HELPER::GetItemGrid( const EDA_ITEM* aItem ) const
 void EE_GRID_HELPER::computeAnchors( SCH_ITEM *aItem, const VECTOR2I &aRefPos, bool aFrom,
                                      bool aIncludeText )
 {
+    const lixteen::contracts::SnapConfigState snapCfg = LixteenGetSnapConfig();
+    const lixteen::contracts::SnapEditorProfile& prof = snapCfg.sch;
+    const bool filterTarget = !aFrom;
+
     bool isGraphicLine =
             aItem->Type() == SCH_LINE_T && static_cast<SCH_LINE*>( aItem )->IsGraphicLine();
 
@@ -449,15 +461,25 @@ void EE_GRID_HELPER::computeAnchors( SCH_ITEM *aItem, const VECTOR2I &aRefPos, b
     case SCH_TEXT_T:
     case SCH_FIELD_T:
     {
-        if( aIncludeText )
-            addAnchor( aItem->GetPosition(), ORIGIN, aItem );
+        if( aFrom )
+        {
+            if( aIncludeText )
+                addAnchor( aItem->GetPosition(), ORIGIN, aItem );
+        }
+        else if( prof.text_char )
+        {
+            addAnchor( aItem->GetPosition(), ORIGIN | SNAPPABLE, aItem );
+            const VECTOR2I ctr = aItem->GetBoundingBox().Centre();
+            if( ctr != aItem->GetPosition() )
+                addAnchor( ctr, ORIGIN | SNAPPABLE, aItem );
+        }
 
         break;
     }
 
     case SCH_TABLE_T:
     {
-        if( aIncludeText )
+        if( aIncludeText && ( !filterTarget || prof.seg_end ) )
         {
             addAnchor( aItem->GetPosition(), SNAPPABLE | CORNER, aItem );
             addAnchor( static_cast<SCH_TABLE*>( aItem )->GetEnd(), SNAPPABLE | CORNER, aItem );
@@ -469,7 +491,7 @@ void EE_GRID_HELPER::computeAnchors( SCH_ITEM *aItem, const VECTOR2I &aRefPos, b
     case SCH_TEXTBOX_T:
     case SCH_TABLECELL_T:
     {
-        if( aIncludeText )
+        if( aIncludeText && ( !filterTarget || prof.seg_end ) )
         {
             addAnchor( aItem->GetPosition(), SNAPPABLE | CORNER, aItem );
             addAnchor( static_cast<SCH_SHAPE*>( aItem )->GetEnd(), SNAPPABLE | CORNER, aItem );
@@ -479,37 +501,124 @@ void EE_GRID_HELPER::computeAnchors( SCH_ITEM *aItem, const VECTOR2I &aRefPos, b
     }
 
     case SCH_SYMBOL_T:
+    {
+        if( aFrom )
+        {
+            addAnchor( aItem->GetPosition(), ORIGIN, aItem );
+        }
+        else if( prof.comp_center )
+        {
+            addAnchor( aItem->GetPosition(), ORIGIN | SNAPPABLE, aItem );
+            const VECTOR2I bodyCtr = static_cast<SCH_SYMBOL*>( aItem )->GetBodyBoundingBox().Centre();
+            if( bodyCtr != aItem->GetPosition() )
+                addAnchor( bodyCtr, ORIGIN | SNAPPABLE, aItem );
+        }
+
+        if( !filterTarget || prof.pad_center )
+        {
+            std::vector<VECTOR2I> pts = aItem->GetConnectionPoints();
+            for( const VECTOR2I& pt : pts )
+                addAnchor( VECTOR2I( pt ), SNAPPABLE | CORNER, aItem );
+        }
+        break;
+    }
+
     case SCH_SHEET_T:
-        addAnchor( aItem->GetPosition(), ORIGIN, aItem );
-        KI_FALLTHROUGH;
+    {
+        if( aFrom )
+            addAnchor( aItem->GetPosition(), ORIGIN, aItem );
+        else if( prof.comp_center )
+            addAnchor( aItem->GetPosition(), ORIGIN | SNAPPABLE, aItem );
+
+        if( !filterTarget || prof.pad_center || prof.seg_end )
+        {
+            std::vector<VECTOR2I> pts = aItem->GetConnectionPoints();
+            for( const VECTOR2I& pt : pts )
+                addAnchor( VECTOR2I( pt ), SNAPPABLE | CORNER, aItem );
+        }
+        break;
+    }
 
     case SCH_JUNCTION_T:
     case SCH_NO_CONNECT_T:
+    {
+        if( !filterTarget || prof.intersect )
+        {
+            std::vector<VECTOR2I> pts = aItem->GetConnectionPoints();
+            for( const VECTOR2I& pt : pts )
+                addAnchor( VECTOR2I( pt ), SNAPPABLE | CORNER, aItem );
+        }
+        break;
+    }
+
     case SCH_LINE_T:
+    {
         // Don't add anchors for graphic lines unless we're including text,
         // they may be on a non-connectable grid
-        if( isGraphicLine && !aIncludeText )
+        if( isGraphicLine && !aIncludeText && aFrom )
             break;
 
-        KI_FALLTHROUGH;
+        SCH_LINE* line = static_cast<SCH_LINE*>( aItem );
+        if( !filterTarget || prof.seg_end )
+        {
+            addAnchor( line->GetStartPoint(), SNAPPABLE | CORNER, aItem );
+            addAnchor( line->GetEndPoint(), SNAPPABLE | CORNER, aItem );
+        }
+        if( !aFrom && prof.seg_mid )
+        {
+            addAnchor( ( line->GetStartPoint() + line->GetEndPoint() ) / 2, SNAPPABLE | CORNER, aItem );
+        }
+        break;
+    }
+
     case SCH_GLOBAL_LABEL_T:
     case SCH_HIER_LABEL_T:
     case SCH_LABEL_T:
     case SCH_DIRECTIVE_LABEL_T:
+    {
+        if( !filterTarget || prof.text_char || prof.seg_end )
+        {
+            std::vector<VECTOR2I> pts = aItem->GetConnectionPoints();
+            for( const VECTOR2I& pt : pts )
+                addAnchor( VECTOR2I( pt ), SNAPPABLE | CORNER, aItem );
+        }
+        break;
+    }
+
     case SCH_BUS_WIRE_ENTRY_T:
     case SCH_SHEET_PIN_T:
     {
-        std::vector<VECTOR2I> pts = aItem->GetConnectionPoints();
-
-        for( const VECTOR2I& pt : pts )
-            addAnchor( VECTOR2I( pt ), SNAPPABLE | CORNER, aItem );
-
+        if( !filterTarget || prof.pad_center || prof.seg_end )
+        {
+            std::vector<VECTOR2I> pts = aItem->GetConnectionPoints();
+            for( const VECTOR2I& pt : pts )
+                addAnchor( VECTOR2I( pt ), SNAPPABLE | CORNER, aItem );
+        }
         break;
     }
+
     case SCH_PIN_T:
     {
-        SCH_PIN* pin = static_cast<SCH_PIN*>( aItem );
-        addAnchor( pin->GetPosition(), SNAPPABLE | ORIGIN, aItem );
+        if( !filterTarget || prof.pad_center )
+        {
+            SCH_PIN* pin = static_cast<SCH_PIN*>( aItem );
+            addAnchor( pin->GetPosition(), SNAPPABLE | ORIGIN, aItem );
+        }
+        break;
+    }
+
+    case SCH_SHAPE_T:
+    {
+        SCH_SHAPE* sh = static_cast<SCH_SHAPE*>( aItem );
+        if( !filterTarget || prof.seg_end )
+        {
+            addAnchor( sh->GetStart(), SNAPPABLE | CORNER, aItem );
+            addAnchor( sh->GetEnd(), SNAPPABLE | CORNER, aItem );
+        }
+        if( !aFrom && prof.seg_mid && sh->GetShape() == SHAPE_T::SEGMENT )
+        {
+            addAnchor( ( sh->GetStart() + sh->GetEnd() ) / 2, SNAPPABLE | CORNER, aItem );
+        }
         break;
     }
 
@@ -527,7 +636,8 @@ void EE_GRID_HELPER::computeAnchors( SCH_ITEM *aItem, const VECTOR2I &aRefPos, b
 
     // Don't add anchors for graphic lines unless we're including text,
     // they may be on a non-connectable grid
-    if( aItem->Type() == SCH_LINE_T && ( aIncludeText || !isGraphicLine ) )
+    if( aItem->Type() == SCH_LINE_T && ( aIncludeText || !isGraphicLine )
+        && ( !filterTarget || prof.intersect ) )
     {
         SCH_LINE* line = static_cast<SCH_LINE*>( aItem );
         VECTOR2I  pt = Align( aRefPos );

@@ -128,9 +128,13 @@ struct LIXTEEN_MEASURE_RUNTIME
     std::vector<LIXTEEN_MEASURE_RECORD> history;
     uint64_t                            clearNonce         = 0;
     uint64_t                            version            = 0;
+    uint64_t                            syncedSnapVersion  = 0;
 };
 
 LIXTEEN_MEASURE_RUNTIME& LixteenGetMeasureRuntime();
+void LixteenSyncMeasureSnapFromGlobal();
+void LixteenSyncMeasureSnapIfStale();
+void LixteenSyncGlobalFromMeasureSnap();
 void LixteenRequestClearMeasurements();
 bool LixteenDeleteMeasurement( uint64_t aId );
 bool LixteenSelectMeasurement( uint64_t aId );

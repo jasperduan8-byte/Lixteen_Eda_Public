@@ -15,6 +15,7 @@ class LIXTEEN_WORKBENCH_HOST;
 namespace lixteen::wb
 {
 struct LixteenMenuEntry;
+class LixteenTopbarAvatarButton;
 class MacSegmentedControl;
 class MacToolbarButton;
 class MacVerticalDivider;
@@ -119,8 +120,9 @@ private:
     lixteen::wb::MacToolbarButton*    m_fabExportBtn   = nullptr;
     lixteen::wb::MacToolbarButton*    m_crossProbeBtn  = nullptr;
     lixteen::wb::MacToolbarButton*    m_appearanceBtn  = nullptr;
-    lixteen::wb::MacToolbarButton*    m_settingsBtn    = nullptr;
-    lixteen::wb::MacToolbarButton*    m_agentBtn       = nullptr;
+    lixteen::wb::MacToolbarButton*           m_settingsBtn    = nullptr;
+    lixteen::wb::LixteenTopbarAvatarButton*  m_accountBtn     = nullptr;
+    lixteen::wb::MacToolbarButton*           m_agentBtn       = nullptr;
 
     // Context-specific buttons
     lixteen::wb::MacToolbarButton* m_schPartsDbBtn    = nullptr;

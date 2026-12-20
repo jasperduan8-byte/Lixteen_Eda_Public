@@ -1,7 +1,9 @@
 // Lixteen EDA Workbench Host — Parts Library, Quick Parts, LCSC, Wizards & Standard Library CRUD domain.
 #include "kicad_wb/lixteen_workbench_host_internal.h"
+#include "lixteen/pcb/component_dnp_policy.h"
 #include <lixteen/contracts/library_contract.h>
 #include <wx/dcbuffer.h>
+#include <wx/display.h>
 #include <wx/graphics.h>
 
 using namespace lixteen::wb::host_detail;
@@ -475,25 +477,86 @@ lixteen::wb::LIXTEEN_PROP_LIB_DOCK_HOST* LIXTEEN_WORKBENCH_HOST::EnsurePropLibDo
     {
         propPane.BestSize(aPlayer->FromDIP(wxSize(304, 480)));
     }
-    host->SetOnTabChanged([aPlayer](lixteen::wb::PropLibDockTab aTab) {
+    host->SetOnTabChanged([aPlayer, host](lixteen::wb::PropLibDockTab aTab) {
         if (!aPlayer) return;
         wxAuiManager&  mgr  = aPlayer->GetAuiManager();
         wxAuiPaneInfo& pane = mgr.GetPane(EDA_DRAW_FRAME::PropertiesPaneName());
         if (pane.IsOk())
         {
-            pane.Caption(wxString::FromUTF8(aTab == lixteen::wb::PropLibDockTab::Library
-                                                ? "元件库 · 属性"
-                                                : "属性 · 元件库"));
+            if (host && host->IsLibraryDetached())
+            {
+                pane.Caption(wxString::FromUTF8("属性"));
+            }
+            else
+            {
+                pane.Caption(wxString::FromUTF8(aTab == lixteen::wb::PropLibDockTab::Library
+                                                    ? "元件库 · 属性"
+                                                    : "属性 · 元件库"));
+            }
             mgr.Update();
         }
     });
+    if (m_partsStudioDlg && m_partsStudioDlg->IsShown())
+    {
+        host->SetLibraryDetached(true);
+        propPane.Caption(wxString::FromUTF8("属性"));
+    }
     m_propLibDockHosts[aPlayer] = host;
     return host;
+}
+
+void LIXTEEN_WORKBENCH_HOST::NotifyPartsLibraryWindowHidden()
+{
+    if (m_appClosing)
+    {
+        return;
+    }
+    for (auto& [plKey, dockHost] : m_propLibDockHosts)
+    {
+        if (!dockHost) continue;
+        dockHost->SetLibraryDetached(false);
+        if (plKey)
+        {
+            wxAuiManager&  mgr  = plKey->GetAuiManager();
+            wxAuiPaneInfo& pane = mgr.GetPane(EDA_DRAW_FRAME::PropertiesPaneName());
+            if (pane.IsOk())
+            {
+                pane.Caption(wxString::FromUTF8(
+                    dockHost->ActiveTab() == lixteen::wb::PropLibDockTab::Library
+                        ? "元件库 · 属性"
+                        : "属性 · 元件库"));
+                mgr.Update();
+            }
+        }
+    }
+    SyncToolbarChromeState();
 }
 
 void LIXTEEN_WORKBENCH_HOST::DockPartsLibraryToSidebar(const std::string& aCategory,
                                                        const std::string& aQuery)
 {
+    if (m_partsStudioDlg && m_partsStudioDlg->IsShown())
+    {
+        m_partsStudioDlg->Hide();
+    }
+
+    // Restore bottom [属性 | 元件库] switch on every open editor dock host
+    for (auto& [plKey, dockHost] : m_propLibDockHosts)
+    {
+        if (!dockHost) continue;
+        dockHost->SetLibraryDetached(false);
+        if (plKey)
+        {
+            wxAuiManager&  mgr  = plKey->GetAuiManager();
+            wxAuiPaneInfo& pane = mgr.GetPane(EDA_DRAW_FRAME::PropertiesPaneName());
+            if (pane.IsOk())
+            {
+                pane.Caption(wxString::FromUTF8("属性 · 元件库"));
+                mgr.Update();
+            }
+        }
+    }
+
     KIWAY_PLAYER* pl = ActivePlayer();
     if ((!pl || (pl->GetFrameType() != FRAME_SCH && pl->GetFrameType() != FRAME_PCB_EDITOR)) &&
         m_managerFrame && m_managerFrame->IsProjectActive())
@@ -516,6 +579,7 @@ void LIXTEEN_WORKBENCH_HOST::DockPartsLibraryToSidebar(const std::string& aCateg
         return;
     }
 
+    host->SetLibraryDetached(false);
     if (!aCategory.empty() || !aQuery.empty())
     {
         host->SetLibraryFilter(aCategory, aQuery);
@@ -526,16 +590,32 @@ void LIXTEEN_WORKBENCH_HOST::DockPartsLibraryToSidebar(const std::string& aCateg
     }
     host->SetActiveTab(lixteen::wb::PropLibDockTab::Library, false);
 
-    wxAuiManager&  aui      = pl->GetAuiManager();
-    wxAuiPaneInfo& propPane = aui.GetPane(EDA_DRAW_FRAME::PropertiesPaneName());
-    if (propPane.IsOk())
+    const std::string propKey =
+        (pl->GetFrameType() == FRAME_PCB_EDITOR) ? "pcb:Properties" : "sch:Properties";
+
+    // Return to last remembered dock side (default: Right!)
+    if (m_lastLibraryDockWasLeft)
     {
-        propPane.Caption(wxString::FromUTF8("元件库 · 属性")).Show(true);
-        if (propPane.best_size.x < pl->FromDIP(296))
+        MovePaneToLeftSingleTab(propKey, true);
+    }
+    else
+    {
+        if (m_leftHostedExtras.count(propKey) > 0)
         {
-            propPane.BestSize(pl->FromDIP(wxSize(308, 520)));
+            MovePaneToRightStacked(propKey, false);
         }
-        aui.Update();
+        wxAuiManager&  aui      = pl->GetAuiManager();
+        wxAuiPaneInfo& propPane = aui.GetPane(EDA_DRAW_FRAME::PropertiesPaneName());
+        if (propPane.IsOk())
+        {
+            propPane.Caption(wxString::FromUTF8("元件库 · 属性"));
+            if (propPane.best_size.x < pl->FromDIP(296))
+            {
+                propPane.BestSize(pl->FromDIP(wxSize(308, 520)));
+            }
+            aui.Update();
+        }
+        SetWorkbenchPaneShown(propKey, true);
     }
     SyncToolbarChromeState();
 }
@@ -545,6 +625,35 @@ void LIXTEEN_WORKBENCH_HOST::DetachPartsLibraryWindow(const std::string& aInitia
                                                       const std::string& aQuery)
 {
     RefreshPartsDatabaseWorkspaceScan();
+
+    // Remember last dock side (default Right = false) while keeping Properties sidebar intact in place
+    if (KIWAY_PLAYER* pl = ActivePlayer())
+    {
+        const FRAME_T ft = pl->GetFrameType();
+        if (ft == FRAME_SCH || ft == FRAME_PCB_EDITOR)
+        {
+            const std::string propKey = (ft == FRAME_PCB_EDITOR) ? "pcb:Properties" : "sch:Properties";
+            m_lastLibraryDockWasLeft  = (m_leftHostedExtras.count(propKey) > 0);
+        }
+    }
+
+    // Mutually exclude embedded Library tab from every sidebar while keeping Properties untouched
+    for (auto& [plKey, dockHost] : m_propLibDockHosts)
+    {
+        if (!dockHost) continue;
+        dockHost->SetLibraryDetached(true);
+        if (plKey)
+        {
+            wxAuiManager&  mgr  = plKey->GetAuiManager();
+            wxAuiPaneInfo& pane = mgr.GetPane(EDA_DRAW_FRAME::PropertiesPaneName());
+            if (pane.IsOk())
+            {
+                pane.Caption(wxString::FromUTF8("属性"));
+                mgr.Update();
+            }
+        }
+    }
+
     if (!m_partsStudioDlg)
     {
         m_partsStudioDlg = new lixteen::wb::LIXTEEN_PARTS_DB_DIALOG(
@@ -553,18 +662,62 @@ void LIXTEEN_WORKBENCH_HOST::DetachPartsLibraryWindow(const std::string& aInitia
             if (aEvt.GetWindow() == m_partsStudioDlg)
             {
                 m_partsStudioDlg = nullptr;
+                if (!m_appClosing)
+                {
+                    NotifyPartsLibraryWindowHidden();
+                }
             }
             aEvt.Skip();
         });
-        m_partsStudioDlg->CentreOnParent();
+        // Center independent top-level Studio window over main workbench display
+        if (m_managerFrame)
+        {
+            const wxRect parentRc = m_managerFrame->GetScreenRect();
+            const wxSize dlgSz    = m_partsStudioDlg->GetSize();
+            int          dIdx     = wxDisplay::GetFromWindow(m_managerFrame);
+            if (dIdx == wxNOT_FOUND) dIdx = 0;
+            const wxRect work = wxDisplay(static_cast<unsigned>(dIdx)).GetClientArea();
+            int          x    = parentRc.x + (parentRc.width - dlgSz.x) / 2;
+            int          y    = parentRc.y + (parentRc.height - dlgSz.y) / 2;
+            x = std::clamp(x, work.GetLeft() + 12, std::max(work.GetLeft() + 12, work.GetRight() - dlgSz.x - 12));
+            y = std::clamp(y, work.GetTop() + 12, std::max(work.GetTop() + 12, work.GetBottom() - dlgSz.y - 12));
+            m_partsStudioDlg->SetPosition(wxPoint(x, y));
+        }
+        else
+        {
+            m_partsStudioDlg->CentreOnScreen();
+        }
     }
     else
     {
+        if (m_partsStudioDlg->IsIconized())
+        {
+            m_partsStudioDlg->Iconize(false);
+        }
         m_partsStudioDlg->ApplyWorkbenchTheme(m_uiPrefs.dark_ui);
         m_partsStudioDlg->RefreshDatabaseViews();
-        if (aInitialTab == "parts") m_partsStudioDlg->SelectMainTab(1);
-        else if (aInitialTab == "params") m_partsStudioDlg->SelectMainTab(2);
-        else m_partsStudioDlg->SelectMainTab(0);
+        if (aInitialTab == "parts")
+        {
+            m_partsStudioDlg->SelectMainTab(1);
+        }
+        else if (aInitialTab == "params")
+        {
+            m_partsStudioDlg->SelectMainTab(2);
+        }
+        else if (aInitialTab == "symbols")
+        {
+            m_partsStudioDlg->SelectGlobalLibSubMode(0);
+            m_partsStudioDlg->SelectMainTab(0);
+        }
+        else if (aInitialTab == "footprints")
+        {
+            m_partsStudioDlg->SelectGlobalLibSubMode(1);
+            m_partsStudioDlg->SelectMainTab(0);
+        }
+        else
+        {
+            m_partsStudioDlg->SelectMainTab(1);
+        }
     }
 
     if (!aCategory.empty() || !aQuery.empty())
@@ -576,6 +729,7 @@ void LIXTEEN_WORKBENCH_HOST::DetachPartsLibraryWindow(const std::string& aInitia
     // Modeless non-blocking show so user can keep operating Schematic & continuously placing parts!
     m_partsStudioDlg->Show(true);
     m_partsStudioDlg->Raise();
+    SyncToolbarChromeState();
 }
 
 void LIXTEEN_WORKBENCH_HOST::RefreshAllPartsLibraryViews()
@@ -1492,6 +1646,40 @@ bool LIXTEEN_WORKBENCH_HOST::QueryActiveInspectorStateJson(KIWAY_PLAYER* aPlayer
     return true;
 }
 
+bool LIXTEEN_WORKBENCH_HOST::QuerySchematicSymbolPreviewByRefJson(const std::string& aRef,
+                                                                 nlohmann::json&    aOutPreview)
+{
+    aOutPreview = nlohmann::json::object();
+    if (!m_managerFrame || aRef.empty() || !m_managerFrame->IsProjectActive())
+        return false;
+
+    const int  prevTab   = m_notebook ? m_notebook->GetSelection() : wxNOT_FOUND;
+    const bool wasClosed = (m_managerFrame->Kiway().Player(FRAME_SCH, false) == nullptr);
+    {
+        const ScopedSuppressRecordOpenSheet suppressRec(m_suppressRecordOpenSheetDepth, wasClosed);
+        if (!openOrEnsurePlayer(FRAME_SCH, false))
+            return false;
+    }
+
+    nlohmann::json req = {{"ref", aRef}};
+    std::string    payload = "LIXTEEN_GET_SYMBOL_PREVIEW_BY_REF:" + req.dump();
+    m_managerFrame->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK, payload, m_managerFrame);
+
+    if (m_notebook && prevTab != wxNOT_FOUND &&
+        prevTab < static_cast<int>(m_notebook->GetPageCount()) &&
+        m_notebook->GetSelection() != prevTab)
+    {
+        m_notebook->ChangeSelection(static_cast<size_t>(prevTab));
+        OnNotebookPageChanged();
+    }
+
+    const nlohmann::json reply = nlohmann::json::parse(payload, nullptr, false);
+    if (!reply.is_object() || !reply.value("ok", false))
+        return false;
+    aOutPreview = reply;
+    return true;
+}
+
 bool LIXTEEN_WORKBENCH_HOST::QueryEditorToolbarStateJson(FRAME_T aFrameType, nlohmann::json& aOutState)
 {
     aOutState = nlohmann::json::object();
@@ -1532,6 +1720,53 @@ bool LIXTEEN_WORKBENCH_HOST::ApplyActiveInspectorPropJson(KIWAY_PLAYER*         
     {
         if (aOutErr) *aOutErr = reply.is_object() ? reply.value("error", std::string("修改属性失败")) : "编辑器无响应";
         return false;
+    }
+
+    // Bi-directional DNP / NC synchronization between PCB and Schematic (+ live 3D viewer)
+    if (reply.contains("sync_dnp_ref") && reply["sync_dnp_ref"].is_string())
+    {
+        const std::string syncRef = reply.value("sync_dnp_ref", std::string());
+        const bool        syncDnp = reply.value("sync_dnp_val", false);
+        if (!syncRef.empty())
+        {
+            if (ft == FRAME_PCB_EDITOR && m_managerFrame->IsProjectActive())
+            {
+                const int  prevTab   = m_notebook ? m_notebook->GetSelection() : wxNOT_FOUND;
+                const bool wasClosed = (m_managerFrame->Kiway().Player(FRAME_SCH, false) == nullptr);
+                bool       schReady  = false;
+                {
+                    const ScopedSuppressRecordOpenSheet suppressRec(m_suppressRecordOpenSheetDepth, wasClosed);
+                    schReady = openOrEnsurePlayer(FRAME_SCH, false);
+                }
+                if (schReady)
+                {
+                    nlohmann::json syncReq = {
+                        {"ref", syncRef},
+                        {"dnp", syncDnp},
+                        {"orig_value", reply.value("sync_dnp_orig", std::string())},
+                    };
+                    std::string sp = "LIXTEEN_SYNC_COMPONENT_DNP:" + syncReq.dump();
+                    m_managerFrame->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK, sp, m_managerFrame);
+                }
+                if (m_notebook && prevTab != wxNOT_FOUND &&
+                    prevTab < static_cast<int>(m_notebook->GetPageCount()) &&
+                    m_notebook->GetSelection() != prevTab)
+                {
+                    m_notebook->ChangeSelection(static_cast<size_t>(prevTab));
+                    OnNotebookPageChanged();
+                }
+            }
+            else if (ft == FRAME_SCH && m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+            {
+                nlohmann::json syncReq = {
+                    {"ref", syncRef},
+                    {"dnp", syncDnp},
+                    {"value", reply.value("sync_dnp_value", std::string())},
+                };
+                std::string sp = "LIXTEEN_SYNC_PCB_DNP_FROM_SCH:" + syncReq.dump();
+                m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK, sp, m_managerFrame);
+            }
+        }
     }
     return true;
 }
@@ -1597,7 +1832,10 @@ int LIXTEEN_WORKBENCH_HOST::ForceRematchActiveSchematicByValueAndFootprint(bool 
 
     for (const auto& item : schArr)
     {
-        if (!item.is_object() || item.value("exclude_from_bom", false)) continue;
+        if (!item.is_object() ||
+            lixteen::pcb::ShouldExcludeFromBomOrPos(
+                item.value("dnp", false), item.value("exclude_from_bom", false), item.value("value", std::string())))
+            continue;
         if (aSelectedOnly && !item.value("is_selected", false)) continue;
 
         const std::string ref   = item.value("ref", std::string());
@@ -1755,16 +1993,21 @@ bool LIXTEEN_WORKBENCH_HOST::RevealAndFocusInspectorForFrame(wxWindow* aFrame, b
     auto* host = EnsurePropLibDockHost(pl);
     if (!host) return false;
 
-    wxAuiManager&  aui      = pl->GetAuiManager();
-    wxAuiPaneInfo& propPane = aui.GetPane(EDA_DRAW_FRAME::PropertiesPaneName());
-    bool           auiDirty = false;
-    if (propPane.IsOk())
+    const std::string propKey =
+        (pl->GetFrameType() == FRAME_PCB_EDITOR) ? "pcb:Properties" : "sch:Properties";
+    bool auiDirty = false;
+    if (!IsWorkbenchPaneShown(propKey))
     {
-        if (!propPane.IsShown())
+        if (m_leftHostedExtras.count(propKey) == 0)
         {
-            propPane.Caption(wxString::FromUTF8("属性 · 元件库")).Show(true);
-            auiDirty = true;
+            wxAuiPaneInfo& propPane = pl->GetAuiManager().GetPane(EDA_DRAW_FRAME::PropertiesPaneName());
+            if (propPane.IsOk())
+            {
+                propPane.Caption(wxString::FromUTF8("属性 · 元件库"));
+            }
         }
+        SetWorkbenchPaneShown(propKey, true);
+        auiDirty = true;
     }
     if (host->ActiveTab() != lixteen::wb::PropLibDockTab::Properties)
     {
@@ -1774,7 +2017,6 @@ bool LIXTEEN_WORKBENCH_HOST::RevealAndFocusInspectorForFrame(wxWindow* aFrame, b
     if (auiDirty)
     {
         m_playerCustomLayoutChecked.insert(pl);
-        aui.Update();
         syncEmbeddedPlayerChrome(pl);
         SyncToolbarChromeState();
     }
@@ -1846,6 +2088,26 @@ bool LIXTEEN_WORKBENCH_HOST::ShowDxfOutlineDialogModal(wxWindow*                
         return true;
     }
     return false;
+}
+
+bool LIXTEEN_WORKBENCH_HOST::OpenInteractiveEcoSyncDialog(bool aEnsurePcbVisible)
+{
+    (void)aEnsurePcbVisible;
+    if (!m_managerFrame || !m_managerFrame->IsProjectActive())
+    {
+        LixteenShowMessageBox(
+            wxString::FromUTF8("请先打开或新建一个工程，再执行原理图 → PCB 同步与变更审查。"),
+            wxString::FromUTF8("同步与变更审查 (ECO)"),
+            wxOK | wxICON_INFORMATION,
+            m_managerFrame);
+        return false;
+    }
+
+    const bool ok = ActivePlayer()
+                        ? RunActiveEditorAction("common.Control.updatePcbFromSchematic")
+                        : RunEditorAction(FRAME_SCH, "common.Control.updatePcbFromSchematic", true);
+    SyncAllPlayerTitles();
+    return ok;
 }
 
 bool LIXTEEN_WORKBENCH_HOST::RunSilentOneClickEcoSync(bool aFallbackModalOnError)
@@ -2465,7 +2727,9 @@ bool LIXTEEN_WORKBENCH_HOST::AutoEnrichActiveSchematicFromDatabase(int* aOutMatc
 
     for (const auto& item : schArr)
     {
-        if (!item.is_object() || item.value("exclude_from_bom", false))
+        if (!item.is_object() ||
+            lixteen::pcb::ShouldExcludeFromBomOrPos(
+                item.value("dnp", false), item.value("exclude_from_bom", false), item.value("value", std::string())))
         {
             continue;
         }

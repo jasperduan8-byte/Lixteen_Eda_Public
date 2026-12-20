@@ -114,6 +114,9 @@ void DS_DATA_MODEL::ClearList()
         delete item;
 
     m_list.clear();
+    m_isLixteenAdaptive = false;
+    m_adaptiveCacheKey  = 0;
+    m_loadedWksPath.Clear();
 }
 
 

@@ -124,10 +124,7 @@ LIXTEEN_SERVER_GIT_DIALOG::LIXTEEN_SERVER_GIT_DIALOG(
 
     auto* titleRow = new wxBoxSizer(wxHORIZONTAL);
     m_titleLbl     = new wxStaticText(m_headerPanel, wxID_ANY, Wx("本地服务器与 Git 仓库协同中心"));
-    wxFont tf      = m_titleLbl->GetFont();
-    tf.SetPointSize(tf.GetPointSize() + 3);
-    tf.SetWeight(wxFONTWEIGHT_BOLD);
-    m_titleLbl->SetFont(tf);
+    LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
     titleRow->Add(m_titleLbl, 1, wxALIGN_CENTER_VERTICAL);
 
     std::filesystem::path gitExe;

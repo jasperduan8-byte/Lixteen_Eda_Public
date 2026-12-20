@@ -32,7 +32,9 @@
 
 #include <wx/log.h>
 
+#include <algorithm>
 #include <list>
+#include <vector>
 
 #include <core/profile.h>
 #include <trace_helpers.h>
@@ -173,37 +175,92 @@ bool CACHED_CONTAINER_GPU::defragmentResize( unsigned int aNewSize )
     glBufferData( GL_ELEMENT_ARRAY_BUFFER, aNewSize * VERTEX_SIZE, nullptr, GL_DYNAMIC_DRAW );
     checkGlError( "creating buffer during defragmentation", __FILE__, __LINE__ );
 
-    ITEMS::iterator it, it_end;
-    int             newOffset = 0;
+    // Sort items by source VBO offset and coalesce adjacent runs into single
+    // glCopyBufferSubData transfers. During initial load of dense multi-layer boards
+    // (150k+ items), this collapses hundreds of thousands of tiny GPU copy calls into
+    // a handful of bulk transfers and preserves spatial VBO locality for glDrawArrays.
+    std::vector<VERTEX_ITEM*> sortedItems;
+    sortedItems.reserve( m_items.size() );
+    for( VERTEX_ITEM* item : m_items )
+        sortedItems.push_back( item );
 
-    // Defragmentation
-    for( it = m_items.begin(), it_end = m_items.end(); it != it_end; ++it )
+    std::sort( sortedItems.begin(), sortedItems.end(),
+               []( const VERTEX_ITEM* aLhs, const VERTEX_ITEM* aRhs )
+               {
+                   return aLhs->GetOffset() < aRhs->GetOffset();
+               } );
+
+    int          newOffset    = 0;
+    bool         hasRun       = false;
+    unsigned int runSrcOffset = 0;
+    unsigned int runDstOffset = 0;
+    unsigned int runSize      = 0;
+
+    auto flushRun = [&]()
     {
-        VERTEX_ITEM* item = *it;
-        int          itemOffset = item->GetOffset();
-        int          itemSize = item->GetSize();
+        if( hasRun && runSize > 0 )
+        {
+            glCopyBufferSubData( GL_ARRAY_BUFFER, GL_ELEMENT_ARRAY_BUFFER,
+                                 static_cast<GLintptr>( runSrcOffset ) * VERTEX_SIZE,
+                                 static_cast<GLintptr>( runDstOffset ) * VERTEX_SIZE,
+                                 static_cast<GLsizeiptr>( runSize ) * VERTEX_SIZE );
+        }
+        hasRun  = false;
+        runSize = 0;
+    };
 
-        // Move an item to the new container
-        glCopyBufferSubData( GL_ARRAY_BUFFER, GL_ELEMENT_ARRAY_BUFFER, itemOffset * VERTEX_SIZE,
-                             newOffset * VERTEX_SIZE, itemSize * VERTEX_SIZE );
+    for( VERTEX_ITEM* item : sortedItems )
+    {
+        const unsigned int itemOffset = item->GetOffset();
+        const unsigned int itemSize   = item->GetSize();
+
+        if( itemSize == 0 )
+            continue;
+
+        if( hasRun && ( runSrcOffset + runSize == itemOffset ) )
+        {
+            runSize += itemSize;
+        }
+        else
+        {
+            flushRun();
+            hasRun       = true;
+            runSrcOffset = itemOffset;
+            runDstOffset = static_cast<unsigned int>( newOffset );
+            runSize      = itemSize;
+        }
 
         // Update new offset
         item->setOffset( newOffset );
 
         // Move to the next free space
-        newOffset += itemSize;
+        newOffset += static_cast<int>( itemSize );
     }
 
-    // Move the current item and place it at the end
-    if( m_item->GetSize() > 0 )
+    // Move the current item and place it at the end (coalescing if contiguous)
+    if( m_item && m_item->GetSize() > 0 )
     {
-        glCopyBufferSubData( GL_ARRAY_BUFFER, GL_ELEMENT_ARRAY_BUFFER,
-                             m_item->GetOffset() * VERTEX_SIZE, newOffset * VERTEX_SIZE,
-                             m_item->GetSize() * VERTEX_SIZE );
+        const unsigned int curOffset = m_item->GetOffset();
+        const unsigned int curSize   = m_item->GetSize();
+
+        if( hasRun && ( runSrcOffset + runSize == curOffset ) )
+        {
+            runSize += curSize;
+        }
+        else
+        {
+            flushRun();
+            hasRun       = true;
+            runSrcOffset = curOffset;
+            runDstOffset = static_cast<unsigned int>( newOffset );
+            runSize      = curSize;
+        }
 
         m_item->setOffset( newOffset );
         m_chunkOffset = newOffset;
     }
+
+    flushRun();
 
     // Cleanup
     glBindBuffer( GL_ELEMENT_ARRAY_BUFFER, 0 );

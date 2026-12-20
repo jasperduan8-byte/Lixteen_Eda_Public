@@ -172,7 +172,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(34); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(38)); }
 
     void OnDrawBackground(wxDC& dc, const wxRect& r, size_t n) const override
     {
@@ -319,18 +319,13 @@ LIXTEEN_LCSC_IMPORT_DIALOG::LIXTEEN_LCSC_IMPORT_DIALOG(wxWindow*               a
     // Header
     {
         m_titleLbl = new wxStaticText(this, wxID_ANY, Wx("立创 / LCSC 器件全套导入"));
-        wxFont tf = m_titleLbl->GetFont();
-        tf.SetPointSize(tf.GetPointSize() + 3);
-        tf.SetWeight(wxFONTWEIGHT_BOLD);
-        m_titleLbl->SetFont(tf);
+        LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
         root->Add(m_titleLbl, 0, wxLEFT | wxRIGHT | wxTOP, FromDIP(14));
 
         m_subtitleLbl = new wxStaticText(
             this, wxID_ANY,
             Wx("阻容小封装自动复用 Lixteen 标准库，IC / 连接器 / 模块等 1:1 直转立创官方原理图符号、PCB 封装与彩色 3D 模型"));
-        wxFont sf = m_subtitleLbl->GetFont();
-        sf.SetPointSize(std::max(8, sf.GetPointSize() - 1));
-        m_subtitleLbl->SetFont(sf);
+        LixteenSetWindowFontRole(m_subtitleLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         root->Add(m_subtitleLbl, 0, wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(10));
     }
 
@@ -436,9 +431,7 @@ LIXTEEN_LCSC_IMPORT_DIALOG::LIXTEEN_LCSC_IMPORT_DIALOG(wxWindow*               a
         pvSz->Add(m_reuseBadge, 0, wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(8));
 
         m_commercialLbl = new wxStaticText(m_previewCard, wxID_ANY, Wx("库存：-   |   参考单价：-"));
-        wxFont cf = m_commercialLbl->GetFont();
-        cf.SetPointSize(8);
-        m_commercialLbl->SetFont(cf);
+        LixteenSetWindowFontRole(m_commercialLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         pvSz->Add(m_commercialLbl, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(8));
 
         auto* linkRow = new wxBoxSizer(wxHORIZONTAL);
@@ -467,9 +460,7 @@ LIXTEEN_LCSC_IMPORT_DIALOG::LIXTEEN_LCSC_IMPORT_DIALOG(wxWindow*               a
         auto* fmSz = new wxBoxSizer(wxVERTICAL);
 
         m_rawFpLbl = new wxStaticText(m_formCard, wxID_ANY, Wx("原始封装名：-  →  自动转为 Lixteen 统一标准"));
-        wxFont rf = m_rawFpLbl->GetFont();
-        rf.SetPointSize(8);
-        m_rawFpLbl->SetFont(rf);
+        LixteenSetWindowFontRole(m_rawFpLbl, LIXTEEN_FONT_ROLE::CAPTION);
         fmSz->Add(m_rawFpLbl, 0, wxEXPAND | wxALL, FromDIP(10));
 
         auto* grid = new wxFlexGridSizer(2, FromDIP(7), FromDIP(10));

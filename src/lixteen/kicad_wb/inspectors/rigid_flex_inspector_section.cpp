@@ -812,6 +812,8 @@ RigidFlexInspectorSection::RigidFlexInspectorSection(wxWindow*               aPa
         this, "软板 / 补强与 3D 弯折", aDark, false,
         [this](bool aExp)
         {
+            wxWindow* lockWin = GetParent() ? GetParent() : static_cast<wxWindow*>(this);
+            wxWindowUpdateLocker lock(lockWin);
             m_impl->expanded = aExp;
             if (m_impl->card) m_impl->card->Show(aExp);
             Layout();
@@ -861,7 +863,7 @@ RigidFlexInspectorSection::RigidFlexInspectorSection(wxWindow*               aPa
     // Row 2: Smart Detect + Quick Preset
     auto* topActRow = new wxBoxSizer(wxHORIZONTAL);
     m_impl->btnDetect = new MacToolbarButton(m_impl->card, wxID_ANY, wxString::FromUTF8("智能识别软板"),
-                                             MacIconId::None, MacButtonVariant::TintedAccent);
+                                             MacIconId::None, MacButtonVariant::Capsule);
     m_impl->btnDetect->SetMinHeightDip(24);
     m_impl->btnDetect->SetFlexibleWidth(true, 62);
     m_impl->btnDetect->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
@@ -956,13 +958,17 @@ RigidFlexInspectorSection::RigidFlexInspectorSection(wxWindow*               aPa
 
     // Angle slider
     {
+        // Clamp slider & label widths so narrow sidebars never clip +180° / 72% / 删除
         auto* row = new wxBoxSizer(wxHORIZONTAL);
-        m_impl->lblAngleName = new wxStaticText(m_impl->detailHost, wxID_ANY, wxString::FromUTF8("总弯曲角"),
-                                                wxDefaultPosition, FromDIP(wxSize(56, -1)));
+        m_impl->lblAngleName = new wxStaticText(m_impl->detailHost, wxID_ANY, wxString::FromUTF8("总弯曲"),
+                                                wxDefaultPosition, FromDIP(wxSize(48, -1)));
+        LixteenSetWindowFontRole(m_impl->lblAngleName, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         m_impl->fieldLabels.push_back(m_impl->lblAngleName);
         m_impl->slAngle = new wxSlider(m_impl->detailHost, wxID_ANY, 120, -180, 180);
+        m_impl->slAngle->SetMinSize(FromDIP(wxSize(48, 22)));
         m_impl->lblAngleVal = new wxStaticText(m_impl->detailHost, wxID_ANY, wxS("+120°"),
-                                               wxDefaultPosition, FromDIP(wxSize(42, -1)), wxALIGN_RIGHT);
+                                               wxDefaultPosition, FromDIP(wxSize(46, -1)), wxALIGN_RIGHT);
+        LixteenSetWindowFontRole(m_impl->lblAngleVal, LIXTEEN_FONT_ROLE::MONO_CODE, wxFONTWEIGHT_SEMIBOLD);
         m_impl->fieldLabels.push_back(m_impl->lblAngleVal);
         m_impl->slAngle->Bind(wxEVT_SLIDER, [this](wxCommandEvent&)
         {
@@ -984,12 +990,15 @@ RigidFlexInspectorSection::RigidFlexInspectorSection(wxWindow*               aPa
     // Softness slider
     {
         auto* row = new wxBoxSizer(wxHORIZONTAL);
-        m_impl->lblSoftName = new wxStaticText(m_impl->detailHost, wxID_ANY, wxString::FromUTF8("弧柔和度"),
-                                               wxDefaultPosition, FromDIP(wxSize(56, -1)));
+        m_impl->lblSoftName = new wxStaticText(m_impl->detailHost, wxID_ANY, wxString::FromUTF8("弧柔和"),
+                                               wxDefaultPosition, FromDIP(wxSize(48, -1)));
+        LixteenSetWindowFontRole(m_impl->lblSoftName, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         m_impl->fieldLabels.push_back(m_impl->lblSoftName);
         m_impl->slSoft = new wxSlider(m_impl->detailHost, wxID_ANY, 72, 0, 100);
+        m_impl->slSoft->SetMinSize(FromDIP(wxSize(48, 22)));
         m_impl->lblSoftVal = new wxStaticText(m_impl->detailHost, wxID_ANY, wxS("72%"),
-                                              wxDefaultPosition, FromDIP(wxSize(42, -1)), wxALIGN_RIGHT);
+                                              wxDefaultPosition, FromDIP(wxSize(46, -1)), wxALIGN_RIGHT);
+        LixteenSetWindowFontRole(m_impl->lblSoftVal, LIXTEEN_FONT_ROLE::MONO_CODE, wxFONTWEIGHT_SEMIBOLD);
         m_impl->fieldLabels.push_back(m_impl->lblSoftVal);
         m_impl->slSoft->Bind(wxEVT_SLIDER, [this](wxCommandEvent&)
         {
@@ -1023,7 +1032,7 @@ RigidFlexInspectorSection::RigidFlexInspectorSection(wxWindow*               aPa
     auto* stSecLbl = new wxStaticText(m_impl->detailHost, wxID_ANY, wxString::FromUTF8("补强与背胶设置"));
     m_impl->fieldLabels.push_back(stSecLbl);
     m_impl->btnAddStiff = new MacToolbarButton(m_impl->detailHost, wxID_ANY, wxString::FromUTF8("+ 补强"),
-                                               MacIconId::None, MacButtonVariant::TintedAccent);
+                                               MacIconId::None, MacButtonVariant::Capsule);
     m_impl->btnAddStiff->SetMinHeightDip(22);
     m_impl->btnAddStiff->SetFlexibleWidth(true, 46);
     m_impl->btnAddStiff->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { m_impl->addNewDefaultStiffener(); });
@@ -1123,7 +1132,7 @@ RigidFlexInspectorSection::RigidFlexInspectorSection(wxWindow*               aPa
     stPropOuter->Add(stPropRow, 1, wxEXPAND | wxALIGN_CENTER_VERTICAL);
     dSz->Add(stPropOuter, 0, wxEXPAND | wxBOTTOM, FromDIP(5));
 
-    // 3D Viewer options checkboxes
+    // 3D Viewer options checkboxes (clamped width so long labels never push right-side controls off-screen)
     m_impl->cbAutoPlay3D = new wxCheckBox(m_impl->detailHost, wxID_ANY, wxString::FromUTF8("打开 3D 视图时自动播放弯折动画"));
     m_impl->cbShowStiff  = new wxCheckBox(m_impl->detailHost, wxID_ANY, wxString::FromUTF8("3D 显示补强板（PI/FR4/钢片/铝片）"));
     m_impl->cbShowPsa    = new wxCheckBox(m_impl->detailHost, wxID_ANY, wxString::FromUTF8("3D 显示 3M 背胶层 (PSA)"));
@@ -1131,13 +1140,15 @@ RigidFlexInspectorSection::RigidFlexInspectorSection(wxWindow*               aPa
 
     auto bindCb = [&](wxCheckBox* cb, bool RigidFlexConfig::* member)
     {
+        LixteenSetWindowFontRole(cb, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
+        cb->SetMinSize(wxSize(FromDIP(40), FromDIP(LixteenScaleUiDip(22))));
         cb->Bind(wxEVT_CHECKBOX, [this, cb, member](wxCommandEvent&)
         {
             if (m_impl->suppressEvents) return;
             m_impl->cfg.*member = cb->GetValue();
             m_impl->pushConfigToBoard();
         });
-        dSz->Add(cb, 0, wxEXPAND | wxBOTTOM, FromDIP(3));
+        dSz->Add(cb, 0, wxEXPAND | wxBOTTOM, FromDIP(5));
     };
     bindCb(m_impl->cbAutoPlay3D, &RigidFlexConfig::auto_play_on_3d_open);
     bindCb(m_impl->cbShowStiff,  &RigidFlexConfig::show_stiffeners_3d);
@@ -1154,7 +1165,7 @@ RigidFlexInspectorSection::RigidFlexInspectorSection(wxWindow*               aPa
     m_impl->buttons.push_back(m_impl->btnMgrDlg);
 
     m_impl->btnOpen3D = new MacToolbarButton(m_impl->detailHost, wxID_ANY, wxString::FromUTF8("3D 弯折仿真"),
-                                             MacIconId::None, MacButtonVariant::TintedAccent);
+                                             MacIconId::None, MacButtonVariant::Capsule);
     m_impl->btnOpen3D->SetMinHeightDip(25);
     m_impl->btnOpen3D->SetFlexibleWidth(true, 62);
     m_impl->btnOpen3D->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
@@ -1230,8 +1241,21 @@ void RigidFlexInspectorSection::ApplyTheme(bool aDark)
     SetBackgroundColour(c.chromeBg);
 
     if (m_impl->hdr) m_impl->hdr->ApplyTheme(aDark);
-    if (m_impl->card) m_impl->card->SetCardColours(c.cardBg, c.cardBorder);
+    if (m_impl->card)
+    {
+        m_impl->card->SetCardColours(c.cardBg, c.cardBorder);
+        SyncWindowSubtreeExplorerTheme(m_impl->card, aDark);
+    }
     if (m_impl->detailHost) m_impl->detailHost->SetBackgroundColour(c.cardBg);
+    for (auto* lbl : m_impl->fieldLabels)
+    {
+        if (lbl && lbl != m_impl->lblAngleVal && lbl != m_impl->lblSoftVal)
+            LixteenSetWindowFontRole(lbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
+    }
+    for (auto* dd : m_impl->dropdowns)
+    {
+        if (dd) dd->SetMinSize(FromDIP(wxSize(48, 24)));
+    }
 
     const wxFont f = LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.0);
     for (auto* lbl : m_impl->fieldLabels)

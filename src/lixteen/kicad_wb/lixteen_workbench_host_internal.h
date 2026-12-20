@@ -264,7 +264,7 @@ public:
         {
             ::SendMessageW(m_hwnd, WM_SETREDRAW, TRUE, 0);
             ::RedrawWindow(m_hwnd, nullptr, nullptr,
-                           RDW_INVALIDATE | RDW_ALLCHILDREN);
+                           RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
         }
 #endif
     }

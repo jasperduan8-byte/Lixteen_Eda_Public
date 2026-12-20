@@ -632,7 +632,21 @@ CONNECTION_SUBGRAPH::GetEffectiveDriverPriority( SCH_ITEM* aDriver ) const
 bool CONNECTION_GRAPH::IsGlobalNetLabelSheet( const SCH_SHEET_PATH& aSheet ) const
 {
     if( const SCH_SCREEN* scr = aSheet.LastScreen() )
-        return m_repeatedScreens.count( scr ) == 0;
+    {
+        if( m_repeatedScreens.count( scr ) > 0 )
+            return false;
+    }
+
+    // Lixteen Repeat Module channel sheets always isolate internal SCH_LABELs per channel
+    // (even when repeat count == 1), while power symbols and SCH_GLOBAL_LABEL remain global.
+    if( const SCH_SHEET* last = aSheet.Last() )
+    {
+        if( const SCH_FIELD* f = last->GetField( wxS( "Lixteen_Module_Kind" ) ) )
+        {
+            if( f->GetText() == wxS( "repeat_channel" ) )
+                return false;
+        }
+    }
 
     return true;
 }

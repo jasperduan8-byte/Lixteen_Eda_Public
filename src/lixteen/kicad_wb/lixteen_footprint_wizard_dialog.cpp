@@ -318,17 +318,12 @@ LIXTEEN_FOOTPRINT_WIZARD_DIALOG::LIXTEEN_FOOTPRINT_WIZARD_DIALOG(
         auto* hdr = new wxBoxSizer(wxHORIZONTAL);
         auto* col = new wxBoxSizer(wxVERTICAL);
         m_titleLbl = new wxStaticText(this, wxID_ANY, wxString::FromUTF8("IPC-7351 参数化封装 + 3D 建库向导"));
-        wxFont tf = m_titleLbl->GetFont();
-        tf.SetPointSize(tf.GetPointSize() + 4);
-        tf.SetWeight(wxFONTWEIGHT_BOLD);
-        m_titleLbl->SetFont(tf);
+        LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
         col->Add(m_titleLbl, 0, wxBOTTOM, FromDIP(2));
 
         m_subLbl = new wxStaticText(this, wxID_ANY,
                                     wxString::FromUTF8("按数据手册尺寸实时依据 IPC-7351A/B/C 生成焊盘、阻焊、钢网、装配边界及 STEP AP214 3D 模型"));
-        wxFont sf = m_subLbl->GetFont();
-        sf.SetPointSize((std::max)(8, sf.GetPointSize() - 1));
-        m_subLbl->SetFont(sf);
+        LixteenSetWindowFontRole(m_subLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         col->Add(m_subLbl, 0);
         hdr->Add(col, 1, wxALIGN_CENTER_VERTICAL);
 
@@ -350,9 +345,7 @@ LIXTEEN_FOOTPRINT_WIZARD_DIALOG::LIXTEEN_FOOTPRINT_WIZARD_DIALOG(
     {
         auto* row = new wxBoxSizer(wxVERTICAL);
         auto* lbl = new wxStaticText(parent, wxID_ANY, wxString::FromUTF8(labelUtf8));
-        wxFont lf = lbl->GetFont();
-        lf.SetPointSize((std::max)(8, lf.GetPointSize() - 1));
-        lbl->SetFont(lf);
+        LixteenSetWindowFontRole(lbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         row->Add(lbl, 0, wxBOTTOM, FromDIP(2));
 
         auto* shell = new MacCardPanel(parent, 6);

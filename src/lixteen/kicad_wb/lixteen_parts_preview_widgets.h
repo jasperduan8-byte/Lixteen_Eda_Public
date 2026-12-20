@@ -213,12 +213,18 @@ public:
                       const std::string& aDisplayVal     = {},
                       int                aActiveUnit     = 1,
                       const std::string& aSymLibPathUtf8 = {});
+    int SetLiveSymbolGeom(const RealKiCadSymbolGeom& aGeom,
+                          const std::string&         aSymbolLabel,
+                          const std::string&         aDisplayVal = {},
+                          int                        aActiveUnit = 1,
+                          bool                       aDnp        = false);
 
     const std::vector<std::string>& UnitNames() const { return m_spec.unit_names; }
     int                             MaxUnits() const { return m_maxUnits; }
     bool                            HasRealDiskGeometry() const { return m_hasRealGeom; }
     void                            ResetView();
     void                            SetHighlightedPinNumber(const std::string& aPinNum);
+    void                            SetDnpOverlay(bool aDnp);
     void                            ApplyTheme(bool aDark);
 
 private:
@@ -244,6 +250,7 @@ private:
     std::string            m_partSpecs;
     std::string            m_symbolIdLabel;
     std::string            m_highlightPinNum;
+    bool                   m_dnpOverlay     = false;
     int                    m_activeUnit     = 1;
     int                    m_maxUnits       = 1;
 

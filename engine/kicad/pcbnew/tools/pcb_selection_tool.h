@@ -426,6 +426,13 @@ private:
     int expandConnection( const TOOL_EVENT& aEvent );
 
     /**
+     * Progressive Tab net expansion without dimming the rest of the board:
+     * - Track/Arc: 1st Tab expands same-layer to layer-transition vias; 2nd Tab crosses layers + same-net copper zones.
+     * - Via: 1st Tab directly selects all connected tracks, vias, and same-net copper zones on that net.
+     */
+    bool lixteenProgressiveTabSelectNet();
+
+    /**
      * Unroute the selected board connected items.
      */
     int unrouteSelected( const TOOL_EVENT& aEvent );

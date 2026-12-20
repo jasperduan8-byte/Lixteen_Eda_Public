@@ -201,6 +201,10 @@ public:
     static TOOL_ACTION lixteenStepStdValueUp;
     static TOOL_ACTION lixteenStepStdValueDown;
     static TOOL_ACTION lixteenFormatBrush;
+    static TOOL_ACTION lixteenPackRepeatModule;
+    static TOOL_ACTION lixteenConfigRepeatModule;
+    static TOOL_ACTION lixteenFanoutModuleToPins;
+    static TOOL_ACTION lixteenAuditRepeatModules;
     static TOOL_ACTION schematicSetup;
     static TOOL_ACTION editPageNumber;
     static TOOL_ACTION checkSymbol;

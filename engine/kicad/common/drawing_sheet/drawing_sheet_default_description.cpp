@@ -118,18 +118,30 @@
 // default line width 0.15 mm
 // frame ref pitch 50 mm
 
-// Default drawing sheet (Lixteen EDA minimal single-line frame + corner title block, sizes in mm)
+// Default drawing sheet (Lixteen EDA compact 3-row bottom-right title block, sizes in mm)
 extern const char defaultDrawingSheet[] =
     "(kicad_wks (version 20210606) (generator pl_editor)\n"
-    "(setup (textsize 1.35 1.35)(linewidth 0.14)(textlinewidth 0.14)\n"
-    "(left_margin 8)(right_margin 8)(top_margin 8)(bottom_margin 8))\n"
-    "(rect (name \"\") (start 0 0 ltcorner) (end 0 0) (comment \"single clean border\"))\n"
-    "(rect (name \"\") (start 88 12) (end 0 0) (comment \"compact corner title box\"))\n"
-    "(line (name \"\") (start 88 5.5) (end 0 5.5))\n"
-    "(line (name \"\") (start 34 5.5) (end 34 0))\n"
-    "(tbtext \"${TITLE}\" (name \"\") (pos 86 9.3) (font (size 1.55 1.55) bold))\n"
-    "(tbtext \"Rev ${REVISION}  ·  ${ISSUE_DATE}  ·  Lixteen EDA\" (name \"\") (pos 86 3.1) (font (size 1.15 1.15)))\n"
-    "(tbtext \"${#}/${##}  ·  ${PAPER}\" (name \"\") (pos 32 3.1) (font (size 1.15 1.15)))\n"
+    "(setup (textsize 1.25 1.25)(linewidth 0.16)(textlinewidth 0.13)\n"
+    "(left_margin 7)(right_margin 7)(top_margin 7)(bottom_margin 7))\n"
+    "(rect (name \"frame_inner\") (start 0 0 ltcorner) (end 0 0) (linewidth 0.18))\n"
+    "(rect (name \"tb_box\") (start 112 18) (end 0 0) (linewidth 0.20))\n"
+    "(line (name \"\") (start 112 10.8) (end 0 10.8) (linewidth 0.16))\n"
+    "(line (name \"\") (start 112 5.4) (end 0 5.4) (linewidth 0.12))\n"
+    "(line (name \"\") (start 38.08 18) (end 38.08 10.8) (linewidth 0.12))\n"
+    "(line (name \"\") (start 64.96 10.8) (end 64.96 5.4) (linewidth 0.12))\n"
+    "(line (name \"\") (start 49.28 10.8) (end 49.28 5.4) (linewidth 0.12))\n"
+    "(line (name \"\") (start 24.64 10.8) (end 24.64 5.4) (linewidth 0.12))\n"
+    "(line (name \"\") (start 64.96 5.4) (end 64.96 0) (linewidth 0.12))\n"
+    "(line (name \"\") (start 29.12 5.4) (end 29.12 0) (linewidth 0.12))\n"
+    "(tbtext \"${TITLE}\" (name \"\") (pos 110.6 13.0) (font (size 1.65 1.65) bold) (maxlen 71.0))\n"
+    "(tbtext \"${COMPANY}\" (name \"\") (pos 36.7 13.0) (font (size 1.26 1.26) bold) (maxlen 35.0))\n"
+    "(tbtext \"${COMMENT2}\" (name \"\") (pos 110.6 8.1) (font (size 1.12 1.12)) (maxlen 44.0))\n"
+    "(tbtext \"${REVISION}\" (name \"\") (pos 63.6 8.1) (font (size 1.12 1.12) bold) (maxlen 13.0))\n"
+    "(tbtext \"${COMMENT1}\" (name \"\") (pos 47.9 8.1) (font (size 1.12 1.12)) (maxlen 22.0))\n"
+    "(tbtext \"${COMMENT3}\" (name \"\") (pos 23.3 8.1) (font (size 1.12 1.12)) (maxlen 22.0))\n"
+    "(tbtext \"${ISSUE_DATE}\" (name \"\") (pos 110.6 2.7) (font (size 1.12 1.12)) (maxlen 44.0))\n"
+    "(tbtext \"${COMMENT4}\" (name \"\") (pos 63.6 2.7) (font (size 1.12 1.12)) (maxlen 33.0))\n"
+    "(tbtext \"${PAPER} · ${#}/${##}\" (name \"\") (pos 14.56 2.7) (justify center) (font (size 1.12 1.12) bold) (maxlen 27.0))\n"
     ")\n";
 
 extern const char emptyDrawingSheet[] =

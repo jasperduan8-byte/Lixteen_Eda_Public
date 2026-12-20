@@ -49,6 +49,11 @@
  */
 
 #include <eda_draw_frame.h>
+#include <base_screen.h>
+#include <filename_resolver.h>
+#include <pgm_base.h>
+#include <project.h>
+#include <title_block.h>
 #include <drawing_sheet/ds_draw_item.h>
 #include <drawing_sheet/ds_data_item.h>
 #include <drawing_sheet/ds_data_model.h>
@@ -59,6 +64,9 @@
 #include <trigo.h>
 #include <render_settings.h>
 #include <font/font.h>
+#include <lixteen/sch/sch_titleblock_engine.h>
+#include <wx/filename.h>
+#include <mutex>
 
 
 // ============================ BASE CLASS ==============================
@@ -548,12 +556,107 @@ void DS_DRAW_ITEM_LIST::BuildDrawItemsList( const PAGE_INFO& aPageInfo,
 {
     DS_DATA_MODEL& model = DS_DATA_MODEL::GetTheInstance();
 
-    m_titleBlock = &aTitleBlock;
     m_paperFormat = aPageInfo.GetTypeAsString();
 
-    // Build the basic layout shape, if the layout list is empty
-    if( model.GetCount() == 0 && !model.VoidListAllowed() )
-        model.LoadDrawingSheet( wxEmptyString, nullptr );
+    const wxString effectiveWks =
+            m_hasDrawingSheetFileOverride ? m_drawingSheetFileOverride : BASE_SCREEN::m_DrawingSheetFileName;
+
+    const bool useLixteenAdaptive =
+            !model.m_EditMode && !model.VoidListAllowed() && effectiveWks.IsEmpty();
+
+    TITLE_BLOCK effectiveTb = aTitleBlock;
+
+    static std::mutex s_adaptiveMtx;
+
+    if( useLixteenAdaptive )
+    {
+        const auto     defaults = lixteen::sch::GetActiveTitleBlockDefaults();
+        const double   wMm      = aPageInfo.GetWidthMM();
+        const double   hMm      = aPageInfo.GetHeightMM();
+        const uint64_t key      = lixteen::sch::ComputeTitleBlockLayoutCacheKey( wMm, hMm, defaults.config );
+
+        {
+            std::lock_guard<std::mutex> lk( s_adaptiveMtx );
+            if( model.GetCount() == 0 || !model.IsLixteenAdaptive() || model.GetAdaptiveCacheKey() != key )
+            {
+                const std::string sexpr =
+                        lixteen::sch::BuildAdaptiveDrawingSheetSExpr( wMm, hMm, defaults.config );
+                model.SetPageLayout( sexpr.c_str(), false, wxS( "LixteenAdaptiveSheet" ) );
+                model.MarkLixteenAdaptive( key );
+            }
+        }
+
+        auto toUtf8 = []( const wxString& s ) -> std::string
+        {
+            const wxScopedCharBuffer u = s.ToUTF8();
+            return u ? std::string( u.data(), u.length() ) : std::string();
+        };
+
+        static const std::string s_osUser  = lixteen::sch::DetectSystemUserName();
+        static const std::string s_gitUser = lixteen::sch::DetectGitUserName();
+
+        lixteen::sch::TitleBlockFields raw;
+        raw.sheetTitle  = toUtf8( aTitleBlock.GetTitle() );
+        raw.company     = toUtf8( aTitleBlock.GetCompany() );
+        raw.revision    = toUtf8( aTitleBlock.GetRevision() );
+        raw.date        = toUtf8( aTitleBlock.GetDate() );
+        raw.author      = toUtf8( aTitleBlock.GetComment( 0 ) );
+        raw.projectName = toUtf8( aTitleBlock.GetComment( 1 ) );
+        raw.reviewer    = toUtf8( aTitleBlock.GetComment( 2 ) );
+        raw.notes       = toUtf8( aTitleBlock.GetComment( 3 ) );
+
+        lixteen::sch::TitleBlockAutoContext ctx;
+        if( m_project )
+            ctx.projectName = toUtf8( m_project->GetProjectName() );
+        ctx.sheetName = toUtf8( m_sheetName );
+        if( !m_fileName.IsEmpty() )
+            ctx.fileNameStem = toUtf8( wxFileName( m_fileName ).GetName() );
+        ctx.osUserName         = s_osUser;
+        ctx.gitUserName        = s_gitUser;
+        ctx.rememberedCompany  = defaults.company;
+        ctx.rememberedAuthor   = defaults.author;
+        ctx.rememberedReviewer = defaults.reviewer;
+        ctx.rememberedNotes    = defaults.notes;
+        ctx.defaultDateMode    = defaults.defaultDateMode;
+
+        const auto res = lixteen::sch::ResolveTitleBlockFields( raw, ctx );
+        effectiveTb.SetTitle( wxString::FromUTF8( res.effective.sheetTitle ) );
+        effectiveTb.SetCompany( wxString::FromUTF8( res.effective.company ) );
+        effectiveTb.SetRevision( wxString::FromUTF8( res.effective.revision ) );
+        effectiveTb.SetDate( wxString::FromUTF8( res.effective.date ) );
+        effectiveTb.SetComment( 0, wxString::FromUTF8( res.effective.author ) );
+        effectiveTb.SetComment( 1, wxString::FromUTF8( res.effective.projectName ) );
+        effectiveTb.SetComment( 2, wxString::FromUTF8( res.effective.reviewer ) );
+        effectiveTb.SetComment( 3, wxString::FromUTF8( res.effective.notes ) );
+        effectiveTb.SetComment( 8, wxString::FromUTF8( res.authorReviewerCombined ) );
+        m_titleBlock = &effectiveTb;
+    }
+    else
+    {
+        m_titleBlock = &aTitleBlock;
+        if( !model.VoidListAllowed() )
+        {
+            std::lock_guard<std::mutex> lk( s_adaptiveMtx );
+            if( !effectiveWks.IsEmpty() )
+            {
+                wxString resolvedWks = effectiveWks;
+                if( m_project )
+                {
+                    FILENAME_RESOLVER resolver;
+                    resolver.SetProject( m_project );
+                    resolver.SetProgramBase( &Pgm() );
+                    resolvedWks = resolver.ResolvePath( effectiveWks, m_project->GetProjectPath(), {} );
+                }
+
+                if( model.GetCount() == 0 || model.IsLixteenAdaptive() || model.GetLoadedWksPath() != resolvedWks )
+                    model.LoadDrawingSheet( resolvedWks, nullptr );
+            }
+            else if( model.GetCount() == 0 )
+            {
+                model.LoadDrawingSheet( wxEmptyString, nullptr );
+            }
+        }
+    }
 
     model.SetupDrawEnvironment( aPageInfo, GetMilsToIUfactor() );
 
@@ -567,6 +670,8 @@ void DS_DRAW_ITEM_LIST::BuildDrawItemsList( const PAGE_INFO& aPageInfo,
 
         wsItem->SyncDrawItems( this, nullptr );
     }
+
+    m_titleBlock = &aTitleBlock;
 }
 
 

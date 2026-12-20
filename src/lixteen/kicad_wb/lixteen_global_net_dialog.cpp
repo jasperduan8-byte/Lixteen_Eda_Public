@@ -269,7 +269,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(48); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(52)); }
 
     void OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aN) const override
     {
@@ -359,9 +359,7 @@ protected:
             kFg       = pal.accentGreenSoftFg;
         }
 
-        wxFont badgeFont = GetFont();
-        badgeFont.SetPointSize(8);
-        badgeFont.SetWeight(wxFONTWEIGHT_BOLD);
+        const wxFont badgeFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BADGE_MICRO);
 
         double kindW = 0.0;
         DrawNetKindBadge(*gc, badgeFont, kindLabel,
@@ -394,26 +392,21 @@ protected:
                          FromDIP(6), maxRightW, nullptr);
 
         // Bold Net Name on Top Line
-        wxFont titleFont = GetFont();
-        titleFont.SetWeight(wxFONTWEIGHT_SEMIBOLD);
+        const wxFont titleFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_PRIMARY, wxFONTWEIGHT_SEMIBOLD);
         gc->SetFont(titleFont, pal.textPrimary);
         const double nameX = aRect.x + FromDIP(15) + kindW;
         const double nameW = std::max(32.0, pageX - nameX - FromDIP(6));
         const wxString netDraw =
             FitWxTextEndEllipsis(*gc, wxString::FromUTF8(occ.net_name), nameW);
-        gc->Clip(nameX, aRect.y + FromDIP(3), nameW, FromDIP(22));
+        gc->Clip(nameX, aRect.y + FromDIP(3), nameW, FromDIP(LixteenScaleUiDip(22)));
         gc->DrawText(netDraw, nameX, aRect.y + FromDIP(6));
         gc->ResetClip();
 
         // Bottom line: primary detail (e.g. U1.23 (PMID)) + optional merged-tag + coordinates
-        wxFont detailFont = GetFont();
-        detailFont.SetPointSize(8);
-        if (occ.kind == "pin")
-        {
-            detailFont.SetWeight(wxFONTWEIGHT_MEDIUM);
-        }
-        wxFont metaFont = GetFont();
-        metaFont.SetPointSize(8);
+        const wxFont detailFont = LixteenMakeRoleFont(
+            LIXTEEN_FONT_ROLE::CAPTION,
+            occ.kind == "pin" ? wxFONTWEIGHT_MEDIUM : wxFONTWEIGHT_NORMAL);
+        const wxFont metaFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
 
         const std::string primaryTxt = occ.detail.empty() ? occ.kind : occ.detail;
         std::string       foldedTag;
@@ -657,9 +650,7 @@ LIXTEEN_GLOBAL_NET_SEARCH_PANE::LIXTEEN_GLOBAL_NET_SEARCH_PANE(
                 return;
             }
             const wxSize sz = m_headerStrip->GetClientSize();
-            wxFont       hf = m_headerStrip->GetFont();
-            hf.SetPointSize(8);
-            hf.SetWeight(wxFONTWEIGHT_BOLD);
+            const wxFont hf = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_BOLD);
             gc->SetFont(hf, pal.textSecondary);
             gc->DrawText(wxString::FromUTF8("类型 / 网络"), FromDIP(12), FromDIP(5));
 
@@ -685,10 +676,8 @@ LIXTEEN_GLOBAL_NET_SEARCH_PANE::LIXTEEN_GLOBAL_NET_SEARCH_PANE(
         auto* footCol = new wxBoxSizer(wxVERTICAL);
         m_hintLbl = new wxStaticText(
             this, wxID_ANY, wxString::FromUTF8("双击条目跨页直达 · 下方按钮按需高亮或定位 PCB"));
-        wxFont hf = m_hintLbl->GetFont();
-        hf.SetPointSize(8);
-        m_hintLbl->SetFont(hf);
-        footCol->Add(m_hintLbl, 0, wxEXPAND | wxBOTTOM, FromDIP(5));
+        LixteenSetWindowFontRole(m_hintLbl, LIXTEEN_FONT_ROLE::CAPTION);
+        footCol->Add(m_hintLbl, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
 
         auto* btnRow = new wxBoxSizer(wxHORIZONTAL);
         m_jumpBtn = new MacToolbarButton(this, wxID_ANY, wxString::FromUTF8("定位"),

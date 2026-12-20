@@ -130,10 +130,7 @@ LIXTEEN_PDF_VIEWER_DIALOG::LIXTEEN_PDF_VIEWER_DIALOG(wxWindow*               aPa
             this, wxID_ANY,
             Wx(m_title.empty() ? "规格书 PDF（支持 Ctrl+F 检索）" : (m_title + " · Ctrl+F 检索")),
             wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-        wxFont tf = m_titleLbl->GetFont();
-        tf.SetWeight(wxFONTWEIGHT_BOLD);
-        tf.SetPointSize(tf.GetPointSize() + 1);
-        m_titleLbl->SetFont(tf);
+        LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_BOLD);
         bar->Add(m_titleLbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
 
         m_saveLocalBtn = new MacToolbarButton(this, wxID_ANY,
@@ -256,9 +253,7 @@ LIXTEEN_PDF_VIEWER_DIALOG::LIXTEEN_PDF_VIEWER_DIALOG(wxWindow*               aPa
     {
         m_statusLbl = new wxStaticText(this, wxID_ANY, Wx("正在打开规格书..."),
                                        wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-        wxFont sf = m_statusLbl->GetFont();
-        sf.SetPointSize(8);
-        m_statusLbl->SetFont(sf);
+        LixteenSetWindowFontRole(m_statusLbl, LIXTEEN_FONT_ROLE::CAPTION);
         root->Add(m_statusLbl, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(8));
     }
 

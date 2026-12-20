@@ -96,6 +96,7 @@ private:
     MacToolbarButton*    m_dockPosBtn     = nullptr;
     MacToolbarButton*    m_runBothBtn     = nullptr;
     MacToolbarButton*    m_runErcBtn      = nullptr;
+    MacToolbarButton*    m_drcConfigBtn   = nullptr;
     MacToolbarButton*    m_runDrcBtn      = nullptr;
     MacToolbarButton*    m_aiScopeBtn     = nullptr;
     MacToolbarButton*    m_aiCheckBtn     = nullptr;

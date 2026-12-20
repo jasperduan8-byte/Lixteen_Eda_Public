@@ -3,12 +3,16 @@
 #include "kicad_wb/lixteen_dynamic_command_bridge.h"
 #include "kicad_wb/lixteen_sequoia_confirm.h"
 #include "kicad_wb/lixteen_fp_sym_studio_dialogs.h"
+#include "kicad_wb/lixteen_help_center_dialog.h"
+#include "kicad_wb/lixteen_quick_grid_dialog.h"
+#include "kicad_wb/lixteen_settings_center_dialog.h"
 #include "kicad_wb/lixteen_webview_shared.h"
 #include <lixteen_vector_icons.h>
 #include <wx/dcbuffer.h>
 #include <wx/eventfilter.h>
 #include <wx/graphics.h>
 #include <wx/popupwin.h>
+#include <wx/toplevel.h>
 
 using namespace lixteen::wb::host_detail;
 
@@ -588,8 +592,47 @@ LIXTEEN_WORKBENCH_HOST::LIXTEEN_WORKBENCH_HOST(KICAD_MANAGER_FRAME* aManagerFram
         });
 }
 
-LIXTEEN_WORKBENCH_HOST::~LIXTEEN_WORKBENCH_HOST()
+void LIXTEEN_WORKBENCH_HOST::PrepareForWindowDestroy()
 {
+    m_appClosing                  = true;
+    m_suppressAutoActivateOnClose = true;
+
+    if (m_aliveFlag)
+    {
+        m_aliveFlag->store(false);
+    }
+    if (m_activateAppBound && wxTheApp)
+    {
+        wxTheApp->Unbind(wxEVT_ACTIVATE_APP, &LIXTEEN_WORKBENCH_HOST::onAppActivateEvent, this);
+        m_activateAppBound = false;
+    }
+    if (m_startupUpdateGuard)
+    {
+        std::lock_guard<std::mutex> lk(m_startupUpdateGuard->mutex);
+        m_startupUpdateGuard->cancelled.store(true);
+    }
+    m_aiCancelFlag.store(true);
+    m_agentChatCancelFlag.store(true);
+    m_cloudHostClosing.store(true);
+    if (PgmOrNull())
+    {
+        Pgm().GetLibraryManager().AbortAsyncLoads();
+    }
+
+    auto stopTimer = [](wxTimer* aTimer) {
+        if (aTimer)
+        {
+            aTimer->Stop();
+        }
+    };
+    stopTimer(m_commonSaveTimer);
+    stopTimer(m_autoSaveTimer);
+    stopTimer(m_cloudAutoPushTimer);
+    stopTimer(m_menubarIconRefreshTimer);
+    stopTimer(m_layoutSaveTimer);
+
+    LixteenDismissAllFloatingOverlays();
+
     if (m_notebook)
     {
         for (size_t i = 0; i < m_notebook->GetPageCount(); ++i)
@@ -605,18 +648,48 @@ LIXTEEN_WORKBENCH_HOST::~LIXTEEN_WORKBENCH_HOST()
         m_dockUxController->CancelActiveInteractions();
         m_dockUxController.reset();
     }
+    if (m_partsStudioDlg)
+    {
+        m_partsStudioDlg->Hide();
+        m_partsStudioDlg->Destroy();
+        m_partsStudioDlg = nullptr;
+    }
+    lixteen::wb::ForceCloseOpenHelpCenterForAppExit();
+
+    // Force-close & destroy any other remaining top-level windows (hidden modeless dialogs,
+    // floating AUI frames, tooltip wxFrames) so wxTopLevelWindowBase::IsLastBeforeExit() never
+    // vetoes or defers main-loop exit when KICAD_MANAGER_FRAME::Destroy() runs.
+    std::vector<wxWindow*> extraTlws;
+    for (wxWindowList::compatibility_iterator node = wxTopLevelWindows.GetFirst(); node;
+         node = node->GetNext())
+    {
+        wxWindow* tlw = node->GetData();
+        if (tlw && tlw != m_managerFrame && !tlw->IsBeingDeleted())
+        {
+            extraTlws.push_back(tlw);
+        }
+    }
+    for (wxWindow* tlw : extraTlws)
+    {
+        if (tlw && !tlw->IsBeingDeleted())
+        {
+            tlw->Hide();
+            tlw->Destroy();
+        }
+    }
+}
+
+LIXTEEN_WORKBENCH_HOST::~LIXTEEN_WORKBENCH_HOST()
+{
+    PrepareForWindowDestroy();
     restoreAllLeftHostedExtraPanes();
+    m_leftHostedExtras.clear();
     if (m_globalKeyFilter)
     {
         wxEvtHandler::RemoveFilter(m_globalKeyFilter.get());
         m_globalKeyFilter.reset();
     }
     m_builtinCommandRegs.clear();
-    if (m_partsStudioDlg)
-    {
-        m_partsStudioDlg->Destroy();
-        m_partsStudioDlg = nullptr;
-    }
     m_propLibDockHosts.clear();
     CleanupSessionStagingDir();
     lixteen::wb::ResetSharedLixteenWebView2Config();
@@ -641,17 +714,7 @@ LIXTEEN_WORKBENCH_HOST::~LIXTEEN_WORKBENCH_HOST()
         g_activeHostForLibraryBridge = nullptr;
     }
     lixteen::ai::SetLocalReferenceReadApprover({});
-    if (m_aliveFlag)
-    {
-        m_aliveFlag->store(false);
-    }
-    m_aiCancelFlag.store(true);
-    m_agentChatCancelFlag.store(true);
     stopMcpPipeServer();
-    if (PgmOrNull())
-    {
-        Pgm().GetLibraryManager().AbortAsyncLoads();
-    }
     if (m_aiThread.joinable())
     {
         m_aiThread.join();
@@ -662,14 +725,39 @@ LIXTEEN_WORKBENCH_HOST::~LIXTEEN_WORKBENCH_HOST()
     }
     if (m_startupUpdateThread.joinable())
     {
-        m_startupUpdateThread.join();
+        if (m_startupUpdateGuard && !m_startupUpdateGuard->done.load())
+        {
+            {
+                std::lock_guard<std::mutex> lk(m_startupUpdateGuard->mutex);
+                m_startupUpdateGuard->cancelled.store(true);
+            }
+            m_startupUpdateThread.detach();
+        }
+        else
+        {
+            m_startupUpdateThread.join();
+        }
     }
+    joinCloudBgThread();
     if (m_commonSaveTimer)
     {
         m_commonSaveTimer->Stop();
         delete m_commonSaveTimer;
         m_commonSaveTimer = nullptr;
     }
+    if (m_autoSaveTimer)
+    {
+        m_autoSaveTimer->Stop();
+        delete m_autoSaveTimer;
+        m_autoSaveTimer = nullptr;
+    }
+    if (m_cloudAutoPushTimer)
+    {
+        m_cloudAutoPushTimer->Stop();
+        delete m_cloudAutoPushTimer;
+        m_cloudAutoPushTimer = nullptr;
+    }
+    EDA_BASE_FRAME::SetLixteenPreferencesLauncher(nullptr);
     if (m_menubarIconRefreshTimer)
     {
         m_menubarIconRefreshTimer->Stop();
@@ -961,6 +1049,7 @@ bool LIXTEEN_WORKBENCH_HOST::SetSplitMode(lixteen::wb::WorkbenchSplitMode aMode,
         restoreSplitPaneSnapshot();
         m_workspaceStage->SetSplitMode(aMode);
         syncNotebookPageVisibility();
+        syncLeftDockDocumentScopes(ActiveDocumentKind());
         SyncToolbarChromeState();
         refreshLinkBarChrome();
         return true;
@@ -1123,9 +1212,32 @@ bool LIXTEEN_WORKBENCH_HOST::SetSplitMode(lixteen::wb::WorkbenchSplitMode aMode,
 
     m_workspaceStage->ApplyTheme(m_uiPrefs.dark_ui);
     m_workspaceStage->SyncChildBounds();
+    syncLeftDockDocumentScopes(ActiveDocumentKind());
     SyncToolbarChromeState();
     refreshLinkBarChrome();
     return true;
+}
+
+void LIXTEEN_WORKBENCH_HOST::syncLeftDockDocumentScopes(lixteen::workbench::DocumentKind aTargetKind)
+{
+    if (!m_managerFrame)
+    {
+        return;
+    }
+    auto* leftHost = m_managerFrame->GetLeftDockHost();
+    if (!leftHost)
+    {
+        return;
+    }
+    const bool allowSch =
+        (aTargetKind == lixteen::workbench::DocumentKind::Schematic) ||
+        (m_splitMode != lixteen::wb::WorkbenchSplitMode::Single);
+    const bool allowPcb =
+        (aTargetKind == lixteen::workbench::DocumentKind::Pcb) ||
+        (m_splitMode == lixteen::wb::WorkbenchSplitMode::SchPcbHorizontal) ||
+        (m_splitMode == lixteen::wb::WorkbenchSplitMode::SchPcbVertical);
+    leftHost->SetVisibleDocumentScopes(allowSch, allowPcb);
+    m_managerFrame->SyncLeftDockCaption();
 }
 
 void LIXTEEN_WORKBENCH_HOST::ToggleQuickSplitView()
@@ -1170,6 +1282,37 @@ void LIXTEEN_WORKBENCH_HOST::AttachNotebookAndUi(
 
     registerAgentToolsAndStartMcp();
     LoadUiPreferences();
+    ConfigureAutoSaveTimer();
+    InitializeCloudAccountAndSync();
+
+    // Route ALL KiCad ShowPreferences / ShowScopedPreferences / Shift+G Grid Properties calls
+    // directly into our zero-flicker Apple Sequoia Settings Center or Quick Grid Dialog.
+    EDA_BASE_FRAME::SetLixteenPreferencesLauncher(
+        [this](EDA_BASE_FRAME* aFrame, EDA_BASE_FRAME::LIXTEEN_PREFS_SCOPE aScope,
+               const wxString& aStartPage, const wxString& /*aStartParentPage*/) -> bool
+        {
+            if (!m_managerFrame) return false;
+            if (aStartPage == _("Grids") || aStartPage.CmpNoCase(wxS("Grids")) == 0)
+            {
+                auto* df = dynamic_cast<EDA_DRAW_FRAME*>(aFrame);
+                if (!df) df = dynamic_cast<EDA_DRAW_FRAME*>(ActivePlayer());
+                if (df)
+                {
+                    lixteen::wb::ShowLixteenQuickGridDialog(m_managerFrame, df, this);
+                    return true;
+                }
+            }
+            lixteen::wb::SettingsCenterScope sc = lixteen::wb::SettingsCenterScope::Common;
+            if (aScope == EDA_BASE_FRAME::LIXTEEN_PREFS_SCOPE::SCHEMATIC_ONLY)
+                sc = lixteen::wb::SettingsCenterScope::Schematic;
+            else if (aScope == EDA_BASE_FRAME::LIXTEEN_PREFS_SCOPE::PCB_ONLY)
+                sc = lixteen::wb::SettingsCenterScope::Pcb;
+            const std::string pageUtf8 = aStartPage.IsEmpty()
+                                             ? std::string()
+                                             : std::string(aStartPage.ToUTF8());
+            lixteen::wb::ShowLixteenSettingsCenterDialog(m_managerFrame, this, sc, pageUtf8);
+            return true;
+        });
 
     if (m_managerFrame)
     {
@@ -1195,7 +1338,7 @@ void LIXTEEN_WORKBENCH_HOST::AttachNotebookAndUi(
             lixteen::workbench::DiagnosticSeverity::Info,
             "workbench_ready",
             "Lixteen EDA 已就绪",
-            "底部消息栏记录当前操作日志；ERC、DRC 与规范检查结果集中在右侧检查器中查看，各面板支持自由拖拽与「⇄ 位置」切换停靠。");
+            "系统消息栏记录当前操作日志；ERC、DRC 与规范检查结果集中在左侧检查器中查看，各面板支持自由拖拽与「⇄ 位置」切换停靠。");
     }
 
     if (!isAutoTestModeActive())
@@ -1563,6 +1706,7 @@ void LIXTEEN_WORKBENCH_HOST::DetachPlayer(KIWAY_PLAYER* aPlayer, FRAME_T aFrameT
     }
 
     m_detachingPlayers.insert(aPlayer);
+    restoreLeftHostedExtraPanesForParent(aPlayer);
     m_propLibDockHosts.erase(aPlayer);
     m_playerSyncedTheme.erase(aPlayer);
     m_playerChromeCompactSynced.erase(aPlayer);
@@ -1593,7 +1737,18 @@ void LIXTEEN_WORKBENCH_HOST::DetachPlayer(KIWAY_PLAYER* aPlayer, FRAME_T aFrameT
         ::ShowWindow(hwnd, SW_HIDE);
         if (tab && tab->GetHandle() && ::GetParent(hwnd) == static_cast<HWND>(tab->GetHandle()))
         {
+            LONG_PTR style = ::GetWindowLongPtrW(hwnd, GWL_STYLE);
+            style &= ~WS_CHILD;
+            style |= WS_POPUP;
+            ::SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+
+            LONG_PTR exStyle = ::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            exStyle &= ~WS_EX_APPWINDOW;
+            exStyle |= WS_EX_TOOLWINDOW;
+            ::SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exStyle);
+
             ::SetParent(hwnd, nullptr);
+            ::ShowWindow(hwnd, SW_HIDE);
         }
     }
 #endif
@@ -1629,7 +1784,7 @@ void LIXTEEN_WORKBENCH_HOST::DetachPlayer(KIWAY_PLAYER* aPlayer, FRAME_T aFrameT
         active.last_doc_kind = ActiveDocumentKind();
     }
 
-    if (m_managerFrame && !m_managerFrame->IsClosing())
+    if (m_managerFrame && !m_managerFrame->IsClosing() && !m_appClosing)
     {
         if (m_toolbar)
         {
@@ -1916,12 +2071,14 @@ void LIXTEEN_WORKBENCH_HOST::activateNotebookPage(int aTargetIdx,
         if (m_managerFrame)
         {
             m_managerFrame->SyncMenuBarForDocumentKind(static_cast<int>(aTargetKind));
+            syncLeftDockDocumentScopes(aTargetKind);
         }
         if (m_managerFrame)
         {
             if (tbHeightChanged)
             {
                 m_managerFrame->GetAuiManager().Update();
+                m_managerFrame->Refresh(true);
                 if (wxStatusBar* sb = m_managerFrame->GetStatusBar(); !sb || !sb->IsShown())
                 {
                     m_lastAuiClientSize = m_managerFrame->GetClientSize();
@@ -2223,6 +2380,26 @@ void LIXTEEN_WORKBENCH_HOST::SyncActiveTabLayout(bool aForce)
     }
 }
 
+void LIXTEEN_WORKBENCH_HOST::FlushUiBeforeBlockingLoad()
+{
+    if (!m_managerFrame || m_managerFrame->IsBeingDeleted() || m_appClosing ||
+        !m_managerFrame->IsShown() || m_managerFrame->IsIconized())
+    {
+        return;
+    }
+
+    m_managerFrame->Layout();
+    m_managerFrame->Refresh(true);
+    m_managerFrame->Update();
+#ifdef __WXMSW__
+    if (HWND hwnd = static_cast<HWND>(m_managerFrame->GetHWND()))
+    {
+        ::RedrawWindow(hwnd, nullptr, nullptr,
+                       RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    }
+#endif
+}
+
 void LIXTEEN_WORKBENCH_HOST::OnNotebookPageChanged()
 {
     if (!m_notebook || m_inTabSwitch)
@@ -2495,6 +2672,8 @@ bool LIXTEEN_WORKBENCH_HOST::openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusT
         return it != m_pendingCrossProbe.end() && !it->second.empty();
     }();
 
+    FlushUiBeforeBlockingLoad();
+
     KIWAY_PLAYER* created = nullptr;
     {
         const ScopedSuppressRecordOpenSheet suppressDeferredRoot(
@@ -2729,17 +2908,10 @@ void LIXTEEN_WORKBENCH_HOST::OpenSchematicPreferencesDialog(const std::string& a
     {
         return;
     }
-    EDA_BASE_FRAME* hostFrame = m_managerFrame;
-    if (KIWAY_PLAYER* schPl = m_managerFrame->Kiway().Player(FRAME_SCH, false))
+    lixteen::wb::ShowLixteenSettingsCenterDialog(
+        m_managerFrame, this, lixteen::wb::SettingsCenterScope::Schematic, aPage);
+    if (m_managerFrame->Kiway().Player(FRAME_SCH, false))
     {
-        hostFrame = schPl;
-    }
-    hostFrame->ShowScopedPreferences(EDA_BASE_FRAME::LIXTEEN_PREFS_SCOPE::SCHEMATIC_ONLY,
-                                     wxString::FromUTF8(aPage),
-                                     aPage.empty() ? wxString() : wxString::FromUTF8("Schematic Editor"));
-    if (KIWAY_PLAYER* schPl = m_managerFrame->Kiway().Player(FRAME_SCH, false))
-    {
-        (void)schPl;
         std::string syncPayload = "LIXTEEN_SYNC_PREFS";
         m_managerFrame->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK, syncPayload, m_managerFrame);
     }
@@ -2751,16 +2923,17 @@ void LIXTEEN_WORKBENCH_HOST::OpenPcbPreferencesDialog(const std::string& aPage)
     {
         return;
     }
-    EDA_BASE_FRAME* hostFrame = m_managerFrame;
+    lixteen::wb::ShowLixteenSettingsCenterDialog(
+        m_managerFrame, this, lixteen::wb::SettingsCenterScope::Pcb, aPage);
     if (KIWAY_PLAYER* pcbPl = m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
     {
-        hostFrame = pcbPl;
-    }
-    hostFrame->ShowScopedPreferences(EDA_BASE_FRAME::LIXTEEN_PREFS_SCOPE::PCB_ONLY,
-                                     wxString::FromUTF8(aPage),
-                                     aPage.empty() ? wxString() : wxString::FromUTF8("PCB Editor"));
-    if (m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
-    {
+        if (APP_SETTINGS_BASE* cfg = pcbPl->config())
+        {
+            if (m_uiPrefs.pcb_click_auto_highlight_net != cfg->m_CrossProbing.auto_highlight)
+            {
+                SetPcbClickAutoHighlightNet(cfg->m_CrossProbing.auto_highlight);
+            }
+        }
         std::string syncPayload = "LIXTEEN_SYNC_PREFS";
         m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK, syncPayload, m_managerFrame);
     }
@@ -2772,8 +2945,8 @@ void LIXTEEN_WORKBENCH_HOST::OpenWorkbenchCommonPreferencesDialog(const std::str
     {
         return;
     }
-    m_managerFrame->ShowScopedPreferences(EDA_BASE_FRAME::LIXTEEN_PREFS_SCOPE::WORKBENCH_COMMON,
-                                          wxString::FromUTF8(aPage), wxEmptyString);
+    lixteen::wb::ShowLixteenSettingsCenterDialog(
+        m_managerFrame, this, lixteen::wb::SettingsCenterScope::Common, aPage);
 }
 
 wxString LIXTEEN_WORKBENCH_HOST::computeTabLabel(KIWAY_PLAYER* aPlayer, FRAME_T aFrameType) const
@@ -2927,7 +3100,27 @@ void LIXTEEN_WORKBENCH_HOST::SyncAllPlayerTitles()
 
 bool LIXTEEN_WORKBENCH_HOST::IsAgentPaneShown() const
 {
-    return m_managerFrame && m_managerFrame->AgentPaneShown();
+    return IsWorkbenchPaneShown("LixteenAgentPane");
+}
+
+void LIXTEEN_WORKBENCH_HOST::SetAgentPaneShown(bool aShow)
+{
+    if (aShow && m_agentPane)
+    {
+        lixteen::wb::SyncWindowSubtreeExplorerTheme(m_agentPane, IsDarkWorkbenchTheme());
+        m_agentPane->RefreshPaneState();
+    }
+    SetWorkbenchPaneShown("LixteenAgentPane", aShow);
+}
+
+bool LIXTEEN_WORKBENCH_HOST::IsLocalHistoryPaneShown() const
+{
+    return IsWorkbenchPaneShown("LocalHistory");
+}
+
+void LIXTEEN_WORKBENCH_HOST::SetLocalHistoryPaneShown(bool aShow)
+{
+    SetWorkbenchPaneShown("LocalHistory", aShow);
 }
 
 bool LIXTEEN_WORKBENCH_HOST::IsProjectTreeShown() const
@@ -2945,15 +3138,23 @@ void LIXTEEN_WORKBENCH_HOST::ToggleProjectTreePane()
 
 bool LIXTEEN_WORKBENCH_HOST::IsMessagesPaneShown() const
 {
-    return m_managerFrame && m_managerFrame->MessagesPaneShown();
+    return IsWorkbenchPaneShown("LixteenMessagesPane");
+}
+
+void LIXTEEN_WORKBENCH_HOST::SetMessagesPaneShown(bool aShow)
+{
+    if (aShow && m_messagesPane)
+    {
+        lixteen::wb::SyncWindowSubtreeExplorerTheme(m_messagesPane, IsDarkWorkbenchTheme());
+        m_messagesPane->ApplyTheme(IsDarkWorkbenchTheme());
+        m_messagesPane->RefreshFromBoard();
+    }
+    SetWorkbenchPaneShown("LixteenMessagesPane", aShow);
 }
 
 void LIXTEEN_WORKBENCH_HOST::ToggleMessagesPane()
 {
-    if (m_managerFrame)
-    {
-        m_managerFrame->ToggleMessagesPane();
-    }
+    SetMessagesPaneShown(!IsMessagesPaneShown());
 }
 
 bool LIXTEEN_WORKBENCH_HOST::IsActivePropertiesPaneShown() const
@@ -2963,8 +3164,9 @@ bool LIXTEEN_WORKBENCH_HOST::IsActivePropertiesPaneShown() const
     {
         return false;
     }
-    const wxAuiPaneInfo& p = pl->GetAuiManager().GetPane(EDA_DRAW_FRAME::PropertiesPaneName());
-    return p.IsOk() && p.IsShown();
+    const std::string key =
+        (pl->GetFrameType() == FRAME_PCB_EDITOR) ? "pcb:Properties" : "sch:Properties";
+    return IsWorkbenchPaneShown(key);
 }
 
 void LIXTEEN_WORKBENCH_HOST::ToggleActivePropertiesPane()
@@ -2982,33 +3184,46 @@ void LIXTEEN_WORKBENCH_HOST::ToggleActivePropertiesPane()
         return;
     }
 
+    const std::string propKey =
+        (pl->GetFrameType() == FRAME_PCB_EDITOR) ? "pcb:Properties" : "sch:Properties";
     if (auto* host = EnsurePropLibDockHost(pl))
     {
-        wxAuiManager&  aui      = pl->GetAuiManager();
-        wxAuiPaneInfo& propPane = aui.GetPane(EDA_DRAW_FRAME::PropertiesPaneName());
-        if (propPane.IsOk())
+        const bool shownNow = IsWorkbenchPaneShown(propKey);
+        if (!shownNow)
         {
-            if (!propPane.IsShown())
+            host->SetActiveTab(lixteen::wb::PropLibDockTab::Properties, false);
+            if (m_leftHostedExtras.count(propKey) == 0)
             {
-                host->SetActiveTab(lixteen::wb::PropLibDockTab::Properties, false);
-                propPane.Caption(wxString::FromUTF8("属性 · 元件库")).Show(true);
-                m_playerCustomLayoutChecked.insert(pl);
+                wxAuiPaneInfo& propPane = pl->GetAuiManager().GetPane(EDA_DRAW_FRAME::PropertiesPaneName());
+                if (propPane.IsOk())
+                {
+                    propPane.Caption(wxString::FromUTF8("属性 · 元件库"));
+                }
             }
-            else if (host->ActiveTab() != lixteen::wb::PropLibDockTab::Properties)
-            {
-                host->SetActiveTab(lixteen::wb::PropLibDockTab::Properties, false);
-                propPane.Caption(wxString::FromUTF8("属性 · 元件库"));
-                m_playerCustomLayoutChecked.insert(pl);
-            }
-            else
-            {
-                propPane.Show(false);
-            }
-            aui.Update();
-            syncEmbeddedPlayerChrome(pl);
-            SyncToolbarChromeState();
-            return;
+            m_playerCustomLayoutChecked.insert(pl);
+            SetWorkbenchPaneShown(propKey, true);
         }
+        else if (host->ActiveTab() != lixteen::wb::PropLibDockTab::Properties)
+        {
+            host->SetActiveTab(lixteen::wb::PropLibDockTab::Properties, false);
+            if (m_leftHostedExtras.count(propKey) == 0)
+            {
+                wxAuiPaneInfo& propPane = pl->GetAuiManager().GetPane(EDA_DRAW_FRAME::PropertiesPaneName());
+                if (propPane.IsOk())
+                {
+                    propPane.Caption(wxString::FromUTF8("属性 · 元件库"));
+                    pl->GetAuiManager().Update();
+                }
+            }
+            m_playerCustomLayoutChecked.insert(pl);
+        }
+        else
+        {
+            SetWorkbenchPaneShown(propKey, false);
+        }
+        syncEmbeddedPlayerChrome(pl);
+        SyncToolbarChromeState();
+        return;
     }
 
     RunActiveEditorAction("common.Control.showProperties");
@@ -3224,8 +3439,9 @@ bool LIXTEEN_WORKBENCH_HOST::IsActiveSelectionFilterShown() const
     {
         return false;
     }
-    const wxAuiPaneInfo& p = pl->GetAuiManager().GetPane(wxS("SelectionFilter"));
-    return p.IsOk() && p.IsShown();
+    const std::string sfKey =
+        (pl->GetFrameType() == FRAME_PCB_EDITOR) ? "pcb:SelectionFilter" : "sch:SelectionFilter";
+    return IsWorkbenchPaneShown(sfKey);
 }
 
 void LIXTEEN_WORKBENCH_HOST::ToggleActiveSelectionFilter()
@@ -3243,18 +3459,14 @@ void LIXTEEN_WORKBENCH_HOST::ToggleActiveSelectionFilter()
         return;
     }
 
-    wxAuiManager&  aui = pl->GetAuiManager();
-    wxAuiPaneInfo& sf  = aui.GetPane(wxS("SelectionFilter"));
-    if (sf.IsOk())
+    const std::string sfKey =
+        (pl->GetFrameType() == FRAME_PCB_EDITOR) ? "pcb:SelectionFilter" : "sch:SelectionFilter";
+    const bool nextShow        = !IsWorkbenchPaneShown(sfKey);
+    m_selectionFilterUserShown = nextShow;
+    SetWorkbenchPaneShown(sfKey, nextShow);
+    if (nextShow)
     {
-        const bool nextShow        = !sf.IsShown();
-        m_selectionFilterUserShown = nextShow;
-        sf.Show(nextShow);
-        aui.Update();
-        if (nextShow)
-        {
-            syncEmbeddedPlayerTheme(pl, m_uiPrefs.dark_ui);
-        }
+        syncEmbeddedPlayerTheme(pl, m_uiPrefs.dark_ui);
     }
     if (LIXTEEN_EDITOR_TAB_PANEL* tab = FindTabByFrameType(pl->GetFrameType()))
     {

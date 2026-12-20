@@ -64,8 +64,8 @@ void CategoryTreeListBox::ApplyTheme(bool aDark)
 wxCoord CategoryTreeListBox::OnMeasureItem(size_t aN) const
 {
     if (m_owner && aN < m_owner->m_catTreeRows.size() && m_owner->m_catTreeRows[aN].depth > 0)
-        return FromDIP(26);
-    return FromDIP(29);
+        return FromDIP(LixteenScaleUiDip(28));
+    return FromDIP(LixteenScaleUiDip(31));
 }
 
 void CategoryTreeListBox::OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aN) const
@@ -97,22 +97,20 @@ void CategoryTreeListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) 
     }
 
     const int indent = FromDIP(row.depth > 0 ? 22 : 8);
-    wxFont fn = GetFont();
-    fn.SetPointSize(row.depth > 0 ? 8 : 9);
-    if (sel || row.code.empty()) fn.SetWeight(wxFONTWEIGHT_BOLD);
+    const wxFont fn = LixteenMakeRoleFont(
+        row.depth > 0 ? LIXTEEN_FONT_ROLE::BODY_SECONDARY : LIXTEEN_FONT_ROLE::CONTROL,
+        (sel || row.code.empty()) ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL);
 
     if (row.has_children)
     {
-        wxFont chevF = fn;
-        chevF.SetPointSize(8);
+        const wxFont chevF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
         gc->SetFont(chevF, pal.textSecondary);
         gc->DrawText(Wx(row.expanded ? "▾" : "▸"), aRect.x + indent, aRect.y + FromDIP(6));
     }
 
     // Count pill on right
     const wxString cntTxt = wxString::Format("%d", row.part_count);
-    wxFont cntF = GetFont();
-    cntF.SetPointSize(7);
+    const wxFont cntF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BADGE_MICRO, wxFONTWEIGHT_NORMAL);
     gc->SetFont(cntF, sel ? pal.accentSoftFg : pal.textSecondary);
     double cw = 0, ch = 0, cd = 0, ce = 0;
     gc->GetTextExtent(cntTxt, &cw, &ch, &cd, &ce);
@@ -190,7 +188,7 @@ void GlobalSymbolListBox::ApplyTheme(bool aDark)
     Refresh(false);
 }
 
-wxCoord GlobalSymbolListBox::OnMeasureItem(size_t) const { return FromDIP(52); }
+wxCoord GlobalSymbolListBox::OnMeasureItem(size_t) const { return FromDIP(LixteenScaleUiDip(54)); }
 
 void GlobalSymbolListBox::OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aN) const
 {
@@ -230,9 +228,7 @@ void GlobalSymbolListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) 
     if (!gc) return;
     gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
 
-    wxFont badgeFont = GetFont();
-    badgeFont.SetPointSize(7);
-    badgeFont.SetWeight(wxFONTWEIGHT_BOLD);
+    const wxFont badgeFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BADGE_MICRO);
 
     const std::string pfx = rec.reference_prefix.empty() ? "U" : rec.reference_prefix;
     double bw = 0.0;
@@ -290,8 +286,7 @@ void GlobalSymbolListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) 
     gc->DrawText(Wx(rec.display_name), aRect.x + FromDIP(16) + bw, aRect.y + FromDIP(8));
     gc->ResetClip();
 
-    wxFont subFont = GetFont();
-    subFont.SetPointSize(8);
+    const wxFont subFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
     gc->SetFont(subFont, pal.textSecondary);
     std::string sub = rec.symbol_id + " · " + std::to_string(rec.pin_count) + "P";
     if (!rec.default_footprint_id.empty()) sub += " · " + StripLibPrefix(rec.default_footprint_id);
@@ -362,7 +357,7 @@ void FootprintListBox::ApplyTheme(bool aDark)
     Refresh(false);
 }
 
-wxCoord FootprintListBox::OnMeasureItem(size_t) const { return FromDIP(52); }
+wxCoord FootprintListBox::OnMeasureItem(size_t) const { return FromDIP(LixteenScaleUiDip(54)); }
 
 void FootprintListBox::OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aN) const
 {
@@ -402,9 +397,7 @@ void FootprintListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) con
     if (!gc) return;
     gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
 
-    wxFont badgeFont = GetFont();
-    badgeFont.SetPointSize(7);
-    badgeFont.SetWeight(wxFONTWEIGHT_BOLD);
+    const wxFont badgeFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BADGE_MICRO);
 
     wxColour mountBg = pal.accentSoftBg;
     wxColour mountFg = pal.accentSoftFg;
@@ -466,8 +459,7 @@ void FootprintListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) con
     gc->DrawText(Wx(rec.standard_code), aRect.x + FromDIP(16) + bw, aRect.y + FromDIP(8));
     gc->ResetClip();
 
-    wxFont subFont = GetFont();
-    subFont.SetPointSize(8);
+    const wxFont subFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
     gc->SetFont(subFont, pal.textSecondary);
     std::string sub = std::to_string(rec.pin_count) + "P";
     if (rec.pitch_mm > 0.05) sub += " · P" + FormatMm(rec.pitch_mm) + "mm";
@@ -556,7 +548,7 @@ void PartsListBox::ApplyTheme(bool aDark)
     Refresh(false);
 }
 
-wxCoord PartsListBox::OnMeasureItem(size_t) const { return FromDIP(56); }
+wxCoord PartsListBox::OnMeasureItem(size_t) const { return FromDIP(LixteenScaleUiDip(58)); }
 
 void PartsListBox::OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aN) const
 {
@@ -596,9 +588,7 @@ void PartsListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) const
     if (!gc) return;
     gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
 
-    wxFont badgeFont = GetFont();
-    badgeFont.SetPointSize(7);
-    badgeFont.SetWeight(wxFONTWEIGHT_BOLD);
+    const wxFont badgeFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BADGE_MICRO);
 
     double rightCursor = aRect.GetRight() - FromDIP(8);
     auto pushRightPill = [&](const std::string& txt, const wxColour& bg, const wxColour& bd, const wxColour& fg) {
@@ -637,17 +627,14 @@ void PartsListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) const
 
     // Clickable shortcut favorite star (★ / ☆) at left column
     {
-        wxFont starFont = GetFont();
-        starFont.SetPointSize(starFont.GetPointSize() + 1);
+        const wxFont starFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_NORMAL);
         gc->SetFont(starFont, p.is_favorite ? wxColour(245, 158, 11) : pal.textSecondary);
         gc->DrawText(Wx(p.is_favorite ? "★" : "☆"), aRect.x + FromDIP(11), aRect.y + FromDIP(7));
     }
 
     // Line 1: Bold clean component name ONLY
     const int textLeft = aRect.x + FromDIP(31);
-    wxFont titleFont = GetFont();
-    titleFont.SetPointSize(titleFont.GetPointSize() + 1);
-    titleFont.SetWeight(wxFONTWEIGHT_BOLD);
+    const wxFont titleFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_PRIMARY, wxFONTWEIGHT_BOLD);
     gc->SetFont(titleFont, pal.textPrimary);
     const std::string head = FormatCleanPartDisplayName(p);
     const double clipW = (std::max)(24.0, rightCursor - textLeft - FromDIP(6));
@@ -666,8 +653,7 @@ void PartsListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) const
         pkgW += FromDIP(6);
     }
 
-    wxFont subFont = GetFont();
-    subFont.SetPointSize(8);
+    const wxFont subFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
     gc->SetFont(subFont, pal.textSecondary);
     std::string sub = FormatCleanPartSubtitle(p);
     if (m_owner->m_host)
@@ -713,7 +699,7 @@ void SchParamsListBox::ApplyTheme(bool aDark)
     Refresh(false);
 }
 
-wxCoord SchParamsListBox::OnMeasureItem(size_t) const { return FromDIP(38); }
+wxCoord SchParamsListBox::OnMeasureItem(size_t) const { return FromDIP(LixteenScaleUiDip(40)); }
 
 void SchParamsListBox::OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aN) const
 {
@@ -758,8 +744,7 @@ void SchParamsListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) con
     wxFont boldFont = GetFont();
     boldFont.SetWeight(wxFONTWEIGHT_SEMIBOLD);
     wxFont normFont = GetFont();
-    wxFont smFont   = GetFont();
-    smFont.SetPointSize(8);
+    const wxFont smFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_SECONDARY);
 
     auto drawCell = [&](const std::string& txt, int cx, int cw, const wxFont& fn, const wxColour& fg) {
         gc->SetFont(fn, fg);

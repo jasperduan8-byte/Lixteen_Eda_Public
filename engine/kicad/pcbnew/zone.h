@@ -625,6 +625,24 @@ public:
     void CacheTriangulation( PCB_LAYER_ID aLayer = UNDEFINED_LAYER );
 
     /**
+     * Thread-safely snapshot all non-empty per-layer filled polygon sets so callers
+     * (e.g. BOARD::CacheTriangulation) can triangulate layers of a multi-layer zone in parallel
+     * without holding m_filledPolysListMutex across tessellation.
+     */
+    std::vector<std::shared_ptr<SHAPE_POLY_SET>> GetFilledPolysSnapshot() const
+    {
+        std::lock_guard<std::mutex> lock( m_filledPolysListMutex );
+        std::vector<std::shared_ptr<SHAPE_POLY_SET>> out;
+        out.reserve( m_FilledPolysList.size() );
+        for( const auto& [ layer, poly ] : m_FilledPolysList )
+        {
+            if( poly && poly->OutlineCount() > 0 )
+                out.push_back( poly );
+        }
+        return out;
+    }
+
+    /**
      * Set the list of filled polygons.
      */
     void SetFilledPolysList( PCB_LAYER_ID aLayer, const SHAPE_POLY_SET& aPolysList )

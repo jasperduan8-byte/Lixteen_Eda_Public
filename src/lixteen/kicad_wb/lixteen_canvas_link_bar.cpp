@@ -32,7 +32,9 @@ namespace
 
 wxFont MakeBoldBarFont(const wxWindow* /*aWin*/)
 {
-    return LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -0.5);
+    // Tier-2 secondary canvas link bar: refined Regular (400) & -1.5pt so labels align harmoniously
+    // with adjacent 15px tool icons and remain visually subordinate to the Tier-1 top toolbar.
+    return LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.5);
 }
 
 std::string EllipsizeUtf8(const std::string& aStr, size_t aMaxChars)
@@ -757,6 +759,7 @@ void LIXTEEN_CANVAS_LINK_BAR::syncLiveToolState(bool aForceRepaint)
     next.current_tool     = st.value("current_tool", std::string());
     next.routing_active   = st.value("routing_active", false);
     next.diff_pair_route  = st.value("diff_pair_route", false);
+    next.tuning_active    = st.value("tuning_active", false);
     next.measure_active   = st.value("measure_active", false);
     next.text_active      = st.value("text_active", false);
     next.high_contrast    = st.value("high_contrast", false);
@@ -811,6 +814,7 @@ bool LIXTEEN_CANVAS_LINK_BAR::isActionExclusiveTool(ActionId aId) const
         case ActionId::SchHighlightNet:
         case ActionId::PcbPlaceFootprint:
         case ActionId::PcbRouteTrack:
+        case ActionId::PcbTuneMeander:
         case ActionId::PcbVia:
         case ActionId::PcbZoneFill:
         case ActionId::PcbEdgeMenu:
@@ -875,8 +879,9 @@ bool LIXTEEN_CANVAS_LINK_BAR::isActionLit(ActionId aId) const
         case ActionId::PcbPlaceFootprint:
             return StrContains(cur, "placeFootprint");
         case ActionId::PcbRouteTrack:
-            return m_liveState.routing_active || StrContains(cur, "InteractiveRouter") ||
-                   StrContains(cur, "LengthTuner");
+            return m_liveState.routing_active || StrContains(cur, "InteractiveRouter");
+        case ActionId::PcbTuneMeander:
+            return m_liveState.tuning_active || StrContains(cur, "LengthTuner");
         case ActionId::PcbVia:
             return cur == "pcbnew.InteractiveDrawing.via";
         case ActionId::PcbZoneFill:
@@ -920,7 +925,7 @@ wxString LIXTEEN_CANVAS_LINK_BAR::activeToolStatusLabel() const
     {
         if (m_liveState.routing_active || StrContains(cur, "InteractiveRouter"))
             return wxString::FromUTF8(m_liveState.diff_pair_route ? "差分对布线" : "交互布线");
-        if (StrContains(cur, "LengthTuner"))
+        if (m_liveState.tuning_active || StrContains(cur, "LengthTuner"))
             return wxString::FromUTF8("蛇形等长");
         if (m_liveState.measure_active || StrContains(cur, "measureTool"))
             return wxString::FromUTF8("动态测量尺");
@@ -2042,6 +2047,29 @@ void LIXTEEN_CANVAS_LINK_BAR::showPcbRoutePopup(const wxRect& aRect)
     ShowLixteenPopupMenu(this, items, wxPoint(aRect.x, aRect.GetBottom() + 2));
 }
 
+void LIXTEEN_CANVAS_LINK_BAR::showPcbTuneMeanderPopup(const wxRect& aRect)
+{
+    if (!m_host)
+    {
+        return;
+    }
+    std::vector<LixteenMenuEntry> items;
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("单线蛇形等长调谐"), wxString::FromUTF8("7"),
+                     MacIconId::MeasureRuler, MacSemanticTint::Amber, false, false, false, true,
+                     [h = m_host]() { h->RunEditorAction(FRAME_PCB_EDITOR, "pcbnew.LengthTuner.TuneSingleTrack", true); }});
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("差分对耦合等长调谐"), wxString::FromUTF8("8"),
+                     MacIconId::DiffPair, MacSemanticTint::Amber, false, false, false, true,
+                     [h = m_host]() { h->RunEditorAction(FRAME_PCB_EDITOR, "pcbnew.LengthTuner.TuneDiffPair", true); }});
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("差分组内去偏 Skew 调谐"), wxString::FromUTF8("9"),
+                     MacIconId::DiffPair, MacSemanticTint::Teal, false, false, false, true,
+                     [h = m_host]() { h->RunEditorAction(FRAME_PCB_EDITOR, "pcbnew.LengthTuner.TuneDiffPairSkew", true); }});
+    items.push_back({LixteenMenuEntry::Kind::Separator});
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("等长组与 xSignal 目标配置..."), wxEmptyString,
+                     MacIconId::DesignRules, MacSemanticTint::Violet, false, false, false, true,
+                     [h = m_host]() { h->OpenBoardSetupDialog("tuning_profiles"); }});
+    ShowLixteenPopupMenu(this, items, wxPoint(aRect.x, aRect.GetBottom() + 2));
+}
+
 void LIXTEEN_CANVAS_LINK_BAR::showPcbZonePopup(const wxRect& aRect)
 {
     if (!m_host)
@@ -2304,6 +2332,42 @@ void LIXTEEN_CANVAS_LINK_BAR::showPcbAlignPopup(const wxRect& aRect)
     items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("特殊粘贴 (保留原网络名 / 跨 PCB 粘贴)..."), wxString::FromUTF8("Ctrl+Alt+V"),
                      MacIconId::PasteSpecial, MacSemanticTint::Teal, false, false, false, true,
                      [h = m_host]() { h->RunEditorAction(FRAME_PCB_EDITOR, "common.Interactive.pasteSpecial", true); }});
+    ShowLixteenPopupMenu(this, items, wxPoint(aRect.x, aRect.GetBottom() + 2));
+}
+
+void LIXTEEN_CANVAS_LINK_BAR::showPcbModularPopup(const wxRect& aRect)
+{
+    if (!m_host) return;
+    std::vector<LixteenMenuEntry> items;
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("复用布局到同类通道..."), wxEmptyString,
+                     MacIconId::AlignLeft, MacSemanticTint::Blue, false, false, false, true,
+                     [h = m_host]() { h->OpenModularLayoutDialog(0); }});
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("保存当前选中为跨工程复用模块..."), wxEmptyString,
+                     MacIconId::PlaceComponent, MacSemanticTint::Green, false, false, false, true,
+                     [h = m_host]() { h->PromptSaveSelectedAsModularTemplate(); }});
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("打开跨工程复用模块库 (.lxmod.json)..."), wxEmptyString,
+                     MacIconId::PartsDb, MacSemanticTint::Violet, false, false, false, true,
+                     [h = m_host]() { h->OpenModularLayoutDialog(1); }});
+    items.push_back({LixteenMenuEntry::Kind::Separator});
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("将选中项创建为模块组..."), wxEmptyString,
+                     MacIconId::GraphicShapes, MacSemanticTint::Teal, false, false, false, true,
+                     [h = m_host]() { h->ModularGroupSelectedPcbItems(); }});
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("按功能一键模块化分块（智能聚类）"), wxEmptyString,
+                     MacIconId::AlignLeft, MacSemanticTint::Amber, false, false, false, true,
+                     [h = m_host]() { h->ModularAutoClusterPcbBoard(); }});
+    items.push_back({LixteenMenuEntry::Kind::Separator});
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("模块整块旋转 +90°"), wxEmptyString,
+                     MacIconId::FlipBoard, MacSemanticTint::Blue, false, false, false, true,
+                     [h = m_host]() { h->ModularTransformSelectedPcbGroup("rotate_90"); }});
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("模块整块翻面 (Top ↔ Bottom)"), wxEmptyString,
+                     MacIconId::FlipBoard, MacSemanticTint::Copper, false, false, false, true,
+                     [h = m_host]() { h->ModularTransformSelectedPcbGroup("flip_layer"); }});
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("锁定 / 解锁选中模块组"), wxEmptyString,
+                     MacIconId::DesignRules, MacSemanticTint::None, false, false, false, true,
+                     [h = m_host]() { h->ModularTransformSelectedPcbGroup("toggle_lock"); }});
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("解散选中模块组"), wxEmptyString,
+                     MacIconId::None, MacSemanticTint::None, false, false, false, true,
+                     [h = m_host]() { h->ModularTransformSelectedPcbGroup("ungroup"); }});
     ShowLixteenPopupMenu(this, items, wxPoint(aRect.x, aRect.GetBottom() + 2));
 }
 
@@ -2640,6 +2704,9 @@ void LIXTEEN_CANVAS_LINK_BAR::invokeAction(ActionId aAction, const wxRect& aRect
     case ActionId::SchCrosshairMenu:
         showCrosshairPopup(true, aRect);
         break;
+    case ActionId::SchZoomFit:
+        m_host->RunEditorAction(FRAME_SCH, "common.Control.zoomFitScreen", true);
+        break;
     case ActionId::SchPageSize:
         showSchPageSizePopup(aRect);
         break;
@@ -2659,6 +2726,12 @@ void LIXTEEN_CANVAS_LINK_BAR::invokeAction(ActionId aAction, const wxRect& aRect
         break;
     case ActionId::PcbRouteMenu:
         showPcbRoutePopup(aRect);
+        break;
+    case ActionId::PcbTuneMeander:
+        m_host->RunEditorAction(FRAME_PCB_EDITOR, "pcbnew.LengthTuner.TuneSingleTrack", true);
+        break;
+    case ActionId::PcbTuneMeanderMenu:
+        showPcbTuneMeanderPopup(aRect);
         break;
     case ActionId::PcbVia:
         m_host->RunEditorAction(FRAME_PCB_EDITOR, "pcbnew.InteractiveDrawing.via", true);
@@ -2690,6 +2763,9 @@ void LIXTEEN_CANVAS_LINK_BAR::invokeAction(ActionId aAction, const wxRect& aRect
     case ActionId::PcbAlignMenu:
         showPcbAlignPopup(aRect);
         break;
+    case ActionId::PcbModularMenu:
+        showPcbModularPopup(aRect);
+        break;
     case ActionId::PcbMeasureRuler:
         m_host->RunEditorAction(FRAME_PCB_EDITOR, "common.Interactive.measureTool", true);
         break;
@@ -2708,6 +2784,12 @@ void LIXTEEN_CANVAS_LINK_BAR::invokeAction(ActionId aAction, const wxRect& aRect
     }
     case ActionId::PcbCrosshairMenu:
         showCrosshairPopup(false, aRect);
+        break;
+    case ActionId::PcbZoomFit:
+        m_host->RunEditorAction(FRAME_PCB_EDITOR, "common.Control.zoomFitScreen", true);
+        break;
+    case ActionId::PcbPageSize:
+        showPcbPageSizePopup(aRect);
         break;
     case ActionId::PcbRatsnest:
         m_host->RunEditorAction(FRAME_PCB_EDITOR, "pcbnew.Control.showRatsnest", true);
@@ -2835,6 +2917,95 @@ void LIXTEEN_CANVAS_LINK_BAR::showSchPageSizePopup(const wxRect& aRect)
     ShowLixteenPopupMenu(this, items, wxPoint(aRect.x, aRect.GetBottom() + 2));
 }
 
+void LIXTEEN_CANVAS_LINK_BAR::showPcbPageSizePopup(const wxRect& aRect)
+{
+    if (!m_host)
+        return;
+
+    std::string curType      = "A4";
+    bool        curPortrait  = false;
+    bool        curCustom    = false;
+    bool        curShowFrame = m_ctx.show_frame;
+    bool        curWarn      = m_ctx.page_warn;
+    double      curW         = 297.0;
+    double      curH         = 210.0;
+
+    m_host->QueryPcbPageSummary(curType, curPortrait, curCustom, curW, curH, curShowFrame, curWarn);
+
+    std::vector<LixteenMenuEntry> items;
+    auto addIso = [&](const char* aCode, const char* aDesc) {
+        const bool isCur = !curCustom && (curType == aCode);
+        items.push_back({LixteenMenuEntry::Kind::Action,
+                         wxString::FromUTF8(std::string(aCode) + "  (" + aDesc + ")"),
+                         isCur ? wxString::FromUTF8("当前") : wxString(),
+                         MacIconId::DocumentSheet,
+                         isCur ? MacSemanticTint::Blue : MacSemanticTint::None,
+                         true, isCur, false, true,
+                         [h = m_host, code = std::string(aCode), curPortrait]() {
+                             h->ApplyPcbQuickPagePatch({{"size_code", code}, {"portrait", curPortrait}});
+                         }});
+    };
+    addIso("A4", "297 × 210 mm");
+    addIso("A3", "420 × 297 mm");
+    addIso("A2", "594 × 420 mm");
+    addIso("A1", "841 × 594 mm");
+    addIso("A0", "1189 × 841 mm");
+
+    items.push_back({LixteenMenuEntry::Kind::Action,
+                     wxString::FromUTF8(curPortrait ? "切换为横向 (Landscape)" : "切换为纵向 (Portrait)"),
+                     wxEmptyString, MacIconId::FlipBoard, MacSemanticTint::None, false, false, false, true,
+                     [h = m_host, nextPortrait = !curPortrait]() {
+                         h->ApplyPcbQuickPagePatch({{"portrait", nextPortrait}});
+                     }});
+
+    items.push_back({LixteenMenuEntry::Kind::Separator});
+
+    items.push_back({LixteenMenuEntry::Kind::Action,
+                     wxString::FromUTF8("按板卡自动适配图幅 (A4~A0 · 不移板卡坐标)"),
+                     curWarn ? wxString::FromUTF8("推荐避让") : wxString(),
+                     MacIconId::Refresh, MacSemanticTint::Green, false, false, false, true,
+                     [h = m_host]() {
+                         h->ApplyPcbQuickPagePatch({{"auto_fit", "standard"}, {"keep_coords", true}});
+                     }});
+    items.push_back({LixteenMenuEntry::Kind::Action,
+                     wxString::FromUTF8("按板卡自动适配并居中归位 (A4~A0)"),
+                     wxEmptyString, MacIconId::AlignLeft, MacSemanticTint::Blue, false, false, false, true,
+                     [h = m_host]() {
+                         h->ApplyPcbQuickPagePatch({{"auto_fit", "standard"}, {"keep_coords", false}});
+                     }});
+    items.push_back({LixteenMenuEntry::Kind::Action,
+                     wxString::FromUTF8("紧贴板卡自定义图幅"),
+                     curCustom ? wxString::Format("%.0f×%.0f", curW, curH) : wxString(),
+                     MacIconId::DocumentSheet, MacSemanticTint::Teal, false, false, false, true,
+                     [h = m_host]() {
+                         h->ApplyPcbQuickPagePatch({{"auto_fit", "custom"}, {"keep_coords", true}});
+                     }});
+
+    items.push_back({LixteenMenuEntry::Kind::Separator});
+
+    items.push_back({LixteenMenuEntry::Kind::Action,
+                     wxString::FromUTF8("显示 PCB 图框与标题栏"),
+                     wxEmptyString, MacIconId::None, MacSemanticTint::Green,
+                     true, curShowFrame, false, true,
+                     [h = m_host, nextVis = !curShowFrame]() {
+                         h->ApplyPcbQuickPagePatch({{"show_frame", nextVis}});
+                     }});
+    items.push_back({LixteenMenuEntry::Kind::Action,
+                     wxString::FromUTF8("定位放大右下角标题栏"),
+                     wxEmptyString, MacIconId::ZoomFit, MacSemanticTint::Blue, false, false, false, true,
+                     [h = m_host]() {
+                         h->ApplyPcbQuickPagePatch({{"focus_title_block", true}});
+                     }});
+    items.push_back({LixteenMenuEntry::Kind::Action,
+                     wxString::FromUTF8("完整页面与图框标题栏设置..."),
+                     wxEmptyString, MacIconId::None, MacSemanticTint::None, false, false, false, true,
+                     [h = m_host]() {
+                         h->RunEditorAction(FRAME_PCB_EDITOR, "common.Control.pageSettings", true);
+                     }});
+
+    ShowLixteenPopupMenu(this, items, wxPoint(aRect.x, aRect.GetBottom() + 2));
+}
+
 void LIXTEEN_CANVAS_LINK_BAR::showOverflowToolsPopup(const wxRect& aRect)
 {
     if (!m_host || m_overflowTools.empty())
@@ -2923,7 +3094,8 @@ void LIXTEEN_CANVAS_LINK_BAR::onPaint(wxPaintEvent&)
             rendered = true;
             gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
 
-    const wxFont boldFont = MakeBoldBarFont(this);
+    const wxFont boldFont   = LixteenScaleFontForMemoryDC(this, dc, MakeBoldBarFont(this));
+    const wxFont activeFont = LixteenScaleFontForMemoryDC(this, dc, LixteenMakeUiFont(wxFONTWEIGHT_MEDIUM, -1.5));
     const double padX     = FromDIP(10);
     const double pillH    = std::max(FromDIP(LixteenScaleUiDip(26)), sz.y - FromDIP(8));
     const double pillY    = (sz.y - pillH) * 0.5;
@@ -2970,16 +3142,21 @@ void LIXTEEN_CANVAS_LINK_BAR::onPaint(wxPaintEvent&)
         const bool pressed   = (m_pressed == aPrimaryId || (splitDrop && m_pressed == aDropId));
         const bool showPill  = aLit || hotPrim || hotDrop || pressed;
 
-        // Morandi low-saturation micro-color at rest + high-contrast Apple Sequoia active pill (>9:1 contrast)
+        // Tier-2 refined ink at rest (subordinate to Tier-1 primary top toolbar), full primary ink on hover/press
+        const wxColour tier2IdleFg = pal.dark
+                                         ? wxColour(188, 194, 206)
+                                         : (pal.mode == LIXTEEN_THEME_MODE::EYECARE
+                                                ? wxColour(48, 66, 56)
+                                                : wxColour(58, 63, 74));
         const SequoiaActivePillColors act = GetSequoiaActivePillColors(pal);
         wxColour fill  = aLit ? act.fill : pal.btnHoverBg;
         wxColour fgCol = aLit ? act.text
-                              : ((hotPrim || hotDrop || pressed) ? pal.textPrimary : pal.textToolbarIdle);
+                              : ((hotPrim || hotDrop || pressed) ? pal.textPrimary : tier2IdleFg);
         wxColour icCol = aLit
                              ? act.icon
                              : ((aTint != MacSemanticTint::None)
                                     ? tMain
-                                    : ((hotPrim || hotDrop) ? pal.textPrimary : pal.textToolbarIdle));
+                                    : ((hotPrim || hotDrop) ? pal.textPrimary : tier2IdleFg));
 
         if (aLit)
         {
@@ -3023,17 +3200,13 @@ void LIXTEEN_CANVAS_LINK_BAR::onPaint(wxPaintEvent&)
         }
         if (aIcon != MacIconId::None)
         {
-            const double icSz = FromDIP(LixteenScaleUiDip(15));
-            DrawMacVectorIcon(*gc, aIcon, curX, rc.y + (rc.height - icSz) * 0.5, icSz, icCol, aLit ? 1.75 : 1.5);
+            const double icSz = FromDIP(LixteenScaleUiDip(14));
+            DrawMacVectorIcon(*gc, aIcon, curX, rc.y + (rc.height - icSz) * 0.5, icSz, icCol, aLit ? 1.7 : 1.45);
             curX += icSz + FromDIP(4);
         }
         if (!aText.IsEmpty())
         {
-            wxFont txtFont = boldFont;
-            if (aLit)
-            {
-                txtFont.SetWeight(wxFONTWEIGHT_BOLD);
-            }
+            const wxFont& txtFont = aLit ? activeFont : boldFont;
             dc.SetFont(txtFont);
             int twI = 0, thI = 0;
             dc.GetTextExtent(aText, &twI, &thI);
@@ -3523,6 +3696,8 @@ void LIXTEEN_CANVAS_LINK_BAR::onPaint(wxPaintEvent&)
                     MacSemanticTint::Blue, MacIconId::SearchSpotlight, true, ActionId::SchFindMenu);
         tryDrawTool(ActionId::SchCrosshair, "大十字", "一键切换全局大十字 / 标准小十字光标 · 下拉含 45° 斜十字",
                     MacSemanticTint::None, MacIconId::CrossProbe, true, ActionId::SchCrosshairMenu);
+        tryDrawTool(ActionId::SchZoomFit, compactLbl ? "全图" : "适配全图", "一键缩放适配整张原理图图纸 (Home)",
+                    MacSemanticTint::Blue, MacIconId::ZoomFit);
         {
             const std::string pLbl = m_ctx.page_label.empty() ? "A4" : m_ctx.page_label;
             const std::string pTip = std::string("快捷切换原理图图幅尺寸 (A4/A3/A2/A1/A0/自定义)、按器件自动适配与页边界保护")
@@ -3540,8 +3715,10 @@ void LIXTEEN_CANVAS_LINK_BAR::onPaint(wxPaintEvent&)
     {
         tryDrawTool(ActionId::PcbPlaceFootprint, compactLbl ? "封装" : "封装 O", "在当前板卡放置 PCB 封装 (A / O)",
                     MacSemanticTint::Green, MacIconId::PlaceComponent);
-        tryDrawTool(ActionId::PcbRouteTrack, compactLbl ? "布线" : "布线 X", "交互推挤布线 (X) · 下拉含差分对/蛇形等长/泪滴/参数",
+        tryDrawTool(ActionId::PcbRouteTrack, compactLbl ? "布线" : "布线 X", "交互推挤布线 (X) · 下拉含差分对/扇出/泪滴/参数",
                     MacSemanticTint::Blue, MacIconId::RouteTrack, true, ActionId::PcbRouteMenu);
+        tryDrawTool(ActionId::PcbTuneMeander, compactLbl ? "蛇形" : "蛇形 7", "单线蛇形等长调谐 (7) · 右侧属性栏实时设规则 · 下拉含差分等长 (8) 与组内去偏 (9)",
+                    MacSemanticTint::Amber, MacIconId::MeasureRuler, true, ActionId::PcbTuneMeanderMenu);
         tryDrawTool(ActionId::PcbVia, "过孔", "放置过孔 · 下拉含快速过孔阵列 (Ctrl+T) 与盲埋孔设置",
                     MacSemanticTint::Blue, MacIconId::PlaceVia, true, ActionId::PcbViaMenu);
         tryDrawTool(ActionId::PcbZoneFill, compactLbl ? "覆铜" : "覆铜 B", "一键重灌全板覆铜 (B) · 下拉画动态铜皮/禁布区",
@@ -3554,6 +3731,8 @@ void LIXTEEN_CANVAS_LINK_BAR::onPaint(wxPaintEvent&)
                     MacSemanticTint::Amber, MacIconId::MeasureRuler, true, ActionId::PcbPlaceDimensionMenu);
         tryDrawTool(ActionId::PcbAlignMenu, compactLbl ? "对齐" : "对齐/排列", "器件与过孔左/右/顶/底对齐、水平/垂直等距分布、精确坐标移动、阵列与带网络特殊粘贴",
                     MacSemanticTint::Blue, MacIconId::AlignLeft, true);
+        tryDrawTool(ActionId::PcbModularMenu, compactLbl ? "模块" : "模块化", "模块化布局：同板多通道自动匹配一键复用、跨工程模块库 (.lxmod.json)、按功能一键分块与整块旋转/翻面/锁定",
+                    MacSemanticTint::Violet, MacIconId::PartsDb, true);
         drawDiv();
         tryDrawTool(ActionId::PcbMeasureRuler, compactLbl ? "测量" : "测量尺", "交互精确测量焊盘/过孔/器件中心间距、dx/dy 与角度（右侧属性栏可选抓取中心）",
                     MacSemanticTint::Amber, MacIconId::MeasureRuler);
@@ -3563,6 +3742,20 @@ void LIXTEEN_CANVAS_LINK_BAR::onPaint(wxPaintEvent&)
                     MacSemanticTint::None, MacIconId::HighContrast);
         tryDrawTool(ActionId::PcbCrosshair, "大十字", "一键切换全局大十字 / 标准小十字光标 · 下拉含 45° 斜十字",
                     MacSemanticTint::None, MacIconId::CrossProbe, true, ActionId::PcbCrosshairMenu);
+        tryDrawTool(ActionId::PcbZoomFit, compactLbl ? "全图" : "适配全图", "一键缩放适配整块 PCB 电路板 (Home)",
+                    MacSemanticTint::Blue, MacIconId::ZoomFit);
+        {
+            const std::string pLbl = m_ctx.page_label.empty() ? "A4" : m_ctx.page_label;
+            const std::string pTip =
+                std::string("快捷切换 PCB 图幅尺寸 (A4~A0/自定义)、按板卡自动适配防压框与图框显隐")
+                + (m_ctx.page_warn ? " · ⚠ 当前板卡压住标题栏或超出图幅"
+                                   : (m_ctx.show_frame ? " · 图框已显示" : " · 图框已隐藏"));
+            const MacSemanticTint pTint = m_ctx.page_warn
+                                              ? MacSemanticTint::Amber
+                                              : (m_ctx.show_frame ? MacSemanticTint::Green : MacSemanticTint::None);
+            tryDrawTool(ActionId::PcbPageSize, pLbl.c_str(), pTip.c_str(),
+                        pTint, MacIconId::DocumentSheet, true);
+        }
         tryDrawTool(ActionId::PcbRatsnest, "飞线", "显示 / 隐藏未连接信号网络飞线",
                     MacSemanticTint::None, MacIconId::Ratsnest);
         tryDrawTool(ActionId::PcbFlipBoard, "翻面", "正 / 反面透视翻转浏览电路板底层布局",

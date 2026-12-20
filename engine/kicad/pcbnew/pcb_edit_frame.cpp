@@ -38,6 +38,11 @@
 #include <kiface_base.h>
 #include <kiway.h>
 #include <board_commit.h>
+#include <collectors.h>
+#include <filesystem>
+#include <fstream>
+#include <json_common.h>
+#include <mail_type.h>
 #include <board_design_settings.h>
 #include <settings/color_settings.h>
 #include <pgm_base.h>
@@ -501,6 +506,30 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
     // to calculate the wrong zoom size.  See PCB_EDIT_FRAME::onSize().
     Bind( wxEVT_SIZE, &PCB_EDIT_FRAME::onSize, this );
 
+    m_netnamesDebounceTimer.SetOwner( this );
+    Bind( wxEVT_TIMER,
+          [this]( wxTimerEvent& )
+          {
+              if( IsBeingDeleted() || !IsShown() || !GetBoard() || !GetCanvas() )
+                  return;
+
+              const wxMouseState ms = wxGetMouseState();
+              if( ms.LeftIsDown() || ms.MiddleIsDown() || ms.RightIsDown() )
+              {
+                  // Wait until active pan/drag settles so we never stall GPU VBO mapping mid-gesture.
+                  m_netnamesDebounceTimer.StartOnce( 180 );
+                  return;
+              }
+
+              BOX2D viewport = GetCanvas()->GetView()->GetViewport();
+              if( viewport != m_lastNetnamesViewport )
+              {
+                  redrawNetnames();
+                  m_lastNetnamesViewport = viewport;
+              }
+          },
+          m_netnamesDebounceTimer.GetId() );
+
     Bind( wxEVT_IDLE,
           [this]( wxIdleEvent& aEvent )
           {
@@ -510,12 +539,21 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
                   return;
               }
 
-              BOX2D viewport = GetCanvas()->GetView()->GetViewport();
+              PCBNEW_SETTINGS* cfg = dynamic_cast<PCBNEW_SETTINGS*>( Kiface().KifaceSettings() );
 
-              if( viewport != m_lastNetnamesViewport )
+              if( cfg && cfg->m_Display.m_NetNames >= 2 && GetBoard() && GetCanvas() )
               {
-                  redrawNetnames();
-                  m_lastNetnamesViewport = viewport;
+                  BOX2D viewport = GetCanvas()->GetView()->GetViewport();
+
+                  if( viewport != m_lastNetnamesViewport )
+                  {
+                      if( viewport != m_pendingNetnamesViewport
+                          || !m_netnamesDebounceTimer.IsRunning() )
+                      {
+                          m_pendingNetnamesViewport = viewport;
+                          m_netnamesDebounceTimer.StartOnce( 180 );
+                      }
+                  }
               }
 
               // Do not forget to pass the Idle event to other clients:
@@ -770,6 +808,7 @@ extern void LixteenClearPcbSimOverlayForFrame( PCB_EDIT_FRAME* aFrame );
 
 PCB_EDIT_FRAME::~PCB_EDIT_FRAME()
 {
+    m_netnamesDebounceTimer.Stop();
     m_crossProbeFlashing = false;
     m_crossProbeFlashTimer.Stop();
     LixteenClearPcbSimOverlayForFrame( this );
@@ -870,23 +909,33 @@ void PCB_EDIT_FRAME::redrawNetnames()
     if( !GetBoard() || !GetCanvas() )
         return;
 
+    BOARD*       board = GetBoard();
     KIGFX::VIEW* view = GetCanvas()->GetView();
     BOX2D        viewport = view->GetViewport();
 
     // Inflate to catch most of the track width
     BOX2I_MINMAX clipbox( BOX2ISafe( viewport.Inflate( pcbIUScale.mmToIU( 2.0 ) ) ) );
 
-    for( PCB_TRACK* track : GetBoard()->Tracks() )
+    const double viewScale = view->GetScale();
+
+    for( PCB_TRACK* track : board->Tracks() )
     {
         // Don't need to update vias
         if( track->Type() == PCB_VIA_T )
+            continue;
+
+        // Skip unconnected tracks or tracks on hidden copper layers
+        if( track->GetNetCode() <= NETINFO_LIST::UNCONNECTED )
+            continue;
+
+        if( !board->IsLayerVisible( track->GetLayer() ) )
             continue;
 
         // Don't update invisible tracks
         if( !clipbox.Intersects( BOX2I_MINMAX( track->GetStart(), track->GetEnd() ) ) )
             continue;
 
-        if( track->ViewGetLOD( GetNetnameLayer( track->GetLayer() ), view ) < view->GetScale() )
+        if( track->ViewGetLOD( GetNetnameLayer( track->GetLayer() ), view ) < viewScale )
             view->Update( track, KIGFX::REPAINT );
     }
 }
@@ -903,8 +952,9 @@ void PCB_EDIT_FRAME::SetPageSettings( const PAGE_INFO& aPageSettings )
                                                                &m_pcb->GetTitleBlock(),
                                                                &m_pcb->GetProperties() );
 
-    drawingSheet->SetSheetName( std::string( GetScreenDesc().mb_str() ) );
-    drawingSheet->SetSheetPath( std::string( GetFullScreenDesc().mb_str() ) );
+    drawingSheet->SetSheetName( TO_UTF8( GetScreenDesc() ) );
+    drawingSheet->SetSheetPath( TO_UTF8( GetFullScreenDesc() ) );
+    drawingSheet->SetDrawingSheetFile( Prj().GetProjectFile().m_BoardDrawingSheetFile );
 
     // A board is not like a schematic having a main page and sub sheets.
     // So for the drawing sheet, use only the first page option to display items
@@ -1991,10 +2041,28 @@ void PCB_EDIT_FRAME::OnBoardLoaded()
 
     m_appearancePanel->ApplyLayerPreset( localSettings.m_ActiveLayerPreset );
 
-    if( GetBoard()->GetDesignSettings().IsLayerEnabled( localSettings.m_ActiveLayer ) )
-        SetActiveLayer( localSettings.m_ActiveLayer, true );
+    // Defer the GAL repaint during initial board load: lines below run Zoom_Automatique() and
+    // UpdateAllItems(REPAINT), so calling SetActiveLayer(..., true) here would force a premature
+    // synchronous full-board GPU VBO upload (150k+ items) that gets immediately discarded below.
+    const PCB_LAYER_ID targetActiveLayer =
+            GetBoard()->GetDesignSettings().IsLayerEnabled( localSettings.m_ActiveLayer )
+                    ? localSettings.m_ActiveLayer
+                    : GetActiveLayer();
+
+    if( GetActiveLayer() != targetActiveLayer )
+    {
+        SetActiveLayer( targetActiveLayer, false );
+    }
     else
-        SetActiveLayer( GetActiveLayer(), true );   // Make sure to repaint even if not switching
+    {
+        if( m_appearancePanel )
+            m_appearancePanel->OnLayerChanged();
+
+        GetCanvas()->SetHighContrastLayer( targetActiveLayer );
+
+        if( IsCopperLayer( targetActiveLayer ) )
+            GetCanvas()->GetView()->SetLayerVisible( CLEARANCE_LAYER_FOR( targetActiveLayer ), true );
+    }
 
     PROJECT_FILE& projectFile = Prj().GetProjectFile();
 
@@ -2042,8 +2110,10 @@ void PCB_EDIT_FRAME::OnBoardLoaded()
             GetCanvas()->GetView()->SetCenter( bBox.Centre() );
     }
 
-    // Invalidate painting as loading the DRC engine will cause clearances to become valid
-    GetCanvas()->GetView()->UpdateAllItems( KIGFX::ALL );
+    // Invalidate painting as loading the DRC engine will cause clearances to become valid.
+    // Use REPAINT (not ALL) because DisplayBoard() just built all item R-Trees and bboxes;
+    // passing GEOMETRY|LAYERS would force VIEW::UpdateItems() to wipe and rebuild all R-Trees a second time.
+    GetCanvas()->GetView()->UpdateAllItems( KIGFX::REPAINT );
 
     Refresh();
 
@@ -3570,4 +3640,289 @@ bool PCB_EDIT_FRAME::DoAutoSave()
     // flushing zone fills or router state) they can be added here before calling the
     // base class method.
     return EDA_BASE_FRAME::doAutoSave();
+}
+
+
+bool PCB_EDIT_FRAME::LixteenGetBoardContentBoxMm( double& aMinXMm, double& aMinYMm,
+                                                  double& aMaxXMm, double& aMaxYMm ) const
+{
+    BOARD* brd = GetBoard();
+    if( !brd )
+        return false;
+
+    BOX2I box = brd->GetBoardEdgesBoundingBox();
+    if( box.GetWidth() <= 0 || box.GetHeight() <= 0 )
+        box = brd->GetBoundingBox();
+    if( box.GetWidth() <= 0 || box.GetHeight() <= 0 )
+        return false;
+
+    aMinXMm = pcbIUScale.IUTomm( box.GetLeft() );
+    aMinYMm = pcbIUScale.IUTomm( box.GetTop() );
+    aMaxXMm = pcbIUScale.IUTomm( box.GetRight() );
+    aMaxYMm = pcbIUScale.IUTomm( box.GetBottom() );
+    return true;
+}
+
+
+bool PCB_EDIT_FRAME::LixteenTranslateBoardItemsMm( double aDxMm, double aDyMm, const wxString& aUndoMsg )
+{
+    BOARD* brd = GetBoard();
+    if( !brd )
+        return false;
+
+    const VECTOR2I delta( pcbIUScale.mmToIU( aDxMm ), pcbIUScale.mmToIU( aDyMm ) );
+    if( delta.x == 0 && delta.y == 0 )
+        return false;
+
+    BOARD_COMMIT commit( this );
+    std::vector<BOARD_ITEM*> topItems;
+    INSPECTOR_FUNC collector = [&]( EDA_ITEM* item, void* )
+    {
+        if( item && item->IsBOARD_ITEM() )
+        {
+            BOARD_ITEM* bi = static_cast<BOARD_ITEM*>( item );
+            if( !bi->GetParentGroup() && !bi->GetParentFootprint() )
+                topItems.push_back( bi );
+        }
+        return INSPECT_RESULT::CONTINUE;
+    };
+    brd->Visit( collector, nullptr, GENERAL_COLLECTOR::BoardLevelItems );
+
+    for( BOARD_ITEM* bi : topItems )
+    {
+        commit.Modify( bi );
+        bi->Move( delta );
+    }
+    commit.Push( aUndoMsg.IsEmpty() ? wxString::FromUTF8( "平移 PCB 板卡至图幅安全区" ) : aUndoMsg );
+
+    if( GetCanvas() && GetCanvas()->GetView() )
+    {
+        GetCanvas()->GetView()->RecacheAllItems();
+        GetCanvas()->Refresh();
+    }
+    return true;
+}
+
+
+bool PCB_EDIT_FRAME::LixteenApplyQuickPageSize( const std::string& aSizeCode,
+                                                bool               aPortrait,
+                                                double             aCustomWMm,
+                                                double             aCustomHMm,
+                                                const std::string& aAutoFitMode,
+                                                bool               aKeepBoardCoords,
+                                                std::string*       aOutMessage )
+{
+    BOARD* brd = GetBoard();
+    if( !brd )
+    {
+        if( aOutMessage )
+            *aOutMessage = "当前没有已打开的 PCB 文档";
+        return false;
+    }
+
+    double minX = 0.0, minY = 0.0, maxX = 0.0, maxY = 0.0;
+    const bool hasBoard = LixteenGetBoardContentBoxMm( minX, minY, maxX, maxY );
+
+    PAGE_INFO newPage = brd->GetPageSettings();
+    double shiftXMm = 0.0;
+    double shiftYMm = 0.0;
+
+    if( aAutoFitMode == "standard" || aAutoFitMode == "custom" )
+    {
+        const auto defs = lixteen::sch::GetActiveTitleBlockDefaults();
+        const auto fit  = lixteen::sch::ComputeBoardAutoFitPage(
+                defs.config, hasBoard, minX, minY, maxX, maxY,
+                ( aAutoFitMode == "custom" ), aKeepBoardCoords );
+
+        if( fit.isCustom )
+        {
+            const int wMils = static_cast<int>( std::lround( fit.pageWidthMm * 1000.0 / 25.4 ) );
+            const int hMils = static_cast<int>( std::lround( fit.pageHeightMm * 1000.0 / 25.4 ) );
+            PAGE_INFO::SetCustomWidthMils( wMils );
+            PAGE_INFO::SetCustomHeightMils( hMils );
+            newPage.SetType( PAGE_SIZE_TYPE::User, false );
+            newPage.SetWidthMils( wMils );
+            newPage.SetHeightMils( hMils );
+        }
+        else
+        {
+            newPage.SetType( wxString::FromUTF8( fit.sizeCode ), fit.portrait );
+        }
+
+        if( fit.movedBoard )
+        {
+            shiftXMm = fit.shiftXMm;
+            shiftYMm = fit.shiftYMm;
+        }
+
+        if( aOutMessage )
+        {
+            if( fit.isCustom )
+            {
+                *aOutMessage = "已按板卡尺寸适配自定义图幅 "
+                               + std::to_string( static_cast<int>( std::lround( fit.pageWidthMm ) ) ) + "×"
+                               + std::to_string( static_cast<int>( std::lround( fit.pageHeightMm ) ) ) + " mm"
+                               + ( fit.movedBoard ? "（已居中归位）" : "（未改动板卡坐标）" );
+            }
+            else
+            {
+                *aOutMessage = "已按板卡尺寸自动适配为 " + fit.sizeCode
+                               + ( fit.portrait ? " 纵向" : " 横向" )
+                               + ( fit.movedBoard ? "（已居中归位）" : "（未改动板卡坐标）" );
+            }
+        }
+    }
+    else if( aSizeCode == "User" || aSizeCode == "Custom" )
+    {
+        const double cw = std::clamp( aCustomWMm > 1.0 ? aCustomWMm : newPage.GetWidthMM(), 80.0, 2000.0 );
+        const double ch = std::clamp( aCustomHMm > 1.0 ? aCustomHMm : newPage.GetHeightMM(), 60.0, 2000.0 );
+        const int wMils = static_cast<int>( std::lround( cw * 1000.0 / 25.4 ) );
+        const int hMils = static_cast<int>( std::lround( ch * 1000.0 / 25.4 ) );
+        PAGE_INFO::SetCustomWidthMils( wMils );
+        PAGE_INFO::SetCustomHeightMils( hMils );
+        newPage.SetType( PAGE_SIZE_TYPE::User, false );
+        newPage.SetWidthMils( wMils );
+        newPage.SetHeightMils( hMils );
+        if( aOutMessage )
+            *aOutMessage = "已更新 PCB 自定义图幅";
+    }
+    else if( !aSizeCode.empty() )
+    {
+        if( !newPage.SetType( wxString::FromUTF8( aSizeCode ), aPortrait ) )
+        {
+            if( aOutMessage )
+                *aOutMessage = "不支持的 PCB 图幅尺寸: " + aSizeCode;
+            return false;
+        }
+        if( aOutMessage )
+            *aOutMessage = "已切换 PCB 图幅为 " + aSizeCode + ( aPortrait ? " 纵向" : " 横向" );
+    }
+    else
+    {
+        newPage.SetPortrait( aPortrait );
+        if( aOutMessage )
+            *aOutMessage = aPortrait ? "已切换 PCB 图幅为纵向" : "已切换 PCB 图幅为横向";
+    }
+
+    SetPageSettings( newPage );
+
+    if( std::abs( shiftXMm ) > 0.05 || std::abs( shiftYMm ) > 0.05 )
+    {
+        LixteenTranslateBoardItemsMm( shiftXMm, shiftYMm, wxString::FromUTF8( "自动适配图幅并归位板卡" ) );
+    }
+
+    if( GetCanvas() && GetCanvas()->GetView() )
+    {
+        GetCanvas()->GetView()->MarkDirty();
+        GetCanvas()->GetView()->UpdateAllItems( KIGFX::REPAINT );
+        GetCanvas()->Refresh();
+    }
+    OnModify();
+    return true;
+}
+
+
+bool PCB_EDIT_FRAME::LixteenQuerySchematicSharedTitleBlock( lixteen::sch::TitleBlockFields& aOutFields )
+{
+    aOutFields = {};
+
+    // 1. Prefer live open Schematic player via Kiway ExpressMail
+    if( HasKiway() )
+    {
+        if( KIWAY_PLAYER* schPl = Kiway().Player( FRAME_SCH, false ); schPl && schPl->HasLoadedProjectDocument() )
+        {
+            std::string mail = "LIXTEEN_GET_TITLEBLOCK_SHARED";
+            Kiway().ExpressMail( FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK, mail, this );
+            const nlohmann::json j = nlohmann::json::parse( mail, nullptr, false );
+            if( j.is_object() && j.value( "ok", false ) )
+            {
+                aOutFields.projectName = j.value( "project_name", std::string() );
+                aOutFields.company     = j.value( "company", std::string() );
+                aOutFields.revision    = j.value( "rev", std::string() );
+                aOutFields.author      = j.value( "author", std::string() );
+                aOutFields.reviewer    = j.value( "reviewer", std::string() );
+                aOutFields.notes       = j.value( "notes", std::string() );
+                aOutFields.date        = j.value( "date", std::string() );
+                return true;
+            }
+        }
+    }
+
+    // 2. Fallback: read root <project>.kicad_sch (title_block ...) directly from project folder
+    wxFileName schFn( Prj().GetProjectPath(), Prj().GetProjectName(), FILEEXT::KiCadSchematicFileExtension );
+    if( !schFn.FileExists() )
+        return false;
+
+    std::ifstream ifs( std::filesystem::path( schFn.GetFullPath().ToStdWstring() ), std::ios::binary );
+    if( !ifs.is_open() )
+        return false;
+
+    std::string head( 16384, '\0' );
+    ifs.read( head.data(), static_cast<std::streamsize>( head.size() ) );
+    head.resize( static_cast<std::size_t>( ifs.gcount() ) );
+
+    const size_t tbPos = head.find( "(title_block" );
+    if( tbPos == std::string::npos )
+        return false;
+
+    auto extractQuoted = [&]( const std::string& aKey ) -> std::string
+    {
+        const size_t p = head.find( aKey, tbPos );
+        if( p == std::string::npos || p > tbPos + 2048 )
+            return {};
+        const size_t q1 = head.find( '"', p + aKey.size() );
+        if( q1 == std::string::npos )
+            return {};
+        std::string out;
+        for( size_t i = q1 + 1; i < head.size(); ++i )
+        {
+            if( head[i] == '\\' && i + 1 < head.size() )
+            {
+                out.push_back( head[++i] );
+                continue;
+            }
+            if( head[i] == '"' )
+                break;
+            out.push_back( head[i] );
+        }
+        return out;
+    };
+
+    aOutFields.company     = extractQuoted( "(company " );
+    aOutFields.revision    = extractQuoted( "(rev " );
+    aOutFields.date        = extractQuoted( "(date " );
+    aOutFields.author      = lixteen::sch::StripLegacyAuthorPrefix( extractQuoted( "(comment 1 " ) );
+    aOutFields.projectName = extractQuoted( "(comment 2 " );
+    aOutFields.reviewer    = extractQuoted( "(comment 3 " );
+    aOutFields.notes       = extractQuoted( "(comment 4 " );
+
+    if( aOutFields.projectName.empty() )
+        aOutFields.projectName = TO_UTF8( Prj().GetProjectName() );
+    return true;
+}
+
+
+void PCB_EDIT_FRAME::LixteenFocusTitleBlockCorner()
+{
+    BOARD* brd = GetBoard();
+    if( !brd || !GetCanvas() || !GetCanvas()->GetView() )
+        return;
+
+    const PAGE_INFO& pi     = brd->GetPageSettings();
+    const auto       tbDefs = lixteen::sch::GetActiveTitleBlockDefaults();
+    const auto       m      = lixteen::sch::ComputeTitleBlockLayoutMetrics(
+            pi.GetWidthMM(), pi.GetHeightMM(), tbDefs.config );
+
+    const double rbXMm = pi.GetWidthMM() - m.marginMm - m.zoneBandMm;
+    const double rbYMm = pi.GetHeightMM() - m.marginMm - m.zoneBandMm;
+    const double padMm = std::max( 8.0, m.tbHeightMm * 0.45 );
+    const double vx0   = std::max( 0.0, rbXMm - m.tbWidthMm - padMm );
+    const double vy0   = std::max( 0.0, rbYMm - m.tbHeightMm - padMm );
+    const double vw    = m.tbWidthMm + padMm * 2.0 + m.marginMm + m.zoneBandMm;
+    const double vh    = m.tbHeightMm + padMm * 2.0 + m.marginMm + m.zoneBandMm;
+
+    BOX2D vp( VECTOR2D( pcbIUScale.mmToIU( vx0 ), pcbIUScale.mmToIU( vy0 ) ),
+              VECTOR2D( pcbIUScale.mmToIU( vw ), pcbIUScale.mmToIU( vh ) ) );
+    GetCanvas()->GetView()->SetViewport( vp );
+    GetCanvas()->Refresh();
 }

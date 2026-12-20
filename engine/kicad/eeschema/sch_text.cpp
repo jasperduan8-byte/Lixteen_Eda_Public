@@ -34,6 +34,7 @@
 #include <string_utils.h>
 #include <geometry/geometry_utils.h>
 #include <sch_text.h>
+#include <font/outline_font.h>
 #include <schematic.h>
 #include <settings/color_settings.h>
 #include <sch_painter.h>
@@ -296,6 +297,46 @@ KIFONT::FONT* SCH_TEXT::GetDrawFont( const RENDER_SETTINGS* aSettings ) const
 
 const BOX2I SCH_TEXT::GetBoundingBox() const
 {
+    if( Type() == SCH_TEXT_T && !GetParentSymbol() )
+    {
+        KIFONT::FONT* font = GetDrawFont( nullptr );
+        const wxString shown = GetShownText( true );
+        if( font && font->IsOutline() && !shown.IsEmpty() )
+        {
+            const VECTOR2I drawOffset =
+                    GetSchematicTextOffset( nullptr ) + GetOffsetToMatchSCH_FIELD( nullptr );
+            if( auto* cache = GetRenderCache( font, shown, drawOffset ) )
+            {
+                BOX2I glyphBox;
+                bool  hasBox = false;
+                for( const auto& g : *cache )
+                {
+                    if( !g )
+                        continue;
+                    const BOX2D gb = g->BoundingBox();
+                    if( gb.GetWidth() <= 0.0 && gb.GetHeight() <= 0.0 )
+                        continue;
+                    const BOX2I gbi( VECTOR2I( KiROUND( gb.GetX() ), KiROUND( gb.GetY() ) ),
+                                     VECTOR2I( KiROUND( gb.GetWidth() ), KiROUND( gb.GetHeight() ) ) );
+                    if( !hasBox )
+                    {
+                        glyphBox = gbi;
+                        hasBox   = true;
+                    }
+                    else
+                    {
+                        glyphBox.Merge( gbi );
+                    }
+                }
+                if( hasBox )
+                {
+                    glyphBox.Normalize();
+                    return glyphBox;
+                }
+            }
+        }
+    }
+
     BOX2I bbox = GetTextBox( nullptr );
 
     if( !GetTextAngle().IsZero() ) // Rotate bbox.

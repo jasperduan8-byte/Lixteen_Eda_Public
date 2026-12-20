@@ -461,6 +461,64 @@ void PCB_EDIT_FRAME::lixteenHandlePcbDocsExportMail( std::string& payload, bool&
             break;
         }
 
+        if( payload == "LIXTEEN_LIST_PCB_LAYERS" )
+        {
+            aHandled = true;
+            auto toUtf8 = []( const wxString& s ) -> std::string
+            {
+                const wxScopedCharBuffer buf = s.ToUTF8();
+                return buf ? std::string( buf.data(), buf.length() ) : std::string();
+            };
+
+            nlohmann::json reply = { { "ok", false }, { "layers", nlohmann::json::array() } };
+            if( BOARD* b = GetBoard() )
+            {
+                const LSET enabled = b->GetEnabledLayers();
+                int        copperCount = 0;
+                for( PCB_LAYER_ID lay : enabled.UIOrder() )
+                {
+                    const bool isCu = IsCopperLayer( lay );
+                    if( isCu )
+                        ++copperCount;
+
+                    const bool includeTech =
+                            ( lay == F_SilkS || lay == B_SilkS ||
+                              lay == F_Fab || lay == B_Fab ||
+                              lay == F_Mask || lay == B_Mask ||
+                              lay == F_Paste || lay == B_Paste ||
+                              lay == Edge_Cuts || lay == F_CrtYd ||
+                              lay == B_CrtYd || lay == Dwgs_User );
+                    if( !isCu && !includeTech )
+                        continue;
+
+                    std::string hexColor = "#64748b";
+                    if( lay == F_Cu )        hexColor = "#e03e3e";
+                    else if( lay == B_Cu )   hexColor = "#2563eb";
+                    else if( isCu )          hexColor = "#d97706";
+                    else if( lay == F_SilkS ) hexColor = "#0d9488";
+                    else if( lay == B_SilkS ) hexColor = "#7c3aed";
+                    else if( lay == F_Mask )  hexColor = "#ec4899";
+                    else if( lay == B_Mask )  hexColor = "#a855f7";
+                    else if( lay == Edge_Cuts ) hexColor = "#eab308";
+                    else if( lay == F_CrtYd ) hexColor = "#f97316";
+                    else if( lay == B_CrtYd ) hexColor = "#06b6d4";
+                    else if( lay == Dwgs_User ) hexColor = "#6366f1";
+
+                    reply["layers"].push_back( {
+                            { "id", static_cast<int>( lay ) },
+                            { "canonical", toUtf8( LSET::Name( lay ) ) },
+                            { "label", toUtf8( b->GetLayerName( lay ) ) },
+                            { "color", hexColor },
+                            { "is_copper", isCu },
+                    } );
+                }
+                reply["copper_count"] = copperCount;
+                reply["ok"]           = true;
+            }
+            payload = reply.dump();
+            break;
+        }
+
         if( payload.rfind( "LIXTEEN_EXPORT_PCB_DOC:", 0 ) == 0 )
         {
             aHandled = true;
@@ -679,6 +737,167 @@ void PCB_EDIT_FRAME::lixteenHandlePcbDocsExportMail( std::string& payload, bool&
                         reply["error"] = reply["log"].get<std::string>().empty()
                                                  ? std::string( "PCB 分层 PDF 导出失败" )
                                                  : reply["log"].get<std::string>();
+                    }
+                }
+                else if( kind == "pcb_custom_composites_pdf" )
+                {
+                    const bool blackAndWhite = req.value( "black_and_white", false );
+                    const bool plotFrame     = req.value( "plot_frame", true );
+                    const bool fitPage       = req.value( "fit_page", true );
+
+                    if( !req.contains( "pages" ) || !req["pages"].is_array() || req["pages"].empty() )
+                    {
+                        reply["error"] = "未提供任何 PCB 组合层页面配置";
+                    }
+                    else
+                    {
+                        auto parseLayerName = [&]( const std::string& aName ) -> PCB_LAYER_ID
+                        {
+                            if( aName == "F.Cu" || aName == "Top" )             return F_Cu;
+                            if( aName == "B.Cu" || aName == "Bottom" )          return B_Cu;
+                            if( aName == "F.SilkS" || aName == "F.Silkscreen" || aName == "F.Silk" ) return F_SilkS;
+                            if( aName == "B.SilkS" || aName == "B.Silkscreen" || aName == "B.Silk" ) return B_SilkS;
+                            if( aName == "F.Fab" )                              return F_Fab;
+                            if( aName == "B.Fab" )                              return B_Fab;
+                            if( aName == "F.Mask" )                             return F_Mask;
+                            if( aName == "B.Mask" )                             return B_Mask;
+                            if( aName == "F.Paste" )                            return F_Paste;
+                            if( aName == "B.Paste" )                            return B_Paste;
+                            if( aName == "Edge.Cuts" )                          return Edge_Cuts;
+                            if( aName == "F.CrtYd" || aName == "F.Courtyard" )  return F_CrtYd;
+                            if( aName == "B.CrtYd" || aName == "B.Courtyard" )  return B_CrtYd;
+                            if( aName == "Dwgs.User" || aName == "User.Drawings" ) return Dwgs_User;
+
+                            const wxString wxName = wxString::FromUTF8( aName );
+                            for( PCB_LAYER_ID lay : board->GetEnabledLayers().UIOrder() )
+                            {
+                                if( LSET::Name( lay ) == wxName || board->GetLayerName( lay ) == wxName )
+                                    return lay;
+                            }
+                            return UNDEFINED_LAYER;
+                        };
+
+                        std::unique_ptr<COLOR_SETTINGS> printCs  = makePrintColorSettings();
+                        PCB_PLOT_PARAMS                 plotOpts = board->GetPlotOptions();
+                        if( printCs )
+                            plotOpts.SetColorSettings( printCs.get() );
+                        plotOpts.SetFormat( PLOT_FORMAT::PDF );
+                        plotOpts.SetBlackAndWhite( blackAndWhite );
+                        plotOpts.SetPDFBackgroundColor( COLOR4D::UNSPECIFIED );
+                        plotOpts.SetPlotFrameRef( plotFrame );
+                        plotOpts.SetPlotFPText( true );
+                        plotOpts.SetSubtractMaskFromSilk( false );
+                        plotOpts.SetCrossoutDNPFPsOnFabLayers( true );
+                        plotOpts.SetSketchPadsOnFabLayers( true );
+                        plotOpts.SetAutoScale( fitPage );
+                        if( !fitPage )
+                            plotOpts.SetScale( 1.0 );
+
+                        const int totalPages = static_cast<int>( req["pages"].size() );
+                        PLOTTER*  plotter    = nullptr;
+                        int       plotted    = 0;
+
+                        for( int idx = 0; idx < totalPages; ++idx )
+                        {
+                            const auto& pg = req["pages"][ static_cast<size_t>( idx ) ];
+                            if( !pg.is_object() )
+                                continue;
+
+                            const std::string titleU8   = pg.value( "title", std::string( "PCB Page" ) );
+                            const bool        showRef   = pg.value( "show_ref", true );
+                            const bool        showVal   = pg.value( "show_val", false );
+                            const bool        mirror    = pg.value( "mirror", false );
+                            const bool        showDrill = pg.value( "show_drill", true );
+
+                            LSEQ seq;
+                            if( pg.contains( "layers" ) && pg["layers"].is_array() )
+                            {
+                                for( const auto& layJson : pg["layers"] )
+                                {
+                                    PCB_LAYER_ID lid = UNDEFINED_LAYER;
+                                    if( layJson.is_number_integer() )
+                                        lid = static_cast<PCB_LAYER_ID>( layJson.get<int>() );
+                                    else if( layJson.is_string() )
+                                        lid = parseLayerName( layJson.get<std::string>() );
+                                    if( lid >= 0 && lid < PCB_LAYER_ID_COUNT )
+                                        seq.push_back( lid );
+                                }
+                            }
+                            if( seq.empty() )
+                                seq.push_back( Edge_Cuts );
+
+                            struct ScopedRefVis
+                            {
+                                std::vector<FOOTPRINT*> restored;
+                                ~ScopedRefVis()
+                                {
+                                    for( FOOTPRINT* fp : restored )
+                                        if( fp ) fp->Reference().SetVisible( false );
+                                }
+                            } refGuard;
+
+                            if( showRef )
+                            {
+                                for( FOOTPRINT* fp : board->Footprints() )
+                                {
+                                    if( fp && !fp->Reference().GetText().IsEmpty() && !fp->Reference().IsVisible() )
+                                    {
+                                        fp->Reference().SetVisible( true );
+                                        refGuard.restored.push_back( fp );
+                                    }
+                                }
+                            }
+
+                            plotOpts.SetPlotReference( showRef );
+                            plotOpts.SetPlotValue( showVal );
+                            plotOpts.SetMirror( mirror );
+                            plotOpts.SetDrillMarksType( showDrill ? DRILL_MARKS::SMALL_DRILL_SHAPE
+                                                                  : DRILL_MARKS::NO_DRILL_SHAPE );
+
+                            const wxString titleWx = wxString::FromUTF8( titleU8 );
+                            const wxString numWx   = wxString::Format( wxS( "%d" ), plotted + 1 );
+                            const wxString bmWx    = wxString::Format( wxS( "%d. %s" ), plotted + 1, titleWx );
+                            const wxString pathWx  = wxString::Format( wxS( "/Page%d" ), plotted + 1 );
+
+                            if( !plotter )
+                            {
+                                plotter = StartPlotBoard( board, &plotOpts, seq.front(),
+                                                          titleWx, outFileWx, titleWx,
+                                                          pathWx, bmWx, numWx, totalPages );
+                                if( !plotter )
+                                    break;
+                            }
+                            else
+                            {
+                                static_cast<PDF_PLOTTER*>( plotter )->ClosePage();
+                                static_cast<PDF_PLOTTER*>( plotter )->StartPage( numWx, bmWx );
+                                setupPlotterNewPDFPage( plotter, board, &plotOpts,
+                                                        titleWx, titleWx, pathWx, numWx, totalPages );
+                            }
+
+                            PlotBoardLayers( board, plotter, seq, plotOpts );
+                            ++plotted;
+                        }
+
+                        if( !plotter )
+                        {
+                            reply["error"] = "无法创建 PCB 组合层 PDF 文件";
+                        }
+                        else
+                        {
+                            plotter->EndPlot();
+                            delete plotter->RenderSettings();
+                            delete plotter;
+
+                            std::error_code szEc;
+                            const auto fsz = std::filesystem::exists( outPath, szEc )
+                                                     ? std::filesystem::file_size( outPath, szEc )
+                                                     : 0ULL;
+                            reply["ok"]          = ( fsz > 0 );
+                            reply["output_file"] = outFileU8;
+                            reply["page_count"]  = plotted;
+                            reply["file_size"]   = static_cast<unsigned long long>( fsz );
+                        }
                     }
                 }
                 else if( kind == "board_dxf" )

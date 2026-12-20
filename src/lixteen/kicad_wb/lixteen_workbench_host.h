@@ -11,13 +11,17 @@
 #include "lixteen/agent/sch_synthesis.h"
 #include "lixteen/ai/ai_check_engine.h"
 #include "lixteen/ai/design_evidence.h"
+#include "lixteen/cloud/cloud_account.h"
+#include "lixteen/cloud/cloud_sync.h"
 #include "lixteen/contracts/command_registry.h"
 #include "lixteen/contracts/cross_probe_contract.h"
 #include "lixteen/contracts/event_bus.h"
+#include "lixteen/contracts/snap_config_contract.h"
 #include "lixteen/import/import_orchestrator.h"
 #include "lixteen/library/parts_database.h"
 #include "lixteen/library/ipc7351_wizard.h"
 #include "lixteen/library/symbol_table_wizard.h"
+#include "lixteen/pcb/drc_check_profile.h"
 #include "lixteen/sim/sim_types.h"
 #include "lixteen/workbench/hotkey_keymap.h"
 #include "lixteen/workbench/messages_model.h"
@@ -30,6 +34,7 @@
 #include <lixteen_theme_bridge.h>
 #include <widgets/panel_notebook_base.h>
 #include <wx/treebase.h>
+#include <wx/weakref.h>
 
 #include <atomic>
 #include <deque>
@@ -44,6 +49,7 @@
 #include <unordered_set>
 #include <vector>
 
+class wxActivateEvent;
 class wxAuiNotebook;
 class wxAuiNotebookEvent;
 class wxMenu;
@@ -178,8 +184,8 @@ struct LixteenAiQuickCommand
 
 struct LixteenUiPreferences
 {
-    std::string canvas_font           = "Sarasa UI SC";
-    std::string cjk_fallback_font     = "Sarasa UI SC";
+    std::string canvas_font           = "Resource Han Rounded CN";
+    std::string cjk_fallback_font     = "Resource Han Rounded CN";
     std::string color_theme           = "_lixteen_ad_light";
     std::string theme_mode            = "light";
     bool        dark_ui               = false;
@@ -190,8 +196,9 @@ struct LixteenUiPreferences
     bool        compact_toolbars      = true;
     bool        ad_right_drag_pan     = true;
     std::string hotkey_profile        = "ad";
-    bool        cross_probing_enabled = true;
-    bool        show_quick_parts_bar  = true;
+    bool        cross_probing_enabled        = true;
+    bool        pcb_click_auto_highlight_net = false;
+    bool        show_quick_parts_bar         = true;
     bool        sch_page_protect      = true;
     bool        pcb_layers_at_bottom  = true;
     bool        ergonomic_zoom_v1     = false;
@@ -200,6 +207,38 @@ struct LixteenUiPreferences
     std::string skipped_update_version;
     std::string pane_layouts_json     = "{}";
     std::vector<LixteenAiQuickCommand> ai_quick_commands;
+
+    // Auto-save & custom snapshot location (default: in-place project save)
+    bool        auto_save_enabled         = true;
+    int         auto_save_interval_min    = 5;
+    bool        auto_save_on_deactivate   = true;
+    bool        auto_save_use_custom_dir  = false;
+    std::string auto_save_custom_dir;
+    int         auto_save_keep_count      = 10;
+
+    // UI language & font preferences
+    std::string ui_language               = "zh_CN";
+    std::string ui_font_family            = "Resource Han Rounded CN";
+
+    // Default PCB Dynamic Copper / Routing / Teardrops / 3D preferences
+    int         pcb_copper_pad_conn       = 1;     // 0=None, 1=Thermal, 2=Solid
+    bool        pcb_copper_via_solid      = true;  // true=Solid vias + thermal pads
+    bool        pcb_copper_dynamic_live   = true;  // true=Dynamic smooth, false=Static manual B
+    double      pcb_copper_spoke_width_mm = 0.25;
+    double      pcb_copper_gap_mm         = 0.25;
+    double      pcb_copper_min_width_mm   = 0.20;
+    double      pcb_copper_clearance_mm   = 0.25;
+    int         pcb_copper_island_mode    = 0;     // 0=ALWAYS, 1=AREA, 2=NEVER
+    double      pcb_copper_min_island_mm2 = 10.0;
+    int         pcb_copper_corner_style   = 2;     // 0=None, 1=Chamfer, 2=Fillet
+    double      pcb_copper_corner_rad_mm  = 0.50;
+    int         pcb_pns_obstacle_mode     = 2;     // 0=Highlight, 1=Walkaround, 2=Shove
+    int         pcb_pns_corner_mode       = 0;     // 0=45deg, 1=Arc, 2=90deg
+    bool        pcb_teardrops_default     = true;
+    bool        pcb_pns_remove_loops      = true;
+    bool        pcb_3d_suspend_on_2d      = true;
+    bool        pcb_3d_left_orbit         = true;
+    std::string snap_config_json;
 };
 
 enum class LixteenPaneDockTarget
@@ -265,8 +304,12 @@ public:
     LIXTEEN_WELCOME_PANEL* CreateWelcomePanel(wxWindow* aParent);
     void RefreshWelcomePanel();
     void SyncActiveTabLayout(bool aForce = true);
+    void FlushUiBeforeBlockingLoad();
     void ToggleAgentPane();
+    void SetAgentPaneShown(bool aShow);
     bool IsAgentPaneShown() const;
+    bool IsLocalHistoryPaneShown() const;
+    void SetLocalHistoryPaneShown(bool aShow);
     bool IsProjectTreeShown() const;
     void ToggleProjectTreePane();
     bool IsActivePropertiesPaneShown() const;
@@ -445,6 +488,11 @@ public:
                                    const std::string& aManufacturer = {});
     ActiveSelectionFootprintInfo QueryActiveSelectionFootprint(KIWAY_PLAYER* aPlayer);
     bool QueryActiveInspectorStateJson(KIWAY_PLAYER* aPlayer, nlohmann::json& aOutState);
+    bool QuerySchematicSymbolPreviewByRefJson(const std::string& aRef, nlohmann::json& aOutPreview);
+    void OpenPcbDrcConfigDialog();
+    void RunPcbDrcWithProfile(const lixteen::pcb::DrcRunProfile& aProfile, bool aShowInspectorPane = true);
+    void SyncExistingPcbDrcToSidebar(bool aShowInspectorPane = false);
+    const lixteen::pcb::DrcRunProfile& GetPcbDrcProfile() const { return m_pcbDrcProfile; }
     bool QueryEditorToolbarStateJson(FRAME_T aFrameType, nlohmann::json& aOutState);
     bool ApplyActiveInspectorPropJson(KIWAY_PLAYER* aPlayer, const nlohmann::json& aPatch, std::string* aOutErr = nullptr);
     bool QuerySchematicPageSummary(std::string& aOutType,
@@ -461,12 +509,21 @@ public:
                                      const std::string& aAutoFitMode);
     void ShowCustomSchematicPageSizeDialog();
     void SetSchematicPageProtection(bool aEnable);
+    bool QueryPcbPageSummary(std::string& aOutType,
+                             bool&        aOutPortrait,
+                             bool&        aOutCustom,
+                             double&      aOutWMm,
+                             double&      aOutHMm,
+                             bool&        aOutShowFrame,
+                             bool&        aOutPageWarn);
+    bool ApplyPcbQuickPagePatch(const nlohmann::json& aPatch);
     void OpenPartsDatabaseDialog(const std::string& aInitialTab = "footprints");
     void DockPartsLibraryToSidebar(const std::string& aCategory = {},
                                    const std::string& aQuery    = {});
     void DetachPartsLibraryWindow(const std::string& aInitialTab = "parts",
                                   const std::string& aCategory   = {},
                                   const std::string& aQuery      = {});
+    void NotifyPartsLibraryWindowHidden();
     lixteen::wb::LIXTEEN_PROP_LIB_DOCK_HOST* EnsurePropLibDockHost(KIWAY_PLAYER* aPlayer);
     void RefreshAllPartsLibraryViews();
     void OpenLcscImportDialog(const std::string& aInitialQuery = {});
@@ -511,6 +568,7 @@ public:
                                 LixteenPinStubWizardSpec& aInOutSpec);
     bool ShowDxfOutlineDialogModal(wxWindow*                    aParent,
                                    LixteenDxfOutlineDialogSpec& aInOutSpec);
+    bool OpenInteractiveEcoSyncDialog(bool aEnsurePcbVisible = true);
     bool RunSilentOneClickEcoSync(bool aFallbackModalOnError = true);
     std::string ProvisionDatabaseFootprintForActiveProject(const std::string& aFootprintIdOrFpid);
     bool PlaceDatabasePartInSchematic(const std::string& aPartId,
@@ -523,6 +581,7 @@ public:
                                                   const std::string&    aCommitMsg,
                                                   int*                  aOutUpdatedCount = nullptr);
     bool AutoEnrichActiveSchematicFromDatabase(int* aOutMatchedCount = nullptr);
+    void ShowHelpCenterDialog(const std::string& aInitialSection = "quickstart");
     void ShowQuickGuideDialog();
     void ShowAboutLixteenDialog();
     void ShowUpdateDialog(bool aManualTrigger = true);
@@ -583,7 +642,44 @@ public:
     void OpenSchematicPreferencesDialog(const std::string& aPage = {});
     void OpenPcbPreferencesDialog(const std::string& aPage = {});
     void OpenWorkbenchCommonPreferencesDialog(const std::string& aPage = {});
+    void OpenCloudAccountDialog();
     void SaveAllOpenDocuments();
+
+    // Lixteen Unified Cloud Account (shared with Lixteen Browser) & EDA Cloud Sync
+    void                                                InitializeCloudAccountAndSync();
+    bool                                                IsCloudAccountSignedIn() const;
+    std::optional<lixteen::cloud::CloudAccountSession>  GetCloudAccountSession() const;
+    lixteen::cloud::CloudSyncSettings                   GetCloudSyncSettings() const;
+    std::string                                         ResolveActiveCloudSyncUrl() const;
+    void                                                SetCloudAccountSession(
+                                                            const std::optional<lixteen::cloud::CloudAccountSession>& aSession,
+                                                            bool aPersist = true);
+    void                                                SetCloudSyncSettings(
+                                                            const lixteen::cloud::CloudSyncSettings& aSettings,
+                                                            bool aPersist = true);
+    void                                                ScheduleDebouncedCloudPush(const char* aReason = nullptr);
+    lixteen::cloud::EdaSyncPayload                      CollectLocalCloudSyncPayload() const;
+    bool                                                ApplyCloudSyncPayload(
+                                                            const lixteen::cloud::EdaSyncPayload& aPayload,
+                                                            std::string* aOutSummary = nullptr);
+    void                                                TriggerCloudPushAsync(
+                                                            bool aForceOverwrite = false,
+                                                            bool aInteractive    = false,
+                                                            std::function<void(const lixteen::cloud::CloudSyncOpResult&)> aOnDone = nullptr);
+    void                                                TriggerCloudPullAsync(
+                                                            bool aInteractive = false,
+                                                            std::function<void(const lixteen::cloud::CloudSyncOpResult&)> aOnDone = nullptr);
+    /// Refreshes user avatar, custom nickname, and verification badges from the shared Lixteen Browser/Web account server.
+    void                                                RefreshCloudAccountProfileAsync(
+                                                            std::function<void(bool aOk, const std::string& aMsg)> aOnDone = nullptr);
+    bool                                                ExportOfflineCloudSyncFile(wxWindow* aParent);
+    bool                                                ImportOfflineCloudSyncFile(wxWindow* aParent);
+    bool                                                IsCloudSyncBusy() const { return m_cloudSyncBusy.load(); }
+    bool                                                HasCloudSyncConflict() const { return m_cloudSyncConflict; }
+    std::string                                         GetCloudSyncStatusSummary() const;
+    void                                                SignOutCloudAccountAsync(std::function<void()> aOnDone = nullptr);
+    void ConfigureAutoSaveTimer();
+    void RunAutoSaveTick(bool aFromDeactivate = false);
     /// Silently stages unsaved edits in currently open editors into a process-private
     /// session staging directory (without touching real disk files) so switching projects
     /// never prompts and never loses modifications.
@@ -597,10 +693,19 @@ public:
     bool ConfirmSaveModifiedDocumentsBeforeClose();
     bool CaptureSaveModifiedDocsDialogPreview(const std::filesystem::path& aOutPngPath);
     bool IsMessagesPaneShown() const;
+    void SetMessagesPaneShown(bool aShow);
     void ToggleMessagesPane();
     bool HandleWorkbenchKeyEvent(wxKeyEvent& aEvent);
 
     void RunLiveChecks(bool aRunErc, bool aRunDrc, bool aShowInspectorPane = true);
+    void OpenInteractiveDrcDialog();
+    void OpenInteractiveErcDialog();
+    std::filesystem::path GetModularLibraryDir() const;
+    void OpenModularLayoutDialog(int aInitialTab = 0);
+    void PromptSaveSelectedAsModularTemplate();
+    void ModularGroupSelectedPcbItems();
+    void ModularAutoClusterPcbBoard();
+    void ModularTransformSelectedPcbGroup(const std::string& aAction);
     void OpenAiSettingsDialog(int aInitialPage = 0);
     void TriggerAiDesignReview(
         std::optional<lixteen::ai::AiReviewScope> aScopeOverride = std::nullopt);
@@ -639,6 +744,8 @@ public:
     void SetCheckInspectorPaneShown(bool aShow);
     bool IsCheckInspectorPaneShown() const;
 
+    bool IsWorkbenchPaneShown(const std::string& aPaneKey) const;
+    bool SetWorkbenchPaneShown(const std::string& aPaneKey, bool aShow);
     bool SetWorkbenchPaneDock(const std::string& aPaneKey, LixteenPaneDockTarget aTarget);
     std::optional<LixteenPaneDockTarget> GetWorkbenchPaneDock(const std::string& aPaneKey) const;
     bool ShowPaneDockPopupMenu(const std::string& aPaneKey,
@@ -659,7 +766,8 @@ public:
     void        ResetWorkbenchPaneWidth(const std::string& aKey);
     void        MoveStackedPaneVertical(const std::string& aKey, int aDelta);
     void        TogglePaneFloatOrRestore(const std::string& aKey);
-    bool        MovePaneToLeftSingleTab(const std::string& aKey);
+    bool        MovePaneToLeftSingleTab(const std::string& aKey, bool aActivate = true);
+    bool        CloseActiveLeftDockTab();
     bool        MovePaneToRightStacked(const std::string& aKey, bool aInsertTop);
     bool        FloatPaneAtScreenPos(const std::string& aKey, const wxPoint& aScreenPos);
 
@@ -674,6 +782,11 @@ public:
     };
     bool QueryEditorStatusReadout(FRAME_T aFrameType, EditorStatusReadout& aOut) const;
     void ShowEditorGridPickerMenu(FRAME_T aFrameType, wxWindow* aAnchor, const wxPoint& aPos);
+    void ShowEditorSnapPopover(FRAME_T aFrameType, wxWindow* aAnchor, const wxPoint& aPos);
+    void OpenQuickGridPropertiesDialog(FRAME_T aFrameType);
+    void ApplyAndPersistSnapConfig(const lixteen::contracts::SnapConfigState& aCfg, bool aBroadcast = true);
+    void ApplyLeftDragDirectMove(bool aDirectMove);
+    bool IsLeftDragDirectMove() const;
 
     void NotifyAuiLayoutChanged();
     void FlushAuiLayoutPersistence();
@@ -691,6 +804,7 @@ public:
     static const std::vector<LixteenQuickPartCategory>& BuiltinQuickPartCategories();
     static const std::vector<LixteenQuickPartPreset>& BuiltinQuickPartPresets();
     const LixteenUiPreferences& GetUiPreferences() const { return m_uiPrefs; }
+    LixteenUiPreferences&       MutableUiPreferences() { return m_uiPrefs; }
     void LoadUiPreferences();
     bool SaveUiPreferences() const;
     void ApplyUiPreferences(bool aPersist = true);
@@ -714,6 +828,7 @@ public:
     void SetAdRightDragPan(bool aEnable);
     void SetHotkeyProfile(const std::string& aProfile);
     void SetCrossProbingEnabled(bool aEnable);
+    void SetPcbClickAutoHighlightNet(bool aEnable);
     void SetShowQuickPartsBar(bool aShow);
     bool TriggerQuickPlaceSchematicPart(const std::string& aPresetId, bool aBatchNonInteractive = false);
     bool ExportManufacturingPackage(const std::string& aProfile,
@@ -749,6 +864,10 @@ public:
                                 const std::string& aProfile,
                                 std::string& aOutError,
                                 int* aOutCount = nullptr);
+    void OpenProjectPdfExportDialog(bool aDefaultIncludeSch = true,
+                                    bool aDefaultIncludePcb = false,
+                                    int  aInitialTab        = 0);
+    void PromptQuickExportAllSchematicPdf();
     void PromptExportSchematicPdf();
     void PromptExportPcbAssemblyRefDesPdf();
     void PromptExportPcbLayeredPdf();
@@ -783,6 +902,9 @@ public:
     void HandleDisplayChanged();
     void RegisterFloatingFrameDpiHook(wxWindow* aFrame);
     void OnManagerIdle();
+    void SetAppClosing(bool aClosing) { m_appClosing = aClosing; }
+    bool IsAppClosing() const { return m_appClosing; }
+    void PrepareForWindowDestroy();
 
 
     struct ExternalImportRequest
@@ -998,6 +1120,7 @@ private:
     bool                                           m_welcomeStateDirty = true;
     std::optional<LIXTEEN_THEME_MODE>              m_welcomeSyncedTheme;
     wxTimer*                                       m_commonSaveTimer = nullptr;
+    wxTimer*                                       m_autoSaveTimer = nullptr;
     wxTimer*                                       m_menubarIconRefreshTimer = nullptr;
     bool                                           m_pendingCommonSave = false;
     bool                                           m_hasAppliedUiTheme = false;
@@ -1024,6 +1147,16 @@ private:
     bool                                                        m_startupUpdateChecked = false;
     bool                                                        m_pendingUpdateRestart = false;
     bool                                                        m_cliEnsureBusy        = false;
+    bool                                                        m_appClosing           = false;
+    bool                                                        m_activateAppBound     = false;
+    void                                                        onAppActivateEvent(wxActivateEvent& aEvt);
+    struct StartupUpdateGuard
+    {
+        std::mutex        mutex;
+        std::atomic<bool> cancelled{false};
+        std::atomic<bool> done{false};
+    };
+    std::shared_ptr<StartupUpdateGuard>                         m_startupUpdateGuard;
     std::thread                                                 m_startupUpdateThread;
     std::unique_ptr<lixteen::update::UpdateCheckResult>         m_deferredStartupUpdate;
     void showUpdateDialogWithCheck(const lixteen::update::UpdateCheckResult* aPreloaded = nullptr);
@@ -1073,15 +1206,17 @@ private:
     void scanWorkspaceProjectFiles(LixteenWorkspaceProjectEntry& aEntry) const;
     void resetPerProjectSessionState();
     lixteen::library::PartsDatabase                m_partsDb;
+    lixteen::pcb::DrcRunProfile                    m_pcbDrcProfile = lixteen::pcb::MakeStandardDrcProfile();
     lixteen::wb::LIXTEEN_PARTS_DB_DIALOG*          m_partsStudioDlg = nullptr;
+    bool                                           m_lastLibraryDockWasLeft = false;
     std::unordered_map<KIWAY_PLAYER*, lixteen::wb::LIXTEEN_PROP_LIB_DOCK_HOST*> m_propLibDockHosts;
     struct LeftHostedExtraPane
     {
-        std::string   storageKey;
-        wxWindow*     originalParent = nullptr;
-        wxAuiManager* originalAui    = nullptr;
-        wxString      originalPaneName;
-        wxWindow*     window = nullptr;
+        std::string         storageKey;
+        wxWeakRef<wxWindow> originalParent;
+        wxAuiManager*       originalAui = nullptr;
+        wxString            originalPaneName;
+        wxWeakRef<wxWindow> window;
     };
     std::unordered_map<std::string, LeftHostedExtraPane>     m_leftHostedExtras;
     std::unordered_map<std::string, LixteenPaneDockTarget>   m_lastNonFloatDock;
@@ -1090,10 +1225,29 @@ private:
     bool                                                     m_liveSashResizing = false;
     bool restoreLeftHostedExtraPane(const std::string& aKey);
     void restoreAllLeftHostedExtraPanes();
+    void restoreLeftHostedExtraPanesForParent(wxWindow* aParent);
+    void syncLeftDockDocumentScopes(lixteen::workbench::DocumentKind aTargetKind);
     mutable std::mutex                             m_aiCfgMutex;
     mutable std::optional<lixteen::ai::AiEndpointConfig> m_cachedAiEndpointCfg;
     lixteen::workspace::TrustedSourcesConfig       m_trustedSources;
     lixteen::contracts::EventBus                   m_eventBus;
     std::vector<lixteen::contracts::ScopedCommandRegistration> m_builtinCommandRegs;
     bool                                           m_partsDbLoaded = false;
+
+    // Cloud Account & EDA Cloud Sync state (token/passphrase live in Win32 Credential Manager only)
+    mutable std::mutex                                 m_cloudMutex;
+    std::optional<lixteen::cloud::CloudAccountSession> m_cloudSession;
+    lixteen::cloud::CloudSyncSettings                  m_cloudSyncSettings;
+    wxTimer*                                           m_cloudAutoPushTimer  = nullptr;
+    std::atomic<bool>                                  m_cloudSyncBusy{false};
+    std::atomic<bool>                                  m_cloudHostClosing{false};
+    std::thread                                        m_cloudBgThread;
+    std::thread                                        m_cloudProfileThread;
+    std::atomic<bool>                                  m_cloudProfileBusy{false};
+    bool                                               m_suppressAutoCloudPush = false;
+    bool                                               m_cloudSyncConflict     = false;
+    std::string                                        m_cloudLastStatusText;
+    void                                               joinCloudBgThread();
+    void                                               notifyCloudUiStateChanged();
+    void                                               showCloudSyncConflictDialog(const lixteen::cloud::CloudSyncOpResult& aConflict);
 };

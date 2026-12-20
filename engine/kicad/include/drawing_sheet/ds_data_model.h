@@ -132,6 +132,16 @@ public:
     void SetDefaultLayout();
     void SetEmptyLayout();
 
+    bool            IsLixteenAdaptive() const { return m_isLixteenAdaptive; }
+    uint64_t        GetAdaptiveCacheKey() const { return m_adaptiveCacheKey; }
+    const wxString& GetLoadedWksPath() const { return m_loadedWksPath; }
+    void            MarkLixteenAdaptive( uint64_t aKey )
+    {
+        m_isLixteenAdaptive = true;
+        m_adaptiveCacheKey  = aKey;
+        m_loadedWksPath.Clear();
+    }
+
     /**
      * Return a string containing the empty layout shape.
      */
@@ -193,6 +203,9 @@ private:
     double   m_rightMargin;           // the right page margin in mm
     double   m_topMargin;             // the top page margin in mm
     double   m_bottomMargin;          // the bottom page margin in mm
+    bool     m_isLixteenAdaptive = false;
+    uint64_t m_adaptiveCacheKey  = 0;
+    wxString m_loadedWksPath;
 };
 
 #endif      // DS_DATA_MODEL_H

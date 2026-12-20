@@ -40,7 +40,9 @@
 #include <pcb_base_frame.h>
 #include <pcb_edit_frame.h>
 #include <pcb_shape.h>
+#include <pcb_text.h>
 #include <pcb_track.h>
+#include <lixteen_snap_runtime.h>
 #include <preview_items/ruler_item.h>
 #include <preview_items/two_point_geom_manager.h>
 #include <pgm_base.h>
@@ -1194,6 +1196,7 @@ int PCB_VIEWER_TOOLS::MeasureTool( const TOOL_EVENT& aEvent )
         ruler.SetDrawHistory( false ); // Drawn persistently by LIXTEEN_PCB_MEASURE_OVERLAY
     }
 
+    LixteenSyncMeasureSnapFromGlobal();
     LIXTEEN_MEASURE_RUNTIME& rt = LixteenGetMeasureRuntime();
     rt.active        = true;
     rt.measuring     = false;
@@ -1235,24 +1238,27 @@ int PCB_VIEWER_TOOLS::MeasureTool( const TOOL_EVENT& aEvent )
         return rec;
     };
 
-    // Allegro-inspired selective geometric snap resolver honoring live Properties panel filters
+    // Selective geometric snap resolver honoring live unified snap filters
     // and capturing stable KIID anchors for 60fps dynamic tracking & inline driving edits
-    auto resolveAllegroSnap = [&]( const VECTOR2I& aRawPos, bool aBypassSnap, bool aDisableGrid,
-                                   bool& aOutSnapped, std::string& aOutKind, std::string& aOutLabel,
-                                   LIXTEEN_MEASURE_ANCHOR& aOutAnchor ) -> VECTOR2I
+    auto resolveGeometricSnap = [&]( const VECTOR2I& aRawPos, bool aBypassSnap, bool aDisableGrid,
+                                     bool& aOutSnapped, std::string& aOutKind, std::string& aOutLabel,
+                                     LIXTEEN_MEASURE_ANCHOR& aOutAnchor ) -> VECTOR2I
     {
         aOutSnapped = false;
         aOutKind    = "free";
         aOutLabel   = "自由点";
         aOutAnchor  = LIXTEEN_MEASURE_ANCHOR{};
 
+        LixteenSyncMeasureSnapIfStale();
+        const auto snapCfg = LixteenGetSnapConfig();
         const auto& opt = rt.snap;
+        const bool allowTextSnap = snapCfg.master_enabled && snapCfg.pcb.text_char;
         const bool anyGeom = opt.padCenter || opt.viaCenter || opt.fpCenter ||
-                             opt.vertex || opt.midpoint || opt.arcCenter;
+                             opt.vertex || opt.midpoint || opt.arcCenter || allowTextSnap;
 
-        if( !aBypassSnap && anyGeom )
+        if( !aBypassSnap && snapCfg.master_enabled && anyGeom )
         {
-            const double snapRad = std::max( 1000.0, view.ToWorld( 26 ) );
+            const double snapRad = std::max( 1000.0, view.ToWorld( snapCfg.snap_radius_px ) );
             const int    radI    = static_cast<int>( std::min( snapRad, static_cast<double>( INT_MAX / 4 ) ) );
             const BOX2I  searchBox( aRawPos - VECTOR2I( radI, radI ), VECTOR2I( radI * 2, radI * 2 ) );
 
@@ -1304,9 +1310,12 @@ int PCB_VIEWER_TOOLS::MeasureTool( const TOOL_EVENT& aEvent )
                 case PCB_PAD_T:
                 {
                     PAD* pad = static_cast<PAD*>( item );
-                    if( opt.padCenter )
+                    const bool isNpth = ( pad->GetAttribute() == PAD_ATTRIB::NPTH );
+                    const bool hitHole = pad->HasHole() && opt.viaCenter;
+                    const bool hitPad  = !isNpth && opt.padCenter;
+                    if( hitHole || hitPad )
                     {
-                        std::string lbl = "焊盘中心";
+                        std::string lbl = isNpth ? "孔中心" : "焊盘中心";
                         std::string mv  = "器件";
                         if( FOOTPRINT* fp = pad->GetParentFootprint() )
                         {
@@ -1318,7 +1327,7 @@ int PCB_VIEWER_TOOLS::MeasureTool( const TOOL_EVENT& aEvent )
                                 mv   = "器件 " + ref;
                             }
                         }
-                        consider( pad->GetPosition(), 0.80, "pad", lbl,
+                        consider( pad->GetPosition(), 0.80, isNpth ? "via" : "pad", lbl,
                                   LIXTEEN_MEASURE_ANCHOR_KIND::PAD, pad->m_Uuid, 0, mv );
                     }
                     if( opt.fpCenter )
@@ -1492,6 +1501,19 @@ int PCB_VIEWER_TOOLS::MeasureTool( const TOOL_EVENT& aEvent )
                     }
                     break;
                 }
+                case PCB_TEXT_T:
+                case PCB_FIELD_T:
+                {
+                    if( allowTextSnap )
+                    {
+                        PCB_TEXT* txt = static_cast<PCB_TEXT*>( item );
+                        const std::string shown = toUtf8( txt->GetShownText( true ) );
+                        const std::string lbl = shown.empty() ? "字符中心" : ( "字符 · " + shown );
+                        consider( txt->GetBoundingBox().Centre(), 0.92, "text", lbl,
+                                  LIXTEEN_MEASURE_ANCHOR_KIND::FREE, txt->m_Uuid, 0, "字符" );
+                    }
+                    break;
+                }
                 default:
                     break;
                 }
@@ -1575,7 +1597,7 @@ int PCB_VIEWER_TOOLS::MeasureTool( const TOOL_EVENT& aEvent )
             std::string            snapKind;
             std::string            snapLabel;
             LIXTEEN_MEASURE_ANCHOR snapAnc;
-            cursorPos = resolveAllegroSnap( rawPos, evt->Modifier( MD_ALT ), evt->DisableGridSnapping(),
+            cursorPos = resolveGeometricSnap( rawPos, evt->Modifier( MD_ALT ), evt->DisableGridSnapping(),
                                             snapped, snapKind, snapLabel, snapAnc );
             hoverAnchor = snapAnc;
             controls.ForceCursorPosition( true, cursorPos );

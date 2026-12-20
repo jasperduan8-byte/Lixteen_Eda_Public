@@ -2029,10 +2029,29 @@ static void populateScopedPreferencesDialog( EDA_BASE_FRAME* aFrame,
 }
 
 
+static EDA_BASE_FRAME::LixteenPrefsLauncherFn& lixteenPrefsLauncherSlot()
+{
+    static EDA_BASE_FRAME::LixteenPrefsLauncherFn s_launcher;
+    return s_launcher;
+}
+
+
+void EDA_BASE_FRAME::SetLixteenPreferencesLauncher( LixteenPrefsLauncherFn aLauncher )
+{
+    lixteenPrefsLauncherSlot() = std::move( aLauncher );
+}
+
+
 void EDA_BASE_FRAME::ShowScopedPreferences( LIXTEEN_PREFS_SCOPE aScope,
                                             wxString aStartPage,
                                             wxString aStartParentPage )
 {
+    if( auto& launcher = lixteenPrefsLauncherSlot(); launcher )
+    {
+        if( launcher( this, aScope, aStartPage, aStartParentPage ) )
+            return;
+    }
+
     wxString title = _( "Preferences" );
     if( aScope == LIXTEEN_PREFS_SCOPE::SCHEMATIC_ONLY )
         title = wxString::FromUTF8( "原理图设置" );

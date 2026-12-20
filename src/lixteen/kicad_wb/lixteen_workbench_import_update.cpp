@@ -1,4 +1,5 @@
 #include "kicad_wb/lixteen_workbench_host_internal.h"
+#include "kicad_wb/lixteen_help_center_dialog.h"
 #include <wx/graphics.h>
 
 using namespace lixteen::wb::host_detail;
@@ -147,10 +148,7 @@ void ShowMacTextInfoModal(wxWindow* aParent,
 
     auto* headerRow = new wxBoxSizer(wxHORIZONTAL);
     auto* title     = new wxStaticText(&dlg, wxID_ANY, aHeading);
-    wxFont tf       = title->GetFont();
-    tf.SetPointSize(tf.GetPointSize() + 3);
-    tf.SetWeight(wxFONTWEIGHT_BOLD);
-    title->SetFont(tf);
+    LixteenSetWindowFontRole(title, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
     title->SetForegroundColour(pal.textPrimary);
     title->SetBackgroundColour(pal.chromeBg);
     headerRow->Add(title, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, dlg.FromDIP(10));
@@ -195,32 +193,19 @@ void ShowMacTextInfoModal(wxWindow* aParent,
 
 }  // namespace
 
-void LIXTEEN_WORKBENCH_HOST::ShowQuickGuideDialog()
+void LIXTEEN_WORKBENCH_HOST::ShowHelpCenterDialog(const std::string& aInitialSection)
 {
     if (!m_managerFrame)
     {
         return;
     }
 
-    const std::string bodyText =
-        "1. 多格式工程直接打开（不修改原工程文件）\n"
-        "   • 支持 Altium (.PrjPcb / .SchDoc / .PcbDoc)、嘉立创 EDA 专业版 (.epro) 与标准版 (.zip / .json)、\n"
-        "     OrCAD (.dsn)、Allegro (.brd)、PADS (.asc) 与 Eagle (.sch / .brd)。\n"
-        "   • 可直接将工程文件或文件夹拖入「欢迎页」识别打开，自动筛选有效原理图与 PCB 并提取本地器件库。\n\n"
-        "2. 多页原理图、分屏对照与跨图定位\n"
-        "   • 顶部工程与页码下拉菜单或左侧工程树可快速切换多页原理图与多项目，支持原理图/PCB 左右或上下分屏。\n\n"
-        "3. 设计助手与多模型凭据管理\n"
-        "   • 可在右侧助手设置中配置模型接口或关联本机桌面客户端；API Key 仅加密保存于 Windows 系统\n"
-        "     凭据管理器，绝不写入任何工程文件。所有画布修改均可按 Ctrl+Z 直接撤销。\n";
+    lixteen::wb::ShowOrRaiseHelpCenterDialog(m_managerFrame, this, aInitialSection);
+}
 
-    ShowMacTextInfoModal(
-        m_managerFrame, m_uiPrefs.dark_ui,
-        wxString::FromUTF8("工程导入与功能指南"),
-        wxString::FromUTF8("多格式工程导入、快捷键与设计助手说明"),
-        wxString::FromUTF8("使用指南"),
-        bodyText,
-        wxString::FromUTF8("知道了"),
-        wxSize(620, 460));
+void LIXTEEN_WORKBENCH_HOST::ShowQuickGuideDialog()
+{
+    ShowHelpCenterDialog("quickstart");
 }
 
 void LIXTEEN_WORKBENCH_HOST::ShowAboutLixteenDialog()
@@ -250,10 +235,7 @@ void LIXTEEN_WORKBENCH_HOST::ShowAboutLixteenDialog()
     auto* titleCol = new wxBoxSizer(wxVERTICAL);
     auto* nameRow  = new wxBoxSizer(wxHORIZONTAL);
     auto* nameLbl  = new wxStaticText(&dlg, wxID_ANY, wxString::FromUTF8("Lixteen EDA"));
-    wxFont nf = nameLbl->GetFont();
-    nf.SetPointSize(nf.GetPointSize() + 5);
-    nf.SetWeight(wxFONTWEIGHT_BOLD);
-    nameLbl->SetFont(nf);
+    LixteenSetWindowFontRole(nameLbl, LIXTEEN_FONT_ROLE::HERO_TITLE);
     nameLbl->SetForegroundColour(pal.textPrimary);
     nameLbl->SetBackgroundColour(pal.chromeBg);
     nameRow->Add(nameLbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, dlg.FromDIP(10));
@@ -479,22 +461,42 @@ void LIXTEEN_WORKBENCH_HOST::StartStartupUpdateCheck()
 
     if (m_startupUpdateThread.joinable())
     {
-        m_startupUpdateThread.join();
+        if (m_startupUpdateGuard && !m_startupUpdateGuard->done.load())
+        {
+            {
+                std::lock_guard<std::mutex> lk(m_startupUpdateGuard->mutex);
+                m_startupUpdateGuard->cancelled.store(true);
+            }
+            m_startupUpdateThread.detach();
+        }
+        else
+        {
+            m_startupUpdateThread.join();
+        }
     }
 
+    auto              guard  = std::make_shared<StartupUpdateGuard>();
+    m_startupUpdateGuard     = guard;
     const auto        alive  = m_aliveFlag;
     const std::string curVer = std::string(lixteen::kVersion);
 
-    m_startupUpdateThread = std::thread([this, alive, curVer]() {
+    m_startupUpdateThread = std::thread([this, alive, guard, curVer]() {
         const auto res = lixteen::update::CheckForUpdates(curVer, {}, 6000);
-        if (!res.ok || !res.update_available || !alive || !alive->load())
+        guard->done.store(true);
+        if (!res.ok || !res.update_available)
+        {
+            return;
+        }
+        std::lock_guard<std::mutex> lk(guard->mutex);
+        if (guard->cancelled.load() || !alive || !alive->load())
         {
             return;
         }
         if (wxTheApp)
         {
             wxTheApp->CallAfter([this, alive, res]() {
-                if (!alive || !alive->load() || !m_managerFrame || m_managerFrame->IsBeingDeleted())
+                if (!alive || !alive->load() || m_appClosing || !m_managerFrame ||
+                    m_managerFrame->IsBeingDeleted() || m_managerFrame->IsClosing())
                 {
                     return;
                 }

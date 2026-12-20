@@ -454,9 +454,7 @@ LIXTEEN_LCSC_BROWSER_DIALOG::LIXTEEN_LCSC_BROWSER_DIALOG(wxWindow*              
     {
         m_statusLbl = new wxStaticText(this, wxID_ANY, Wx("就绪"),
                                        wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-        wxFont sf = m_statusLbl->GetFont();
-        sf.SetPointSize(8);
-        m_statusLbl->SetFont(sf);
+        LixteenSetWindowFontRole(m_statusLbl, LIXTEEN_FONT_ROLE::CAPTION);
         root->Add(m_statusLbl, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(8));
     }
 

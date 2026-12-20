@@ -1,4 +1,5 @@
 #include "kicad_wb/parts_db/parts_db_internal.h"
+#include <pgm_base.h>
 
 namespace lixteen::wb
 {
@@ -12,18 +13,35 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
                                                  Mode                    aMode,
                                                  const std::string&      aInitialTabOrFpid,
                                                  const std::string&      aSymbolNetlist)
-    : wxDialog(aParent, wxID_ANY,
+    : wxDialog(aMode == Mode::Studio ? nullptr : aParent, wxID_ANY,
                Wx(aMode == Mode::FootprintPicker ? "选择 PCB 封装" : "库中心"),
                wxDefaultPosition, wxDefaultSize,
                (aMode == Mode::Studio
                     ? (wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxMAXIMIZE_BOX | wxMINIMIZE_BOX | wxCLIP_CHILDREN)
-                    : (wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxCLIP_CHILDREN)))
+                    : (wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxMAXIMIZE_BOX | wxCLIP_CHILDREN)))
     , m_host(aHost)
     , m_mode(aMode)
     , m_dark(aHost ? aHost->IsDarkWorkbenchTheme() : true)
     , m_hintPinCount(ParseHintPinCountFromNetlist(aSymbolNetlist))
     , m_initialFpid(aMode == Mode::FootprintPicker ? aInitialTabOrFpid : std::string())
 {
+    SetIcons(CreateLixteenAppIconBundle());
+#ifdef __WXMSW__
+    if (m_mode == Mode::Studio)
+    {
+        if (HWND hwnd = static_cast<HWND>(GetHWND()))
+        {
+            LONG_PTR st = ::GetWindowLongPtrW(hwnd, GWL_STYLE);
+            st |= WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_THICKFRAME;
+            ::SetWindowLongPtrW(hwnd, GWL_STYLE, st);
+            LONG_PTR ex = ::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            ex |= WS_EX_APPWINDOW;
+            ::SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+            ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        }
+    }
+#endif
     if (m_host)
     {
         m_host->RefreshPartsDatabaseWorkspaceScan();
@@ -37,10 +55,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
 
         m_titleLbl = new wxStaticText(this, wxID_ANY,
                                       Wx(m_mode == Mode::FootprintPicker ? "选择封装" : "库中心"));
-        wxFont tf = m_titleLbl->GetFont();
-        tf.SetPointSize(tf.GetPointSize() + 4);
-        tf.SetWeight(wxFONTWEIGHT_BOLD);
-        m_titleLbl->SetFont(tf);
+        LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
         hdrRow->Add(m_titleLbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(10));
 
         m_hintLbl = new wxStaticText(this, wxID_ANY, wxEmptyString);
@@ -221,10 +236,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
             auto* stRow = new wxBoxSizer(wxHORIZONTAL);
             m_symInspTitle = new wxStaticText(m_symInspCard, wxID_ANY, wxEmptyString,
                                               wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-            wxFont stf = m_symInspTitle->GetFont();
-            stf.SetWeight(wxFONTWEIGHT_BOLD);
-            stf.SetPointSize(stf.GetPointSize() + 1);
-            m_symInspTitle->SetFont(stf);
+            LixteenSetWindowFontRole(m_symInspTitle, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_BOLD);
             stRow->Add(m_symInspTitle, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
 
             m_symVerifyBadge = new MacStatusBadge(m_symInspCard, Wx("已校"), MacBadgeTone::Success, true);
@@ -241,13 +253,11 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
             siSz->Add(stRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
 
             m_symInspMeta = new wxStaticText(m_symInspCard, wxID_ANY, wxEmptyString);
-            wxFont smf = m_symInspMeta->GetFont();
-            smf.SetPointSize(8);
-            m_symInspMeta->SetFont(smf);
+            LixteenSetWindowFontRole(m_symInspMeta, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
             siSz->Add(m_symInspMeta, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(4));
 
             m_symInspReuseLbl = new wxStaticText(m_symInspCard, wxID_ANY, wxEmptyString);
-            m_symInspReuseLbl->SetFont(smf);
+            LixteenSetWindowFontRole(m_symInspReuseLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
             siSz->Add(m_symInspReuseLbl, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
 
             auto* symReuseRow = new wxBoxSizer(wxHORIZONTAL);
@@ -474,20 +484,18 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
         auto* fpTitleRow = new wxBoxSizer(wxHORIZONTAL);
         m_fpInspTitle = new wxStaticText(m_fpInspCard, wxID_ANY, wxEmptyString,
                                          wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-        wxFont itf = m_fpInspTitle->GetFont();
-        itf.SetWeight(wxFONTWEIGHT_BOLD);
-        itf.SetPointSize(itf.GetPointSize() + 1);
-        m_fpInspTitle->SetFont(itf);
+        LixteenSetWindowFontRole(m_fpInspTitle, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_BOLD);
         fpTitleRow->Add(m_fpInspTitle, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+
+        m_fpDensityBadge = new MacStatusBadge(m_fpInspCard, Wx("标准 N"), MacBadgeTone::Accent, false);
+        fpTitleRow->Add(m_fpDensityBadge, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
 
         m_fpVerifyBadge = new MacStatusBadge(m_fpInspCard, Wx("已校"), MacBadgeTone::Success, true);
         fpTitleRow->Add(m_fpVerifyBadge, 0, wxALIGN_CENTER_VERTICAL);
         inspSz->Add(fpTitleRow, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(12));
 
         m_fpInspMeta = new wxStaticText(m_fpInspCard, wxID_ANY, wxEmptyString);
-        wxFont imf = m_fpInspMeta->GetFont();
-        imf.SetPointSize(8);
-        m_fpInspMeta->SetFont(imf);
+        LixteenSetWindowFontRole(m_fpInspMeta, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         inspSz->Add(m_fpInspMeta, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(4));
 
         // 3D Model Management Strip (Import STEP/WRL, Generate 3D, Unbind 3D)
@@ -515,7 +523,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
         }
 
         m_fpInspPartsLbl = new wxStaticText(m_fpInspCard, wxID_ANY, wxEmptyString);
-        m_fpInspPartsLbl->SetFont(imf);
+        LixteenSetWindowFontRole(m_fpInspPartsLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         inspSz->Add(m_fpInspPartsLbl, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
 
         if (m_mode == Mode::Studio)
@@ -619,11 +627,16 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
         inspSz->Add(fpActRow1, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(6));
 
         auto* fpActRow2 = new wxBoxSizer(wxHORIZONTAL);
-        m_fpSwitchDensityBtn = new MacToolbarButton(m_fpInspCard, wxID_ANY, Wx("标准⇄高密"),
-                                                    MacIconId::SyncEco, MacButtonVariant::Capsule);
-        m_fpSwitchDensityBtn->SetMinHeightDip(26);
-        m_fpSwitchDensityBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { switchSelectedFootprintDensityVariant(); });
-        fpActRow2->Add(m_fpSwitchDensityBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
+        m_fpVariantSeg = new MacSegmentedControl(
+            m_fpInspCard, wxID_ANY,
+            {{MacIconId::None, Wx("标准 N"), Wx("仅将当前选中封装切换为标准 N 密度（不影响左侧全局筛选）")},
+             {MacIconId::None, Wx("高密 HD"), Wx("仅将当前选中封装切换为高密 _HD 密度（不影响左侧全局筛选）")}});
+        m_fpVariantSeg->SetSegmentMetricsDip(58, 26);
+        m_fpVariantSeg->SetAccentHighlight(true);
+        m_fpVariantSeg->SetOnChanged([this](int idx) {
+            selectFootprintDensityVariant(idx == 1 ? "HD" : "N");
+        });
+        fpActRow2->Add(m_fpVariantSeg, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
 
         m_fpIpcWizardBtn = new MacToolbarButton(m_fpInspCard, wxID_ANY, Wx("IPC 向导"),
                                                 MacIconId::DesignRules, MacButtonVariant::TintedAccent);
@@ -849,10 +862,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
         auto* nameRow   = new wxBoxSizer(wxHORIZONTAL);
         m_partInspTitle = new wxStaticText(m_partInspCard, wxID_ANY, wxEmptyString,
                                            wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-        wxFont ptf      = m_partInspTitle->GetFont();
-        ptf.SetPointSize(ptf.GetPointSize() + 2);
-        ptf.SetWeight(wxFONTWEIGHT_BOLD);
-        m_partInspTitle->SetFont(ptf);
+        LixteenSetWindowFontRole(m_partInspTitle, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_BOLD);
         nameRow->Add(m_partInspTitle, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
 
         m_partVerifyBadge = new MacStatusBadge(m_partInspCard, Wx("已校"), MacBadgeTone::Success, true);
@@ -913,9 +923,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
         auto* mktRow    = new wxBoxSizer(wxHORIZONTAL);
         m_partMarketLbl = new wxStaticText(m_partInspCard, wxID_ANY, Wx("库存: -  |  单价: -"),
                                            wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-        wxFont mkf      = m_partMarketLbl->GetFont();
-        mkf.SetPointSize(8);
-        m_partMarketLbl->SetFont(mkf);
+        LixteenSetWindowFontRole(m_partMarketLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         mktRow->Add(m_partMarketLbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
 
         m_partRefreshQuoteBtn = new MacToolbarButton(m_partInspCard, wxID_ANY, Wx("刷新"),
@@ -972,10 +980,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
             auto* avlWrap = new wxBoxSizer(wxVERTICAL);
             auto* avlHdr  = new wxBoxSizer(wxHORIZONTAL);
             m_partAvlTitle = new wxStaticText(m_partAvlCard, wxID_ANY, Wx("替代厂商 (0)"));
-            wxFont af = m_partAvlTitle->GetFont();
-            af.SetPointSize(8);
-            af.SetWeight(wxFONTWEIGHT_BOLD);
-            m_partAvlTitle->SetFont(af);
+            LixteenSetWindowFontRole(m_partAvlTitle, LIXTEEN_FONT_ROLE::BODY_SECONDARY, wxFONTWEIGHT_BOLD);
             avlHdr->Add(m_partAvlTitle, 1, wxALIGN_CENTER_VERTICAL);
 
             m_partAddAltBtn = new MacToolbarButton(m_partAvlCard, wxID_ANY, Wx("+ 添加替代"),
@@ -1401,6 +1406,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
                 else
                 {
                     Hide();
+                    if (m_host) m_host->NotifyPartsLibraryWindowHidden();
                 }
             });
             footRow->Add(m_primaryCloseBtn, 0, wxALIGN_CENTER_VERTICAL);
@@ -1410,19 +1416,23 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
     }
 
     Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& aEvt) {
+        const bool appClosing =
+            (m_host && m_host->IsAppClosing()) || (PgmOrNull() && Pgm().m_Quitting);
         if (IsModal())
         {
             if (m_uiAlive) m_uiAlive->RequestClose();
             EndModal(wxID_CANCEL);
         }
-        else if (m_mode == Mode::Studio && aEvt.CanVeto())
+        else if (m_mode == Mode::Studio && aEvt.CanVeto() && !appClosing)
         {
             Hide();
+            if (m_host) m_host->NotifyPartsLibraryWindowHidden();
             aEvt.Veto();
         }
         else
         {
             if (m_uiAlive) m_uiAlive->RequestClose();
+            Hide();
             aEvt.Skip();
         }
     });

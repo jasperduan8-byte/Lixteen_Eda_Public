@@ -59,9 +59,7 @@ public:
         m_flags( KIGFX::VISIBLE ),
         m_requiredUpdate( KIGFX::NONE ),
         m_drawPriority( 0 ),
-        m_cachedIndex( -1 ),
-        m_groups( nullptr ),
-        m_groupsSize( 0 ) {}
+        m_cachedIndex( -1 ) {}
 
     ~VIEW_ITEM_DATA()
     {
@@ -84,10 +82,10 @@ private:
      */
     int getGroup( int aLayer ) const
     {
-        for( int i = 0; i < m_groupsSize; ++i )
+        for( const auto& entry : m_groups )
         {
-            if( m_groups[i].first == aLayer )
-                return m_groups[i].second;
+            if( entry.first == aLayer )
+                return entry.second;
         }
 
         return -1;
@@ -102,26 +100,19 @@ private:
     void setGroup( int aLayer, int aGroup )
     {
         // Look if there is already an entry for the layer
-        for( int i = 0; i < m_groupsSize; ++i )
+        for( auto& entry : m_groups )
         {
-            if( m_groups[i].first == aLayer )
+            if( entry.first == aLayer )
             {
-                m_groups[i].second = aGroup;
+                entry.second = aGroup;
                 return;
             }
         }
 
-        // If there was no entry for the given layer - create one
-        std::pair<int, int>* newGroups = new std::pair<int, int>[m_groupsSize + 1];
+        if( m_groups.empty() && !m_layers.empty() )
+            m_groups.reserve( m_layers.size() );
 
-        if( m_groupsSize > 0 )
-        {
-            std::copy( m_groups, m_groups + m_groupsSize, newGroups );
-            delete[] m_groups;
-        }
-
-        m_groups = newGroups;
-        newGroups[m_groupsSize++] = { aLayer, aGroup };
+        m_groups.emplace_back( aLayer, aGroup );
     }
 
 
@@ -130,9 +121,7 @@ private:
      */
     void deleteGroups()
     {
-        delete[] m_groups;
-        m_groups = nullptr;
-        m_groupsSize = 0;
+        m_groups.clear();
     }
 
     /**
@@ -142,7 +131,7 @@ private:
      */
     inline bool storesGroups() const
     {
-        return m_groupsSize > 0;
+        return !m_groups.empty();
     }
 
     /**
@@ -154,15 +143,15 @@ private:
      */
     void reorderGroups( std::unordered_map<int, int> aReorderMap )
     {
-        for( int i = 0; i < m_groupsSize; ++i )
+        for( auto& entry : m_groups )
         {
-            int orig_layer = m_groups[i].first;
+            int orig_layer = entry.first;
             int new_layer = orig_layer;
 
             if( aReorderMap.count( orig_layer ) )
                 new_layer = aReorderMap.at( orig_layer );
 
-            m_groups[i].first = new_layer;
+            entry.first = new_layer;
         }
     }
 
@@ -214,9 +203,8 @@ private:
     int                  m_drawPriority;     ///< Order to draw this item in a layer, lowest first
     int                  m_cachedIndex;      ///< Cached index in m_allItems.
 
-    std::pair<int, int>* m_groups;           ///< layer_number:group_id pairs for each layer the
-                                             ///< item occupies.
-    int                  m_groupsSize;
+    std::vector<std::pair<int, int>> m_groups; ///< layer_number:group_id pairs for each layer the
+                                               ///< item occupies.
 
     std::vector<int>     m_layers;           /// Stores layer numbers used by the item.
 
@@ -282,6 +270,8 @@ VIEW::VIEW() :
         l.diffLayer      = false;
         l.hasNegatives   = false;
         l.target         = TARGET_CACHED;
+        m_layerVisibleCache[ii] = true;
+        m_layerCachedCache[ii]  = true;
     }
 
     SortOrderedLayers();
@@ -714,6 +704,7 @@ void VIEW::ReorderLayerData( std::unordered_map<int, int> aReorderMap )
 
     // Transfer reordered data (using the copy assignment operator ):
     m_layers = new_map;
+    syncLayerFastCaches();
 
     SortOrderedLayers();
 
@@ -972,12 +963,13 @@ struct VIEW::DRAW_ITEM_VISITOR
             return true;
         }
 
+        if( !aItem->viewPrivData()->isRenderable() )
+            return true;
+
         const double itemLOD = aItem->ViewGetLOD( layer, view );
 
         // Conditions that have to be fulfilled for an item to be drawn
-        bool drawCondition = aItem->viewPrivData()->isRenderable() && itemLOD < view->m_scale;
-
-        if( !drawCondition )
+        if( !( itemLOD < view->m_scale ) )
             return true;
 
         if( useDrawPriority )
@@ -1656,11 +1648,31 @@ void VIEW::UpdateAllItemsConditionally( std::function<int( VIEW_ITEM* )> aItemFl
 
 
 
+void VIEW::syncLayerFastCaches()
+{
+    for( int ii = 0; ii < VIEW_MAX_LAYERS; ++ii )
+    {
+        m_layerVisibleCache[ii] = false;
+        m_layerCachedCache[ii]  = false;
+    }
+
+    for( const auto& [layerId, layer] : m_layers )
+    {
+        if( layerId >= 0 && layerId < VIEW_MAX_LAYERS )
+        {
+            m_layerVisibleCache[layerId] = layer.visible;
+            m_layerCachedCache[layerId]  = ( layer.target == TARGET_CACHED );
+        }
+    }
+}
+
+
 std::unique_ptr<VIEW> VIEW::DataReference() const
 {
     std::unique_ptr<VIEW> ret = std::make_unique<VIEW>();
     ret->m_allItems = m_allItems;
     ret->m_layers = m_layers;
+    ret->syncLayerFastCaches();
     ret->m_hasPendingItemUpdates = m_hasPendingItemUpdates;
     ret->SortOrderedLayers();
     return ret;

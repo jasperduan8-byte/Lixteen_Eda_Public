@@ -1,5 +1,8 @@
 #include "kicad_wb/lixteen_workbench_host_internal.h"
 #include "kicad_wb/lixteen_dock_ux_controller.h"
+#include "kicad_wb/lixteen_quick_grid_dialog.h"
+#include "kicad_wb/lixteen_snap_popover.h"
+#include <lixteen_snap_runtime.h>
 #include <wx/popupwin.h>
 
 using namespace lixteen::wb::host_detail;
@@ -41,24 +44,74 @@ bool LIXTEEN_WORKBENCH_HOST::restoreLeftHostedExtraPane(const std::string& aKey)
     LeftHostedExtraPane rec = it->second;
     m_leftHostedExtras.erase(it);
 
-    if (m_managerFrame && m_managerFrame->GetLeftDockHost())
+    if (m_managerFrame && !m_managerFrame->IsBeingDeleted() && m_managerFrame->GetLeftDockHost())
     {
         m_managerFrame->GetLeftDockHost()->DetachExtraPanelTab(aKey);
-        m_managerFrame->SyncLeftDockCaption();
+        if (!m_appClosing && !m_managerFrame->IsClosing())
+        {
+            m_managerFrame->SyncLeftDockCaption();
+        }
     }
-    if (rec.window && rec.originalParent && rec.window->GetParent() != rec.originalParent)
+    wxWindow* win        = rec.window.get();
+    wxWindow* origParent = rec.originalParent.get();
+    if (!m_appClosing && win && !win->IsBeingDeleted() &&
+        origParent && !origParent->IsBeingDeleted() &&
+        win->GetParent() != origParent)
     {
-        rec.window->Reparent(rec.originalParent);
+        win->Reparent(origParent);
     }
-    if (rec.originalAui && rec.window)
+    if (!m_appClosing && rec.originalAui && win && !win->IsBeingDeleted() &&
+        origParent && !origParent->IsBeingDeleted())
     {
         wxAuiPaneInfo& pane = rec.originalAui->GetPane(rec.originalPaneName);
         if (pane.IsOk())
         {
-            pane.window = rec.window;
+            pane.window = win;
         }
     }
     return true;
+}
+
+bool LIXTEEN_WORKBENCH_HOST::CloseActiveLeftDockTab()
+{
+    if (!m_managerFrame || !m_managerFrame->GetLeftDockHost())
+    {
+        return false;
+    }
+
+    auto* leftHost = m_managerFrame->GetLeftDockHost();
+    const std::string extraKey = leftHost->ActiveExtraTabKey();
+    if (!extraKey.empty())
+    {
+        if (restoreLeftHostedExtraPane(extraKey))
+        {
+            // Ensure the detached pane stays hidden rather than popping back up on its original dock
+            const ResolvedAuiPane resolved = ResolveWorkbenchAuiPane(this, extraKey);
+            if (resolved.aui && resolved.hostWin)
+            {
+                wxAuiPaneInfo& p = resolved.aui->GetPane(resolved.paneName);
+                if (p.IsOk())
+                {
+                    p.Show(false);
+                    resolved.aui->Update();
+                }
+            }
+            m_managerFrame->SyncLeftDockCaption();
+            SyncToolbarChromeState();
+            NotifyAuiLayoutChanged();
+            return true;
+        }
+        return false;
+    }
+
+    if (leftHost->CloseActiveBuiltInTab())
+    {
+        m_managerFrame->SyncLeftDockCaption();
+        SyncToolbarChromeState();
+        NotifyAuiLayoutChanged();
+        return true;
+    }
+    return false;
 }
 
 void LIXTEEN_WORKBENCH_HOST::restoreAllLeftHostedExtraPanes()
@@ -68,6 +121,27 @@ void LIXTEEN_WORKBENCH_HOST::restoreAllLeftHostedExtraPanes()
     for (const auto& [k, _] : m_leftHostedExtras)
     {
         keys.push_back(k);
+    }
+    for (const auto& k : keys)
+    {
+        restoreLeftHostedExtraPane(k);
+    }
+}
+
+void LIXTEEN_WORKBENCH_HOST::restoreLeftHostedExtraPanesForParent(wxWindow* aParent)
+{
+    if (!aParent || m_leftHostedExtras.empty())
+    {
+        return;
+    }
+    std::vector<std::string> keys;
+    for (const auto& [k, rec] : m_leftHostedExtras)
+    {
+        wxWindow* origParent = rec.originalParent.get();
+        if (!origParent || origParent == aParent)
+        {
+            keys.push_back(k);
+        }
     }
     for (const auto& k : keys)
     {
@@ -495,7 +569,7 @@ void LIXTEEN_WORKBENCH_HOST::TogglePaneFloatOrRestore(const std::string& aKey)
     }
 }
 
-bool LIXTEEN_WORKBENCH_HOST::MovePaneToLeftSingleTab(const std::string& aKey)
+bool LIXTEEN_WORKBENCH_HOST::MovePaneToLeftSingleTab(const std::string& aKey, bool aActivate)
 {
     if (!m_managerFrame || !m_managerFrame->GetLeftDockHost())
     {
@@ -503,28 +577,44 @@ bool LIXTEEN_WORKBENCH_HOST::MovePaneToLeftSingleTab(const std::string& aKey)
     }
     if (aKey == "ProjectTree" || aKey == "LixteenCheckInspectorPane" || aKey == "LixteenGlobalNetPane")
     {
-        if (!m_managerFrame->ProjectTreePaneShown())
+        if (aActivate && !m_managerFrame->ProjectTreePaneShown())
         {
             m_managerFrame->ToggleProjectTreePane();
         }
-        if (aKey == "LixteenCheckInspectorPane")
-            m_managerFrame->GetLeftDockHost()->SetActiveTab(lixteen::wb::LeftDockTab::Inspector, true);
-        else if (aKey == "LixteenGlobalNetPane")
-            m_managerFrame->GetLeftDockHost()->SetActiveTab(lixteen::wb::LeftDockTab::Search, true);
-        else
-            m_managerFrame->GetLeftDockHost()->SetActiveTab(lixteen::wb::LeftDockTab::Projects, true);
+        if (aActivate)
+        {
+            if (aKey == "LixteenCheckInspectorPane")
+                m_managerFrame->GetLeftDockHost()->SetActiveTab(lixteen::wb::LeftDockTab::Inspector, true);
+            else if (aKey == "LixteenGlobalNetPane")
+                m_managerFrame->GetLeftDockHost()->SetActiveTab(lixteen::wb::LeftDockTab::Search, true);
+            else
+                m_managerFrame->GetLeftDockHost()->SetActiveTab(lixteen::wb::LeftDockTab::Projects, true);
+        }
         return true;
     }
 
-    // Already hosted in Left single sidebar -> just activate its tab!
+    // Already hosted in Left single sidebar -> ensure original AUI slot stays hidden and activate its tab!
     if (m_leftHostedExtras.count(aKey) > 0)
     {
-        if (!m_managerFrame->ProjectTreePaneShown())
+        const auto& rec = m_leftHostedExtras[aKey];
+        if (rec.originalAui)
         {
-            m_managerFrame->ToggleProjectTreePane();
+            wxAuiPaneInfo& origPane = rec.originalAui->GetPane(rec.originalPaneName);
+            if (origPane.IsOk() && origPane.IsShown())
+            {
+                origPane.Show(false);
+                rec.originalAui->Update();
+            }
         }
-        m_managerFrame->GetLeftDockHost()->SetActiveExtraTabByKey(aKey, true);
-        m_managerFrame->SyncLeftDockCaption();
+        if (aActivate)
+        {
+            if (!m_managerFrame->ProjectTreePaneShown())
+            {
+                m_managerFrame->ToggleProjectTreePane();
+            }
+            m_managerFrame->GetLeftDockHost()->SetActiveExtraTabByKey(aKey, true);
+            m_managerFrame->SyncLeftDockCaption();
+        }
         return true;
     }
 
@@ -552,10 +642,11 @@ bool LIXTEEN_WORKBENCH_HOST::MovePaneToLeftSingleTab(const std::string& aKey)
     resolved.aui->Update();
 
     auto* leftHost = m_managerFrame->GetLeftDockHost();
+    syncLeftDockDocumentScopes(ActiveDocumentKind());
     if (!leftHost->AttachExtraPanelTab(rec.storageKey,
                                        GetShortTabLabelForKey(rec.storageKey),
                                        GetFriendlyTitleForKey(rec.storageKey),
-                                       rec.window, true))
+                                       rec.window, aActivate))
     {
         pane.Show(true);
         resolved.aui->Update();
@@ -565,7 +656,7 @@ bool LIXTEEN_WORKBENCH_HOST::MovePaneToLeftSingleTab(const std::string& aKey)
     m_leftHostedExtras[rec.storageKey] = rec;
     m_lastNonFloatDock[rec.storageKey] = LixteenPaneDockTarget::Left;
 
-    if (!m_managerFrame->ProjectTreePaneShown())
+    if (aActivate && !m_managerFrame->ProjectTreePaneShown())
     {
         m_managerFrame->ToggleProjectTreePane();
     }
@@ -769,11 +860,11 @@ void LIXTEEN_WORKBENCH_HOST::ShowEditorGridPickerMenu(
     std::vector<LixteenMenuEntry> items;
     LixteenMenuEntry hdr;
     hdr.kind  = LixteenMenuEntry::Kind::SectionHeader;
-    hdr.label = wxString::FromUTF8("切换画布栅格");
+    hdr.label = wxString::FromUTF8("切换画布栅格 (G 循环切换)");
     hdr.tint  = MacSemanticTint::Blue;
     items.push_back(std::move(hdr));
 
-    const int maxItems = std::min(static_cast<int>(gs.grids.size()), 18);
+    const int maxItems = std::min(static_cast<int>(gs.grids.size()), 12);
     for (int i = 0; i < maxItems; ++i)
     {
         LixteenMenuEntry e;
@@ -794,14 +885,235 @@ void LIXTEEN_WORKBENCH_HOST::ShowEditorGridPickerMenu(
                     tm->RunAction(ACTIONS::gridPreset, idx);
                     ed->UpdateGridSelectBox();
                     ed->DisplayGridMsg();
+                    RefreshEditorBottomStrips(false);
                 }
             }
         };
         items.push_back(std::move(e));
     }
 
+    LixteenMenuEntry sep;
+    sep.kind = LixteenMenuEntry::Kind::Separator;
+    items.push_back(std::move(sep));
+
+    LixteenMenuEntry visItem;
+    visItem.kind      = LixteenMenuEntry::Kind::Action;
+    visItem.label     = wxString::FromUTF8("显示背景栅格");
+    visItem.icon      = MacIconId::GridUnit;
+    visItem.checkable = true;
+    visItem.checked   = gs.show;
+    visItem.action    = [this, aFrameType]()
+    {
+        if (!m_managerFrame) return;
+        if (auto* ed = dynamic_cast<EDA_DRAW_FRAME*>(m_managerFrame->Kiway().Player(aFrameType, false)))
+        {
+            if (TOOL_MANAGER* tm = ed->GetToolManager())
+            {
+                tm->RunAction(ACTIONS::toggleGrid, true);
+                ed->Refresh();
+            }
+        }
+    };
+    items.push_back(std::move(visItem));
+
+    LixteenMenuEntry propsItem;
+    propsItem.kind         = LixteenMenuEntry::Kind::Action;
+    propsItem.label        = wxString::FromUTF8("栅格属性与自定义...");
+    propsItem.shortcutHint = wxS("Shift+G");
+    propsItem.icon     = MacIconId::SettingsGear;
+    propsItem.action   = [this, aFrameType]()
+    {
+        OpenQuickGridPropertiesDialog(aFrameType);
+    };
+    items.push_back(std::move(propsItem));
+
     wxWindow* anchor = aAnchor ? aAnchor : static_cast<wxWindow*>(m_managerFrame);
     lixteen::wb::ShowLixteenPopupMenu(anchor, items, aPos);
+}
+
+void LIXTEEN_WORKBENCH_HOST::ShowEditorSnapPopover(
+    FRAME_T aFrameType, wxWindow* aAnchor, const wxPoint& aPos)
+{
+    wxWindow* anchor = aAnchor ? aAnchor : static_cast<wxWindow*>(m_managerFrame);
+    if (!anchor)
+        return;
+
+    lixteen::wb::ShowLixteenSnapPopover(aFrameType, anchor, aPos, this);
+    RefreshEditorBottomStrips(false);
+}
+
+void LIXTEEN_WORKBENCH_HOST::ApplyAndPersistSnapConfig(
+    const lixteen::contracts::SnapConfigState& aCfg, bool aBroadcast)
+{
+    lixteen::contracts::SnapConfigState clean = aCfg;
+    lixteen::contracts::SanitizeSnapConfig(clean);
+    LixteenSetSnapConfig(clean);
+    m_uiPrefs.snap_config_json = lixteen::contracts::EncodeSnapConfigJson(clean);
+    SaveUiPreferences();
+    RefreshEditorBottomStrips(false);
+
+    if (aBroadcast && m_managerFrame)
+    {
+        for (FRAME_T ft : {FRAME_SCH, FRAME_PCB_EDITOR})
+        {
+            if (KIWAY_PLAYER* pl = m_managerFrame->Kiway().Player(ft, false))
+            {
+                pl->Refresh();
+            }
+        }
+    }
+}
+
+void LIXTEEN_WORKBENCH_HOST::ApplyLeftDragDirectMove(bool aDirectMove)
+{
+    if (COMMON_SETTINGS* cfg = Pgm().GetCommonSettings())
+    {
+        cfg->m_Input.drag_left =
+            aDirectMove ? MOUSE_DRAG_ACTION::DRAG_ANY : MOUSE_DRAG_ACTION::DRAG_SELECTED;
+        Pgm().GetSettingsManager().Save(cfg);
+    }
+
+    if (m_managerFrame)
+    {
+        for (FRAME_T ft : {FRAME_SCH, FRAME_PCB_EDITOR})
+        {
+            if (KIWAY_PLAYER* pl = m_managerFrame->Kiway().Player(ft, false))
+            {
+                std::string syncMsg = "LIXTEEN_SYNC_PREFS";
+                m_managerFrame->Kiway().ExpressMail(ft, MAIL_CROSS_PROBE, syncMsg, m_managerFrame);
+            }
+        }
+    }
+}
+
+bool LIXTEEN_WORKBENCH_HOST::IsLeftDragDirectMove() const
+{
+    if (const COMMON_SETTINGS* cfg = Pgm().GetCommonSettings())
+        return cfg->m_Input.drag_left == MOUSE_DRAG_ACTION::DRAG_ANY;
+    return true;
+}
+
+void LIXTEEN_WORKBENCH_HOST::OpenQuickGridPropertiesDialog(FRAME_T aFrameType)
+{
+    if (!m_managerFrame)
+    {
+        return;
+    }
+    auto* df = dynamic_cast<EDA_DRAW_FRAME*>(m_managerFrame->Kiway().Player(aFrameType, false));
+    if (!df)
+    {
+        df = dynamic_cast<EDA_DRAW_FRAME*>(ActivePlayer());
+    }
+    if (!df)
+    {
+        return;
+    }
+    lixteen::wb::ShowLixteenQuickGridDialog(m_managerFrame, df, this);
+}
+
+bool LIXTEEN_WORKBENCH_HOST::IsWorkbenchPaneShown(const std::string& aPaneKey) const
+{
+    if (!m_managerFrame)
+    {
+        return false;
+    }
+    const ResolvedAuiPane resolved =
+        ResolveWorkbenchAuiPane(const_cast<LIXTEEN_WORKBENCH_HOST*>(this), aPaneKey);
+    const std::string key = !resolved.storageKey.empty() ? resolved.storageKey : aPaneKey;
+
+    if (m_leftHostedExtras.count(key) > 0)
+    {
+        return m_managerFrame->ProjectTreePaneShown() &&
+               m_managerFrame->GetLeftDockHost() &&
+               m_managerFrame->GetLeftDockHost()->ActiveExtraTabKey() == key;
+    }
+    if (!resolved.aui)
+    {
+        return false;
+    }
+    const wxAuiPaneInfo& pane = resolved.aui->GetPane(resolved.paneName);
+    return pane.IsOk() && pane.IsShown();
+}
+
+bool LIXTEEN_WORKBENCH_HOST::SetWorkbenchPaneShown(const std::string& aPaneKey, bool aShow)
+{
+    if (!m_managerFrame)
+    {
+        return false;
+    }
+    const ResolvedAuiPane resolved = ResolveWorkbenchAuiPane(this, aPaneKey);
+    const std::string key = !resolved.storageKey.empty() ? resolved.storageKey : aPaneKey;
+    const bool inLeftHost = (m_leftHostedExtras.count(key) > 0);
+
+    if (aShow)
+    {
+        if (inLeftHost)
+        {
+            // Never open the original Right/Floating AUI slot while the window is reparented
+            // inside LeftDockHost (prevents duplicate left + right rendering).
+            return MovePaneToLeftSingleTab(key, true);
+        }
+        const auto prefIt = m_lastNonFloatDock.find(key);
+        if (IsPaneMovableKey(key) && prefIt != m_lastNonFloatDock.end() &&
+            prefIt->second == LixteenPaneDockTarget::Left)
+        {
+            return MovePaneToLeftSingleTab(key, true);
+        }
+        if (!resolved.aui)
+        {
+            return false;
+        }
+        wxAuiPaneInfo& pane = resolved.aui->GetPane(resolved.paneName);
+        if (!pane.IsOk())
+        {
+            return false;
+        }
+        if (pane.window && resolved.hostWin && pane.window->GetParent() != resolved.hostWin)
+        {
+            pane.window->Reparent(resolved.hostWin);
+        }
+        ScopedLayoutSaveSuppress guard(m_suppressLayoutSave);
+        pane.Show(true);
+        resolved.aui->Update();
+        if (m_dockUxController)
+        {
+            m_dockUxController->SyncAllStackedOrders();
+        }
+        CaptureCurrentPaneLayoutsToPrefs();
+        SaveUiPreferences();
+        SyncToolbarChromeState();
+        return true;
+    }
+
+    // Hide cleanly without leaving an orphaned duplicate slot on either side.
+    ScopedLayoutSaveSuppress guard(m_suppressLayoutSave);
+    if (inLeftHost)
+    {
+        m_lastNonFloatDock[key] = LixteenPaneDockTarget::Left;
+        restoreLeftHostedExtraPane(key);
+    }
+    if (resolved.aui)
+    {
+        wxAuiPaneInfo& pane = resolved.aui->GetPane(resolved.paneName);
+        if (pane.IsOk() && pane.IsShown())
+        {
+            pane.Show(false);
+            resolved.aui->Update();
+        }
+    }
+    if (inLeftHost)
+    {
+        m_managerFrame->SyncLeftDockCaption();
+        m_managerFrame->GetAuiManager().Update();
+    }
+    if (m_dockUxController)
+    {
+        m_dockUxController->SyncAllStackedOrders();
+    }
+    CaptureCurrentPaneLayoutsToPrefs();
+    SaveUiPreferences();
+    SyncToolbarChromeState();
+    return true;
 }
 
 bool LIXTEEN_WORKBENCH_HOST::SetWorkbenchPaneDock(
@@ -1185,8 +1497,21 @@ void LIXTEEN_WORKBENCH_HOST::ApplySavedPaneLayoutsFromPrefs()
             const std::string savedDir = obj[name].value("dir", std::string());
             if (savedDir == "left_tab" && std::string(name) != "ProjectTree")
             {
-                MovePaneToLeftSingleTab(name);
-                mgrChanged = true;
+                m_lastNonFloatDock[name] = LixteenPaneDockTarget::Left;
+                if (obj[name].value("shown", true))
+                {
+                    MovePaneToLeftSingleTab(name, false);
+                    mgrChanged = true;
+                }
+                else
+                {
+                    wxAuiPaneInfo& p = mgrAui.GetPane(wxString::FromUTF8(name));
+                    if (p.IsOk() && p.IsShown())
+                    {
+                        p.Show(false);
+                        mgrChanged = true;
+                    }
+                }
                 continue;
             }
             wxAuiPaneInfo& p = mgrAui.GetPane(wxString::FromUTF8(name));

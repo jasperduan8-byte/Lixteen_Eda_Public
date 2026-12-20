@@ -79,7 +79,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(24); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(28)); }
 
     void OnDrawBackground(wxDC& dc, const wxRect& rect, size_t n) const override
     {

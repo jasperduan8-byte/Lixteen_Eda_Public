@@ -1,6 +1,9 @@
 #include "kicad_wb/inspectors/inspector_panels.h"
 #include "kicad_wb/inspectors/inspector_common.h"
 #include "kicad_wb/inspectors/rigid_flex_inspector_section.h"
+#include "kicad_wb/inspectors/pcb_page_inspector_section.h"
+#include "kicad_wb/inspectors/text_typography_controls.h"
+#include <wx/datetime.h>
 
 namespace lixteen::wb
 {
@@ -52,6 +55,12 @@ public:
         syncMetrics();
         Bind(wxEVT_PAINT, &BoardMetricTile::onPaint, this);
         Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
+        Bind(wxEVT_DPI_CHANGED, [this](wxDPIChangedEvent& aEvt) {
+            aEvt.Skip();
+            m_cachedH = 0;
+            syncMetrics();
+            Refresh(false);
+        });
     }
 
     void SetMetric(const std::string& aValue, const std::string& aSub, MetricTone aTone = MetricTone::Default)
@@ -76,12 +85,57 @@ public:
 private:
     void syncMetrics()
     {
-        const int h = FromDIP(LixteenScaleUiDip(54));
-        if (GetMinSize().y != h || GetMaxSize().y != h)
+        const int dpi100     = FromDIP(100);
+        const int fontTenths = LixteenGetUiFontTenths();
+        if (m_cachedH > 0 && m_cachedDpi100 == dpi100 && m_cachedFontTenths == fontTenths &&
+            GetMinSize().y == m_cachedH && GetMaxSize().y == m_cachedH)
         {
-            SetMinSize(wxSize(FromDIP(64), h));
-            SetMaxSize(wxSize(-1, h));
+            return;
+        }
+
+        const wxFont lblF = LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.5);
+        const wxFont valF = LixteenMakeUiFont(wxFONTWEIGHT_BOLD, +0.0);
+        const wxFont subF = LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.5);
+
+        wxClientDC     dc(this);
+        const wxString sample = wxString::FromUTF8("器件 09Ag²");
+        int            w = 0, lh = 0, vh = 0, sh = 0;
+        dc.SetFont(lblF);
+        dc.GetTextExtent(sample, &w, &lh);
+        dc.SetFont(valF);
+        dc.GetTextExtent(sample, &w, &vh);
+        dc.SetFont(subF);
+        dc.GetTextExtent(sample, &w, &sh);
+
+        const int padTop = FromDIP(7);
+        const int gap1   = FromDIP(2);
+        const int gap2   = FromDIP(3);
+        const int padBot = FromDIP(8);
+        const int h      = std::max(FromDIP(LixteenScaleUiDip(76)),
+                                    padTop + lh + gap1 + vh + gap2 + sh + padBot);
+
+        m_cachedDpi100     = dpi100;
+        m_cachedFontTenths = fontTenths;
+        m_cachedH          = h;
+        applyHeightIfNeeded(h);
+    }
+
+    void applyHeightIfNeeded(int aH)
+    {
+        if (GetMinSize().y != aH || GetMaxSize().y != aH)
+        {
+            m_cachedH = aH;
+            SetMinSize(wxSize(FromDIP(64), aH));
+            SetMaxSize(wxSize(-1, aH));
             InvalidateBestSize();
+            if (!m_relayoutQueued)
+            {
+                m_relayoutQueued = true;
+                CallAfter([this]() {
+                    m_relayoutQueued = false;
+                    RelayoutInspectorAncestors(this);
+                });
+            }
         }
     }
 
@@ -136,7 +190,6 @@ private:
         const int maxW = std::max(FromDIP(24), sz.x - padX * 2);
 
         const wxFont lblF = LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.5);
-        const wxFont valF = LixteenMakeUiFont(wxFONTWEIGHT_BOLD, +0.0);
         const wxFont subF = LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.5);
 
         dc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
@@ -146,34 +199,59 @@ private:
         int lw = 0, lh = 0;
         const wxString drawLbl = wxControl::Ellipsize(m_label, dc, wxELLIPSIZE_END, maxW);
         dc.GetTextExtent(drawLbl, &lw, &lh);
-        const int y1 = FromDIP(5);
+        const int y1 = FromDIP(7);
         dc.DrawText(drawLbl, padX, y1);
 
-        dc.SetFont(valF);
+        // Auto-step down bold value font slightly when a wide dimension (e.g. 241.3×190.5 mm) exceeds column width
+        const wxString rawVal = m_value.IsEmpty() ? wxString(wxS("-")) : m_value;
+        wxFont         valF   = LixteenMakeUiFont(wxFONTWEIGHT_BOLD, +0.0);
+        int            vw = 0, vh = 0;
+        for (double delta : {0.0, -0.5, -1.0, -1.5})
+        {
+            valF = LixteenMakeUiFont(wxFONTWEIGHT_BOLD, delta);
+            dc.SetFont(valF);
+            dc.GetTextExtent(rawVal, &vw, &vh);
+            if (vw <= maxW) break;
+        }
         dc.SetTextForeground(valFg);
-        int vw = 0, vh = 0;
-        const wxString drawVal = wxControl::Ellipsize(m_value.IsEmpty() ? wxString(wxS("-")) : m_value, dc, wxELLIPSIZE_END, maxW);
-        dc.GetTextExtent(drawVal, &vw, &vh);
+        const wxString drawVal = (vw <= maxW) ? rawVal : wxControl::Ellipsize(rawVal, dc, wxELLIPSIZE_END, maxW);
         const int y2 = y1 + lh + FromDIP(2);
         dc.DrawText(drawVal, padX, y2);
 
+        int sh = 0;
+        const int y3 = y2 + vh + FromDIP(3);
         if (!m_sub.IsEmpty())
         {
             dc.SetFont(subF);
             dc.SetTextForeground(subFg);
+            int sw = 0;
             const wxString drawSub = wxControl::Ellipsize(m_sub, dc, wxELLIPSIZE_END, maxW);
-            const int y3 = y2 + vh + FromDIP(1);
-            if (y3 + FromDIP(8) <= sz.y)
-            {
-                dc.DrawText(drawSub, padX, y3);
-            }
+            dc.GetTextExtent(drawSub, &sw, &sh);
+            dc.DrawText(drawSub, padX, y3);
+        }
+        else
+        {
+            dc.SetFont(subF);
+            int sw = 0;
+            dc.GetTextExtent(wxString::FromUTF8("Ag"), &sw, &sh);
+        }
+
+        // Self-heal tile height against actual painted font metrics (zero bottom clipping at any DPI/font size)
+        const int neededH = y3 + sh + FromDIP(8);
+        if (neededH > GetMinSize().y || sz.y < neededH)
+        {
+            applyHeightIfNeeded(neededH);
         }
     }
 
     wxString   m_label;
-    wxString   m_value = wxS("-");
+    wxString   m_value            = wxS("-");
     wxString   m_sub;
-    MetricTone m_tone  = MetricTone::Default;
+    MetricTone m_tone             = MetricTone::Default;
+    int        m_cachedDpi100     = 0;
+    int        m_cachedFontTenths = 0;
+    int        m_cachedH          = 0;
+    bool       m_relayoutQueued   = false;
 };
 
 // Crisp current-active-layer bar with real copper layer color swatch
@@ -210,12 +288,17 @@ public:
 private:
     void syncMetrics()
     {
-        const int h = FromDIP(LixteenScaleUiDip(30));
+        wxClientDC dc(this);
+        dc.SetFont(LixteenMakeUiFont(wxFONTWEIGHT_BOLD, -0.5));
+        int w = 0, th = 0;
+        dc.GetTextExtent(wxString::FromUTF8("当前活动层 Top"), &w, &th);
+        const int h = std::max(FromDIP(LixteenScaleUiDip(32)), th + FromDIP(12));
         if (GetMinSize().y != h || GetMaxSize().y != h)
         {
             SetMinSize(wxSize(FromDIP(80), h));
             SetMaxSize(wxSize(-1, h));
             InvalidateBestSize();
+            CallAfter([this]() { RelayoutInspectorAncestors(this); });
         }
     }
 
@@ -318,12 +401,17 @@ public:
 private:
     void syncMetrics()
     {
-        const int h = FromDIP(LixteenScaleUiDip(26));
+        wxClientDC dc(this);
+        dc.SetFont(LixteenMakeUiFont(wxFONTWEIGHT_BOLD, -1.0));
+        int w = 0, th = 0;
+        dc.GetTextExtent(wxString::FromUTF8("布通 100%"), &w, &th);
+        const int h = std::max(FromDIP(LixteenScaleUiDip(30)), th + FromDIP(12));
         if (GetMinSize().y != h || GetMaxSize().y != h)
         {
             SetMinSize(wxSize(FromDIP(80), h));
             SetMaxSize(wxSize(-1, h));
             InvalidateBestSize();
+            CallAfter([this]() { RelayoutInspectorAncestors(this); });
         }
     }
 
@@ -575,7 +663,8 @@ public:
         auto* root = new wxBoxSizer(wxVERTICAL);
 
         // ---- PCB Board Overview (shown when selCount == 0; scrollable Sequoia multi-column cards) ----
-        m_idleScroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxVSCROLL);
+        m_idleScroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                            wxNO_BORDER | wxVSCROLL | wxCLIP_CHILDREN);
         SetupSequoiaVerticalScroll(m_idleScroll);
         auto* ovSz = new wxBoxSizer(wxVERTICAL);
 
@@ -639,9 +728,7 @@ public:
         m_stackupHdr = new InspectorSectionHeader(
             m_idleScroll, "层叠结构", m_dark, false,
             [this](bool aExp) {
-                if (m_stackupCard) m_stackupCard->Show(aExp);
-                RefreshSequoiaVerticalScroll(m_idleScroll);
-                Layout();
+                ToggleInspectorSectionSmooth(m_idleScroll, this, m_stackupCard, aExp);
             });
         ovSz->Add(m_stackupHdr, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
 
@@ -657,25 +744,39 @@ public:
         m_flexSection = new RigidFlexInspectorSection(
             m_idleScroll, m_host, m_ownerPlayer, m_dark,
             [this]() {
+                wxWindowUpdateLocker lock(this);
                 RefreshSequoiaVerticalScroll(m_idleScroll);
                 Layout();
             });
         ovSz->Add(m_flexSection, 0, wxEXPAND);
 
-        // Quick board actions
+        // Card 5: Collapsible PCB Page Size & Adaptive Title Block Section (1:1 Parity with Schematic)
+        m_pageSection = new PcbPageInspectorSection(
+            m_idleScroll, m_host, m_ownerPlayer, m_dark,
+            [this]() {
+                wxWindowUpdateLocker lock(this);
+                RefreshSequoiaVerticalScroll(m_idleScroll);
+                Layout();
+            });
+        ovSz->Add(m_pageSection, 0, wxEXPAND);
+
+        // Quick board actions (neutral Capsule at rest so they never look falsely pressed/selected)
         auto* actRow = new wxBoxSizer(wxHORIZONTAL);
         auto* setupBtn = new MacToolbarButton(m_idleScroll, wxID_ANY, wxString::FromUTF8("层叠与板框设置"),
-                                              MacIconId::None, MacButtonVariant::TintedAccent);
-        setupBtn->SetMinHeightDip(26);
+                                              MacIconId::None, MacButtonVariant::Capsule);
+        setupBtn->SetMinHeightDip(28);
         setupBtn->SetFlexibleWidth(true, 68);
         setupBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { sendAlignOp("board_setup"); });
         m_ovBtns.push_back(setupBtn);
 
         auto* drcBtn = new MacToolbarButton(m_idleScroll, wxID_ANY, wxString::FromUTF8("运行 DRC 检查"),
-                                            MacIconId::None, MacButtonVariant::Capsule);
-        drcBtn->SetMinHeightDip(26);
+                                            MacIconId::RuleCheck, MacButtonVariant::Capsule);
+        drcBtn->SetMinHeightDip(28);
         drcBtn->SetFlexibleWidth(true, 68);
-        drcBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { sendAlignOp("run_drc"); });
+        drcBtn->SetToolTip(wxString::FromUTF8("打开 PCB DRC 检查项配置，运行完毕自动同步到左侧检查栏"));
+        drcBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            if (m_host) m_host->OpenPcbDrcConfigDialog();
+        });
         m_ovBtns.push_back(drcBtn);
 
         actRow->Add(setupBtn, 1, wxRIGHT, FromDIP(6));
@@ -693,7 +794,7 @@ public:
         auto* hdrRow = new wxBoxSizer(wxHORIZONTAL);
         m_hdrLbl = new wxStaticText(m_card, wxID_ANY, wxString::FromUTF8("多选汇总与批量操作"),
                                     wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-        wxFont hf = m_hdrLbl->GetFont(); hf.SetPointSize(8); hf.SetWeight(wxFONTWEIGHT_BOLD); m_hdrLbl->SetFont(hf);
+        LixteenSetWindowFontRole(m_hdrLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY, wxFONTWEIGHT_BOLD);
         hdrRow->Add(m_hdrLbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
 
         auto* clrBtn = new MacToolbarButton(m_card, wxID_ANY, wxString::FromUTF8("取消全选"),
@@ -708,7 +809,7 @@ public:
 
         m_breakdownLbl = new wxStaticText(m_card, wxID_ANY, wxEmptyString,
                                           wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-        wxFont bf = m_breakdownLbl->GetFont(); bf.SetPointSize(8); m_breakdownLbl->SetFont(bf);
+        LixteenSetWindowFontRole(m_breakdownLbl, LIXTEEN_FONT_ROLE::CAPTION);
         m_breakdownLbl->Hide();
         cSz->Add(m_breakdownLbl, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
 
@@ -792,14 +893,22 @@ public:
 
     void SetSelectionCount(int aCount) override
     {
-        m_selCount = aCount;
         const bool isIdle = (aCount == 0);
-        if (m_idleScroll) m_idleScroll->Show(isIdle);
-        if (m_card)       m_card->Show(!isIdle);
-        if (m_hdrLbl)
-            m_hdrLbl->SetLabel(wxString::Format(wxString::FromUTF8("多选汇总 · %d 项"), aCount));
-        if (isIdle) RefreshSequoiaVerticalScroll(m_idleScroll);
-        Layout();
+        bool layoutChanged = false;
+        if (!m_selCountInit || m_selCount != aCount)
+        {
+            m_selCountInit = true;
+            m_selCount     = aCount;
+            if (SetWindowShownIfChanged(m_idleScroll, isIdle)) layoutChanged = true;
+            if (SetWindowShownIfChanged(m_card, !isIdle))      layoutChanged = true;
+            SetStaticTextIfChanged(m_hdrLbl, wxString::Format(wxString::FromUTF8("多选汇总 · %d 项"), aCount));
+            if (layoutChanged)
+            {
+                wxWindowUpdateLocker lock(this);
+                if (isIdle) RefreshSequoiaVerticalScroll(m_idleScroll);
+                Layout();
+            }
+        }
     }
 
     void UpdateFromStateJson(const nlohmann::json& aState) override
@@ -808,6 +917,7 @@ public:
         const int  cnt      = aState.value("selection_count", 0);
         const bool imperial = (aState.value("unit_system", std::string("metric")) == "imperial");
         SetSelectionCount(cnt);
+        bool layoutChanged = false;
 
         if (cnt == 0 && aState.contains("board_summary") && aState["board_summary"].is_object())
         {
@@ -818,7 +928,32 @@ public:
             const double bwMm    = bs.value("width_mm", 0.0);
             const double bhMm    = bs.value("height_mm", 0.0);
             const double areaCm2 = bs.value("area_cm2", 0.0);
-            const std::string maskFinish = bs.value("mask_finish", std::string("FR-4 标准工艺"));
+            const std::string rawFinish = bs.value("mask_finish", std::string());
+            auto localizeFinish = [](const std::string& s) -> std::string {
+                std::string low = s;
+                std::transform(low.begin(), low.end(), low.begin(),
+                               [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                if (low.empty() || low == "not specified" || low == "none" || low == "unspecified")
+                    return "标准工艺";
+                if (low.find("hasl") != std::string::npos && low.find("lead-free") != std::string::npos)
+                    return "无铅喷锡";
+                if (low.find("hasl") != std::string::npos)
+                    return "有铅喷锡";
+                if (low.find("enepig") != std::string::npos)
+                    return "化镍钯金";
+                if (low.find("enig") != std::string::npos)
+                    return "沉金 ENIG";
+                if (low.find("osp") != std::string::npos)
+                    return "OSP 工艺";
+                if (low.find("tin") != std::string::npos)
+                    return "沉锡";
+                if (low.find("silver") != std::string::npos)
+                    return "沉银";
+                if (low.find("hard gold") != std::string::npos)
+                    return "镀硬金";
+                return s;
+            };
+            const std::string maskFinish = localizeFinish(rawFinish);
 
             if (m_idleHeader)
             {
@@ -835,12 +970,12 @@ public:
                     char sbuf[64]{};
                     if (imperial)
                     {
-                        std::snprintf(vbuf, sizeof(vbuf), "%.0f × %.0f mil", bwMm / 0.0254, bhMm / 0.0254);
-                        std::snprintf(sbuf, sizeof(sbuf), "%.1f × %.1f mm · %.1f cm²", bwMm, bhMm, areaCm2);
+                        std::snprintf(vbuf, sizeof(vbuf), "%.0f×%.0f mil", bwMm / 0.0254, bhMm / 0.0254);
+                        std::snprintf(sbuf, sizeof(sbuf), "%.1f×%.1f mm · %.1f cm²", bwMm, bhMm, areaCm2);
                     }
                     else
                     {
-                        std::snprintf(vbuf, sizeof(vbuf), "%.1f × %.1f mm", bwMm, bhMm);
+                        std::snprintf(vbuf, sizeof(vbuf), "%.1f×%.1f mm", bwMm, bhMm);
                         std::snprintf(sbuf, sizeof(sbuf), "面积 %.1f cm²", areaCm2);
                     }
                     m_tileSize->SetMetric(vbuf, sbuf);
@@ -921,13 +1056,23 @@ public:
             }
             if (m_stackupList && bs.contains("stackup_layers") && bs["stackup_layers"].is_array())
             {
+                const size_t nextCnt = bs["stackup_layers"].size();
                 m_stackupList->SetLayers(bs["stackup_layers"]);
+                if (nextCnt != m_lastStackupCount)
+                {
+                    m_lastStackupCount = nextCnt;
+                    layoutChanged      = true;
+                }
             }
             if (m_flexSection)
             {
                 m_flexSection->UpdateFromBoardSummary(bs);
             }
-            RefreshSequoiaVerticalScroll(m_idleScroll);
+            if (m_pageSection)
+            {
+                m_pageSection->UpdateFromStateJson(aState);
+            }
+            if (layoutChanged) RefreshSequoiaVerticalScroll(m_idleScroll);
         }
 
         if (m_breakdownLbl)
@@ -952,15 +1097,15 @@ public:
                 addPart("文本", "texts");
                 addPart("图形", "shapes");
                 addPart("其他", "other");
-                m_breakdownLbl->SetLabel(wxString::FromUTF8(summary));
-                m_breakdownLbl->Show(!summary.empty());
+                SetStaticTextIfChanged(m_breakdownLbl, wxString::FromUTF8(summary));
+                if (SetWindowShownIfChanged(m_breakdownLbl, !summary.empty())) layoutChanged = true;
             }
             else
             {
-                m_breakdownLbl->Hide();
+                if (SetWindowShownIfChanged(m_breakdownLbl, false)) layoutChanged = true;
             }
         }
-        Layout();
+        if (layoutChanged) Layout();
     }
 
     void SetOnToggleNativeRaw(std::function<void(bool)> /*aCb*/) override {}
@@ -989,6 +1134,7 @@ public:
         if (m_stackupCard) m_stackupCard->SetCardColours(c.cardBg, c.cardBorder);
         if (m_stackupList) m_stackupList->ApplyTheme(aDark);
         if (m_flexSection) m_flexSection->ApplyTheme(aDark);
+        if (m_pageSection) m_pageSection->ApplyTheme(aDark);
         for (auto* b : m_ovBtns)
         {
             if (b)
@@ -1060,7 +1206,9 @@ private:
     LIXTEEN_WORKBENCH_HOST*        m_host            = nullptr;
     KIWAY_PLAYER*                  m_ownerPlayer     = nullptr;
     bool                           m_dark            = true;
-    int                            m_selCount        = 0;
+    int                            m_selCount        = -1;
+    bool                           m_selCountInit    = false;
+    size_t                         m_lastStackupCount = 0;
 
     // Board overview widgets (selCount == 0)
     wxScrolledWindow*              m_idleScroll      = nullptr;
@@ -1080,6 +1228,7 @@ private:
     MacCardPanel*                  m_stackupCard     = nullptr;
     BoardStackupList*              m_stackupList     = nullptr;
     RigidFlexInspectorSection*     m_flexSection     = nullptr;
+    PcbPageInspectorSection*       m_pageSection     = nullptr;
     std::vector<BoardMetricTile*>  m_metricTiles;
     std::vector<MacToolbarButton*> m_ovBtns;
 
@@ -1192,9 +1341,7 @@ private:
             {"\xE2\x86\x99", "\xE2\x86\x93", "\xE2\x86\x98"},
         };
 
-        wxFont f = GetFont();
-        f.SetPointSize(9);
-        f.SetWeight(wxFONTWEIGHT_BOLD);
+        wxFont f = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_BOLD);
 
         for (int r = 0; r < 3; ++r)
         {
@@ -1254,17 +1401,15 @@ public:
         // Header
         auto* hdrRow = new wxBoxSizer(wxHORIZONTAL);
         m_titleLbl   = new wxStaticText(this, wxID_ANY, wxString::FromUTF8("参数值属性"));
-        wxFont tf    = m_titleLbl->GetFont();
-        tf.SetPointSize(9);
-        tf.SetWeight(wxFONTWEIGHT_BOLD);
-        m_titleLbl->SetFont(tf);
+        LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_BOLD);
         hdrRow->Add(m_titleLbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
 
         m_badge = new MacStatusBadge(this, wxString::FromUTF8("Value"), MacBadgeTone::Accent, false);
         hdrRow->Add(m_badge, 0, wxALIGN_CENTER_VERTICAL);
         root->Add(hdrRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
 
-        m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxNO_BORDER);
+        m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                        wxVSCROLL | wxNO_BORDER | wxCLIP_CHILDREN);
         m_scroll->SetScrollRate(0, FromDIP(14));
         auto* sSz = new wxBoxSizer(wxVERTICAL);
 
@@ -1335,9 +1480,7 @@ public:
         auto* nameRow = new wxBoxSizer(wxHORIZONTAL);
         nameRow->Add(makeFormLabel(propCard, "字段名", 56), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
         m_nameValLbl = new wxStaticText(propCard, wxID_ANY, wxString::FromUTF8("Value"));
-        wxFont nf = m_nameValLbl->GetFont();
-        nf.SetPointSize(8);
-        m_nameValLbl->SetFont(nf);
+        LixteenSetWindowFontRole(m_nameValLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         nameRow->Add(m_nameValLbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
         m_nameEye = new MiniVectorToggleIcon(propCard, MiniVectorToggleIcon::Kind::Eye, m_dark, false,
                                              "在原理图中显示 / 隐藏字段名",
@@ -1389,9 +1532,7 @@ public:
 
         // Live parsed electrical parameter pill (e.g. "解析参数: 22uF · 耐压 25V · 封装 0805")
         m_parsedHintLbl = new wxStaticText(propCard, wxID_ANY, wxEmptyString);
-        wxFont hf = m_parsedHintLbl->GetFont();
-        hf.SetPointSize(7);
-        m_parsedHintLbl->SetFont(hf);
+        LixteenSetWindowFontRole(m_parsedHintLbl, LIXTEEN_FONT_ROLE::CAPTION);
         m_parsedHintLbl->Hide();
         propSz->Add(m_parsedHintLbl, 0, wxEXPAND | wxLEFT | wxBOTTOM, FromDIP(4));
 
@@ -1413,20 +1554,34 @@ public:
         propOut->Add(propSz, 1, wxEXPAND | wxALL, FromDIP(8));
         propCard->SetSizer(propOut);
 
-        // ---- Section 3: Font & 3x3 Justification (matches AD screenshot!) ----
-        auto* fontCard = addSection(sSz, "字体与对齐 (Font & Justification)", true);
+        // ---- Section 3: Font, Preset Size, Color & 3x3 Justification (matches AD compact bar!) ----
+        auto* fontCard = addSection(sSz, "字体、字号与对齐", true);
         auto* fontSz   = new wxBoxSizer(wxVERTICAL);
 
-        auto* szRow = new wxBoxSizer(wxHORIZONTAL);
-        m_fontUnitLbl = makeFormLabel(fontCard, "字号 (mm)", 56);
-        szRow->Add(m_fontUnitLbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
-        m_fontSzInput = MakeRoundedInput(fontCard, m_dark, "1.27", [this]() { commitFontSize(); }, 54);
-        m_allInputs.push_back(m_fontSzInput);
-        szRow->Add(m_fontSzInput.shell, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+        auto* barRow = new wxBoxSizer(wxHORIZONTAL);
+        m_fontPicker = new FontPickerButton(fontCard, m_dark, [this](const std::string& aFont) {
+            commitFieldPatch({{"font", aFont}});
+        }, 26);
+        m_sizeCombo = new PresetFontSizeCombo(fontCard, m_dark, PresetFontSizeCombo::Mode::SchematicPt,
+                                              [this](double aMm) {
+                                                  commitFieldPatch({{"font_size_mm", aMm}});
+                                              }, 26);
+        m_sizeCombo->SetMinSize(FromDIP(wxSize(76, 26)));
+        m_colorBtn = new InlineColorSwatchButton(
+            fontCard, m_dark,
+            [this](const std::string& aHex) { commitFieldPatch({{"color_hex", aHex}}); },
+            [this]() { commitFieldPatch({{"reset_default_color", true}}); },
+            26);
+        barRow->Add(m_fontPicker, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
+        barRow->Add(m_sizeCombo, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
+        barRow->Add(m_colorBtn, 0, wxALIGN_CENTER_VERTICAL);
+        fontSz->Add(barRow, 0, wxEXPAND | wxBOTTOM, FromDIP(7));
 
+        auto* szRow = new wxBoxSizer(wxHORIZONTAL);
         m_boldBtn = new MacToolbarButton(fontCard, wxID_ANY, wxString::FromUTF8("B"),
                                          MacIconId::None, MacButtonVariant::Capsule);
-        m_boldBtn->SetMinSize(FromDIP(wxSize(28, 22)));
+        m_boldBtn->SetMinSize(FromDIP(wxSize(28, 24)));
+        m_boldBtn->SetMinHeightDip(24);
         m_boldBtn->SetToolTip(wxString::FromUTF8("粗体 (Bold)"));
         m_boldBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
             commitFieldPatch({{"bold", !m_fieldState.value("bold", false)}});
@@ -1436,17 +1591,42 @@ public:
 
         m_italicBtn = new MacToolbarButton(fontCard, wxID_ANY, wxString::FromUTF8("I"),
                                            MacIconId::None, MacButtonVariant::Capsule);
-        m_italicBtn->SetMinSize(FromDIP(wxSize(28, 22)));
+        m_italicBtn->SetMinSize(FromDIP(wxSize(28, 24)));
+        m_italicBtn->SetMinHeightDip(24);
         m_italicBtn->SetToolTip(wxString::FromUTF8("斜体 (Italic)"));
         m_italicBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
             commitFieldPatch({{"italic", !m_fieldState.value("italic", false)}});
         });
         m_innerBtns.push_back(m_italicBtn);
         szRow->Add(m_italicBtn, 0, wxALIGN_CENTER_VERTICAL);
+        szRow->AddStretchSpacer(1);
+
+        auto* szDownBtn = new MacToolbarButton(fontCard, wxID_ANY, wxString::FromUTF8("A-"),
+                                               MacIconId::None, MacButtonVariant::Capsule);
+        szDownBtn->SetMinSize(FromDIP(wxSize(32, 24)));
+        szDownBtn->SetMinHeightDip(24);
+        szDownBtn->SetToolTip(wxString::FromUTF8("减小一档常用字号"));
+        szDownBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            if (m_sizeCombo) m_sizeCombo->StepSize(-1);
+        });
+        m_innerBtns.push_back(szDownBtn);
+        szRow->Add(szDownBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+
+        auto* szUpBtn = new MacToolbarButton(fontCard, wxID_ANY, wxString::FromUTF8("A+"),
+                                             MacIconId::None, MacButtonVariant::Capsule);
+        szUpBtn->SetMinSize(FromDIP(wxSize(32, 24)));
+        szUpBtn->SetMinHeightDip(24);
+        szUpBtn->SetToolTip(wxString::FromUTF8("增大一档常用字号"));
+        szUpBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            if (m_sizeCombo) m_sizeCombo->StepSize(+1);
+        });
+        m_innerBtns.push_back(szUpBtn);
+        szRow->Add(szUpBtn, 0, wxALIGN_CENTER_VERTICAL);
         fontSz->Add(szRow, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
 
         auto* justRow = new wxBoxSizer(wxHORIZONTAL);
-        justRow->Add(makeFormLabel(fontCard, "对齐方式", 56), 0, wxALIGN_TOP | wxTOP | wxRIGHT, FromDIP(6));
+        m_fontUnitLbl = makeFormLabel(fontCard, "对齐 · 左下", 56);
+        justRow->Add(m_fontUnitLbl, 0, wxALIGN_TOP | wxTOP | wxRIGHT, FromDIP(6));
         m_justGrid = new FieldJustificationGrid(fontCard, m_dark, [this](int aH, int aV) {
             commitFieldPatch({{"h_justify", aH}, {"v_justify", aV}});
         });
@@ -1480,12 +1660,13 @@ public:
         const std::string text   = m_fieldState.value("text", std::string());
         const std::string pRef   = m_fieldState.value("parent_ref", std::string());
         const bool        isPwr  = m_fieldState.value("is_power_parent", false);
+        bool              layoutChanged = false;
 
         if (m_titleLbl)
         {
             std::string title = (fId == "VALUE") ? "数值属性" : (fId == "REFERENCE" ? "位号属性" : "字段属性");
             if (!pRef.empty()) title += " · " + pRef;
-            m_titleLbl->SetLabel(wxString::FromUTF8(title));
+            SetStaticTextIfChanged(m_titleLbl, wxString::FromUTF8(title));
         }
         if (m_badge)
         {
@@ -1494,15 +1675,15 @@ public:
         if (m_parentBtn)
         {
             m_parentBtn->SetLabel(wxString::FromUTF8(pRef.empty() ? "所属器件" : pRef));
-            m_parentBtn->Show(!pRef.empty());
+            if (SetWindowShownIfChanged(m_parentBtn, !pRef.empty())) layoutChanged = true;
         }
         if (m_swapBtn)
         {
-            m_swapBtn->Show(!pRef.empty() && !isPwr);
+            if (SetWindowShownIfChanged(m_swapBtn, !pRef.empty() && !isPwr)) layoutChanged = true;
         }
         if (m_nameValLbl)
         {
-            m_nameValLbl->SetLabel(wxString::FromUTF8(fName.empty() ? fId : fName));
+            SetStaticTextIfChanged(m_nameValLbl, wxString::FromUTF8(fName.empty() ? fId : fName));
         }
 
         auto setTextSafe = [](wxTextCtrl* aCtrl, const std::string& aVal) {
@@ -1512,13 +1693,22 @@ public:
         };
 
         const std::string unitTag = m_imperial ? "mil" : "mm";
-        if (m_unitLbl) m_unitLbl->SetLabel(wxString::FromUTF8("(X/Y) " + unitTag));
-        if (m_fontUnitLbl) m_fontUnitLbl->SetLabel(wxString::FromUTF8("字号 (" + unitTag + ")"));
+        SetStaticTextIfChanged(m_unitLbl, wxString::FromUTF8("(X/Y) " + unitTag));
 
         setTextSafe(m_xInput.ctrl, FormatCoordForUnit(m_fieldState.value("x_mm", 0.0), m_imperial));
         setTextSafe(m_yInput.ctrl, FormatCoordForUnit(m_fieldState.value("y_mm", 0.0), m_imperial));
         setTextSafe(m_valInput.ctrl, text);
-        setTextSafe(m_fontSzInput.ctrl, FormatCoordForUnit(m_fieldState.value("font_size_mm", 1.27), m_imperial));
+
+        if (m_fontPicker) m_fontPicker->SetFontName(m_fieldState.value("font", std::string()));
+        if (m_sizeCombo)  m_sizeCombo->SetSizeMm(m_fieldState.value("font_size_mm", 1.27), m_imperial);
+        if (m_colorBtn)
+        {
+            m_colorBtn->SetColorState(
+                m_fieldState.value("color_hex", std::string()),
+                m_fieldState.value("effective_default_color_hex", std::string("#0F3D7A")));
+        }
+        SetStaticTextIfChanged(m_fontUnitLbl, wxString::FromUTF8(
+            FormatAlignLabelZh(m_fieldState.value("h_justify", -1), m_fieldState.value("v_justify", 0))));
 
         if (m_rotSeg)
         {
@@ -1544,11 +1734,13 @@ public:
             m_justGrid->SetJustify(m_fieldState.value("h_justify", -1), m_fieldState.value("v_justify", 0));
         }
 
-        updateParsedSpecBanner(text);
+        if (updateParsedSpecBanner(text)) layoutChanged = true;
 
         m_syncing = false;
-        m_scroll->FitInside();
-        Layout();
+        if (layoutChanged)
+        {
+            RefreshSequoiaVerticalScroll(m_scroll);
+        }
     }
 
     bool FocusValueInput() override
@@ -1610,7 +1802,10 @@ public:
             m_rotSeg->SetBackgroundColour(c.cardBg);
             m_rotSeg->ApplyTheme(aDark);
         }
-        if (m_justGrid) m_justGrid->ApplyTheme(aDark);
+        if (m_fontPicker) m_fontPicker->ApplyTheme(aDark);
+        if (m_sizeCombo)  m_sizeCombo->ApplyTheme(aDark);
+        if (m_colorBtn)   m_colorBtn->ApplyTheme(aDark);
+        if (m_justGrid)   m_justGrid->ApplyTheme(aDark);
         SyncScrollWidthClamp(m_scroll);
         Refresh(false);
     }
@@ -1622,9 +1817,7 @@ private:
         auto* hdr  = new InspectorSectionHeader(
             m_scroll, aTitle, m_dark, aDefaultExpanded,
             [this, card](bool aExp) {
-                card->Show(aExp);
-                SyncScrollWidthClamp(m_scroll);
-                Layout();
+                ToggleInspectorSectionSmooth(m_scroll, this, card, aExp);
             });
         aTargetSz->Add(hdr, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(5));
         aTargetSz->Add(card, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(3));
@@ -1639,21 +1832,18 @@ private:
         auto* st = new wxStaticText(aParent, wxID_ANY, wxString::FromUTF8(aText),
                                     wxDefaultPosition, FromDIP(wxSize(aWidthDip, -1)),
                                     wxALIGN_RIGHT | wxST_NO_AUTORESIZE);
-        wxFont f = st->GetFont();
-        f.SetPointSize(8);
-        st->SetFont(f);
+        LixteenSetWindowFontRole(st, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         m_formLabels.push_back(st);
         return st;
     }
 
-    void updateParsedSpecBanner(const std::string& aValText)
+    bool updateParsedSpecBanner(const std::string& aValText)
     {
-        if (!m_parsedHintLbl) return;
+        if (!m_parsedHintLbl) return false;
         const std::string fId = m_fieldState.value("field_id", std::string("VALUE"));
         if (fId != "VALUE" || m_fieldState.value("is_power_parent", false))
         {
-            m_parsedHintLbl->Hide();
-            return;
+            return SetWindowShownIfChanged(m_parsedHintLbl, false);
         }
         const auto parsed = lixteen::library::ParseComponentValueAndSpecs(
             m_fieldState.value("parent_ref", std::string()),
@@ -1684,12 +1874,17 @@ private:
                 hint += ab;
             }
             if (!parsed.package_code.empty()) hint += " · " + parsed.package_code;
-            m_parsedHintLbl->SetLabel(wxString::FromUTF8(hint));
-            m_parsedHintLbl->Show();
+            const int maxW = std::max(FromDIP(140), (m_scroll ? m_scroll->GetClientSize().x : GetClientSize().x) - FromDIP(38));
+            const wxString wrapped = WrapTextCjkPx(m_parsedHintLbl, m_parsedHintLbl->GetFont(),
+                                                   wxString::FromUTF8(hint), maxW);
+            m_parsedHintLbl->SetMinSize(wxSize(0, -1));
+            const bool txtCh = SetStaticTextIfChanged(m_parsedHintLbl, wrapped);
+            const bool visCh = SetWindowShownIfChanged(m_parsedHintLbl, true);
+            return txtCh || visCh;
         }
         else
         {
-            m_parsedHintLbl->Hide();
+            return SetWindowShownIfChanged(m_parsedHintLbl, false);
         }
     }
 
@@ -1740,18 +1935,6 @@ private:
         }
     }
 
-    void commitFontSize()
-    {
-        if (m_syncing || !m_fontSzInput.ctrl) return;
-        double sv = 0.0;
-        if (!ParseDoubleFlexible(SafeUtf8(m_fontSzInput.ctrl->GetValue()), sv) || sv <= 0.0) return;
-        const double szMm = m_imperial ? (sv * 0.0254) : sv;
-        if (std::abs(szMm - m_fieldState.value("font_size_mm", 1.27)) > 1e-3)
-        {
-            commitFieldPatch({{"font_size_mm", szMm}});
-        }
-    }
-
     LIXTEEN_WORKBENCH_HOST*              m_host          = nullptr;
     KIWAY_PLAYER*                        m_ownerPlayer   = nullptr;
     bool                                 m_dark          = true;
@@ -1769,7 +1952,9 @@ private:
     RoundedInputBox                      m_xInput;
     RoundedInputBox                      m_yInput;
     RoundedInputBox                      m_valInput;
-    RoundedInputBox                      m_fontSzInput;
+    FontPickerButton*                    m_fontPicker    = nullptr;
+    PresetFontSizeCombo*                 m_sizeCombo     = nullptr;
+    InlineColorSwatchButton*             m_colorBtn      = nullptr;
     MacSegmentedControl*                 m_rotSeg        = nullptr;
     MacToolbarButton*                    m_parentBtn     = nullptr;
     MacToolbarButton*                    m_swapBtn       = nullptr;
@@ -1804,17 +1989,15 @@ public:
 
         auto* hdrRow = new wxBoxSizer(wxHORIZONTAL);
         m_titleLbl   = new wxStaticText(this, wxID_ANY, wxString::FromUTF8("原理图图纸"));
-        wxFont tf    = m_titleLbl->GetFont();
-        tf.SetPointSize(9);
-        tf.SetWeight(wxFONTWEIGHT_BOLD);
-        m_titleLbl->SetFont(tf);
+        LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_BOLD);
         hdrRow->Add(m_titleLbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
 
         m_badge = new MacStatusBadge(this, wxString::FromUTF8("A4 横"), MacBadgeTone::Accent, false);
         hdrRow->Add(m_badge, 0, wxALIGN_CENTER_VERTICAL);
         root->Add(hdrRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
 
-        m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxNO_BORDER);
+        m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                        wxVSCROLL | wxNO_BORDER | wxCLIP_CHILDREN);
         m_scroll->SetScrollRate(0, FromDIP(14));
         auto* sSz = new wxBoxSizer(wxVERTICAL);
 
@@ -1878,7 +2061,7 @@ public:
         sizeSz->Add(customRow, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
 
         m_autoFitIsoBtn = new MacToolbarButton(sizeCard, wxID_ANY, wxString::FromUTF8("按器件自动适配图幅 (ISO)"),
-                                               MacIconId::Refresh, MacButtonVariant::TintedAccent);
+                                               MacIconId::Refresh, MacButtonVariant::Capsule);
         m_autoFitIsoBtn->SetMinHeightDip(26);
         m_autoFitIsoBtn->SetToolTip(wxString::FromUTF8("自动测算当前摆放器件范围，匹配最小合适标准图幅 (A4~A0) 并居中对齐格点"));
         m_autoFitIsoBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -1898,11 +2081,10 @@ public:
         sizeSz->Add(m_autoFitCustomBtn, 0, wxEXPAND | wxBOTTOM, FromDIP(4));
 
         m_contentSizeLbl = new wxStaticText(sizeCard, wxID_ANY, wxString::FromUTF8("当前摆放范围: 0 × 0 mm"));
-        wxFont cf = m_contentSizeLbl->GetFont();
-        cf.SetPointSize(8);
-        m_contentSizeLbl->SetFont(cf);
+        m_contentSizeLbl->SetMinSize(wxSize(0, -1));
+        LixteenSetWindowFontRole(m_contentSizeLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         m_secondaryLabels.push_back(m_contentSizeLbl);
-        sizeSz->Add(m_contentSizeLbl, 0, wxEXPAND | wxTOP, FromDIP(2));
+        sizeSz->Add(m_contentSizeLbl, 0, wxEXPAND | wxTOP, FromDIP(4));
 
         auto* sizeOut = new wxBoxSizer(wxVERTICAL);
         sizeOut->Add(sizeSz, 1, wxEXPAND | wxALL, FromDIP(8));
@@ -1927,8 +2109,9 @@ public:
         protSz->Add(m_protectBtn, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
 
         m_outsideLbl = new wxStaticText(protCard, wxID_ANY, wxString::FromUTF8("✓ 全部对象位于原理图页内"));
-        m_outsideLbl->SetFont(cf);
-        protSz->Add(m_outsideLbl, 0, wxEXPAND | wxBOTTOM, FromDIP(4));
+        m_outsideLbl->SetMinSize(wxSize(0, -1));
+        LixteenSetWindowFontRole(m_outsideLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY, wxFONTWEIGHT_SEMIBOLD);
+        protSz->Add(m_outsideLbl, 0, wxEXPAND | wxTOP | wxBOTTOM, FromDIP(4));
 
         m_recenterBtn = new MacToolbarButton(protCard, wxID_ANY, wxString::FromUTF8("超界对象一键归位 / 自动扩页"),
                                              MacIconId::AlignLeft, MacButtonVariant::Capsule);
@@ -1941,7 +2124,8 @@ public:
         protSz->Add(m_recenterBtn, 0, wxEXPAND);
 
         m_statusMsgLbl = new wxStaticText(protCard, wxID_ANY, wxEmptyString);
-        m_statusMsgLbl->SetFont(cf);
+        m_statusMsgLbl->SetMinSize(wxSize(0, -1));
+        LixteenSetWindowFontRole(m_statusMsgLbl, LIXTEEN_FONT_ROLE::CAPTION);
         m_statusMsgLbl->Hide();
         protSz->Add(m_statusMsgLbl, 0, wxEXPAND | wxTOP, FromDIP(4));
 
@@ -1949,33 +2133,194 @@ public:
         protOut->Add(protSz, 1, wxEXPAND | wxALL, FromDIP(8));
         protCard->SetSizer(protOut);
 
-        // ---- Section 3: Title Block ----
-        auto* tbCard = addSection(sSz, "标题栏信息 (Title Block)", false);
+        // ---- Section 3: Title Block (Auto-Generated + Custom Override) ----
+        auto* tbCard = addSection(sSz, "标题栏信息 (Title Block)", true);
         auto* tbSz   = new wxBoxSizer(wxVERTICAL);
 
-        auto addTbRow = [&](const char* aLbl, RoundedInputBox& aOut, const char* aKey) {
+        m_tbMetaLbl = new wxStaticText(tbCard, wxID_ANY, wxString::FromUTF8("第 1 / 1 页 · 112 × 18 mm（右下角自动适配）"));
+        m_tbMetaLbl->SetMinSize(wxSize(0, -1));
+        LixteenSetWindowFontRole(m_tbMetaLbl, LIXTEEN_FONT_ROLE::CAPTION);
+        m_secondaryLabels.push_back(m_tbMetaLbl);
+        tbSz->Add(m_tbMetaLbl, 0, wxEXPAND | wxBOTTOM, FromDIP(5));
+
+        m_tbStyleSeg = new MacSegmentedControl(tbCard, wxID_ANY, {
+            {MacIconId::None, wxString::FromUTF8("精简3行"), wxString::FromUTF8("工程精简 3 行标题栏（默认推荐）")},
+            {MacIconId::None, wxString::FromUTF8("经典3行"), wxString::FromUTF8("经典双区 3 行标题栏")},
+            {MacIconId::None, wxString::FromUTF8("超薄2行"), wxString::FromUTF8("超薄紧凑 2 行（最省画布）")},
+        });
+        m_tbStyleSeg->SetUseParentBg(true);
+        m_tbStyleSeg->SetSegmentMetricsDip(32, 22);
+        m_tbStyleSeg->SetFlexibleWidth(true, 96);
+        m_tbStyleSeg->SetOnChanged([this](int aIdx) {
+            static constexpr const char* kStyles[] = {"slim3", "classic3", "ultra2"};
+            if (aIdx >= 0 && aIdx < 3)
+                commitPagePatch({{"tb_style", kStyles[aIdx]}});
+        });
+        tbSz->Add(m_tbStyleSeg, 0, wxEXPAND | wxBOTTOM, FromDIP(5));
+
+        auto* langZoneRow = new wxBoxSizer(wxHORIZONTAL);
+        m_tbLangSeg = new MacSegmentedControl(tbCard, wxID_ANY, {
+            {MacIconId::None, wxString::FromUTF8("中文"), wxString::FromUTF8("中文标题栏小标签")},
+            {MacIconId::None, wxString::FromUTF8("EN"),   wxString::FromUTF8("英文标题栏小标签")},
+        });
+        m_tbLangSeg->SetUseParentBg(true);
+        m_tbLangSeg->SetSegmentMetricsDip(28, 22);
+        m_tbLangSeg->SetFlexibleWidth(true, 64);
+        m_tbLangSeg->SetOnChanged([this](int aIdx) {
+            commitPagePatch({{"tb_lang", aIdx == 1 ? "en" : "zh"}});
+        });
+        langZoneRow->Add(m_tbLangSeg, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
+
+        m_tbZonesBtn = new MacToolbarButton(tbCard, wxID_ANY, wxString::FromUTF8("坐标带"),
+                                            MacIconId::None, MacButtonVariant::Capsule);
+        m_tbZonesBtn->SetMinHeightDip(22);
+        m_tbZonesBtn->SetStatusDot(true, false);
+        m_tbZonesBtn->SetToolTip(wxString::FromUTF8("显示或隐藏四边参考坐标分区带 (1..N / A..Z)"));
+        m_tbZonesBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            commitPagePatch({{"tb_zones", !m_tbZones}});
+        });
+        m_innerBtns.push_back(m_tbZonesBtn);
+        langZoneRow->Add(m_tbZonesBtn, 0, wxALIGN_CENTER_VERTICAL);
+        tbSz->Add(langZoneRow, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
+
+        auto addTbRow = [&](const char* aLbl, RoundedInputBox& aOut, const char* aKey, const char* aHint) {
             auto* row = new wxBoxSizer(wxHORIZONTAL);
-            row->Add(makeFormLabel(tbCard, aLbl, 46), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
-            aOut = MakeRoundedInput(tbCard, m_dark, aLbl, [this, aKey, &aOut]() {
+            row->Add(makeFormLabel(tbCard, aLbl, 48), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+            aOut = MakeRoundedInput(tbCard, m_dark, aHint, [this, aKey, &aOut]() {
                 if (m_syncing || !aOut.ctrl) return;
                 commitPagePatch({{aKey, SafeUtf8(aOut.ctrl->GetValue())}});
             });
             m_allInputs.push_back(aOut);
             row->Add(aOut.shell, 1, wxALIGN_CENTER_VERTICAL);
-            tbSz->Add(row, 0, wxEXPAND | wxBOTTOM, FromDIP(5));
+            tbSz->Add(row, 0, wxEXPAND | wxBOTTOM, FromDIP(4));
         };
-        addTbRow("标题", m_titleInput, "title");
-        addTbRow("版本", m_revInput, "rev");
-        addTbRow("公司", m_companyInput, "company");
 
+        addTbRow("图纸名称", m_titleInput, "title", "留空自动取当前图纸页名");
+        addTbRow("项目名称", m_projectInput, "project_name", "留空自动取当前工程名");
+        addTbRow("公司", m_companyInput, "company", "公司/单位（自动记住）");
+
+        auto* revAuthRow = new wxBoxSizer(wxHORIZONTAL);
+        revAuthRow->Add(makeFormLabel(tbCard, "版本", 48), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+        m_revInput = MakeRoundedInput(tbCard, m_dark, "V1.0", [this]() {
+            if (m_syncing || !m_revInput.ctrl) return;
+            commitPagePatch({{"rev", SafeUtf8(m_revInput.ctrl->GetValue())}});
+        }, 44);
+        m_allInputs.push_back(m_revInput);
+        revAuthRow->Add(m_revInput.shell, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
+        revAuthRow->Add(makeFormLabel(tbCard, "作者", 28), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+        m_authorInput = MakeRoundedInput(tbCard, m_dark, "自动", [this]() {
+            if (m_syncing || !m_authorInput.ctrl) return;
+            commitPagePatch({{"author", SafeUtf8(m_authorInput.ctrl->GetValue())}});
+        }, 48);
+        m_allInputs.push_back(m_authorInput);
+        revAuthRow->Add(m_authorInput.shell, 1, wxALIGN_CENTER_VERTICAL);
+        tbSz->Add(revAuthRow, 0, wxEXPAND | wxBOTTOM, FromDIP(4));
+
+        auto* chkNoteRow = new wxBoxSizer(wxHORIZONTAL);
+        chkNoteRow->Add(makeFormLabel(tbCard, "审核", 48), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+        m_reviewerInput = MakeRoundedInput(tbCard, m_dark, "选填", [this]() {
+            if (m_syncing || !m_reviewerInput.ctrl) return;
+            commitPagePatch({{"reviewer", SafeUtf8(m_reviewerInput.ctrl->GetValue())}});
+        }, 44);
+        m_allInputs.push_back(m_reviewerInput);
+        chkNoteRow->Add(m_reviewerInput.shell, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
+        chkNoteRow->Add(makeFormLabel(tbCard, "备注", 28), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+        m_notesInput = MakeRoundedInput(tbCard, m_dark, "选填", [this]() {
+            if (m_syncing || !m_notesInput.ctrl) return;
+            commitPagePatch({{"notes", SafeUtf8(m_notesInput.ctrl->GetValue())}});
+        }, 48);
+        m_allInputs.push_back(m_notesInput);
+        chkNoteRow->Add(m_notesInput.shell, 1, wxALIGN_CENTER_VERTICAL);
+        tbSz->Add(chkNoteRow, 0, wxEXPAND | wxBOTTOM, FromDIP(4));
+
+        auto* dateRow = new wxBoxSizer(wxHORIZONTAL);
+        dateRow->Add(makeFormLabel(tbCard, "日期", 48), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+        m_dateInput = MakeRoundedInput(tbCard, m_dark, "自动日期", [this]() {
+            if (m_syncing || !m_dateInput.ctrl) return;
+            commitPagePatch({{"date_mode", "fixed"}, {"date", SafeUtf8(m_dateInput.ctrl->GetValue())}});
+        }, 60);
+        m_allInputs.push_back(m_dateInput);
+        dateRow->Add(m_dateInput.shell, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+        m_nowDateBtn = new MacToolbarButton(tbCard, wxID_ANY, wxString::FromUTF8("此刻"),
+                                            MacIconId::None, MacButtonVariant::Capsule);
+        m_nowDateBtn->SetMinHeightDip(22);
+        m_nowDateBtn->SetToolTip(wxString::FromUTF8("填入当前本地日期与时间并锁定"));
+        m_nowDateBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            const wxString stamp = wxDateTime::Now().Format(wxS("%Y-%m-%d %H:%M"));
+            commitPagePatch({{"date_mode", "fixed"}, {"date", SafeUtf8(stamp)}});
+        });
+        m_innerBtns.push_back(m_nowDateBtn);
+        dateRow->Add(m_nowDateBtn, 0, wxALIGN_CENTER_VERTICAL);
+        tbSz->Add(dateRow, 0, wxEXPAND | wxBOTTOM, FromDIP(4));
+
+        auto* dmRow = new wxBoxSizer(wxHORIZONTAL);
+        dmRow->Add(makeFormLabel(tbCard, "时间", 48), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+        m_tbDateModeSeg = new MacSegmentedControl(tbCard, wxID_ANY, {
+            {MacIconId::None, wxString::FromUTF8("自动日"), wxString::FromUTF8("自动跟随当前日期")},
+            {MacIconId::None, wxString::FromUTF8("日期+时"), wxString::FromUTF8("自动跟随日期与时间")},
+            {MacIconId::None, wxString::FromUTF8("固定"),   wxString::FromUTF8("手动固定日期文本")},
+        });
+        m_tbDateModeSeg->SetUseParentBg(true);
+        m_tbDateModeSeg->SetSegmentMetricsDip(28, 22);
+        m_tbDateModeSeg->SetFlexibleWidth(true, 88);
+        m_tbDateModeSeg->SetOnChanged([this](int aIdx) {
+            if (aIdx == 0)
+                commitPagePatch({{"date_mode", "auto_date"}});
+            else if (aIdx == 1)
+                commitPagePatch({{"date_mode", "auto_dt"}});
+            else
+            {
+                const std::string cur = m_dateInput.ctrl ? SafeUtf8(m_dateInput.ctrl->GetValue()) : "";
+                commitPagePatch({{"date_mode", "fixed"},
+                                 {"date", cur.empty() ? SafeUtf8(wxDateTime::Now().Format(wxS("%Y-%m-%d %H:%M"))) : cur}});
+            }
+        });
+        dmRow->Add(m_tbDateModeSeg, 1, wxALIGN_CENTER_VERTICAL);
+        tbSz->Add(dmRow, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
+
+        auto* actRow1 = new wxBoxSizer(wxHORIZONTAL);
+        m_syncAllBtn = new MacToolbarButton(tbCard, wxID_ANY, wxString::FromUTF8("同步全工程页"),
+                                            MacIconId::Refresh, MacButtonVariant::Capsule);
+        m_syncAllBtn->SetMinHeightDip(24);
+        m_syncAllBtn->SetToolTip(wxString::FromUTF8("将项目名称、公司、版本、作者、审核与备注一键同步到全工程所有原理图页"));
+        m_syncAllBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            commitPagePatch({{"sync_shared_all_sheets", true}});
+        });
+        m_innerBtns.push_back(m_syncAllBtn);
+        actRow1->Add(m_syncAllBtn, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+
+        m_resetAutoBtn = new MacToolbarButton(tbCard, wxID_ANY, wxString::FromUTF8("恢复自动"),
+                                              MacIconId::None, MacButtonVariant::Capsule);
+        m_resetAutoBtn->SetMinHeightDip(24);
+        m_resetAutoBtn->SetToolTip(wxString::FromUTF8("清空当前页手动覆盖，自动生成图纸名称、项目名称、版本、作者与日期"));
+        m_resetAutoBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            commitPagePatch({{"reset_auto_fields", true}});
+        });
+        m_innerBtns.push_back(m_resetAutoBtn);
+        actRow1->Add(m_resetAutoBtn, 0, wxALIGN_CENTER_VERTICAL);
+        tbSz->Add(actRow1, 0, wxEXPAND | wxBOTTOM, FromDIP(4));
+
+        auto* actRow2 = new wxBoxSizer(wxHORIZONTAL);
         m_fullSetupBtn = new MacToolbarButton(tbCard, wxID_ANY, wxString::FromUTF8("完整页面与图框设置..."),
                                               MacIconId::None, MacButtonVariant::Capsule);
         m_fullSetupBtn->SetMinHeightDip(24);
+        m_fullSetupBtn->SetToolTip(wxString::FromUTF8("立即打开页面与图框标题栏设置窗口（支持矢量预览与自定义 .kicad_wks）"));
         m_fullSetupBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
             commitPagePatch({{"open_page_setup_dialog", true}});
         });
         m_innerBtns.push_back(m_fullSetupBtn);
-        tbSz->Add(m_fullSetupBtn, 0, wxEXPAND | wxTOP, FromDIP(2));
+        actRow2->Add(m_fullSetupBtn, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+
+        m_focusCornerBtn = new MacToolbarButton(tbCard, wxID_ANY, wxString::FromUTF8("看右下角"),
+                                                MacIconId::None, MacButtonVariant::Capsule);
+        m_focusCornerBtn->SetMinHeightDip(24);
+        m_focusCornerBtn->SetToolTip(wxString::FromUTF8("将画布定位并放大到右下角标题栏方便核对"));
+        m_focusCornerBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            commitPagePatch({{"focus_title_block", true}});
+        });
+        m_innerBtns.push_back(m_focusCornerBtn);
+        actRow2->Add(m_focusCornerBtn, 0, wxALIGN_CENTER_VERTICAL);
+        tbSz->Add(actRow2, 0, wxEXPAND | wxTOP, FromDIP(1));
 
         auto* tbOut = new wxBoxSizer(wxVERTICAL);
         tbOut->Add(tbSz, 1, wxEXPAND | wxALL, FromDIP(8));
@@ -1993,8 +2338,22 @@ public:
         if (!aState.is_object() || !aState.contains("page") || !aState["page"].is_object())
             return;
 
-        m_syncing = true;
         const auto& pg = aState["page"];
+        const int   wrapAvailW = std::max(
+            FromDIP(140),
+            (m_scroll ? m_scroll->GetClientSize().x : GetClientSize().x) - FromDIP(38));
+        if (m_hasLastPage && pg == m_lastPageJson && !m_statusLayoutDirty &&
+            std::abs(wrapAvailW - m_lastWrapW) < FromDIP(8))
+        {
+            return;
+        }
+        m_lastPageJson      = pg;
+        m_hasLastPage       = true;
+        m_lastWrapW         = wrapAvailW;
+        bool layoutChanged  = m_statusLayoutDirty;
+        m_statusLayoutDirty = false;
+
+        m_syncing = true;
         const std::string pType = pg.value("type", std::string("A4"));
         const bool isCustom     = pg.value("is_custom", false);
         m_portrait              = pg.value("portrait", false);
@@ -2045,8 +2404,11 @@ public:
         setTextSafe(m_hInput.ctrl, hBuf);
         if (m_contentSizeLbl)
         {
-            m_contentSizeLbl->SetLabel(wxString::FromUTF8(cBuf));
-            m_contentSizeLbl->Wrap(std::max(FromDIP(150), GetClientSize().x - FromDIP(36)));
+            const wxString wrapped = WrapTextCjkPx(
+                m_contentSizeLbl, m_contentSizeLbl->GetFont(), wxString::FromUTF8(cBuf), wrapAvailW);
+            const int prevLines = m_contentSizeLbl->GetLabel().Freq(wxS('\n'));
+            if (SetStaticTextIfChanged(m_contentSizeLbl, wrapped) && wrapped.Freq(wxS('\n')) != prevLines)
+                layoutChanged = true;
         }
 
         if (m_protectBtn)
@@ -2058,26 +2420,85 @@ public:
         const MacThemePalette pal = GetMacPalette(m_dark);
         if (m_outsideLbl)
         {
-            if (outsideCnt > 0)
-            {
-                m_outsideLbl->SetLabel(wxString::Format(wxString::FromUTF8("⚠ 检测到 %d 个对象超出当前图幅边界"), outsideCnt));
-                m_outsideLbl->SetForegroundColour(pal.accentAmber);
-            }
-            else
-            {
-                m_outsideLbl->SetLabel(wxString::FromUTF8("✓ 全部对象均位于原理图页内"));
-                m_outsideLbl->SetForegroundColour(pal.accentGreen);
-            }
+            const wxString rawOut = outsideCnt > 0
+                ? wxString::Format(wxString::FromUTF8("⚠ 检测到 %d 个对象超出当前图幅边界"), outsideCnt)
+                : wxString::FromUTF8("✓ 全部对象均位于原理图页内");
+            const wxString wrapped = WrapTextCjkPx(m_outsideLbl, m_outsideLbl->GetFont(), rawOut, wrapAvailW);
+            const wxColour fg = outsideCnt > 0 ? pal.accentAmber : pal.accentGreen;
+            const int prevLines = m_outsideLbl->GetLabel().Freq(wxS('\n'));
+            if (SetStaticTextIfChanged(m_outsideLbl, wrapped, &fg) && wrapped.Freq(wxS('\n')) != prevLines)
+                layoutChanged = true;
         }
-        if (m_recenterBtn) m_recenterBtn->Show(outsideCnt > 0);
+        if (SetWindowShownIfChanged(m_recenterBtn, outsideCnt > 0))
+            layoutChanged = true;
+
+        const std::string pgNum   = pg.value("page_number", std::string("1"));
+        const int         pgCnt   = std::max(1, pg.value("page_count", 1));
+        const double      tbWMm   = pg.value("tb_width_mm", 112.0);
+        const double      tbHMm   = pg.value("tb_height_mm", 18.0);
+        m_tbZones                 = pg.value("tb_zones", false);
+
+        if (m_tbMetaLbl)
+        {
+            char mBuf[128]{};
+            std::snprintf(mBuf, sizeof(mBuf), "第 %s / %d 页 · 标题栏 %.0f×%.0f mm（右下角自适应）",
+                          pgNum.c_str(), pgCnt, tbWMm, tbHMm);
+            const wxString wrapped = WrapTextCjkPx(
+                m_tbMetaLbl, m_tbMetaLbl->GetFont(), wxString::FromUTF8(mBuf), wrapAvailW);
+            const int prevLines = m_tbMetaLbl->GetLabel().Freq(wxS('\n'));
+            if (SetStaticTextIfChanged(m_tbMetaLbl, wrapped) && wrapped.Freq(wxS('\n')) != prevLines)
+                layoutChanged = true;
+        }
+
+        if (m_tbStyleSeg)
+        {
+            const std::string stStr = pg.value("tb_style", std::string("slim3"));
+            int stIdx = 0;
+            if (stStr == "classic3") stIdx = 1;
+            else if (stStr == "ultra2") stIdx = 2;
+            m_tbStyleSeg->SetSelectedIndex(stIdx);
+        }
+        if (m_tbLangSeg)
+        {
+            const std::string lgStr = pg.value("tb_lang", std::string("zh"));
+            m_tbLangSeg->SetSelectedIndex(lgStr == "en" ? 1 : 0);
+        }
+        if (m_tbZonesBtn)
+        {
+            m_tbZonesBtn->SetStatusDot(true, m_tbZones);
+            m_tbZonesBtn->SetActive(m_tbZones);
+        }
+        if (m_tbDateModeSeg)
+        {
+            const std::string dmStr = pg.value("date_mode", std::string("auto_date"));
+            int dmIdx = 0;
+            if (dmStr == "auto_dt") dmIdx = 1;
+            else if (dmStr == "fixed") dmIdx = 2;
+            m_tbDateModeSeg->SetSelectedIndex(dmIdx);
+        }
 
         setTextSafe(m_titleInput.ctrl, pg.value("title", std::string()));
-        setTextSafe(m_revInput.ctrl, pg.value("rev", std::string()));
+        setTextSafe(m_projectInput.ctrl, pg.value("project_name", std::string()));
         setTextSafe(m_companyInput.ctrl, pg.value("company", std::string()));
+        setTextSafe(m_revInput.ctrl, pg.value("rev", std::string()));
+        setTextSafe(m_authorInput.ctrl, pg.value("author", std::string()));
+        setTextSafe(m_reviewerInput.ctrl, pg.value("reviewer", std::string()));
+        setTextSafe(m_notesInput.ctrl, pg.value("notes", std::string()));
+        setTextSafe(m_dateInput.ctrl, pg.value("date", std::string()));
+
+        if (m_statusMsgLbl && m_statusMsgLbl->IsShown() && !m_lastStatusErrRaw.IsEmpty())
+        {
+            const wxString wrappedErr = WrapTextCjkPx(
+                m_statusMsgLbl, m_statusMsgLbl->GetFont(), m_lastStatusErrRaw, wrapAvailW);
+            if (SetStaticTextIfChanged(m_statusMsgLbl, wrappedErr))
+                layoutChanged = true;
+        }
 
         m_syncing = false;
-        m_scroll->FitInside();
-        Layout();
+        if (layoutChanged)
+        {
+            RefreshSequoiaVerticalScroll(m_scroll);
+        }
     }
 
     void ApplyTheme(bool aDark) override
@@ -2143,6 +2564,15 @@ public:
             m_oriSeg->SetBackgroundColour(c.cardBg);
             m_oriSeg->ApplyTheme(aDark);
         }
+        for (auto* seg : {m_tbStyleSeg, m_tbLangSeg, m_tbDateModeSeg})
+        {
+            if (seg)
+            {
+                seg->SetBackgroundColour(c.cardBg);
+                seg->ApplyTheme(aDark);
+            }
+        }
+        m_hasLastPage = false;
         SyncScrollWidthClamp(m_scroll);
         Refresh(false);
     }
@@ -2154,9 +2584,7 @@ private:
         auto* hdr  = new InspectorSectionHeader(
             m_scroll, aTitle, m_dark, aDefaultExpanded,
             [this, card](bool aExp) {
-                card->Show(aExp);
-                SyncScrollWidthClamp(m_scroll);
-                Layout();
+                ToggleInspectorSectionSmooth(m_scroll, this, card, aExp);
             });
         aTargetSz->Add(hdr, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(5));
         aTargetSz->Add(card, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(3));
@@ -2170,9 +2598,7 @@ private:
     {
         auto* st = new wxStaticText(aParent, wxID_ANY, wxString::FromUTF8(aText),
                                     wxDefaultPosition, wxDefaultSize, wxALIGN_RIGHT);
-        wxFont f = st->GetFont();
-        f.SetPointSize(8);
-        st->SetFont(f);
+        LixteenSetWindowFontRole(st, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         const int scaledMin = FromDIP(LixteenScaleUiDip(aWidthDip));
         const int naturalW  = st->GetBestSize().x + FromDIP(2);
         st->SetMinSize(wxSize(std::max(scaledMin, naturalW), -1));
@@ -2199,15 +2625,24 @@ private:
         {
             if (!ok && !err.empty())
             {
-                m_statusMsgLbl->SetLabel(wxString::FromUTF8(err));
-                m_statusMsgLbl->Wrap(std::max(FromDIP(180), GetClientSize().x - FromDIP(36)));
-                m_statusMsgLbl->Show();
+                m_lastStatusErrRaw = wxString::FromUTF8(err);
+                const int availW   = std::max(
+                    FromDIP(140),
+                    (m_scroll ? m_scroll->GetClientSize().x : GetClientSize().x) - FromDIP(38));
+                const wxString wrapped = WrapTextCjkPx(
+                    m_statusMsgLbl, m_statusMsgLbl->GetFont(), m_lastStatusErrRaw, availW);
+                const bool txtCh = SetStaticTextIfChanged(m_statusMsgLbl, wrapped);
+                const bool visCh = SetWindowShownIfChanged(m_statusMsgLbl, true);
+                if (txtCh || visCh) m_statusLayoutDirty = true;
             }
             else
             {
-                m_statusMsgLbl->Hide();
+                m_lastStatusErrRaw.clear();
+                if (SetWindowShownIfChanged(m_statusMsgLbl, false))
+                    m_statusLayoutDirty = true;
             }
         }
+        if (!ok) m_hasLastPage = false;
         nlohmann::json st;
         if (m_host->QueryActiveInspectorStateJson(m_ownerPlayer, st))
             UpdateFromStateJson(st);
@@ -2219,23 +2654,43 @@ private:
     bool                                 m_syncing          = false;
     bool                                 m_portrait         = false;
     bool                                 m_pageProtect      = true;
+    bool                                 m_tbZones          = false;
+    bool                                 m_hasLastPage      = false;
+    bool                                 m_statusLayoutDirty = false;
+    int                                  m_lastWrapW        = 0;
+    nlohmann::json                       m_lastPageJson;
+    wxString                             m_lastStatusErrRaw;
     wxStaticText*                        m_titleLbl         = nullptr;
     MacStatusBadge*                      m_badge            = nullptr;
     wxScrolledWindow*                    m_scroll           = nullptr;
     MacSegmentedControl*                 m_isoSeg           = nullptr;
     MacSegmentedControl*                 m_oriSeg           = nullptr;
+    MacSegmentedControl*                 m_tbStyleSeg       = nullptr;
+    MacSegmentedControl*                 m_tbLangSeg        = nullptr;
+    MacSegmentedControl*                 m_tbDateModeSeg    = nullptr;
     RoundedInputBox                      m_wInput;
     RoundedInputBox                      m_hInput;
     RoundedInputBox                      m_titleInput;
+    RoundedInputBox                      m_projectInput;
     RoundedInputBox                      m_revInput;
     RoundedInputBox                      m_companyInput;
+    RoundedInputBox                      m_authorInput;
+    RoundedInputBox                      m_reviewerInput;
+    RoundedInputBox                      m_notesInput;
+    RoundedInputBox                      m_dateInput;
     MacToolbarButton*                    m_applyCustomBtn   = nullptr;
     MacToolbarButton*                    m_autoFitIsoBtn    = nullptr;
     MacToolbarButton*                    m_autoFitCustomBtn = nullptr;
     MacToolbarButton*                    m_protectBtn       = nullptr;
     MacToolbarButton*                    m_recenterBtn      = nullptr;
+    MacToolbarButton*                    m_tbZonesBtn       = nullptr;
+    MacToolbarButton*                    m_nowDateBtn       = nullptr;
+    MacToolbarButton*                    m_syncAllBtn       = nullptr;
+    MacToolbarButton*                    m_resetAutoBtn     = nullptr;
     MacToolbarButton*                    m_fullSetupBtn     = nullptr;
+    MacToolbarButton*                    m_focusCornerBtn   = nullptr;
     wxStaticText*                        m_contentSizeLbl   = nullptr;
+    wxStaticText*                        m_tbMetaLbl        = nullptr;
     wxStaticText*                        m_outsideLbl       = nullptr;
     wxStaticText*                        m_statusMsgLbl     = nullptr;
     std::vector<InspectorSectionHeader*> m_secHeaders;

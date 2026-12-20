@@ -27,7 +27,7 @@ public:
             m_mode(LixteenGetActiveThemeMode())
     {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
-        const int stripH = FromDIP(LixteenScaleUiDip(36));
+        const int stripH = FromDIP(LixteenScaleUiDip(38));
         SetMinSize(wxSize(FromDIP(180), stripH));
         SetMaxSize(wxSize(-1, stripH));
         SetCursor(wxCursor(wxCURSOR_HAND));
@@ -62,19 +62,38 @@ public:
 
     void RefreshMetrics()
     {
-        const int stripH = FromDIP(LixteenScaleUiDip(36));
+        const int stripH = FromDIP(LixteenScaleUiDip(38));
         SetMinSize(wxSize(FromDIP(176), stripH));
         SetMaxSize(wxSize(-1, stripH));
         InvalidateBestSize();
     }
 
-    void SetActiveIndex(int aIdx)
+    void SetBuiltInVisible(bool aProj, bool aInsp, bool aSearch)
     {
-        const int total = 3 + static_cast<int>(m_extraLabels.size());
-        const int clamped = std::clamp(aIdx, 0, std::max(0, total - 1));
-        if (m_activeIdx != clamped)
+        if (m_builtInVisible[0] != aProj || m_builtInVisible[1] != aInsp || m_builtInVisible[2] != aSearch)
         {
-            m_activeIdx = clamped;
+            m_builtInVisible[0] = aProj;
+            m_builtInVisible[1] = aInsp;
+            m_builtInVisible[2] = aSearch;
+            rebuildVisibleSlots();
+            Refresh(false);
+        }
+    }
+
+    void SetActiveLogicalIndex(int aLogicalIdx)
+    {
+        int visPos = 0;
+        for (size_t i = 0; i < m_visibleSlots.size(); ++i)
+        {
+            if (m_visibleSlots[i] == aLogicalIdx)
+            {
+                visPos = static_cast<int>(i);
+                break;
+            }
+        }
+        if (m_activeIdx != visPos)
+        {
+            m_activeIdx = visPos;
             Refresh(false);
         }
     }
@@ -84,7 +103,8 @@ public:
     {
         m_extraLabels   = aShortLabels;
         m_extraTooltips = aTooltips;
-        const int total = 3 + static_cast<int>(m_extraLabels.size());
+        rebuildVisibleSlots();
+        const int total = static_cast<int>(m_visibleSlots.size());
         if (m_activeIdx >= total)
         {
             m_activeIdx = 0;
@@ -120,14 +140,32 @@ public:
     }
 
 private:
+    void rebuildVisibleSlots()
+    {
+        m_visibleSlots.clear();
+        for (int i = 0; i < 3; ++i)
+        {
+            if (m_builtInVisible[i])
+                m_visibleSlots.push_back(i);
+        }
+        for (int i = 0; i < static_cast<int>(m_extraLabels.size()); ++i)
+        {
+            m_visibleSlots.push_back(3 + i);
+        }
+        if (m_visibleSlots.empty())
+        {
+            m_visibleSlots.push_back(0);
+        }
+    }
+
     int hitTest(const wxPoint& aPos) const
     {
         const wxSize sz = GetClientSize();
-        if (sz.x <= 6 || sz.y <= 4 || !GetClientRect().Contains(aPos))
+        if (sz.x <= 6 || sz.y <= 4 || !GetClientRect().Contains(aPos) || m_visibleSlots.empty())
         {
             return -1;
         }
-        const int    total = 3 + static_cast<int>(m_extraLabels.size());
+        const int    total = static_cast<int>(m_visibleSlots.size());
         const int    padX  = FromDIP(6);
         const double w     = static_cast<double>(std::max(1, sz.x - padX * 2)) / static_cast<double>(total);
         const int    idx   = static_cast<int>((aPos.x - padX) / w);
@@ -140,21 +178,17 @@ private:
         if (hit != m_hoverIdx)
         {
             m_hoverIdx = hit;
-            if (hit == 0)
+            if (hit >= 0 && hit < static_cast<int>(m_visibleSlots.size()))
             {
-                SetToolTip(wxString::FromUTF8("工程目录与图纸导航"));
-            }
-            else if (hit == 1)
-            {
-                SetToolTip(wxString::FromUTF8("规则检查 (原理图 ERC / PCB DRC 与 AI 审查)"));
-            }
-            else if (hit == 2)
-            {
-                SetToolTip(wxString::FromUTF8("全局网络与器件引脚查找 (Ctrl+Shift+F)"));
-            }
-            else if (hit >= 3 && (hit - 3) < static_cast<int>(m_extraTooltips.size()))
-            {
-                SetToolTip(m_extraTooltips[static_cast<size_t>(hit - 3)]);
+                const int logical = m_visibleSlots[static_cast<size_t>(hit)];
+                if (logical == 0)
+                    SetToolTip(wxString::FromUTF8("工程目录与图纸导航"));
+                else if (logical == 1)
+                    SetToolTip(wxString::FromUTF8("规则检查 (原理图 ERC / PCB DRC 与 AI 审查)"));
+                else if (logical == 2)
+                    SetToolTip(wxString::FromUTF8("全局网络与器件引脚查找 (Ctrl+Shift+F)"));
+                else if (logical >= 3 && (logical - 3) < static_cast<int>(m_extraTooltips.size()))
+                    SetToolTip(m_extraTooltips[static_cast<size_t>(logical - 3)]);
             }
             Refresh(false);
         }
@@ -163,17 +197,18 @@ private:
     void onLeftDown(wxMouseEvent& aEvt)
     {
         const int hit = hitTest(aEvt.GetPosition());
-        if (!m_owner || hit < 0)
+        if (!m_owner || hit < 0 || hit >= static_cast<int>(m_visibleSlots.size()))
         {
             return;
         }
-        if (hit <= 2)
+        const int logical = m_visibleSlots[static_cast<size_t>(hit)];
+        if (logical <= 2)
         {
-            m_owner->SetActiveTab(static_cast<LeftDockTab>(hit), true);
+            m_owner->SetActiveTab(static_cast<LeftDockTab>(logical), true);
         }
         else
         {
-            m_owner->SetActiveExtraTabByIndex(hit - 3, true);
+            m_owner->SetActiveExtraTabByIndex(logical - 3, true);
         }
     }
 
@@ -190,7 +225,7 @@ private:
         dc.SetBackground(wxBrush(pal.chromeBg));
         dc.Clear();
 
-        const int desiredH = FromDIP(LixteenScaleUiDip(36));
+        const int desiredH = FromDIP(LixteenScaleUiDip(38));
         if (GetMinSize().y != desiredH)
         {
             SetMinSize(wxSize(FromDIP(176), desiredH));
@@ -224,7 +259,7 @@ private:
         const double outerX = static_cast<double>(FromDIP(7));
         const double outerY = static_cast<double>(FromDIP(4));
         const double outerW = std::max(40.0, static_cast<double>(sz.x) - outerX * 2.0);
-        const double outerH = std::max(22.0, static_cast<double>(sz.y) - outerY * 2.0);
+        const double outerH = std::max(22.0, static_cast<double>(sz.y) - static_cast<double>(FromDIP(10)));
         const double trackR = std::min(8.0, outerH * 0.35);
 
         // Recessed macOS Sequoia segmented track
@@ -232,10 +267,14 @@ private:
         gc->SetPen(*wxTRANSPARENT_PEN);
         gc->DrawRoundedRectangle(outerX, outerY, outerW, outerH, trackR);
 
-        const int    totalTabs = 3 + static_cast<int>(m_extraLabels.size());
+        if (m_visibleSlots.empty())
+        {
+            const_cast<BottomTabStrip*>(this)->rebuildVisibleSlots();
+        }
+        const int    totalTabs = static_cast<int>(m_visibleSlots.size());
         const double inset     = static_cast<double>(FromDIP(2));
         const double tabH      = std::max(16.0, outerH - inset * 2.0);
-        const double tabW      = std::max(20.0, (outerW - inset * 2.0) / static_cast<double>(totalTabs));
+        const double tabW      = std::max(20.0, (outerW - inset * 2.0) / static_cast<double>(std::max(1, totalTabs)));
         const double rad       = std::max(4.5, trackR - 1.5);
 
         // Subtle dividers between inactive adjacent segments
@@ -258,10 +297,11 @@ private:
 
         for (int i = 0; i < totalTabs; ++i)
         {
-            const double tx     = outerX + inset + i * tabW;
-            const double ty     = outerY + inset;
-            const bool   active = (i == m_activeIdx);
-            const bool   hover  = (i == m_hoverIdx);
+            const int    logical = m_visibleSlots[static_cast<size_t>(i)];
+            const double tx      = outerX + inset + i * tabW;
+            const double ty      = outerY + inset;
+            const bool   active  = (i == m_activeIdx);
+            const bool   hover   = (i == m_hoverIdx);
 
             if (active)
             {
@@ -292,17 +332,17 @@ private:
                 fg = pal.accentBlueSoftFg;
             }
 
-            const wxString rawLabel = (i < 3)
-                                          ? m_labels[static_cast<size_t>(i)]
-                                          : m_extraLabels[static_cast<size_t>(i - 3)];
-            const bool   showIcon = (i < 3) && (tabW >= static_cast<double>(FromDIP(LixteenScaleUiDip(68))));
+            const wxString rawLabel = (logical < 3)
+                                          ? m_labels[static_cast<size_t>(logical)]
+                                          : m_extraLabels[static_cast<size_t>(logical - 3)];
+            const bool   showIcon = (logical < 3) && (tabW >= static_cast<double>(FromDIP(LixteenScaleUiDip(68))));
             const double iconSz   = static_cast<double>(FromDIP(LixteenScaleUiDip(13)));
             const double iconGap  = showIcon ? static_cast<double>(FromDIP(4)) : 0.0;
 
             wxString badgeTxt;
             wxColour badgeBg;
             wxColour badgeFg;
-            if (i == 1 && (m_checkErrors > 0 || m_checkWarnings > 0))
+            if (logical == 1 && (m_checkErrors > 0 || m_checkWarnings > 0))
             {
                 const std::size_t n = (m_checkErrors > 0) ? m_checkErrors : m_checkWarnings;
                 badgeTxt = wxString::FromUTF8(n > 99 ? "99+" : std::to_string(n));
@@ -338,7 +378,7 @@ private:
 
             if (showIcon && (curX + iconSz + iconGap + tw <= tx + tabW - FromDIP(3)))
             {
-                DrawMacVectorIcon(*gc, kIcons[static_cast<size_t>(i)],
+                DrawMacVectorIcon(*gc, kIcons[static_cast<size_t>(logical)],
                                   curX, ty + (tabH - iconSz) * 0.5, iconSz, fg,
                                   active ? 1.65 : 1.35);
                 curX += iconSz + iconGap;
@@ -377,6 +417,8 @@ private:
     std::size_t              m_checkErrors   = 0;
     std::size_t              m_checkWarnings = 0;
     std::array<wxString, 3>  m_labels;
+    bool                     m_builtInVisible[3] = {true, true, true};
+    std::vector<int>         m_visibleSlots      = {0, 1, 2};
     std::vector<wxString>    m_extraLabels;
     std::vector<wxString>    m_extraTooltips;
 };
@@ -432,10 +474,138 @@ void LIXTEEN_LEFT_DOCK_HOST::SetPages(
     SetActiveTab(m_activeTab, false);
 }
 
+bool LIXTEEN_LEFT_DOCK_HOST::IsExtraTabVisibleInScope(const std::string& aKey) const
+{
+    if (aKey.rfind("pcb:", 0) == 0)
+    {
+        return m_allowPcbExtras;
+    }
+    if (aKey.rfind("sch:", 0) == 0)
+    {
+        return m_allowSchExtras;
+    }
+    return true;
+}
+
+std::vector<int> LIXTEEN_LEFT_DOCK_HOST::visibleExtraIndices() const
+{
+    std::vector<int> out;
+    out.reserve(m_extraTabs.size());
+    for (int i = 0; i < static_cast<int>(m_extraTabs.size()); ++i)
+    {
+        if (IsExtraTabVisibleInScope(m_extraTabs[static_cast<size_t>(i)].key))
+        {
+            out.push_back(i);
+        }
+    }
+    return out;
+}
+
+void LIXTEEN_LEFT_DOCK_HOST::SetVisibleDocumentScopes(bool aAllowSchExtras, bool aAllowPcbExtras)
+{
+    const bool prevAllowSch = m_allowSchExtras;
+    const bool prevAllowPcb = m_allowPcbExtras;
+    if (prevAllowSch == aAllowSchExtras && prevAllowPcb == aAllowPcbExtras)
+    {
+        return;
+    }
+
+    const std::string prevKey = ActiveExtraTabKey();
+    // Policy A: snapshot whether user was actively viewing a PCB/SCH extra tab when leaving that scope
+    if (prevAllowPcb && !aAllowPcbExtras)
+    {
+        if (prevKey.rfind("pcb:", 0) == 0)
+        {
+            m_savedPcbWasExtra = true;
+            m_savedPcbExtraKey = prevKey;
+        }
+        else
+        {
+            m_savedPcbWasExtra = false;
+            m_savedPcbExtraKey.clear();
+        }
+    }
+    if (prevAllowSch && !aAllowSchExtras)
+    {
+        if (prevKey.rfind("sch:", 0) == 0)
+        {
+            m_savedSchWasExtra = true;
+            m_savedSchExtraKey = prevKey;
+        }
+        else
+        {
+            m_savedSchWasExtra = false;
+            m_savedSchExtraKey.clear();
+        }
+    }
+
+    m_allowSchExtras = aAllowSchExtras;
+    m_allowPcbExtras = aAllowPcbExtras;
+
+    bool activeChanged = false;
+    // Hide any currently active extra tab that no longer belongs to the new document scope
+    if (m_activeExtraIdx >= 0 && m_activeExtraIdx < static_cast<int>(m_extraTabs.size()) &&
+        !IsExtraTabVisibleInScope(m_extraTabs[static_cast<size_t>(m_activeExtraIdx)].key))
+    {
+        m_activeExtraIdx = -1;
+        m_activeTab      = LeftDockTab::Projects;
+        activeChanged    = true;
+    }
+
+    // Policy A: automatically restore the user's last PCB/SCH extra tab upon returning to that scope
+    if (!prevAllowPcb && aAllowPcbExtras && m_savedPcbWasExtra && !m_savedPcbExtraKey.empty() &&
+        m_activeExtraIdx < 0 && m_activeTab == LeftDockTab::Projects)
+    {
+        for (int i = 0; i < static_cast<int>(m_extraTabs.size()); ++i)
+        {
+            if (m_extraTabs[static_cast<size_t>(i)].key == m_savedPcbExtraKey &&
+                IsExtraTabVisibleInScope(m_savedPcbExtraKey))
+            {
+                m_activeExtraIdx = i;
+                activeChanged    = true;
+                break;
+            }
+        }
+    }
+    else if (!prevAllowSch && aAllowSchExtras && m_savedSchWasExtra && !m_savedSchExtraKey.empty() &&
+             m_activeExtraIdx < 0 && m_activeTab == LeftDockTab::Projects)
+    {
+        for (int i = 0; i < static_cast<int>(m_extraTabs.size()); ++i)
+        {
+            if (m_extraTabs[static_cast<size_t>(i)].key == m_savedSchExtraKey &&
+                IsExtraTabVisibleInScope(m_savedSchExtraKey))
+            {
+                m_activeExtraIdx = i;
+                activeChanged    = true;
+                break;
+            }
+        }
+    }
+
+    syncStripExtraTabs();
+    syncVisiblePages();
+    if (activeChanged && m_onExtraTabChanged)
+    {
+        m_onExtraTabChanged(ActiveExtraTabKey());
+    }
+}
+
 void LIXTEEN_LEFT_DOCK_HOST::syncVisiblePages()
 {
-    const bool builtInActive = (m_activeExtraIdx < 0 ||
-                                m_activeExtraIdx >= static_cast<int>(m_extraTabs.size()));
+    const auto visExtras = visibleExtraIndices();
+    int        visPos    = -1;
+    if (m_activeExtraIdx >= 0 && m_activeExtraIdx < static_cast<int>(m_extraTabs.size()))
+    {
+        for (int v = 0; v < static_cast<int>(visExtras.size()); ++v)
+        {
+            if (visExtras[static_cast<size_t>(v)] == m_activeExtraIdx)
+            {
+                visPos = v;
+                break;
+            }
+        }
+    }
+    const bool builtInActive = (visPos < 0);
     if (m_projectsPage)
     {
         m_projectsPage->Show(builtInActive && m_activeTab == LeftDockTab::Projects);
@@ -452,12 +622,15 @@ void LIXTEEN_LEFT_DOCK_HOST::syncVisiblePages()
     {
         if (wxWindow* w = m_extraTabs[static_cast<size_t>(i)].window)
         {
-            w->Show(!builtInActive && i == m_activeExtraIdx);
+            const bool showThis = (!builtInActive && i == m_activeExtraIdx &&
+                                   IsExtraTabVisibleInScope(m_extraTabs[static_cast<size_t>(i)].key));
+            w->Show(showThis);
         }
     }
     if (m_tabStrip)
     {
-        m_tabStrip->SetActiveIndex(builtInActive ? static_cast<int>(m_activeTab) : (3 + m_activeExtraIdx));
+        m_tabStrip->SetBuiltInVisible(m_builtInVisible[0], m_builtInVisible[1], m_builtInVisible[2]);
+        m_tabStrip->SetActiveLogicalIndex(builtInActive ? static_cast<int>(m_activeTab) : (3 + visPos));
     }
     if (m_contentHost)
     {
@@ -473,20 +646,92 @@ void LIXTEEN_LEFT_DOCK_HOST::syncStripExtraTabs()
     {
         return;
     }
+    const auto            visExtras = visibleExtraIndices();
     std::vector<wxString> labels;
     std::vector<wxString> tips;
-    labels.reserve(m_extraTabs.size());
-    tips.reserve(m_extraTabs.size());
-    for (const auto& e : m_extraTabs)
+    labels.reserve(visExtras.size());
+    tips.reserve(visExtras.size());
+    for (int idx : visExtras)
     {
+        const auto& e = m_extraTabs[static_cast<size_t>(idx)];
         labels.push_back(e.shortLabel);
         tips.push_back(e.captionTitle + wxString::FromUTF8("（已并入左侧单栏，按住顶部标题栏可拖回右侧或浮动）"));
     }
     m_tabStrip->SetExtraTabLabels(labels, tips);
 }
 
+void LIXTEEN_LEFT_DOCK_HOST::SetBuiltInTabVisible(LeftDockTab aTab, bool aVisible)
+{
+    const int idx = static_cast<int>(aTab);
+    if (idx < 0 || idx > 2)
+        return;
+    m_builtInVisible[idx] = aVisible;
+    if (!aVisible && m_activeExtraIdx < 0 && m_activeTab == aTab)
+    {
+        bool switched = false;
+        for (int cand : {0, 1, 2})
+        {
+            if (m_builtInVisible[cand])
+            {
+                m_activeTab = static_cast<LeftDockTab>(cand);
+                switched    = true;
+                break;
+            }
+        }
+        if (!switched)
+        {
+            const auto visExtras = visibleExtraIndices();
+            if (!visExtras.empty())
+            {
+                m_activeExtraIdx = visExtras.front();
+            }
+            else
+            {
+                m_builtInVisible[0] = true;
+                m_activeTab         = LeftDockTab::Projects;
+            }
+        }
+    }
+    syncStripExtraTabs();
+    syncVisiblePages();
+}
+
+bool LIXTEEN_LEFT_DOCK_HOST::IsBuiltInTabVisible(LeftDockTab aTab) const
+{
+    const int idx = static_cast<int>(aTab);
+    return (idx >= 0 && idx <= 2) ? m_builtInVisible[idx] : false;
+}
+
+int LIXTEEN_LEFT_DOCK_HOST::VisibleTabCount() const
+{
+    int cnt = 0;
+    for (int i = 0; i < 3; ++i)
+        if (m_builtInVisible[i]) ++cnt;
+    cnt += static_cast<int>(visibleExtraIndices().size());
+    return cnt;
+}
+
+bool LIXTEEN_LEFT_DOCK_HOST::CloseActiveBuiltInTab()
+{
+    if (m_activeExtraIdx >= 0)
+        return false;
+    if (VisibleTabCount() <= 1)
+        return false;
+    SetBuiltInTabVisible(m_activeTab, false);
+    if (m_onTabChanged)
+        m_onTabChanged(m_activeTab);
+    if (m_onExtraTabChanged)
+        m_onExtraTabChanged(ActiveExtraTabKey());
+    return true;
+}
+
 void LIXTEEN_LEFT_DOCK_HOST::SetActiveTab(LeftDockTab aTab, bool aNotify)
 {
+    const int tabIdx = static_cast<int>(aTab);
+    if (tabIdx >= 0 && tabIdx <= 2)
+    {
+        m_builtInVisible[tabIdx] = true;
+    }
     const bool changed = (m_activeTab != aTab) || (m_activeExtraIdx >= 0);
     m_activeTab        = aTab;
     m_activeExtraIdx   = -1;
@@ -529,9 +774,28 @@ bool LIXTEEN_LEFT_DOCK_HOST::AttachExtraPanelTab(const std::string& aKey,
                 m_contentHost->GetSizer()->Add(aWindow, 1, wxEXPAND);
             }
             syncStripExtraTabs();
-            if (aActivate)
+            if (aActivate && IsExtraTabVisibleInScope(aKey))
             {
-                SetActiveExtraTabByIndex(i, true);
+                m_activeExtraIdx = i;
+                syncVisiblePages();
+                if (m_onExtraTabChanged)
+                {
+                    m_onExtraTabChanged(aKey);
+                }
+            }
+            else
+            {
+                if (aActivate && aKey.rfind("pcb:", 0) == 0)
+                {
+                    m_savedPcbWasExtra = true;
+                    m_savedPcbExtraKey = aKey;
+                }
+                else if (aActivate && aKey.rfind("sch:", 0) == 0)
+                {
+                    m_savedSchWasExtra = true;
+                    m_savedSchExtraKey = aKey;
+                }
+                syncVisiblePages();
             }
             return true;
         }
@@ -544,12 +808,27 @@ bool LIXTEEN_LEFT_DOCK_HOST::AttachExtraPanelTab(const std::string& aKey,
     m_contentHost->GetSizer()->Add(aWindow, 1, wxEXPAND);
     m_extraTabs.push_back({aKey, aShortLabel, aCaptionTitle, aWindow});
     syncStripExtraTabs();
-    if (aActivate)
+    if (aActivate && IsExtraTabVisibleInScope(aKey))
     {
-        SetActiveExtraTabByIndex(static_cast<int>(m_extraTabs.size()) - 1, true);
+        m_activeExtraIdx = static_cast<int>(m_extraTabs.size()) - 1;
+        syncVisiblePages();
+        if (m_onExtraTabChanged)
+        {
+            m_onExtraTabChanged(aKey);
+        }
     }
     else
     {
+        if (aActivate && aKey.rfind("pcb:", 0) == 0)
+        {
+            m_savedPcbWasExtra = true;
+            m_savedPcbExtraKey = aKey;
+        }
+        else if (aActivate && aKey.rfind("sch:", 0) == 0)
+        {
+            m_savedSchWasExtra = true;
+            m_savedSchExtraKey = aKey;
+        }
         syncVisiblePages();
     }
     return true;
@@ -601,27 +880,39 @@ bool LIXTEEN_LEFT_DOCK_HOST::HasExtraPanelTab(const std::string& aKey) const
 
 void LIXTEEN_LEFT_DOCK_HOST::SetActiveExtraTabByIndex(int aExtraIdx, bool aNotify)
 {
-    if (aExtraIdx < 0 || aExtraIdx >= static_cast<int>(m_extraTabs.size()))
+    const auto visExtras = visibleExtraIndices();
+    if (aExtraIdx < 0 || aExtraIdx >= static_cast<int>(visExtras.size()))
     {
         SetActiveTab(LeftDockTab::Projects, aNotify);
         return;
     }
-    const bool changed = (m_activeExtraIdx != aExtraIdx);
-    m_activeExtraIdx   = aExtraIdx;
+    const int realIdx  = visExtras[static_cast<size_t>(aExtraIdx)];
+    const bool changed = (m_activeExtraIdx != realIdx);
+    m_activeExtraIdx   = realIdx;
     syncVisiblePages();
     if (changed && aNotify && m_onExtraTabChanged)
     {
-        m_onExtraTabChanged(m_extraTabs[static_cast<size_t>(aExtraIdx)].key);
+        m_onExtraTabChanged(m_extraTabs[static_cast<size_t>(realIdx)].key);
     }
 }
 
 void LIXTEEN_LEFT_DOCK_HOST::SetActiveExtraTabByKey(const std::string& aKey, bool aNotify)
 {
+    if (!IsExtraTabVisibleInScope(aKey))
+    {
+        return;
+    }
     for (int i = 0; i < static_cast<int>(m_extraTabs.size()); ++i)
     {
         if (m_extraTabs[static_cast<size_t>(i)].key == aKey)
         {
-            SetActiveExtraTabByIndex(i, aNotify);
+            const bool changed = (m_activeExtraIdx != i);
+            m_activeExtraIdx   = i;
+            syncVisiblePages();
+            if (changed && aNotify && m_onExtraTabChanged)
+            {
+                m_onExtraTabChanged(aKey);
+            }
             return;
         }
     }
@@ -629,7 +920,8 @@ void LIXTEEN_LEFT_DOCK_HOST::SetActiveExtraTabByKey(const std::string& aKey, boo
 
 std::string LIXTEEN_LEFT_DOCK_HOST::ActiveExtraTabKey() const
 {
-    if (m_activeExtraIdx >= 0 && m_activeExtraIdx < static_cast<int>(m_extraTabs.size()))
+    if (m_activeExtraIdx >= 0 && m_activeExtraIdx < static_cast<int>(m_extraTabs.size()) &&
+        IsExtraTabVisibleInScope(m_extraTabs[static_cast<size_t>(m_activeExtraIdx)].key))
     {
         return m_extraTabs[static_cast<size_t>(m_activeExtraIdx)].key;
     }
@@ -638,7 +930,8 @@ std::string LIXTEEN_LEFT_DOCK_HOST::ActiveExtraTabKey() const
 
 wxString LIXTEEN_LEFT_DOCK_HOST::ActiveCaptionOverride() const
 {
-    if (m_activeExtraIdx >= 0 && m_activeExtraIdx < static_cast<int>(m_extraTabs.size()))
+    if (m_activeExtraIdx >= 0 && m_activeExtraIdx < static_cast<int>(m_extraTabs.size()) &&
+        IsExtraTabVisibleInScope(m_extraTabs[static_cast<size_t>(m_activeExtraIdx)].key))
     {
         return m_extraTabs[static_cast<size_t>(m_activeExtraIdx)].captionTitle;
     }

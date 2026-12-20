@@ -237,8 +237,9 @@ void MacToolbarButton::SetActive(bool aActive)
     {
         m_active         = aActive;
         m_cachedBestSize = wxDefaultSize;
-        InvalidateBestSize();
-        Refresh();
+        if (!m_flexibleWidth)
+            InvalidateBestSize();
+        Refresh(false);
     }
 }
 
@@ -249,8 +250,9 @@ void MacToolbarButton::SetStatusDot(bool aVisible, bool aOn)
         m_showStatusDot  = aVisible;
         m_statusDotOn    = aOn;
         m_cachedBestSize = wxDefaultSize;
-        InvalidateBestSize();
-        Refresh();
+        if (!m_flexibleWidth)
+            InvalidateBestSize();
+        Refresh(false);
     }
 }
 
@@ -356,7 +358,7 @@ void MacToolbarButton::SetBoldFont(bool aBold)
 void MacToolbarButton::ApplyTheme(bool aDark)
 {
     m_darkTheme = aDark;
-    Refresh();
+    Refresh(false);
 }
 
 void MacToolbarButton::SetLabel(const wxString& aLabel)
@@ -366,8 +368,9 @@ void MacToolbarButton::SetLabel(const wxString& aLabel)
         m_label                = aLabel;
         m_cachedBestSize       = wxDefaultSize;
         for (auto& slot : m_paintCache) slot.valid = false;
-        InvalidateBestSize();
-        Refresh();
+        if (!m_flexibleWidth)
+            InvalidateBestSize();
+        Refresh(false);
     }
 }
 
@@ -407,13 +410,11 @@ wxSize MacToolbarButton::DoGetBestSize() const
     if (!m_label.IsEmpty())
     {
         wxInfoDC dc(const_cast<MacToolbarButton*>(this));
-        const bool isBold = m_forceBold ||
+        const bool isBold = m_forceBold || m_active ||
                             m_variant == MacButtonVariant::PrimaryAccent ||
                             m_variant == MacButtonVariant::DangerSoft;
-        const bool isEmph = isBold || m_active ||
-                            m_variant == MacButtonVariant::TintedAccent;
         dc.SetFont(MakeUiFont(this,
-                              (isBold || isEmph) ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL,
+                              isBold ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_MEDIUM,
                               m_fontDeltaPt));
         int tw = 0;
         int th = 0;
@@ -436,6 +437,37 @@ wxSize MacToolbarButton::DoGetBestSize() const
     return m_cachedBestSize;
 }
 
+namespace
+{
+wxColour ResolveCornerSurfaceBg(const wxWindow*        aCtrl,
+                                const MacThemePalette& aPal,
+                                bool                   aOnSubBar,
+                                bool                   aExplicitUseParentBg)
+{
+    if (aCtrl)
+    {
+        const wxWindow* cur = aCtrl->GetParent();
+        for (int depth = 0; cur && depth < 5; ++depth, cur = cur->GetParent())
+        {
+            if (dynamic_cast<const MacCardPanel*>(cur) != nullptr &&
+                cur->GetBackgroundColour().IsOk())
+            {
+                return cur->GetBackgroundColour();
+            }
+            if (cur->UseBgCol() && cur->GetBackgroundColour().IsOk())
+            {
+                return cur->GetBackgroundColour();
+            }
+            if (aExplicitUseParentBg && depth == 0 && cur->GetBackgroundColour().IsOk())
+            {
+                return cur->GetBackgroundColour();
+            }
+        }
+    }
+    return aOnSubBar ? aPal.subBarBg : aPal.chromeBg;
+}
+}  // namespace
+
 void MacToolbarButton::onPaint(wxPaintEvent&)
 {
     wxPaintDC paintDc(this);
@@ -445,12 +477,8 @@ void MacToolbarButton::onPaint(wxPaintEvent&)
         return;
     }
 
-    const MacThemePalette pal = GetMacPalette(m_darkTheme);
-    wxColour              parentBg = m_onSubBar ? pal.subBarBg : pal.chromeBg;
-    if (m_useParentBg && GetParent() && GetParent()->GetBackgroundColour().IsOk())
-    {
-        parentBg = GetParent()->GetBackgroundColour();
-    }
+    const MacThemePalette pal      = GetMacPalette(m_darkTheme);
+    const wxColour        parentBg = ResolveCornerSurfaceBg(this, pal, m_onSubBar, m_useParentBg);
 
     const bool enabled = IsEnabled();
     const bool hovered = enabled && m_hovered;
@@ -628,11 +656,11 @@ void MacToolbarButton::onPaint(wxPaintEvent&)
                 }
                 else if (m_variant == MacButtonVariant::QuickChip)
                 {
-                    // Authentic macOS borderless toolbar item at rest; whisper-clean soft pill on hover/press
+                    // Authentic macOS primary toolbar item: rich primary ink so Tier-1 stays clearer than secondary sub-bar
                     drawFill  = hovered || pressed;
                     fillCol   = pressed ? pal.btnPressBg : pal.btnHoverBg;
                     drawEdge  = false;
-                    fgCol     = enabled ? (hovered ? pal.textPrimary : pal.textToolbarIdle) : pal.textSecondary;
+                    fgCol     = enabled ? pal.textPrimary : pal.textSecondary;
                 }
                 else if (m_variant == MacButtonVariant::Capsule)
                 {
@@ -645,7 +673,7 @@ void MacToolbarButton::onPaint(wxPaintEvent&)
                                        ? pal.btnCapsuleBorder
                                        : BlendCol(pal.chromeBg, pal.btnCapsuleBorder, pal.dark ? 0.72 : 0.65);
                     drawEdge     = true;
-                    fgCol        = enabled ? (hovered ? pal.textPrimary : pal.textToolbarIdle) : pal.textSecondary;
+                    fgCol        = enabled ? pal.textPrimary : pal.textSecondary;
                 }
                 else
                 {
@@ -659,7 +687,7 @@ void MacToolbarButton::onPaint(wxPaintEvent&)
                         drawFill = true;
                         fillCol  = pal.btnHoverBg;
                     }
-                    fgCol = enabled ? (hovered ? pal.textPrimary : pal.textToolbarIdle) : pal.textSecondary;
+                    fgCol = enabled ? pal.textPrimary : pal.textSecondary;
                 }
 
                 if (drawShadow)
@@ -740,15 +768,15 @@ void MacToolbarButton::onPaint(wxPaintEvent&)
                     }
                 }
 
-                // Real Bold (700) on Primary/Danger/modal callouts so Windows CJK fonts stay crisp
-                const bool useBold = m_forceBold ||
+                // Primary toolbar buttons use crisp Medium (500) at rest and true Bold (700) on active/Primary/Danger
+                const bool useBold = m_forceBold || m_active ||
                                      m_variant == MacButtonVariant::PrimaryAccent ||
                                      m_variant == MacButtonVariant::DangerSoft;
-                const wxFont labelFont = MakeUiFont(
-                    this,
-                    useBold ? wxFONTWEIGHT_BOLD
-                            : (semibold ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL),
-                    m_fontDeltaPt);
+                const wxFont labelFont = LixteenScaleFontForMemoryDC(
+                    this, memDc,
+                    MakeUiFont(this,
+                               useBold ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_MEDIUM,
+                               m_fontDeltaPt));
 
                 double tw = 0.0;
                 double th = 0.0;
@@ -1079,7 +1107,7 @@ void MacSegmentedControl::SetSelectedIndex(int aIndex)
     if (m_selectedIndex != clamped)
     {
         m_selectedIndex = clamped;
-        Refresh();
+        Refresh(false);
     }
 }
 
@@ -1088,7 +1116,7 @@ void MacSegmentedControl::SetUseParentBg(bool aUse)
     if (m_useParentBg != aUse)
     {
         m_useParentBg = aUse;
-        Refresh();
+        Refresh(false);
     }
 }
 
@@ -1101,7 +1129,7 @@ void MacSegmentedControl::SetAccentHighlight(bool aAccent)
         {
             slot.valid = false;
         }
-        Refresh();
+        Refresh(false);
     }
 }
 
@@ -1111,7 +1139,7 @@ void MacSegmentedControl::SetSegmentMetricsDip(int aMinSegWidthDip, int aHeightD
     m_heightDip      = std::max(22, aHeightDip);
     m_cachedBestSize = wxDefaultSize;
     InvalidateBestSize();
-    Refresh();
+    Refresh(false);
 }
 
 void MacSegmentedControl::SetFlexibleWidth(bool aFlexible, int aMinTotalWidthDip)
@@ -1124,13 +1152,13 @@ void MacSegmentedControl::SetFlexibleWidth(bool aFlexible, int aMinTotalWidthDip
         SetMinSize(wxSize(FromDIP(m_flexMinWidthDip), FromDIP(LixteenScaleUiDip(m_heightDip))));
     }
     InvalidateBestSize();
-    Refresh();
+    Refresh(false);
 }
 
 void MacSegmentedControl::ApplyTheme(bool aDark)
 {
     m_darkTheme = aDark;
-    Refresh();
+    Refresh(false);
 }
 
 wxSize MacSegmentedControl::DoGetBestSize() const
@@ -1156,7 +1184,7 @@ wxSize MacSegmentedControl::DoGetBestSize() const
     int       maxSeg = FromDIP(LixteenScaleUiDip(m_minSegWidthDip));
 
     wxInfoDC dc(const_cast<MacSegmentedControl*>(this));
-    dc.SetFont(MakeUiFont(this, wxFONTWEIGHT_BOLD));
+    dc.SetFont(MakeUiFont(this, wxFONTWEIGHT_MEDIUM));
 
     for (const auto& item : m_items)
     {
@@ -1208,11 +1236,7 @@ void MacSegmentedControl::onPaint(wxPaintEvent&)
     }
 
     const MacThemePalette pal      = GetMacPalette(m_darkTheme);
-    wxColour              parentBg = pal.chromeBg;
-    if (m_useParentBg && GetParent() && GetParent()->GetBackgroundColour().IsOk())
-    {
-        parentBg = GetParent()->GetBackgroundColour();
-    }
+    const wxColour        parentBg = ResolveCornerSurfaceBg(this, pal, false, m_useParentBg);
 
     std::uint64_t key = 14695981039346656037ULL;
     MixHash64(key, PackColourRgba(parentBg));
@@ -1324,7 +1348,9 @@ void MacSegmentedControl::onPaint(wxPaintEvent&)
                     }
 
                     const auto& item     = m_items[static_cast<size_t>(i)];
-                    const wxFont segFont = MakeUiFont(this, active ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL);
+                    const wxFont segFont = LixteenScaleFontForMemoryDC(
+                        this, memDc,
+                        MakeUiFont(this, active ? wxFONTWEIGHT_MEDIUM : wxFONTWEIGHT_NORMAL));
                     wxString     drawLbl = item.label;
                     double       tw      = 0.0;
                     double       th      = 0.0;
@@ -1390,7 +1416,7 @@ void MacSegmentedControl::onMotion(wxMouseEvent& aEvt)
         {
             SetToolTip(m_items[static_cast<size_t>(hit)].tooltip);
         }
-        Refresh();
+        Refresh(false);
     }
 }
 
@@ -1399,7 +1425,7 @@ void MacSegmentedControl::onLeave(wxMouseEvent&)
     if (m_hoverIndex != -1)
     {
         m_hoverIndex = -1;
-        Refresh();
+        Refresh(false);
     }
 }
 
@@ -1435,7 +1461,7 @@ void MacSegmentedControl::onLeftUp(wxMouseEvent& aEvt)
         if (m_selectedIndex != releaseIdx)
         {
             m_selectedIndex = releaseIdx;
-            Refresh();
+            Refresh(false);
         }
         if (m_onChanged)
         {
@@ -1462,15 +1488,20 @@ MacCardPanel::MacCardPanel(wxWindow* aParent, int aRadiusDip) :
     m_borderColour            = pal.hairline;
     SetBackgroundColour(m_fillColour);
     Bind(wxEVT_PAINT, &MacCardPanel::onPaint, this);
+    Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
 }
 
 void MacCardPanel::SetCardColours(const wxColour& aFill, const wxColour& aBorder)
 {
+    if (m_fillColour == aFill && m_borderColour == aBorder && GetBackgroundColour() == aFill)
+    {
+        return;
+    }
     m_fillColour   = aFill;
     m_borderColour = aBorder;
     for (auto& slot : m_paintCache) slot.valid = false;
     SetBackgroundColour(aFill);
-    Refresh();
+    Refresh(false);
 }
 
 void MacCardPanel::SetRadiusDip(int aRadiusDip)
@@ -1479,7 +1510,7 @@ void MacCardPanel::SetRadiusDip(int aRadiusDip)
     {
         m_radiusDip = std::max(2, aRadiusDip);
         for (auto& slot : m_paintCache) slot.valid = false;
-        Refresh();
+        Refresh(false);
     }
 }
 
@@ -1576,6 +1607,10 @@ void MacCardPanel::onPaint(wxPaintEvent&)
     slot.valid = rendered;
     if (!rendered)
     {
+        paintDc.SetBrush(wxBrush(m_fillColour));
+        paintDc.SetPen(m_borderColour.IsOk() ? wxPen(m_borderColour, 1) : *wxTRANSPARENT_PEN);
+        const int rad = std::min(FromDIP(m_radiusDip), std::min(sz.x, sz.y) / 2);
+        paintDc.DrawRoundedRectangle(0, 0, sz.x, sz.y, rad);
         return;
     }
 
@@ -1624,14 +1659,17 @@ void MacStatusBadge::SetBadge(const wxString& aText, MacBadgeTone aTone, bool aS
         m_paintCache[1].valid = false;
         m_paintCache[2].valid = false;
         InvalidateBestSize();
-        Refresh();
+        Refresh(false);
     }
 }
 
 void MacStatusBadge::SetLabel(const wxString& aLabel)
 {
-    wxControl::SetLabel(aLabel);
-    SetBadge(aLabel, m_tone, m_showDot);
+    if (m_text != aLabel)
+    {
+        wxControl::SetLabel(aLabel);
+        SetBadge(aLabel, m_tone, m_showDot);
+    }
 }
 
 void MacStatusBadge::SetFontDeltaPt(int aDeltaPt)
@@ -1665,7 +1703,7 @@ wxSize MacStatusBadge::DoGetBestSize() const
     if (!m_text.IsEmpty())
     {
         wxInfoDC dc(const_cast<MacStatusBadge*>(this));
-        dc.SetFont(MakeUiFont(this, wxFONTWEIGHT_BOLD, m_fontDeltaPt));
+        dc.SetFont(MakeUiFont(this, wxFONTWEIGHT_MEDIUM, m_fontDeltaPt));
         int tw = 0;
         int th = 0;
         dc.GetTextExtent(m_text, &tw, &th);
@@ -1684,11 +1722,7 @@ void MacStatusBadge::onPaint(wxPaintEvent&)
     }
 
     const MacThemePalette pal      = GetMacPalette(m_darkTheme);
-    wxColour              parentBg = pal.chromeBg;
-    if (GetParent() && GetParent()->GetBackgroundColour().IsOk())
-    {
-        parentBg = GetParent()->GetBackgroundColour();
-    }
+    const wxColour        parentBg = ResolveCornerSurfaceBg(this, pal, false, true);
 
     std::uint64_t key = 14695981039346656037ULL;
     MixHash64(key, PackColourRgba(parentBg));
@@ -1768,23 +1802,32 @@ void MacStatusBadge::onPaint(wxPaintEvent&)
                                          static_cast<double>(sz.y) - 1.5,
                                          rad);
 
-                double x = FromDIP(10);
+                wxFont badgeFont;
+                int    twI = 0;
+                int    thI = 0;
+                if (!m_text.IsEmpty())
+                {
+                    badgeFont = LixteenScaleFontForMemoryDC(
+                        this, memDc, MakeUiFont(this, wxFONTWEIGHT_MEDIUM, m_fontDeltaPt));
+                    memDc.SetFont(badgeFont);
+                    memDc.GetTextExtent(m_text, &twI, &thI);
+                }
+
+                const double dotD   = m_showDot ? static_cast<double>(FromDIP(5)) : 0.0;
+                const double dotGap = (m_showDot && !m_text.IsEmpty()) ? static_cast<double>(FromDIP(5)) : 0.0;
+                const double totalW = dotD + dotGap + static_cast<double>(twI);
+                double       x      = std::max(static_cast<double>(FromDIP(8)),
+                                               (static_cast<double>(sz.x) - totalW) * 0.5);
                 if (m_showDot)
                 {
-                    const double dotD = FromDIP(5);
                     gc->SetPen(*wxTRANSPARENT_PEN);
                     gc->SetBrush(gc->CreateBrush(wxBrush(dotCol)));
                     gc->DrawEllipse(x, (static_cast<double>(sz.y) - dotD) * 0.5, dotD, dotD);
-                    x += dotD + FromDIP(5);
+                    x += dotD + dotGap;
                 }
 
                 if (!m_text.IsEmpty())
                 {
-                    const wxFont badgeFont = MakeUiFont(this, wxFONTWEIGHT_BOLD, m_fontDeltaPt);
-                    int          twI       = 0;
-                    int          thI       = 0;
-                    memDc.SetFont(badgeFont);
-                    memDc.GetTextExtent(m_text, &twI, &thI);
                     textRuns.push_back({m_text, badgeFont, fgCol,
                                         static_cast<int>(std::lround(x)),
                                         static_cast<int>(std::lround((static_cast<double>(sz.y) - thI) * 0.5))});
@@ -2334,78 +2377,72 @@ void MacDropdownButton::onClick(wxMouseEvent&)
 void MacDropdownButton::onPaint(wxPaintEvent&)
 {
     wxAutoBufferedPaintDC dc(this);
-    const MacThemePalette pal = GetMacPalette(m_mode);
-    const wxSize          sz  = GetClientSize();
-    const wxColour        parentBg = GetParent() ? GetParent()->GetBackgroundColour() : pal.cardBg;
-    dc.SetBackground(wxBrush(parentBg.IsOk() ? parentBg : pal.cardBg));
+    const MacThemePalette pal      = GetMacPalette(m_mode);
+    const wxSize          sz       = GetClientSize();
+    const wxColour        parentBg = ResolveCornerSurfaceBg(this, pal, false, true);
+    dc.SetBackground(wxBrush(parentBg));
     dc.Clear();
 
-    std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
-    if (!gc)
+    if (sz.x <= 4 || sz.y <= 4)
     {
         return;
     }
-    gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
 
-    const double r = FromDIP(6);
-    gc->SetBrush(gc->CreateBrush(wxBrush(pal.inputBg)));
-    gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(m_hover ? pal.accentBlue : pal.hairline, 1.0)));
-    gc->DrawRoundedRectangle(0.5, 0.5, sz.x - 1.0, sz.y - 1.0, r);
-
-    int      textLeft = FromDIP(8);
+    int      textLeft = FromDIP(9);
     wxString label    = GetStringSelection();
-    if (m_selected >= 0 && m_selected < static_cast<int>(m_options.size()))
     {
-        const wxColour& swatch = m_options[static_cast<size_t>(m_selected)].swatchColor;
-        if (swatch.IsOk())
+        std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+        if (!gc)
         {
-            const double sw = FromDIP(10);
-            const double sx = FromDIP(7);
-            const double sy = (sz.y - sw) * 0.5;
-            gc->SetBrush(gc->CreateBrush(wxBrush(swatch)));
-            gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(
-                pal.dark ? wxColour(255, 255, 255, 65) : wxColour(0, 0, 0, 55), 1.0)));
-            gc->DrawRoundedRectangle(sx, sy, sw, sw, FromDIP(2.5));
-            textLeft = FromDIP(22);
+            return;
         }
-    }
+        gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
 
-    const int chevZone = FromDIP(20);
-    const int availW   = std::max(FromDIP(16), sz.x - textLeft - chevZone);
-    wxFont    lf       = GetFont();
-    lf.SetPointSize(9);
-    dc.SetFont(lf);
-    dc.SetTextForeground(label.IsEmpty() ? pal.textSecondary : pal.textPrimary);
-    wxString shown = label;
-    int      tw = 0, th = 0;
-    dc.GetTextExtent(shown, &tw, &th);
-    if (tw > availW && shown.length() > 3)
-    {
-        while (shown.length() > 2)
+        const double r = std::min(static_cast<double>(FromDIP(7)), sz.y * 0.44);
+        gc->SetBrush(gc->CreateBrush(wxBrush(pal.inputBg)));
+        gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(m_hover ? pal.accentBlue : pal.hairline, 1.0)));
+        gc->DrawRoundedRectangle(0.5, 0.5, sz.x - 1.0, sz.y - 1.0, r);
+
+        if (m_selected >= 0 && m_selected < static_cast<int>(m_options.size()))
         {
-            shown.RemoveLast();
-            dc.GetTextExtent(shown + wxS("…"), &tw, &th);
-            if (tw <= availW)
+            const wxColour& swatch = m_options[static_cast<size_t>(m_selected)].swatchColor;
+            if (swatch.IsOk())
             {
-                shown += wxS("…");
-                break;
+                const double sw = FromDIP(10);
+                const double sx = FromDIP(8);
+                const double sy = (sz.y - sw) * 0.5;
+                gc->SetBrush(gc->CreateBrush(wxBrush(swatch)));
+                gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(
+                    pal.dark ? wxColour(255, 255, 255, 65) : wxColour(0, 0, 0, 55), 1.0)));
+                gc->DrawRoundedRectangle(sx, sy, sw, sw, FromDIP(3));
+                textLeft = FromDIP(23);
             }
         }
+
+        const double cx = sz.x - FromDIP(11);
+        const double cy = sz.y * 0.5 - FromDIP(1.5);
+        gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(
+            m_hover ? pal.accentBlue : pal.textSecondary, 1.5).Cap(wxCAP_ROUND).Join(wxJOIN_ROUND)));
+        wxPoint2DDouble chev[3] = {
+            wxPoint2DDouble(cx - FromDIP(3.2), cy),
+            wxPoint2DDouble(cx,                cy + FromDIP(3.2)),
+            wxPoint2DDouble(cx + FromDIP(3.2), cy),
+        };
+        gc->StrokeLines(3, chev);
     }
+
+    const int    chevZone = FromDIP(20);
+    const int    availW   = std::max(FromDIP(16), sz.x - textLeft - chevZone);
+    const wxFont lf       = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_NORMAL);
+    dc.SetFont(lf);
+    dc.SetTextForeground(label.IsEmpty() ? pal.textSecondary : pal.textPrimary);
+    wxString shown = wxControl::Ellipsize(label, dc, wxELLIPSIZE_END, availW);
+    int      tw = 0, th = 0;
+    dc.GetTextExtent(shown, &tw, &th);
+    dc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
     dc.SetClippingRegion(textLeft, 0, availW, sz.y);
     dc.DrawText(shown, textLeft, (sz.y - th) / 2);
     dc.DestroyClippingRegion();
-
-    const double cx = sz.x - FromDIP(11);
-    const double cy = sz.y * 0.5 - FromDIP(1.5);
-    gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(
-        m_hover ? pal.accentBlue : pal.textSecondary, 1.5).Cap(wxCAP_ROUND).Join(wxJOIN_ROUND)));
-    wxPoint2DDouble chev[3] = {
-        wxPoint2DDouble(cx - FromDIP(3.2), cy),
-        wxPoint2DDouble(cx,                cy + FromDIP(3.2)),
-        wxPoint2DDouble(cx + FromDIP(3.2), cy),
-    };
-    gc->StrokeLines(3, chev);
 }
 
 }  // namespace lixteen::wb

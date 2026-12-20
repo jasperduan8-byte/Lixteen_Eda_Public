@@ -212,12 +212,13 @@ FOOTPRINT_EDIT_FRAME::FOOTPRINT_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
                       .Top().Layer( 6 ) );
 
     m_lixteenFpStudioBar = new lixteen::fp_studio::LixteenFpStudioBar( this );
+    const int fpStudioBarH = m_lixteenFpStudioBar->GetPreferredHeightPx();
     m_auimgr.AddPane( m_lixteenFpStudioBar, wxAuiPaneInfo().Name( "LixteenFpStudioBar" )
                       .ToolbarPane().Top().Layer( 5 ).Row( 0 ).Position( 0 )
                       .Gripper( false ).CaptionVisible( false ).CloseButton( false )
                       .Floatable( false ).DockFixed( true )
-                      .MinSize( FromDIP( wxSize( 420, 34 ) ) )
-                      .BestSize( FromDIP( wxSize( 960, 34 ) ) ) );
+                      .MinSize( wxSize( FromDIP( 460 ), fpStudioBarH ) )
+                      .BestSize( wxSize( FromDIP( 1280 ), fpStudioBarH ) ) );
 
     Bind( wxEVT_CHAR_HOOK, [this]( wxKeyEvent& aEvt ) {
         if( m_lixteenFpStudioBar && m_lixteenFpStudioBar->HandleCharHook( aEvt ) )
@@ -228,34 +229,38 @@ FOOTPRINT_EDIT_FRAME::FOOTPRINT_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
     m_auimgr.AddPane( m_messagePanel, EDA_PANE().Messages().Name( "MsgPanel" )
                       .Bottom().Layer( 6 ) );
 
-    // Columns; layers 1 - 3
-    m_auimgr.AddPane( m_treePane, EDA_PANE().Palette().Name( "Footprints" )
-                      .Left().Layer( 4 )
-                      .Caption( _( "Libraries" ) )
-                      // Don't use -1 for don't-change-height on a growable panel; it has side-effects.
-                      .MinSize( FromDIP( 250 ), FromDIP( 80 ) )
-                      .BestSize( FromDIP( 250 ), -1 ) );
-    m_auimgr.AddPane( m_propertiesPanel, EDA_PANE().Name( PropertiesPaneName() )
+    // Unified Lixteen Sequoia PCB layout:
+    //   LEFT:  Single switchable dock [封装库 | 外观图层] (default 封装库)
+    //   RIGHT: 属性 (top) + 选择筛选器 (bottom, exact best height, zero clipping)
+    m_lixteenLeftDock = new lixteen::fp_studio::LixteenFpLeftDockHost( this, m_treePane, m_appearancePanel );
+    m_lixteenLeftDock->SetOnTabChanged( [this]( int aTab ) {
+        wxAuiPaneInfo& pane = m_auimgr.GetPane( "LixteenFpLeftDock" );
+        if( pane.IsOk() )
+        {
+            pane.Caption( wxString::FromUTF8( aTab == 0 ? "封装库 · 外观图层" : "外观图层 · 封装库" ) );
+            m_auimgr.Update();
+        }
+    } );
+
+    m_auimgr.AddPane( m_lixteenLeftDock, EDA_PANE().Palette().Name( "LixteenFpLeftDock" )
                       .Left().Layer( 3 )
-                      .Caption( _( "Properties" ) ).PaneBorder( false )
-                      .MinSize( FromDIP( wxSize( 240, 60 ) ) ).BestSize( FromDIP( wxSize( 300, 200 ) ) ) );
+                      .Caption( wxString::FromUTF8( "封装库 · 外观图层" ) )
+                      .PaneBorder( false )
+                      .MinSize( FromDIP( 240 ), FromDIP( 120 ) )
+                      .BestSize( FromDIP( 264 ), -1 ) );
     m_auimgr.AddPane( m_tbLeft, EDA_PANE().VToolbar().Name( "LeftToolbar" )
                       .Left().Layer( 2 ) );
-
     m_auimgr.AddPane( m_tbRight, EDA_PANE().VToolbar().Name( "RightToolbar" )
-                      .Right().Layer(2) );
-    m_auimgr.AddPane( m_appearancePanel, EDA_PANE().Name( "LayersManager" )
-                      .Right().Layer( 3 )
-                      .Caption( _( "Appearance" ) ).PaneBorder( false )
-                      // Don't use -1 for don't-change-height on a growable panel; it has side-effects.
-                      .MinSize( FromDIP( 180 ), FromDIP( 80 ) )
-                      .BestSize( FromDIP( 180 ), -1 ) );
+                      .Right().Layer( 2 ) );
+    m_auimgr.AddPane( m_propertiesPanel, EDA_PANE().Name( PropertiesPaneName() )
+                      .Right().Layer( 3 ).Position( 0 )
+                      .Caption( _( "Properties" ) ).PaneBorder( false )
+                      .MinSize( FromDIP( wxSize( 240, 120 ) ) ).BestSize( FromDIP( wxSize( 280, 320 ) ) ) );
     m_auimgr.AddPane( m_selectionFilterPanel, EDA_PANE().Palette().Name( "SelectionFilter" )
-                      .Right().Layer( 3 ).Position( 2 )
+                      .Right().Layer( 3 ).Position( 1 )
                       .Caption( _( "Selection Filter" ) ).PaneBorder( false )
-                      // Fixed-size pane; -1 for MinSize height is required
-                      .MinSize( FromDIP( 180 ), -1 )
-                      .BestSize( FromDIP( 180 ), -1 ) );
+                      .MinSize( FromDIP( 220 ), FromDIP( 186 ) )
+                      .BestSize( FromDIP( 280 ), FromDIP( 196 ) ) );
 
     // Center
     m_auimgr.AddPane( GetCanvas(), EDA_PANE().Canvas().Name( "DrawFrame" )
@@ -263,29 +268,49 @@ FOOTPRINT_EDIT_FRAME::FOOTPRINT_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
 
     RestoreAuiLayout();
 
-    m_auimgr.GetPane( "LixteenFpStudioBar" ).Top().Layer( 5 ).Show( true );
-    m_auimgr.GetPane( "LayersManager" ).Show( m_show_layer_manager_tools );
-    m_auimgr.GetPane( "SelectionFilter" ).Show( m_show_layer_manager_tools );
-    m_auimgr.GetPane( PropertiesPaneName() ).Show( GetSettings()->m_AuiPanels.show_properties );
+    // Enforce unified Sequoia workbench layout (overriding legacy reversed KiCad perspectives):
+    // hide cluttered legacy toolbars/MsgPanel by default (restorable via Row 1 "侧栏 ▾").
+    m_auimgr.GetPane( "TopMainToolbar" ).Top().Layer( 6 ).Position( 0 ).Show( false );
+    m_auimgr.GetPane( "LixteenFpStudioBar" ).Top().Layer( 5 ).Row( 0 ).Position( 0 )
+            .MinSize( wxSize( FromDIP( 460 ), fpStudioBarH ) )
+            .BestSize( wxSize( FromDIP( 1280 ), fpStudioBarH ) )
+            .Show( true );
+    m_auimgr.GetPane( "LeftToolbar" ).Show( false );
+    m_auimgr.GetPane( "RightToolbar" ).Show( false );
+    m_auimgr.GetPane( "MsgPanel" ).Show( false );
 
-    // The selection filter doesn't need to grow in the vertical direction when docked
-    m_auimgr.GetPane( "SelectionFilter" ).dock_proportion = 0;
+    m_auimgr.GetPane( "LixteenFpLeftDock" ).Left().Layer( 3 ).Position( 0 )
+            .MinSize( FromDIP( 240 ), FromDIP( 120 ) )
+            .BestSize( FromDIP( 264 ), -1 )
+            .Show( true );
+    m_auimgr.GetPane( PropertiesPaneName() ).Right().Layer( 3 ).Position( 0 )
+            .MinSize( FromDIP( 240 ), FromDIP( 120 ) )
+            .BestSize( FromDIP( 280 ), FromDIP( 320 ) )
+            .Show( true );
+
+    const wxSize sfBest = m_selectionFilterPanel->GetBestSize();
+    const int    sfH    = std::max( FromDIP( LixteenScaleUiDip( 186 ) ), sfBest.y + FromDIP( 6 ) );
+    wxAuiPaneInfo& sfPane = m_auimgr.GetPane( "SelectionFilter" );
+    sfPane.Right().Layer( 3 ).Position( 1 )
+          .MinSize( FromDIP( 220 ), sfH )
+          .BestSize( FromDIP( 280 ), sfH )
+          .Show( true );
+    sfPane.dock_proportion = 0;
 
     m_acceptedExts.emplace( FILEEXT::KiCadFootprintLibPathExtension, &ACTIONS::ddAddLibrary );
     m_acceptedExts.emplace( FILEEXT::KiCadFootprintFileExtension, &PCB_ACTIONS::ddImportFootprint );
     DragAcceptFiles( true );
 
     FinishAUIInitialization();
+    LixteenApplyWindowChromeTheme( this );
+    LixteenApplyUiFontToWindowTree( this );
+    if( m_lixteenLeftDock )    m_lixteenLeftDock->ApplyTheme();
+    if( m_lixteenFpStudioBar ) m_lixteenFpStudioBar->ApplyTheme();
 
-    // Apply saved visibility stuff at the end
-    wxAuiPaneInfo& treePane = m_auimgr.GetPane( "Footprints" );
-    wxAuiPaneInfo& layersManager = m_auimgr.GetPane( "LayersManager" );
-
-    if( libWidth > 0 )
-        SetAuiPaneSize( m_auimgr, treePane, libWidth, -1 );
-
-    if( aui_cfg.right_panel_width > 0 )
-        SetAuiPaneSize( m_auimgr, layersManager, aui_cfg.right_panel_width, -1 );
+    // Apply saved width cleanly onto the unified Left dock
+    wxAuiPaneInfo& leftDockPane = m_auimgr.GetPane( "LixteenFpLeftDock" );
+    if( libWidth >= FromDIP( 220 ) && libWidth <= FromDIP( 420 ) )
+        SetAuiPaneSize( m_auimgr, leftDockPane, libWidth, -1 );
 
     m_appearancePanel->SetTabIndex( aui_cfg.appearance_panel_tab );
 
@@ -406,17 +431,23 @@ void FOOTPRINT_EDIT_FRAME::HardRedraw()
 
 void FOOTPRINT_EDIT_FRAME::ToggleLibraryTree()
 {
-    wxAuiPaneInfo& treePane = m_auimgr.GetPane( m_treePane );
-    treePane.Show( !IsLibraryTreeShown() );
+    wxAuiPaneInfo& leftDock = m_auimgr.GetPane( "LixteenFpLeftDock" );
+    if( !leftDock.IsOk() || !m_lixteenLeftDock )
+        return;
 
-    if( IsLibraryTreeShown() )
+    if( !leftDock.IsShown() || m_lixteenLeftDock->GetActiveTab() != 0 )
     {
-        // SetAuiPaneSize also updates m_auimgr
-        SetAuiPaneSize( m_auimgr, treePane, m_editorSettings->m_LibWidth, -1 );
+        m_lixteenLeftDock->SetActiveTab( 0, false );
+        leftDock.Caption( wxString::FromUTF8( "封装库 · 外观图层" ) ).Show( true );
+        if( m_editorSettings->m_LibWidth >= FromDIP( 220 ) )
+            SetAuiPaneSize( m_auimgr, leftDock, m_editorSettings->m_LibWidth, -1 );
+        else
+            m_auimgr.Update();
     }
     else
     {
-        m_editorSettings->m_LibWidth = m_treePane->GetSize().x;
+        m_editorSettings->m_LibWidth = m_lixteenLeftDock->GetSize().x;
+        leftDock.Show( false );
         m_auimgr.Update();
     }
 }
@@ -430,22 +461,21 @@ void FOOTPRINT_EDIT_FRAME::FocusLibraryTreeInput()
 
 void FOOTPRINT_EDIT_FRAME::ToggleLayersManager()
 {
-    FOOTPRINT_EDITOR_SETTINGS* settings = GetSettings();
-    wxAuiPaneInfo&             layersManager = m_auimgr.GetPane( "LayersManager" );
-    wxAuiPaneInfo&             selectionFilter = m_auimgr.GetPane( "SelectionFilter" );
+    wxAuiPaneInfo& leftDock = m_auimgr.GetPane( "LixteenFpLeftDock" );
+    if( !leftDock.IsOk() || !m_lixteenLeftDock )
+        return;
 
-    // show auxiliary Vertical layers and visibility manager toolbar
-    m_show_layer_manager_tools = !m_show_layer_manager_tools;
-    layersManager.Show( m_show_layer_manager_tools );
-    selectionFilter.Show( m_show_layer_manager_tools );
-
-    if( m_show_layer_manager_tools )
+    if( !leftDock.IsShown() || m_lixteenLeftDock->GetActiveTab() != 1 )
     {
-        SetAuiPaneSize( m_auimgr, layersManager, settings->m_AuiPanels.right_panel_width, -1 );
+        m_show_layer_manager_tools = true;
+        m_lixteenLeftDock->SetActiveTab( 1, false );
+        leftDock.Caption( wxString::FromUTF8( "外观图层 · 封装库" ) ).Show( true );
+        m_auimgr.Update();
     }
     else
     {
-        settings->m_AuiPanels.right_panel_width = m_appearancePanel->GetSize().x;
+        m_show_layer_manager_tools = false;
+        leftDock.Show( false );
         m_auimgr.Update();
     }
 }
@@ -453,7 +483,8 @@ void FOOTPRINT_EDIT_FRAME::ToggleLayersManager()
 
 bool FOOTPRINT_EDIT_FRAME::IsLibraryTreeShown() const
 {
-    return const_cast<wxAuiManager&>( m_auimgr ).GetPane( m_treePane ).IsShown();
+    const wxAuiPaneInfo& pane = const_cast<wxAuiManager&>( m_auimgr ).GetPane( "LixteenFpLeftDock" );
+    return pane.IsOk() && pane.IsShown() && ( !m_lixteenLeftDock || m_lixteenLeftDock->GetActiveTab() == 0 );
 }
 
 
@@ -839,7 +870,7 @@ void FOOTPRINT_EDIT_FRAME::SaveSettings( APP_SETTINGS_BASE* aCfg )
 
         cfg->m_DesignSettings  = GetDesignSettings();
         cfg->m_Display         = m_displayOptions;
-        cfg->m_LibWidth        = m_treePane->GetSize().x;
+        cfg->m_LibWidth        = m_lixteenLeftDock ? m_lixteenLeftDock->GetSize().x : m_treePane->GetSize().x;
 
         if( TOOL_MANAGER* toolMgr = GetToolManager() )
         {
@@ -1015,7 +1046,7 @@ void FOOTPRINT_EDIT_FRAME::doCloseWindow()
     // Do not show the layer manager during closing to avoid flicker
     // on some platforms (Windows) that generate useless redraw of items in
     // the Layer Manager
-    m_auimgr.GetPane( wxT( "LayersManager" ) ).Show( false );
+    m_auimgr.GetPane( wxT( "LixteenFpLeftDock" ) ).Show( false );
     m_auimgr.GetPane( wxT( "SelectionFilter" ) ).Show( false );
 
     Clear_Pcb( false );
@@ -1042,22 +1073,24 @@ void FOOTPRINT_EDIT_FRAME::ShowChangedLanguage()
     // We have 2 panes to update.
     // For some obscure reason, the AUI manager hides the first modified pane.
     // So force show panes
-    wxAuiPaneInfo& tree_pane_info = m_auimgr.GetPane( m_treePane );
-    bool tree_shown = tree_pane_info.IsShown();
-    tree_pane_info.Caption( _( "Libraries" ) );
+    wxAuiPaneInfo& left_pane_info = m_auimgr.GetPane( "LixteenFpLeftDock" );
+    bool left_shown = left_pane_info.IsOk() && left_pane_info.IsShown();
+    if( left_pane_info.IsOk() )
+    {
+        const int tab = m_lixteenLeftDock ? m_lixteenLeftDock->GetActiveTab() : 0;
+        left_pane_info.Caption( wxString::FromUTF8( tab == 0 ? "封装库 · 外观图层" : "外观图层 · 封装库" ) );
+    }
 
-    wxAuiPaneInfo& lm_pane_info = m_auimgr.GetPane( m_appearancePanel );
-    bool lm_shown = lm_pane_info.IsShown();
-    lm_pane_info.Caption( _( "Appearance" ) );
     wxAuiPaneInfo& sf_pane_info = m_auimgr.GetPane( m_selectionFilterPanel );
-    sf_pane_info.Caption( _( "Selection Filter" ) );
+    if( sf_pane_info.IsOk() )
+        sf_pane_info.Caption( _( "Selection Filter" ) );
 
     // update the layer manager
     UpdateUserInterface();
 
     // Now restore the visibility:
-    lm_pane_info.Show( lm_shown );
-    tree_pane_info.Show( tree_shown );
+    if( left_pane_info.IsOk() )
+        left_pane_info.Show( left_shown );
     m_auimgr.Update();
 
     GetLibTree()->ShowChangedLanguage();
@@ -1415,7 +1448,8 @@ void FOOTPRINT_EDIT_FRAME::setupUIConditions()
     auto layerManagerCond =
             [this]( const SELECTION& )
             {
-                return m_auimgr.GetPane( "LayersManager" ).IsShown();
+                const wxAuiPaneInfo& p = m_auimgr.GetPane( "LixteenFpLeftDock" );
+                return p.IsOk() && p.IsShown() && m_lixteenLeftDock && m_lixteenLeftDock->GetActiveTab() == 1;
             };
 
     auto propertiesCond =

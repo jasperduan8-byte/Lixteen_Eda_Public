@@ -21,6 +21,7 @@
 #include <gal/painter.h>
 #include <font/font.h>
 #include <pcb_edit_frame.h>
+#include <lixteen/sch/sch_titleblock_engine.h>
 #include <router/router_tool.h>
 #include <router/pns_router.h>
 #include <router/pns_kicad_iface.h>
@@ -710,6 +711,33 @@ void EmitLixteenPcbLinkContext( PCB_EDIT_FRAME* aFrame, const std::string& aActi
     ctx["net_name"]   = netStr;
     ctx["layer_name"] = layerStr;
     ctx["net_sheets"] = nlohmann::json::array();
+
+    if( board )
+    {
+        const PAGE_INFO& pi        = board->GetPageSettings();
+        const bool       showFrame = board->IsElementVisible( LAYER_DRAWINGSHEET );
+        std::string      pageLbl;
+        if( pi.IsCustom() )
+        {
+            pageLbl = std::to_string( static_cast<int>( std::lround( pi.GetWidthMM() ) ) ) + "×"
+                      + std::to_string( static_cast<int>( std::lround( pi.GetHeightMM() ) ) );
+        }
+        else
+        {
+            pageLbl = PcbUtf8( pi.GetTypeAsString() );
+            if( pi.IsPortrait() )
+                pageLbl += " 竖";
+        }
+        double minX = 0.0, minY = 0.0, maxX = 0.0, maxY = 0.0;
+        const bool hasBoard = aFrame->LixteenGetBoardContentBoxMm( minX, minY, maxX, maxY );
+        const auto tbDefs   = lixteen::sch::GetActiveTitleBlockDefaults();
+        const auto colInfo  = lixteen::sch::EvaluateBoardFrameCollision(
+                pi.GetWidthMM(), pi.GetHeightMM(), tbDefs.config, hasBoard, minX, minY, maxX, maxY, showFrame );
+        ctx["page_label"] = pageLbl;
+        ctx["page_warn"]  = showFrame && ( colInfo.hitsTitleBlock || colInfo.outsideFrame );
+        ctx["show_frame"] = showFrame;
+    }
+
     host->NotifyEditorLinkContext( FRAME_PCB_EDITOR, ctx.dump() );
 }
 }  // namespace lixteen::pcb_mail

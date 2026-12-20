@@ -109,10 +109,8 @@ LIXTEEN_PROMPT_STUDIO_DIALOG::LIXTEEN_PROMPT_STUDIO_DIALOG(
         auto* l = new wxStaticText(p, wxID_ANY, wxString::FromUTF8(txt));
         l->SetBackgroundColour(bg);
         l->SetForegroundColour(fg);
-        wxFont f = GetFont();
-        if (ptDelta != 0) f.SetPointSize(std::max(8, f.GetPointSize() + ptDelta));
-        if (bold) f.SetWeight(wxFONTWEIGHT_BOLD);
-        l->SetFont(f);
+        LixteenSetWindowFontDelta(l, static_cast<double>(ptDelta) - 0.5,
+                                  bold ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL);
         return l;
     };
 
@@ -694,10 +692,7 @@ void LIXTEEN_PROMPT_STUDIO_DIALOG::rebuildFileListUi()
         auto* statusLbl = new wxStaticText(rowCard, wxID_ANY, wxString::FromUTF8(pillStr));
         statusLbl->SetBackgroundColour(bg);
         statusLbl->SetForegroundColour(pillFg);
-        wxFont sf = GetFont();
-        sf.SetPointSize(std::max(7, sf.GetPointSize() - 1));
-        sf.SetWeight(wxFONTWEIGHT_BOLD);
-        statusLbl->SetFont(sf);
+        LixteenSetWindowFontRole(statusLbl, LIXTEEN_FONT_ROLE::BADGE_MICRO);
         topLine->Add(statusLbl, 0, wxALIGN_CENTER_VERTICAL);
         rowOuter->Add(topLine, 0, wxEXPAND | wxBOTTOM, FromDIP(2));
 

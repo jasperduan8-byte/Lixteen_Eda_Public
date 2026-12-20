@@ -49,16 +49,8 @@ LIXTEEN_AI_SETTINGS_DIALOG::LIXTEEN_AI_SETTINGS_DIALOG(
     auto makeOuterLbl = [&](const char* text, int deltaPt = 0, bool bold = false)
     {
         auto* lbl = new wxStaticText(this, wxID_ANY, wxString::FromUTF8(text));
-        wxFont f  = lbl->GetFont();
-        if (deltaPt != 0)
-        {
-            f.SetPointSize(std::max(8, f.GetPointSize() + deltaPt));
-        }
-        if (bold)
-        {
-            f.SetWeight(wxFONTWEIGHT_BOLD);
-        }
-        lbl->SetFont(f);
+        LixteenSetWindowFontDelta(lbl, static_cast<double>(deltaPt) - 0.5,
+                                  bold ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL);
         m_outerLabels.push_back(lbl);
         return lbl;
     };
@@ -67,16 +59,8 @@ LIXTEEN_AI_SETTINGS_DIALOG::LIXTEEN_AI_SETTINGS_DIALOG(
                            bool isSubCard = false, bool muted = false)
     {
         auto* lbl = new wxStaticText(parent, wxID_ANY, wxString::FromUTF8(text));
-        wxFont f  = lbl->GetFont();
-        if (deltaPt != 0)
-        {
-            f.SetPointSize(std::max(8, f.GetPointSize() + deltaPt));
-        }
-        if (bold)
-        {
-            f.SetWeight(wxFONTWEIGHT_BOLD);
-        }
-        lbl->SetFont(f);
+        LixteenSetWindowFontDelta(lbl, static_cast<double>(deltaPt) - (muted ? 1.2 : 0.5),
+                                  bold ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL);
         if (isSubCard)
         {
             m_subCardLabels.push_back(lbl);

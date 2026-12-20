@@ -1,4 +1,5 @@
 #include "kicad_wb/lixteen_workbench_host_internal.h"
+#include "kicad_wb/lixteen_sequoia_confirm.h"
 #include "kicad_wb/lixteen_server_git_dialog.h"
 
 #include <paths.h>
@@ -110,25 +111,22 @@ bool LIXTEEN_WORKBENCH_HOST::OpenProjectFromManagedRepo(
         std::filesystem::path chosen = kicadPros.front();
         if (kicadPros.size() > 1)
         {
-            wxArrayString choices;
+            std::vector<std::string> choices;
             for (const auto& kp : kicadPros)
             {
                 const std::filesystem::path rel =
                     kp.lexically_relative(PathFromUtf8(targetRepo->local_dir));
-                choices.Add(PathToWx(rel.empty() ? kp : rel));
+                choices.push_back(PathToUtf8(rel.empty() ? kp : rel));
             }
             wxWindow* parentWnd = aDialogParent ? aDialogParent : static_cast<wxWindow*>(m_managerFrame);
-            wxSingleChoiceDialog pick(parentWnd,
-                                      Wx("仓库中存在多个 KiCad 工程，请选择要打开的项目："),
-                                      Wx("选择工程"),
-                                      choices);
-            if (pick.ShowModal() != wxID_OK)
+            const int selIdx = lixteen::wb::ShowSequoiaChoicePrompt(
+                parentWnd, "选择工程", "仓库中存在多个 KiCad 工程，请选择要打开的项目：", choices, 0);
+            if (selIdx < 0)
             {
                 if (aOutErr) *aOutErr = "用户已取消选择工程。";
                 return false;
             }
-            const int selIdx = pick.GetSelection();
-            if (selIdx >= 0 && static_cast<std::size_t>(selIdx) < kicadPros.size())
+            if (static_cast<std::size_t>(selIdx) < kicadPros.size())
             {
                 chosen = kicadPros[static_cast<std::size_t>(selIdx)];
             }
@@ -547,15 +545,15 @@ void LIXTEEN_WORKBENCH_HOST::PromptQuickActiveProjectGitPush()
     if (!st.current_branch.empty()) info += "\n当前分支: " + st.current_branch;
     info += "\n变更文件数: " + std::to_string(st.changed_files.size());
 
-    wxTextEntryDialog ask(m_managerFrame,
-                          Wx(info + "\n\n请输入提交说明 (Commit Message)："),
-                          Wx("Git 提交并推送 (Commit & Push)"));
-    if (ask.ShowModal() != wxID_OK)
+    std::string commitMsg;
+    if (!lixteen::wb::ShowSequoiaTextPrompt(
+            m_managerFrame, "Git 提交并推送 (Commit & Push)",
+            info + "\n\n请输入提交说明 (Commit Message)：", "", commitMsg, "提交并推送"))
     {
         return;
     }
     std::string summary;
-    const bool  ok = CommitAndPushActiveProjectToGit(SafeUtf8(ask.GetValue()), &summary, m_managerFrame);
+    const bool  ok = CommitAndPushActiveProjectToGit(commitMsg, &summary, m_managerFrame);
     LixteenShowMessageBox(Wx(summary),
                  Wx(ok ? "Git 推送完成" : "Git 推送失败"),
                  wxOK | (ok ? wxICON_INFORMATION : wxICON_ERROR),

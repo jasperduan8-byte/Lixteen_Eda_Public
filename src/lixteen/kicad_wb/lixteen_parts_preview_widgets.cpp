@@ -1330,8 +1330,24 @@ void FootprintPreviewCanvas::paint2D(wxGraphicsContext& gc, const wxSize& sz, co
     badgeFont.SetWeight(wxFONTWEIGHT_SEMIBOLD);
 
     const std::string codeStr = m_hasRec ? m_rec.standard_code : "2D";
+    wxString drawCode = wxString::FromUTF8(codeStr);
+    const double maxBadgeW = std::max<double>(FromDIP(42), sz.x - FromDIP(m_compact ? 156 : 196));
+    double ctw = 0.0, cth = 0.0, ctd = 0.0, cte = 0.0;
+    gc.SetFont(badgeFont, wxColour(255, 255, 255));
+    gc.GetTextExtent(drawCode, &ctw, &cth, &ctd, &cte);
+    if (ctw + FromDIP(14) > maxBadgeW && drawCode.length() > 4)
+    {
+        while (drawCode.length() > 4)
+        {
+            drawCode.RemoveLast();
+            gc.GetTextExtent(drawCode + wxS("…"), &ctw, &cth, &ctd, &cte);
+            if (ctw + FromDIP(14) <= maxBadgeW)
+                break;
+        }
+        drawCode += wxS("…");
+    }
     double w1 = 0.0;
-    DrawPillBadge(gc, badgeFont, wxString::FromUTF8(codeStr),
+    DrawPillBadge(gc, badgeFont, drawCode,
                   FromDIP(7), FromDIP(6), FromDIP(17),
                   wxColour(37, 99, 235, 210), wxColour(96, 165, 250, 140),
                   wxColour(255, 255, 255), FromDIP(6), &w1);

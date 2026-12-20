@@ -391,6 +391,9 @@ set( EESCHEMA_SRCS
     lixteen/sch_mail_search_locate.cpp
     lixteen/sch_mail_shared.cpp
     lixteen/sch_pro_edit_actions.cpp
+    lixteen/sch_module_repeat_ui.cpp
+    lixteen/sch_module_repeat_actions.cpp
+    lixteen/sch_titleblock_dialog.cpp
     sch_design_block_utils.cpp
     eeschema_config.cpp
     eeschema_helpers.cpp

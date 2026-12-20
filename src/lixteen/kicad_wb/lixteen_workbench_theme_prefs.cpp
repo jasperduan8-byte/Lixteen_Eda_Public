@@ -1,5 +1,7 @@
 // Lixteen EDA Workbench Host — Theme, Typography, UI Preferences, Embedded Chrome & DPI domain.
 #include "kicad_wb/lixteen_workbench_host_internal.h"
+#include "kicad_wb/lixteen_help_center_dialog.h"
+#include <lixteen_snap_runtime.h>
 #include <lixteen_vector_icons.h>
 #include <wx/dcbuffer.h>
 #include <wx/graphics.h>
@@ -9,6 +11,7 @@ using namespace lixteen::wb::host_detail;
 const std::vector<std::string>& LIXTEEN_WORKBENCH_HOST::SupportedCanvasFonts()
 {
     static const std::vector<std::string> kFonts = {
+        "Resource Han Rounded CN",
         "Sarasa UI SC",
         "Microsoft YaHei",
         "Inter",
@@ -45,6 +48,9 @@ void LIXTEEN_WORKBENCH_HOST::LoadUiPreferences()
         LixteenSetActiveThemeMode(LIXTEEN_THEME_MODE::LIGHT);
         LixteenSetUiFontPt(recDefaultPt);
         m_uiPrefs.ui_font_scale = LixteenUiFontScaleKey(LixteenGetUiFontScale());
+        const auto defSnap = lixteen::contracts::MakeDefaultSnapConfig();
+        m_uiPrefs.snap_config_json = lixteen::contracts::EncodeSnapConfigJson(defSnap);
+        LixteenSetSnapConfig(defSnap);
         return;
     }
 
@@ -54,26 +60,31 @@ void LIXTEEN_WORKBENCH_HOST::LoadUiPreferences()
         LixteenSetActiveThemeMode(LIXTEEN_THEME_MODE::LIGHT);
         LixteenSetUiFontPt(recDefaultPt);
         m_uiPrefs.ui_font_scale = LixteenUiFontScaleKey(LixteenGetUiFontScale());
+        const auto defSnap = lixteen::contracts::MakeDefaultSnapConfig();
+        m_uiPrefs.snap_config_json = lixteen::contracts::EncodeSnapConfigJson(defSnap);
+        LixteenSetSnapConfig(defSnap);
         return;
     }
 
     const int         prefsVersion = parsed.value("version", 1);
     const auto&       fonts        = SupportedCanvasFonts();
-    const std::string loadedFont   = parsed.value("canvas_font", std::string("Sarasa UI SC"));
+    const std::string loadedFont   = parsed.value("canvas_font", std::string("Resource Han Rounded CN"));
     if (std::find(fonts.begin(), fonts.end(), loadedFont) != fonts.end())
     {
         m_uiPrefs.canvas_font =
-            (prefsVersion < 5 && (loadedFont == "Inter" || loadedFont == "Microsoft YaHei"))
-                ? std::string("Sarasa UI SC")
+            (prefsVersion < 7 &&
+             (loadedFont == "Sarasa UI SC" || loadedFont == "Inter" || loadedFont == "Microsoft YaHei"))
+                ? std::string("Resource Han Rounded CN")
                 : loadedFont;
     }
 
-    const std::string loadedFallback = parsed.value("cjk_fallback_font", std::string("Sarasa UI SC"));
+    const std::string loadedFallback = parsed.value("cjk_fallback_font", std::string("Resource Han Rounded CN"));
     if (!loadedFallback.empty())
     {
-        m_uiPrefs.cjk_fallback_font = (prefsVersion < 5 && loadedFallback == "Microsoft YaHei")
-                                          ? std::string("Sarasa UI SC")
-                                          : loadedFallback;
+        m_uiPrefs.cjk_fallback_font =
+            (prefsVersion < 7 && (loadedFallback == "Sarasa UI SC" || loadedFallback == "Microsoft YaHei"))
+                ? std::string("Resource Han Rounded CN")
+                : loadedFallback;
     }
 
     m_uiPrefs.dark_ui              = parsed.value("dark_ui", false);
@@ -92,8 +103,9 @@ void LIXTEEN_WORKBENCH_HOST::LoadUiPreferences()
         (prefsVersion < 4) ? false : parsed.value("show_footprint_badge", false);
     m_uiPrefs.compact_toolbars      = parsed.value("compact_toolbars", true);
     m_uiPrefs.ad_right_drag_pan     = parsed.value("ad_right_drag_pan", true);
-    m_uiPrefs.cross_probing_enabled = parsed.value("cross_probing_enabled", true);
-    m_uiPrefs.show_quick_parts_bar  = parsed.value("show_quick_parts_bar", true);
+    m_uiPrefs.cross_probing_enabled        = parsed.value("cross_probing_enabled", true);
+    m_uiPrefs.pcb_click_auto_highlight_net = parsed.value("pcb_click_auto_highlight_net", false);
+    m_uiPrefs.show_quick_parts_bar         = parsed.value("show_quick_parts_bar", true);
     m_uiPrefs.sch_page_protect      = parsed.value("sch_page_protect", true);
     m_uiPrefs.pcb_layers_at_bottom  = parsed.value("pcb_layers_at_bottom", true);
     m_uiPrefs.ergonomic_zoom_v1     = parsed.value("ergonomic_zoom_v1", false);
@@ -105,6 +117,54 @@ void LIXTEEN_WORKBENCH_HOST::LoadUiPreferences()
         LixteenSetGraphicsPerfMode(gm);
     }
     m_uiPrefs.skipped_update_version  = parsed.value("skipped_update_version", std::string());
+    m_uiPrefs.auto_save_enabled       = parsed.value("auto_save_enabled", true);
+    m_uiPrefs.auto_save_interval_min  = std::clamp(parsed.value("auto_save_interval_min", 5), 1, 60);
+    m_uiPrefs.auto_save_on_deactivate = parsed.value("auto_save_on_deactivate", true);
+    m_uiPrefs.auto_save_use_custom_dir = parsed.value("auto_save_use_custom_dir", false);
+    m_uiPrefs.auto_save_custom_dir    = parsed.value("auto_save_custom_dir", std::string());
+    m_uiPrefs.auto_save_keep_count    = std::clamp(parsed.value("auto_save_keep_count", 10), 1, 100);
+    m_uiPrefs.ui_language             = parsed.value("ui_language", std::string("zh_CN"));
+    m_uiPrefs.ui_font_family          =
+        (prefsVersion < 7)
+            ? std::string("Resource Han Rounded CN")
+            : parsed.value("ui_font_family", std::string("Resource Han Rounded CN"));
+    m_uiPrefs.pcb_copper_pad_conn     = std::clamp(parsed.value("pcb_copper_pad_conn", 1), 0, 2);
+    m_uiPrefs.pcb_copper_via_solid    = parsed.value("pcb_copper_via_solid", true);
+    m_uiPrefs.pcb_copper_dynamic_live = parsed.value("pcb_copper_dynamic_live", true);
+    m_uiPrefs.pcb_copper_spoke_width_mm = std::clamp(parsed.value("pcb_copper_spoke_width_mm", 0.25), 0.05, 5.0);
+    m_uiPrefs.pcb_copper_gap_mm       = std::clamp(parsed.value("pcb_copper_gap_mm", 0.25), 0.05, 5.0);
+    m_uiPrefs.pcb_copper_min_width_mm = std::clamp(parsed.value("pcb_copper_min_width_mm", 0.20), 0.05, 5.0);
+    m_uiPrefs.pcb_copper_clearance_mm = std::clamp(parsed.value("pcb_copper_clearance_mm", 0.25), 0.05, 10.0);
+    m_uiPrefs.pcb_copper_island_mode  = std::clamp(parsed.value("pcb_copper_island_mode", 0), 0, 2);
+    m_uiPrefs.pcb_copper_min_island_mm2 = std::clamp(parsed.value("pcb_copper_min_island_mm2", 10.0), 0.1, 1000.0);
+    m_uiPrefs.pcb_copper_corner_style = std::clamp(parsed.value("pcb_copper_corner_style", 2), 0, 2);
+    m_uiPrefs.pcb_copper_corner_rad_mm = std::clamp(parsed.value("pcb_copper_corner_rad_mm", 0.50), 0.0, 20.0);
+    m_uiPrefs.pcb_pns_obstacle_mode   = std::clamp(parsed.value("pcb_pns_obstacle_mode", 2), 0, 2);
+    m_uiPrefs.pcb_pns_corner_mode     = std::clamp(parsed.value("pcb_pns_corner_mode", 0), 0, 2);
+    m_uiPrefs.pcb_teardrops_default   = parsed.value("pcb_teardrops_default", true);
+    m_uiPrefs.pcb_pns_remove_loops    = parsed.value("pcb_pns_remove_loops", true);
+    m_uiPrefs.pcb_3d_suspend_on_2d    = parsed.value("pcb_3d_suspend_on_2d", true);
+    m_uiPrefs.pcb_3d_left_orbit       = parsed.value("pcb_3d_left_orbit", true);
+    {
+        lixteen::contracts::SnapConfigState loadedSnap = lixteen::contracts::MakeDefaultSnapConfig();
+        if (parsed.contains("snap_config") && parsed["snap_config"].is_object())
+        {
+            (void)lixteen::contracts::DecodeSnapConfigJson(parsed["snap_config"].dump(), loadedSnap);
+        }
+        m_uiPrefs.snap_config_json = lixteen::contracts::EncodeSnapConfigJson(loadedSnap);
+        LixteenSetSnapConfig(loadedSnap);
+    }
+    if (prefsVersion < 8)
+    {
+        if (COMMON_SETTINGS* commonCfg = Pgm().GetCommonSettings())
+        {
+            if (commonCfg->m_Input.drag_left == MOUSE_DRAG_ACTION::DRAG_SELECTED)
+            {
+                commonCfg->m_Input.drag_left = MOUSE_DRAG_ACTION::DRAG_ANY;
+                Pgm().GetSettingsManager().Save(commonCfg);
+            }
+        }
+    }
     if (parsed.contains("pane_layouts") && parsed["pane_layouts"].is_object())
     {
         m_uiPrefs.pane_layouts_json = parsed["pane_layouts"].dump();
@@ -142,8 +202,8 @@ void LIXTEEN_WORKBENCH_HOST::LoadUiPreferences()
         }
     }
 
-    const std::string loadedHotkeys = parsed.value("hotkey_profile", std::string("ad"));
-    m_uiPrefs.hotkey_profile = lixteen::workbench::NormalizeHotkeyProfileName(loadedHotkeys);
+    // Unified Lixteen standard keymap (individual keys remain freely customizable via Hotkeys Center)
+    m_uiPrefs.hotkey_profile = "ad";
 
     std::string loadedMode = parsed.value("theme_mode", std::string());
     const std::string rawColorTheme = parsed.value("color_theme", std::string());
@@ -193,8 +253,13 @@ bool LIXTEEN_WORKBENCH_HOST::SaveUiPreferences() const
         });
     }
 
+    nlohmann::json snapJsonObj = nlohmann::json::parse(
+        lixteen::contracts::EncodeSnapConfigJson(LixteenGetSnapConfig()), nullptr, false);
+    if (!snapJsonObj.is_object())
+        snapJsonObj = nlohmann::json::object();
+
     const nlohmann::json obj = {
-        {"version", 6},
+        {"version", 8},
         {"canvas_font", m_uiPrefs.canvas_font},
         {"cjk_fallback_font", m_uiPrefs.cjk_fallback_font},
         {"color_theme", m_uiPrefs.color_theme},
@@ -208,6 +273,7 @@ bool LIXTEEN_WORKBENCH_HOST::SaveUiPreferences() const
         {"ad_right_drag_pan", m_uiPrefs.ad_right_drag_pan},
         {"hotkey_profile", m_uiPrefs.hotkey_profile},
         {"cross_probing_enabled", m_uiPrefs.cross_probing_enabled},
+        {"pcb_click_auto_highlight_net", m_uiPrefs.pcb_click_auto_highlight_net},
         {"show_quick_parts_bar", m_uiPrefs.show_quick_parts_bar},
         {"sch_page_protect", m_uiPrefs.sch_page_protect},
         {"pcb_layers_at_bottom", m_uiPrefs.pcb_layers_at_bottom},
@@ -215,12 +281,43 @@ bool LIXTEEN_WORKBENCH_HOST::SaveUiPreferences() const
         {"net_search_dock_left", m_uiPrefs.net_search_dock_left},
         {"graphics_perf_mode", m_uiPrefs.graphics_perf_mode},
         {"skipped_update_version", m_uiPrefs.skipped_update_version},
+        {"auto_save_enabled", m_uiPrefs.auto_save_enabled},
+        {"auto_save_interval_min", m_uiPrefs.auto_save_interval_min},
+        {"auto_save_on_deactivate", m_uiPrefs.auto_save_on_deactivate},
+        {"auto_save_use_custom_dir", m_uiPrefs.auto_save_use_custom_dir},
+        {"auto_save_custom_dir", m_uiPrefs.auto_save_custom_dir},
+        {"auto_save_keep_count", m_uiPrefs.auto_save_keep_count},
+        {"ui_language", m_uiPrefs.ui_language},
+        {"ui_font_family", m_uiPrefs.ui_font_family},
+        {"pcb_copper_pad_conn", m_uiPrefs.pcb_copper_pad_conn},
+        {"pcb_copper_via_solid", m_uiPrefs.pcb_copper_via_solid},
+        {"pcb_copper_dynamic_live", m_uiPrefs.pcb_copper_dynamic_live},
+        {"pcb_copper_spoke_width_mm", m_uiPrefs.pcb_copper_spoke_width_mm},
+        {"pcb_copper_gap_mm", m_uiPrefs.pcb_copper_gap_mm},
+        {"pcb_copper_min_width_mm", m_uiPrefs.pcb_copper_min_width_mm},
+        {"pcb_copper_clearance_mm", m_uiPrefs.pcb_copper_clearance_mm},
+        {"pcb_copper_island_mode", m_uiPrefs.pcb_copper_island_mode},
+        {"pcb_copper_min_island_mm2", m_uiPrefs.pcb_copper_min_island_mm2},
+        {"pcb_copper_corner_style", m_uiPrefs.pcb_copper_corner_style},
+        {"pcb_copper_corner_rad_mm", m_uiPrefs.pcb_copper_corner_rad_mm},
+        {"pcb_pns_obstacle_mode", m_uiPrefs.pcb_pns_obstacle_mode},
+        {"pcb_pns_corner_mode", m_uiPrefs.pcb_pns_corner_mode},
+        {"pcb_teardrops_default", m_uiPrefs.pcb_teardrops_default},
+        {"pcb_pns_remove_loops", m_uiPrefs.pcb_pns_remove_loops},
+        {"pcb_3d_suspend_on_2d", m_uiPrefs.pcb_3d_suspend_on_2d},
+        {"pcb_3d_left_orbit", m_uiPrefs.pcb_3d_left_orbit},
+        {"snap_config", snapJsonObj},
         {"pane_layouts", ParsePaneLayoutsObject(m_uiPrefs.pane_layouts_json)},
         {"ai_quick_commands", quickCmdsArr},
     };
     WriteWholeTextFile(prefsPath, obj.dump(2) + "\n");
     std::error_code ec;
-    return std::filesystem::exists(prefsPath, ec);
+    const bool      ok = std::filesystem::exists(prefsPath, ec);
+    if (ok)
+    {
+        const_cast<LIXTEEN_WORKBENCH_HOST*>(this)->ScheduleDebouncedCloudPush("ui_prefs");
+    }
+    return ok;
 }
 
 std::vector<LixteenAiQuickCommand> LIXTEEN_WORKBENCH_HOST::DefaultAiQuickCommands()
@@ -669,7 +766,7 @@ void LIXTEEN_WORKBENCH_HOST::applyPlayerInteractionSettings(KIWAY_PLAYER* aPlaye
     if (APP_SETTINGS_BASE* cfg = aPlayer->config())
     {
         cfg->m_CrossProbing.on_selection    = m_uiPrefs.cross_probing_enabled;
-        cfg->m_CrossProbing.auto_highlight  = m_uiPrefs.cross_probing_enabled;
+        cfg->m_CrossProbing.auto_highlight  = m_uiPrefs.pcb_click_auto_highlight_net;
         cfg->m_CrossProbing.center_on_items = m_uiPrefs.cross_probing_enabled;
         cfg->m_CrossProbing.flash_selection = m_uiPrefs.cross_probing_enabled;
     }
@@ -884,8 +981,17 @@ void LIXTEEN_WORKBENCH_HOST::syncEmbeddedPlayerChrome(KIWAY_PLAYER* aPlayer)
                 return;
             if (savedLayouts[aKey].value("dir", std::string()) == "left_tab")
             {
-                MovePaneToLeftSingleTab(aKey);
-                changed = true;
+                m_lastNonFloatDock[aKey] = LixteenPaneDockTarget::Left;
+                if (savedLayouts[aKey].value("shown", true))
+                {
+                    MovePaneToLeftSingleTab(aKey, false);
+                    changed = true;
+                }
+                else if (aPane.IsOk() && aPane.IsShown())
+                {
+                    aPane.Show(false);
+                    changed = true;
+                }
                 return;
             }
             if (ApplySavedEntryToAuiPane(aPane, savedLayouts[aKey]))
@@ -1213,7 +1319,7 @@ void LIXTEEN_WORKBENCH_HOST::scheduleCommonSettingsSave()
 
 bool LIXTEEN_WORKBENCH_HOST::syncOuterStatusBarVisibility(
     bool aDeferLayout,
-    std::optional<lixteen::workbench::DocumentKind> aKindOverride)
+    std::optional<lixteen::workbench::DocumentKind> /*aKindOverride*/)
 {
     if (!m_managerFrame)
     {
@@ -1224,12 +1330,10 @@ bool LIXTEEN_WORKBENCH_HOST::syncOuterStatusBarVisibility(
     {
         return false;
     }
-    const auto kind = aKindOverride.has_value() ? *aKindOverride : ActiveDocumentKind();
-    const bool showOuter = !m_uiPrefs.compact_toolbars ||
-                           (kind == lixteen::workbench::DocumentKind::Welcome);
-    if (sb->IsShown() != showOuter)
+    // Keep outer status bar permanently hidden so zero dead blank space appears at window bottom.
+    if (sb->IsShown())
     {
-        sb->Show(showOuter);
+        sb->Show(false);
         if (!aDeferLayout)
         {
             m_managerFrame->SendSizeEvent();
@@ -1237,12 +1341,9 @@ bool LIXTEEN_WORKBENCH_HOST::syncOuterStatusBarVisibility(
         return true;
     }
 #ifdef __WXMSW__
-    if (!showOuter)
+    if (HWND sbHwnd = static_cast<HWND>(sb->GetHWND()); sbHwnd && ::IsWindowVisible(sbHwnd))
     {
-        if (HWND sbHwnd = static_cast<HWND>(sb->GetHWND()); sbHwnd && ::IsWindowVisible(sbHwnd))
-        {
-            ::ShowWindow(sbHwnd, SW_HIDE);
-        }
+        ::ShowWindow(sbHwnd, SW_HIDE);
     }
 #endif
     return false;
@@ -1674,6 +1775,7 @@ void LIXTEEN_WORKBENCH_HOST::SetWorkbenchThemeMode(LIXTEEN_THEME_MODE aMode)
                    : COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_LIGHT));
     LixteenSetActiveThemeMode(aMode);
     ApplyUiPreferences(true);
+    lixteen::wb::SyncOpenHelpCenterTheme(aMode);
     if (m_managerFrame)
     {
         m_managerFrame->SetStatusText(
@@ -1852,6 +1954,17 @@ void LIXTEEN_WORKBENCH_HOST::SetCrossProbingEnabled(bool aEnable)
 {
     m_uiPrefs.cross_probing_enabled = aEnable;
     ApplyUiPreferences(true);
+    refreshLinkBarChrome();
+}
+
+void LIXTEEN_WORKBENCH_HOST::SetPcbClickAutoHighlightNet(bool aEnable)
+{
+    m_uiPrefs.pcb_click_auto_highlight_net = aEnable;
+    ApplyUiPreferences(true);
+    if (!aEnable && m_managerFrame && m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+    {
+        RunEditorAction(FRAME_PCB_EDITOR, "pcbnew.EditorControl.clearHighlight", false);
+    }
     refreshLinkBarChrome();
 }
 
@@ -2035,6 +2148,64 @@ void LIXTEEN_WORKBENCH_HOST::ShowCustomSchematicPageSizeDialog()
         return;
     }
     ApplySchematicQuickPageSize("User", false, newW, newH, "");
+}
+
+bool LIXTEEN_WORKBENCH_HOST::QueryPcbPageSummary(std::string& aOutType,
+                                                 bool&        aOutPortrait,
+                                                 bool&        aOutCustom,
+                                                 double&      aOutWMm,
+                                                 double&      aOutHMm,
+                                                 bool&        aOutShowFrame,
+                                                 bool&        aOutPageWarn)
+{
+    if (!m_managerFrame) return false;
+    KIWAY_PLAYER* pcbPl = m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false);
+    if (!pcbPl || !pcbPl->HasLoadedProjectDocument()) return false;
+
+    nlohmann::json st;
+    if (!QueryActiveInspectorStateJson(pcbPl, st) || !st.contains("page") || !st["page"].is_object())
+        return false;
+
+    const auto& pg = st["page"];
+    aOutType       = pg.value("type", std::string("A4"));
+    aOutPortrait   = pg.value("portrait", false);
+    aOutCustom     = pg.value("is_custom", false);
+    aOutWMm        = pg.value("width_mm", 297.0);
+    aOutHMm        = pg.value("height_mm", 210.0);
+    aOutShowFrame  = pg.value("show_frame", true);
+    aOutPageWarn   = pg.value("page_warn", false);
+    return true;
+}
+
+bool LIXTEEN_WORKBENCH_HOST::ApplyPcbQuickPagePatch(const nlohmann::json& aPatch)
+{
+    if (!m_managerFrame || !SwitchToOrOpenPlayer(FRAME_PCB_EDITOR)) return false;
+    KIWAY_PLAYER* pcbPl = m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false);
+    if (!pcbPl) return false;
+
+    nlohmann::json patch = aPatch.is_object() ? aPatch : nlohmann::json::object();
+    patch["target"]      = "page";
+
+    std::string payload = "LIXTEEN_SET_INSPECTOR_PROP:" + patch.dump();
+    m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK, payload, m_managerFrame);
+    const nlohmann::json reply = nlohmann::json::parse(payload, nullptr, false);
+    const bool           ok    = reply.is_object() && reply.value("ok", false);
+    const std::string    msg   = reply.is_object()
+                                     ? reply.value("message", reply.value("error", std::string()))
+                                     : std::string();
+
+    if (ok && !msg.empty())
+    {
+        m_managerFrame->SetStatusText(wxString::FromUTF8(msg), 0);
+    }
+
+    SyncAllPlayerTitles();
+    refreshLinkBarChrome();
+    if (auto it = m_propLibDockHosts.find(pcbPl); it != m_propLibDockHosts.end() && it->second)
+    {
+        it->second->ForceRefreshSelectedFootprintPreview();
+    }
+    return ok;
 }
 
 void LIXTEEN_WORKBENCH_HOST::RegisterFloatingFrameDpiHook(wxWindow* aFrame)

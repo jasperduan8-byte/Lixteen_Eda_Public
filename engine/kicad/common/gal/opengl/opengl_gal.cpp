@@ -2058,6 +2058,17 @@ void OPENGL_GAL::ResizeScreen( int aWidth, int aHeight )
 {
     m_screenSize = VECTOR2I( aWidth, aHeight );
 
+    if( m_isInitialized && m_compositor
+        && LixteenGetGraphicsPerfMode() == LIXTEEN_GRAPHICS_PERF_MODE::AUTO )
+    {
+        const GAL_ANTIALIASING_MODE targetAa = resolveEffectiveAutoAaMode();
+        if( m_compositor->GetAntialiasingMode() != targetAa )
+        {
+            m_options.antialiasing_mode = targetAa;
+            m_compositor->SetAntialiasingMode( targetAa );
+        }
+    }
+
     // Resize framebuffers
     const float scaleFactor = GetScaleFactor();
     m_compositor->Resize( aWidth * scaleFactor, aHeight * scaleFactor );
@@ -2147,11 +2158,10 @@ int OPENGL_GAL::BeginGroup()
 {
     m_isGrouping = true;
 
-    std::shared_ptr<VERTEX_ITEM> newItem = std::make_shared<VERTEX_ITEM>( *m_cachedManager );
-    int                          groupNumber = getNewGroupNumber();
-    m_groups.insert( std::make_pair( groupNumber, newItem ) );
+    const unsigned int groupNumber = getNewGroupNumber();
+    m_groups[groupNumber] = std::make_unique<VERTEX_ITEM>( *m_cachedManager );
 
-    return groupNumber;
+    return static_cast<int>( groupNumber );
 }
 
 
@@ -2164,35 +2174,46 @@ void OPENGL_GAL::EndGroup()
 
 void OPENGL_GAL::DrawGroup( int aGroupNumber )
 {
-    auto group = m_groups.find( aGroupNumber );
-
-    if( group != m_groups.end() )
-        m_cachedManager->DrawItem( *group->second );
+    if( aGroupNumber >= 0 && static_cast<size_t>( aGroupNumber ) < m_groups.size() )
+    {
+        if( const VERTEX_ITEM* item = m_groups[static_cast<size_t>( aGroupNumber )].get() )
+            m_cachedManager->DrawItem( *item );
+    }
 }
 
 
 void OPENGL_GAL::ChangeGroupColor( int aGroupNumber, const COLOR4D& aNewColor )
 {
-    auto group = m_groups.find( aGroupNumber );
-
-    if( group != m_groups.end() )
-        m_cachedManager->ChangeItemColor( *group->second, aNewColor );
+    if( aGroupNumber >= 0 && static_cast<size_t>( aGroupNumber ) < m_groups.size() )
+    {
+        if( const VERTEX_ITEM* item = m_groups[static_cast<size_t>( aGroupNumber )].get() )
+            m_cachedManager->ChangeItemColor( *item, aNewColor );
+    }
 }
 
 
 void OPENGL_GAL::ChangeGroupDepth( int aGroupNumber, int aDepth )
 {
-    auto group = m_groups.find( aGroupNumber );
-
-    if( group != m_groups.end() )
-        m_cachedManager->ChangeItemDepth( *group->second, aDepth );
+    if( aGroupNumber >= 0 && static_cast<size_t>( aGroupNumber ) < m_groups.size() )
+    {
+        if( const VERTEX_ITEM* item = m_groups[static_cast<size_t>( aGroupNumber )].get() )
+            m_cachedManager->ChangeItemDepth( *item, aDepth );
+    }
 }
 
 
 void OPENGL_GAL::DeleteGroup( int aGroupNumber )
 {
-    // Frees memory in the container as well
-    m_groups.erase( aGroupNumber );
+    if( aGroupNumber >= 0 && static_cast<size_t>( aGroupNumber ) < m_groups.size() )
+    {
+        auto& slot = m_groups[static_cast<size_t>( aGroupNumber )];
+        if( slot )
+        {
+            // Frees memory in the container as well
+            slot.reset();
+            m_freeGroupIds.push_back( static_cast<unsigned int>( aGroupNumber ) );
+        }
+    }
 }
 
 
@@ -2201,6 +2222,8 @@ void OPENGL_GAL::ClearCache()
     m_bitmapCache = std::make_unique<GL_BITMAP_CACHE>();
 
     m_groups.clear();
+    m_freeGroupIds.clear();
+    m_groupCounter = 0;
 
     if( m_isInitialized )
         m_cachedManager->Clear();
@@ -2920,13 +2943,42 @@ void OPENGL_GAL::blitCursor()
 
 unsigned int OPENGL_GAL::getNewGroupNumber()
 {
-    wxASSERT_MSG( m_groups.size() < std::numeric_limits<unsigned int>::max(),
+    if( !m_freeGroupIds.empty() )
+    {
+        const unsigned int reused = m_freeGroupIds.back();
+        m_freeGroupIds.pop_back();
+        return reused;
+    }
+
+    wxASSERT_MSG( m_groups.size() < static_cast<size_t>( std::numeric_limits<int>::max() ),
                   wxT( "There are no free slots to store a group" ) );
 
-    while( m_groups.find( m_groupCounter ) != m_groups.end() )
-        m_groupCounter++;
+    const unsigned int nextId = static_cast<unsigned int>( m_groups.size() );
+    m_groups.emplace_back();
+    m_groupCounter = nextId + 1;
+    return nextId;
+}
 
-    return m_groupCounter++;
+
+GAL_ANTIALIASING_MODE OPENGL_GAL::resolveEffectiveAutoAaMode() const
+{
+    const LIXTEEN_EFFECTIVE_GRAPHICS_PROFILE gfxProfile = LixteenGetEffectiveGraphicsProfile();
+    auto targetAa = static_cast<GAL_ANTIALIASING_MODE>( gfxProfile.aa2dMode );
+
+    if( targetAa == GAL_ANTIALIASING_MODE::AA_HIGHQUALITY )
+    {
+        // On 4K / HiDPI canvases, 4x SSAA doubles both framebuffer axes (e.g. 7680x4320 = 33M px,
+        // >630 MB VRAM for 5 FBO attachments) and stalls zoom/pan even on flagship discrete GPUs.
+        // Native HiDPI pixels already render crisp geometry; 1x SMAA preserves smooth edges at 1/4 fillrate.
+        const double  sf    = std::max( 1.0, static_cast<double>( GetScaleFactor() ) );
+        const int64_t physW = static_cast<int64_t>( std::llround( m_screenSize.x * sf ) );
+        const int64_t physH = static_cast<int64_t>( std::llround( m_screenSize.y * sf ) );
+
+        if( physW >= 2400 || physH >= 1400 || ( physW * physH ) >= 3500000 )
+            targetAa = GAL_ANTIALIASING_MODE::AA_FAST;
+    }
+
+    return targetAa;
 }
 
 
@@ -2967,11 +3019,11 @@ void OPENGL_GAL::init()
                     + ( renderer ? renderer : "unknown" ) + ")" );
         }
 
-        // In Auto mode, align 2D AA with the actual active OpenGL adapter BEFORE allocating FBOs
-        // (crucial on hybrid laptops where DXGI saw a discrete GPU but OpenGL bound to the iGPU).
+        // In Auto mode, align 2D AA with the actual active OpenGL adapter & HiDPI resolution BEFORE
+        // allocating FBOs (avoids both iGPU SSAA stalls on hybrid laptops and 8K SSAA FBOs on 4K displays).
         if( gfxProfile.requestedMode == LIXTEEN_GRAPHICS_PERF_MODE::AUTO )
         {
-            const auto targetAa = static_cast<GAL_ANTIALIASING_MODE>( gfxProfile.aa2dMode );
+            const auto targetAa = resolveEffectiveAutoAaMode();
             if( m_compositor && m_compositor->GetAntialiasingMode() != targetAa )
             {
                 m_options.antialiasing_mode = targetAa;
@@ -3051,7 +3103,7 @@ void OPENGL_GAL::init()
     const LIXTEEN_GPU_HARDWARE_INFO gpuInfo = LixteenDetectGraphicsHardware();
     const unsigned int cachedInitialVerts =
             ( gpuInfo.tier == LIXTEEN_GPU_TIER::DISCRETE )
-                    ? 1048576u
+                    ? 2097152u
                     : 262144u;
 
     m_cachedManager    = new VERTEX_MANAGER( true, cachedInitialVerts );

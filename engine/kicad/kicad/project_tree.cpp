@@ -56,7 +56,7 @@ IMPLEMENT_ABSTRACT_CLASS( PROJECT_TREE, wxTreeCtrl )
 
 PROJECT_TREE::PROJECT_TREE( PROJECT_TREE_PANE* parent ) :
         wxTreeCtrl( parent, ID_PROJECT_TREE, wxDefaultPosition, wxDefaultSize,
-                    wxTR_NO_LINES | wxTR_FULL_ROW_HIGHLIGHT | wxTR_HAS_BUTTONS
+                    wxTR_NO_LINES | wxTR_LINES_AT_ROOT | wxTR_FULL_ROW_HIGHLIGHT | wxTR_HAS_BUTTONS
                         | wxTR_TWIST_BUTTONS | wxTR_MULTIPLE | wxNO_BORDER,
                     wxDefaultValidator, wxT( "EDATreeCtrl" ) ),
         m_statusImageList( nullptr )
@@ -129,6 +129,8 @@ void PROJECT_TREE::LoadIcons()
         ::SetWindowTheme( hwnd, pal.dark ? L"DarkMode_Explorer" : L"Explorer", nullptr );
         TreeView_SetBkColor( hwnd, RGB( pal.chromeBg.Red(), pal.chromeBg.Green(), pal.chromeBg.Blue() ) );
         TreeView_SetTextColor( hwnd, RGB( pal.textPrimary.Red(), pal.textPrimary.Green(), pal.textPrimary.Blue() ) );
+        TreeView_SetExtendedStyle( hwnd, TVS_EX_DOUBLEBUFFER,
+                                   TVS_EX_DOUBLEBUFFER | TVS_EX_FADEINOUTEXPANDOS );
         ::SendMessageW( hwnd, TVM_SETITEMHEIGHT, FromDIP( 26 ), 0 );
     }
 #endif

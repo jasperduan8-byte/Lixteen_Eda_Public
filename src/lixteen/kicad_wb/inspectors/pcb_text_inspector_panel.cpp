@@ -1,5 +1,6 @@
 #include "kicad_wb/inspectors/inspector_panels.h"
 #include "kicad_wb/inspectors/inspector_common.h"
+#include "kicad_wb/inspectors/text_typography_controls.h"
 
 namespace lixteen::wb
 {
@@ -71,7 +72,8 @@ public:
         m_headerPanel->SetSizer(hdrSz);
         root->Add(m_headerPanel, 0, wxEXPAND);
 
-        m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxNO_BORDER);
+        m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                        wxVSCROLL | wxNO_BORDER | wxCLIP_CHILDREN);
         m_scroll->SetScrollRate(0, FromDIP(14));
         auto* sSz = new wxBoxSizer(wxVERTICAL);
 
@@ -87,7 +89,7 @@ public:
         auto addCard = [&](const char* title, wxBoxSizer*& outInner) -> MacCardPanel* {
             auto* card = new MacCardPanel(m_scroll, 10);
             auto* hdr  = new InspectorSectionHeader(m_scroll, title, m_dark, true,
-                [this, card](bool aExp) { card->Show(aExp); SyncScrollWidthClamp(m_scroll); Layout(); },
+                [this, card](bool aExp) { ToggleInspectorSectionSmooth(m_scroll, this, card, aExp); },
                 !m_secHeaders.empty());
             sSz->Add(hdr, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(5));
             sSz->Add(card, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(3));
@@ -194,16 +196,43 @@ public:
 
         auto* fontRow = new wxBoxSizer(wxHORIZONTAL);
         fontRow->Add(addLabel(fCard, "字体"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
-        m_fontChoice = new MacDropdownButton(fCard, m_dark, 24);
-        m_fontChoice->SetMinSize(FromDIP(wxSize(68, 24)));
-        m_fontChoice->SetOnChanged([this](int sel) {
-            if (sel != wxNOT_FOUND && sel >= 0 && sel < static_cast<int>(m_fontValues.size()))
-            {
-                commitTextPatch({{"font", m_fontValues[sel]}});
-            }
-        });
-        fontRow->Add(m_fontChoice, 1, wxALIGN_CENTER_VERTICAL);
+        m_fontPicker = new FontPickerButton(fCard, m_dark, [this](const std::string& aFont) {
+            commitTextPatch({{"font", aFont.empty() ? std::string("default") : aFont}});
+        }, 25);
+        fontRow->Add(m_fontPicker, 1, wxALIGN_CENTER_VERTICAL);
         fSz->Add(fontRow, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
+
+        auto* presetSzRow = new wxBoxSizer(wxHORIZONTAL);
+        presetSzRow->Add(addLabel(fCard, "字号"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+        m_sizePresetCombo = new PresetFontSizeCombo(
+            fCard, m_dark, PresetFontSizeCombo::Mode::PcbEngineering,
+            [this](double aMm) {
+                commitTextPatch({{"size_x_mm", aMm}, {"size_y_mm", aMm}});
+            }, 25);
+        auto* pcbSzDown = new MacToolbarButton(fCard, wxID_ANY, wxString::FromUTF8("A-"),
+                                               MacIconId::None, MacButtonVariant::Capsule);
+        pcbSzDown->SetMinSize(FromDIP(wxSize(30, 24)));
+        pcbSzDown->SetMinHeightDip(24);
+        pcbSzDown->SetToolTip(wxString::FromUTF8("减小一档常用字高"));
+        pcbSzDown->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            if (m_sizePresetCombo) m_sizePresetCombo->StepSize(-1);
+        });
+        m_innerBtns.push_back(pcbSzDown);
+
+        auto* pcbSzUp = new MacToolbarButton(fCard, wxID_ANY, wxString::FromUTF8("A+"),
+                                             MacIconId::None, MacButtonVariant::Capsule);
+        pcbSzUp->SetMinSize(FromDIP(wxSize(30, 24)));
+        pcbSzUp->SetMinHeightDip(24);
+        pcbSzUp->SetToolTip(wxString::FromUTF8("增大一档常用字高"));
+        pcbSzUp->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            if (m_sizePresetCombo) m_sizePresetCombo->StepSize(+1);
+        });
+        m_innerBtns.push_back(pcbSzUp);
+
+        presetSzRow->Add(m_sizePresetCombo, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+        presetSzRow->Add(pcbSzDown, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(3));
+        presetSzRow->Add(pcbSzUp, 0, wxALIGN_CENTER_VERTICAL);
+        fSz->Add(presetSzRow, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
 
         auto* szRow = new wxBoxSizer(wxHORIZONTAL);
         m_szUnitLbl = addLabel(fCard, "宽/高");
@@ -407,13 +436,12 @@ public:
         m_isPlacing = t.value("is_placing", false);
         m_imperial  = (aState.value("unit_system", std::string("mm")) == "mil");
 
-        if (m_titleLbl)
-            m_titleLbl->SetLabel(wxString::FromUTF8(m_isPlacing ? "放置文本 · PCB Text" : "PCB 文本属性"));
-        if (m_subLbl)
-            m_subLbl->SetLabel(wxString::FromUTF8(
-                m_isPlacing ? "输入内容后移动至画布左键放置 · Space 旋转" : "已选中板载文本 · 修改实时生效"));
-        if (m_exitBtn) m_exitBtn->Show(m_isPlacing);
-        if (m_tabSeg)  m_tabSeg->Show(!m_isPlacing);
+        bool layoutChanged = false;
+        SetStaticTextIfChanged(m_titleLbl, wxString::FromUTF8(m_isPlacing ? "放置文本 · PCB Text" : "PCB 文本属性"));
+        SetStaticTextIfChanged(m_subLbl, wxString::FromUTF8(
+            m_isPlacing ? "输入内容后移动至画布左键放置 · Space 旋转" : "已选中板载文本 · 修改实时生效"));
+        if (SetWindowShownIfChanged(m_exitBtn, m_isPlacing))  layoutChanged = true;
+        if (SetWindowShownIfChanged(m_tabSeg, !m_isPlacing))  layoutChanged = true;
 
         const std::string curLayerName = t.value("layer", std::string("T.Silk"));
         const int         curLayerId   = t.value("layer_id", -1);
@@ -468,40 +496,14 @@ public:
             m_layerChoice->SetMinSize(FromDIP(wxSize(68, 24)));
         }
 
-        // Rebuild font choices cleanly highlighting active system default
-        if (m_fontChoice)
+        if (m_fontPicker)
         {
-            const std::string defName = t.value("default_font_name", std::string("Sarasa UI SC"));
             const std::string curFont = t.value("font", std::string("default"));
-            const std::string fontSig = defName;
-            if (fontSig != m_cachedFontSig)
-            {
-                m_cachedFontSig = fontSig;
-                m_fontValues.clear();
-                m_fontChoice->Clear();
-                auto addF = [&](const std::string& val, const std::string& label) {
-                    m_fontValues.push_back(val);
-                    m_fontChoice->Append(wxString::FromUTF8(label));
-                };
-                addF("default", "默认系统字体 (" + defName + ")");
-                addF("Sarasa UI SC", "Sarasa UI SC (更纱黑体)");
-                addF("Microsoft YaHei", "Microsoft YaHei (微软雅黑)");
-                addF("Inter", "Inter");
-                addF("Arial", "Arial");
-                addF("Times New Roman", "Times New Roman");
-                addF("KiCad Font", "KiCad Font (矢量字体)");
-            }
-            int fIdx = 0;
-            for (size_t i = 0; i < m_fontValues.size(); ++i)
-            {
-                if (m_fontValues[i] == curFont)
-                {
-                    fIdx = static_cast<int>(i);
-                    break;
-                }
-            }
-            m_fontChoice->SetSelection(fIdx);
-            m_fontChoice->SetMinSize(FromDIP(wxSize(68, 24)));
+            m_fontPicker->SetFontName(curFont == "default" ? std::string() : curFont);
+        }
+        if (m_sizePresetCombo)
+        {
+            m_sizePresetCombo->SetSizeMm(t.value("size_y_mm", 1.5), m_imperial);
         }
 
         auto setTextSafe = [](wxTextCtrl* c, const std::string& v) {
@@ -513,17 +515,17 @@ public:
         setTextSafe(m_textInput.ctrl, t.value("text", std::string()));
 
         const std::string uTag = m_imperial ? "mil" : "mm";
-        if (m_szUnitLbl)  m_szUnitLbl->SetLabel(wxString::FromUTF8("宽/高 " + uTag));
-        if (m_thUnitLbl)  m_thUnitLbl->SetLabel(wxString::FromUTF8("线宽 " + uTag));
-        if (m_posUnitLbl) m_posUnitLbl->SetLabel(wxString::FromUTF8("坐标"));
+        SetStaticTextIfChanged(m_szUnitLbl, wxString::FromUTF8("宽/高 " + uTag));
+        SetStaticTextIfChanged(m_thUnitLbl, wxString::FromUTF8("线宽 " + uTag));
+        SetStaticTextIfChanged(m_posUnitLbl, wxString::FromUTF8("坐标"));
 
         setTextSafe(m_sizeXInput.ctrl, FormatCoordForUnit(t.value("size_x_mm", 1.5), m_imperial));
         setTextSafe(m_sizeYInput.ctrl, FormatCoordForUnit(t.value("size_y_mm", 1.5), m_imperial));
         setTextSafe(m_thickInput.ctrl, FormatCoordForUnit(t.value("thickness_mm", 0.25), m_imperial));
 
         const bool autoTh = t.value("auto_thickness", false);
-        if (m_autoThickChk) m_autoThickChk->SetValue(autoTh);
-        if (m_thickInput.ctrl) m_thickInput.ctrl->Enable(!autoTh);
+        SetCheckBoxIfChanged(m_autoThickChk, autoTh);
+        if (m_thickInput.ctrl && m_thickInput.ctrl->IsEnabled() != !autoTh) m_thickInput.ctrl->Enable(!autoTh);
 
         const double deg = t.value("rotation_deg", 0.0);
         if (m_rotSeg)
@@ -551,18 +553,21 @@ public:
         const std::string va = t.value("valign", std::string("bottom"));
         if (m_valignSeg) m_valignSeg->SetSelectedIndex(va == "center" ? 1 : (va == "top" ? 2 : 0));
 
-        if (m_keepUprightChk) m_keepUprightChk->SetValue(t.value("keep_upright", true));
+        SetCheckBoxIfChanged(m_keepUprightChk, t.value("keep_upright", true));
         if (m_visIcon)  m_visIcon->SetActive(t.value("visible", true));
         if (m_lockIcon) m_lockIcon->SetActive(t.value("locked", false));
 
         setTextSafe(m_xInput.ctrl, FormatCoordForUnit(t.value("x_mm", 0.0), m_imperial));
         setTextSafe(m_yInput.ctrl, FormatCoordForUnit(t.value("y_mm", 0.0), m_imperial));
-        if (m_xInput.ctrl) m_xInput.ctrl->SetEditable(!m_isPlacing);
-        if (m_yInput.ctrl) m_yInput.ctrl->SetEditable(!m_isPlacing);
+        if (m_xInput.ctrl && m_xInput.ctrl->IsEditable() != !m_isPlacing) m_xInput.ctrl->SetEditable(!m_isPlacing);
+        if (m_yInput.ctrl && m_yInput.ctrl->IsEditable() != !m_isPlacing) m_yInput.ctrl->SetEditable(!m_isPlacing);
 
         m_syncing = false;
-        SyncScrollWidthClamp(m_scroll);
-        Layout();
+        if (layoutChanged)
+        {
+            RefreshSequoiaVerticalScroll(m_scroll);
+            Layout();
+        }
     }
 
     void ApplyTheme(bool aDark) override
@@ -614,7 +619,8 @@ public:
         if (m_visIcon) m_visIcon->ApplyTheme(aDark);
         if (m_lockIcon) m_lockIcon->ApplyTheme(aDark);
         if (m_layerChoice) m_layerChoice->ApplyTheme(aDark);
-        if (m_fontChoice) m_fontChoice->ApplyTheme(aDark);
+        if (m_fontPicker) m_fontPicker->ApplyTheme(aDark);
+        if (m_sizePresetCombo) m_sizePresetCombo->ApplyTheme(aDark);
         SyncScrollWidthClamp(m_scroll);
         Refresh(false);
     }
@@ -689,7 +695,8 @@ private:
     wxScrolledWindow*             m_scroll            = nullptr;
     RoundedInput                  m_textInput;
     MacDropdownButton*            m_layerChoice       = nullptr;
-    MacDropdownButton*            m_fontChoice        = nullptr;
+    FontPickerButton*             m_fontPicker        = nullptr;
+    PresetFontSizeCombo*          m_sizePresetCombo   = nullptr;
     MiniVectorToggleIcon*         m_visIcon           = nullptr;
     MiniVectorToggleIcon*         m_lockIcon          = nullptr;
     MacToolbarButton*             m_btnActiveLyr      = nullptr;

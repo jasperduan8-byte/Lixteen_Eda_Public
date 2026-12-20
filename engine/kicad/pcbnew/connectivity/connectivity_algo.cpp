@@ -286,7 +286,21 @@ void CN_CONNECTIVITY_ALGO::searchConnections()
 
     if( m_itemList.IsDirty() )
     {
-        std::vector<std::future<size_t>> returns( dirtyItems.size() );
+        // Batch dirty items into chunks so a 100k+ track board submits ~400 tasks instead of
+        // 100k+ individual std::promise allocations and queue locks.
+        constexpr size_t kBatchSize = 256;
+        const size_t     numBatches = ( dirtyItems.size() + kBatchSize - 1 ) / kBatchSize;
+
+        if( m_progressReporter )
+        {
+            m_progressReporter->SetMaxProgress( static_cast<int>( std::max<size_t>( 1, numBatches ) ) );
+
+            if( !m_progressReporter->KeepRefreshing() )
+                return;
+        }
+
+        std::vector<std::future<size_t>> returns;
+        returns.reserve( numBatches );
 
         // Collect deferred net code changes to avoid data races in parallel search.
         // Vias connected to zones have their net codes updated after all parallel work
@@ -294,35 +308,39 @@ void CN_CONNECTIVITY_ALGO::searchConnections()
         std::vector<std::pair<CN_ITEM*, int>> deferredNetCodes;
         std::mutex deferredNetCodesMutex;
 
-        for( size_t ii = 0; ii < dirtyItems.size(); ++ii )
+        for( size_t start = 0; start < dirtyItems.size(); start += kBatchSize )
         {
-            returns[ii] = tp.submit_task(
-                    [&dirtyItems, ii, this, &deferredNetCodes, &deferredNetCodesMutex] () ->size_t
+            const size_t end = std::min( start + kBatchSize, dirtyItems.size() );
+            returns.emplace_back( tp.submit_task(
+                    [&dirtyItems, start, end, this, &deferredNetCodes, &deferredNetCodesMutex] () -> size_t
                     {
-                        if( m_progressReporter && m_progressReporter->IsCancelled() )
-                            return 0;
+                        for( size_t ii = start; ii < end; ++ii )
+                        {
+                            if( m_progressReporter && m_progressReporter->IsCancelled() )
+                                return 0;
 
-                        CN_VISITOR visitor( dirtyItems[ii], &deferredNetCodes, &deferredNetCodesMutex );
-                        m_itemList.FindNearby( dirtyItems[ii], visitor );
+                            CN_VISITOR visitor( dirtyItems[ii], &deferredNetCodes, &deferredNetCodesMutex );
+                            m_itemList.FindNearby( dirtyItems[ii], visitor );
+                        }
 
                         if( m_progressReporter )
                             m_progressReporter->AdvanceProgress();
 
-                        return 1;
-                    } );
+                        return end - start;
+                    } ) );
         }
 
         for( const std::future<size_t>& ret : returns )
         {
-            // Here we balance returns with a 250ms timeout to allow UI updating
-            std::future_status status = ret.wait_for( std::chrono::milliseconds( 250 ) );
+            // Here we balance returns with a 50ms timeout to allow smooth UI updating
+            std::future_status status = ret.wait_for( std::chrono::milliseconds( 50 ) );
 
             while( status != std::future_status::ready )
             {
                 if( m_progressReporter )
                     m_progressReporter->KeepRefreshing();
 
-                status = ret.wait_for( std::chrono::milliseconds( 250 ) );
+                status = ret.wait_for( std::chrono::milliseconds( 50 ) );
             }
         }
 
@@ -553,6 +571,9 @@ void CN_CONNECTIVITY_ALGO::Build( BOARD* aBoard, PROGRESS_REPORTER* aReporter )
 
     // Generate RTrees for CN_ZONE_LAYER items (in parallel)
     //
+    if( aReporter && !zitems.empty() )
+        aReporter->SetMaxProgress( static_cast<int>( zitems.size() * 3 ) );
+
     thread_pool& tp = GetKiCadThreadPool();
     std::vector<std::future<size_t>> returns( zitems.size() );
 

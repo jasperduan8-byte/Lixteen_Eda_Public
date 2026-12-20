@@ -42,6 +42,32 @@ class PCB_GROUP;
 
 #include <board_commit.h>
 
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+enum class LIXTEEN_ECO_CATEGORY
+{
+    ADD_FOOTPRINT = 0,
+    REPLACE_FOOTPRINT,
+    UPDATE_PARAMETERS,
+    DELETE_FOOTPRINT,
+    CHANGE_PAD_NET,
+    UPDATE_ZONE_NET,
+    RULES_AND_DIFFPAIRS
+};
+
+struct LIXTEEN_ECO_CHANGE_ITEM
+{
+    std::string          id;
+    LIXTEEN_ECO_CATEGORY category = LIXTEEN_ECO_CATEGORY::UPDATE_PARAMETERS;
+    wxString             ref;
+    wxString             summary;
+    wxString             detail;
+    bool                 passed   = true;
+    bool                 warning  = false;
+};
+
 /**
  * Update the #BOARD with a new netlist.
  *
@@ -116,7 +142,22 @@ public:
 
     std::vector<PCB_GROUP*> GetAddedGroups() const { return m_addedGroups; }
 
+    void SetCollectEcoItems( bool aCollect ) { m_collectEcoItems = aCollect; }
+    void SetExcludedEcoIds( const std::unordered_set<std::string>* aExcluded )
+    {
+        m_excludedEcoIds = aExcluded;
+    }
+    const std::vector<LIXTEEN_ECO_CHANGE_ITEM>& GetEcoItems() const { return m_ecoItems; }
+
 private:
+    bool isEcoIdExcluded( const std::string& aId ) const;
+    void recordEcoItem( const std::string& aId,
+                        LIXTEEN_ECO_CATEGORY aCategory,
+                        const wxString& aRef,
+                        const wxString& aSummary,
+                        const wxString& aDetail,
+                        bool aPassed,
+                        bool aWarning = false );
     void cacheNetname( PAD* aPad, const wxString& aNetname );
     wxString getNetname( PAD* aPad );
 
@@ -183,6 +224,11 @@ private:
     int m_errorCount;
     int m_newFootprintsCount;   // the count of new footprints
                                 // either really new or replaced by new fp.
+
+    bool                                     m_collectEcoItems = false;
+    const std::unordered_set<std::string>*   m_excludedEcoIds  = nullptr;
+    std::vector<LIXTEEN_ECO_CHANGE_ITEM>     m_ecoItems;
+    std::unordered_set<std::string>          m_recordedEcoIds;
 };
 
 #endif

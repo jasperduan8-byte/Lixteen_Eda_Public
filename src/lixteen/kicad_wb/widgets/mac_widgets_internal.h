@@ -69,7 +69,9 @@ inline std::uint64_t PackColourRgba(const wxColour& aCol)
 
 inline wxFont MakeUiFont(const wxWindow* /*aWin*/, wxFontWeight aWeight, int aDeltaPt = 0)
 {
-    return LixteenMakeUiFont(aWeight, static_cast<double>(aDeltaPt));
+    // Align custom Mac controls (buttons, segmented tabs, status badges) to the crisp CONTROL
+    // scale (basePt - 0.8) while faithfully preserving Regular (400), Medium (500), and Bold (700).
+    return LixteenMakeUiFont(aWeight, static_cast<double>(aDeltaPt) - 0.8);
 }
 
 struct CrispTextRun

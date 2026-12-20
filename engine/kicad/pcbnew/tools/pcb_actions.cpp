@@ -2539,6 +2539,20 @@ TOOL_ACTION PCB_ACTIONS::lixteenGlobalFindNet( TOOL_ACTION_ARGS()
         .Tooltip( _( "在当前工程所有原理图与 PCB 中定位该网络及全盘连接位置" ) )
         .Icon( BITMAPS::find ) );
 
+TOOL_ACTION PCB_ACTIONS::lixteenModularReuse( TOOL_ACTION_ARGS()
+        .Name( "pcbnew.InteractiveEdit.lixteenModularReuse" )
+        .Scope( AS_GLOBAL )
+        .FriendlyName( _( "模块化布局：复用布局到同类通道 / 模块库..." ) )
+        .Tooltip( _( "将当前选中的通道布局与走线一键复用到同类通道，或存入跨工程复用模块库" ) )
+        .Icon( BITMAPS::group ) );
+
+TOOL_ACTION PCB_ACTIONS::lixteenModularAutoCluster( TOOL_ACTION_ARGS()
+        .Name( "pcbnew.InteractiveEdit.lixteenModularAutoCluster" )
+        .Scope( AS_GLOBAL )
+        .FriendlyName( _( "按功能一键模块化分块（自动编组）" ) )
+        .Tooltip( _( "按原理图子图或信号连通簇自动将全板散落器件整理为若干命名模块组" ) )
+        .Icon( BITMAPS::pack_footprints ) );
+
 TOOL_ACTION PCB_ACTIONS::lixteenFanoutFootprint( TOOL_ACTION_ARGS()
         .Name( "pcbnew.InteractiveEdit.lixteenFanoutFootprint" )
         .Scope( AS_GLOBAL )
@@ -2941,7 +2955,7 @@ TOOL_ACTION PCB_ACTIONS::drag45Degree( TOOL_ACTION_ARGS()
 TOOL_ACTION PCB_ACTIONS::dragFreeAngle( TOOL_ACTION_ARGS()
         .Name( "pcbnew.InteractiveRouter.DragFreeAngle" )
         .Scope( AS_GLOBAL )
-        .DefaultHotkey( 'G' )
+        .DefaultHotkey( MD_SHIFT + 'D' )
         .LegacyHotkeyName( "Drag Item" )
         .FriendlyName( _( "Drag Free Angle" ) )
         .Tooltip( _( "Drags the nearest joint in the track without restricting the track angle." ) )

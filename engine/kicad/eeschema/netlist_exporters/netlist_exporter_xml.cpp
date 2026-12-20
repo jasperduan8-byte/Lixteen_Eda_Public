@@ -42,6 +42,7 @@
 #include <project_sch.h>
 #include <sch_rule_area.h>
 #include <trace_helpers.h>
+#include "../../../../src/lixteen/include/lixteen/pcb/component_dnp_policy.h"
 #include <project/project_file.h>
 #include <project/net_settings.h>
 
@@ -391,7 +392,14 @@ XNODE* NETLIST_EXPORTER_XML::makeSymbols( unsigned aCtl )
                     xproperty->AddAttribute( wxT( "value" ), sheetField.GetText() );
             }
 
-            if( symbol->ResolveExcludedFromBOM( &sheet ) || sheet.GetExcludedFromBOM() )
+            bool valueMarkedNc = false;
+            if( !symbol->IsPower() )
+            {
+                const wxScopedCharBuffer valUtf8 = symbol->GetValue( true, &sheet, false ).ToUTF8();
+                valueMarkedNc = ( valUtf8 && lixteen::pcb::IsComponentValueMarkedNc( valUtf8.data() ) );
+            }
+
+            if( symbol->ResolveExcludedFromBOM( &sheet ) || sheet.GetExcludedFromBOM() || valueMarkedNc )
             {
                 xcomp->AddChild( xproperty = node( wxT( "property" ) ) );
                 xproperty->AddAttribute( wxT( "name" ), wxT( "exclude_from_bom" ) );
@@ -403,13 +411,13 @@ XNODE* NETLIST_EXPORTER_XML::makeSymbols( unsigned aCtl )
                 xproperty->AddAttribute( wxT( "name" ), wxT( "exclude_from_board" ) );
             }
 
-            if( symbol->ResolveExcludedFromPosFiles( &sheet ) )
+            if( symbol->ResolveExcludedFromPosFiles( &sheet ) || valueMarkedNc )
             {
                 xcomp->AddChild( xproperty = node( wxT( "property" ) ) );
                 xproperty->AddAttribute( wxT( "name" ), wxT( "exclude_from_pos_files" ) );
             }
 
-            if( symbol->ResolveDNP( &sheet ) || sheet.GetDNP() )
+            if( symbol->ResolveDNP( &sheet ) || sheet.GetDNP() || valueMarkedNc )
             {
                 xcomp->AddChild( xproperty = node( wxT( "property" ) ) );
                 xproperty->AddAttribute( wxT( "name" ), wxT( "dnp" ) );

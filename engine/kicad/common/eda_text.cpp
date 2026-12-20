@@ -741,14 +741,18 @@ int EDA_TEXT::GetInterline( const RENDER_SETTINGS* aSettings ) const
 
 BOX2I EDA_TEXT::GetTextBox( const RENDER_SETTINGS* aSettings, int aLine ) const
 {
-    VECTOR2I drawPos = GetDrawPos();
+    VECTOR2I      drawPos = GetDrawPos();
+    KIFONT::FONT* font = GetDrawFont( aSettings );
 
     {
         std::lock_guard<std::mutex> bboxLock( m_bbox_cacheMutex );
         auto                        cache_it = m_bbox_cache.find( aLine );
 
-        if( cache_it != m_bbox_cache.end() && cache_it->second.m_pos == drawPos )
+        if( cache_it != m_bbox_cache.end() && cache_it->second.m_pos == drawPos
+            && cache_it->second.m_font == font )
+        {
             return cache_it->second.m_bbox;
+        }
     }
 
     BOX2I         bbox;
@@ -770,7 +774,6 @@ BOX2I EDA_TEXT::GetTextBox( const RENDER_SETTINGS* aSettings, int aLine ) const
     }
 
     // calculate the H and V size
-    KIFONT::FONT* font = GetDrawFont( aSettings );
     VECTOR2D      fontSize( GetTextSize() );
     bool          bold = IsBold();
     bool          italic = IsItalic();
@@ -861,7 +864,7 @@ BOX2I EDA_TEXT::GetTextBox( const RENDER_SETTINGS* aSettings, int aLine ) const
 
     {
         std::lock_guard<std::mutex> bboxLock( m_bbox_cacheMutex );
-        m_bbox_cache[aLine] = { drawPos, bbox };
+        m_bbox_cache[aLine] = { drawPos, font, bbox };
     }
 
     return bbox;

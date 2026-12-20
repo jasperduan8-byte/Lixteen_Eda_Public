@@ -1537,10 +1537,7 @@ LIXTEEN_CALCULATOR_DIALOG::LIXTEEN_CALCULATOR_DIALOG(
     auto* hdrRow = new wxBoxSizer(wxHORIZONTAL);
     auto* hdrTextCol = new wxBoxSizer(wxVERTICAL);
     m_titleLbl = new wxStaticText(this, wxID_ANY, Wx("RC 充电与延迟时间"));
-    wxFont tf = m_titleLbl->GetFont();
-    tf.SetPointSize(tf.GetPointSize() + 4);
-    tf.SetWeight(wxFONTWEIGHT_BOLD);
-    m_titleLbl->SetFont(tf);
+    LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
     m_subLbl = new wxStaticText(this, wxID_ANY, wxEmptyString);
     hdrTextCol->Add(m_titleLbl, 0, wxBOTTOM, FromDIP(2));
     hdrTextCol->Add(m_subLbl, 0);
@@ -1670,10 +1667,7 @@ LIXTEEN_CALCULATOR_DIALOG::LIXTEEN_CALCULATOR_DIALOG(
     resSizer->Add(m_resultHdrLbl, 0, wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
 
     m_heroValLbl = new wxStaticText(m_resultCard, wxID_ANY, Wx("--"));
-    wxFont hf = m_heroValLbl->GetFont();
-    hf.SetPointSize(hf.GetPointSize() + 5);
-    hf.SetWeight(wxFONTWEIGHT_BOLD);
-    m_heroValLbl->SetFont(hf);
+    LixteenSetWindowFontRole(m_heroValLbl, LIXTEEN_FONT_ROLE::HERO_TITLE);
     resSizer->Add(m_heroValLbl, 0, wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
 
     m_heroSubLbl = new wxStaticText(m_resultCard, wxID_ANY, wxEmptyString);

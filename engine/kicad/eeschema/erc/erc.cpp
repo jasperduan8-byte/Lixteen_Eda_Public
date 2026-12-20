@@ -37,6 +37,7 @@
 #include <erc/erc_sch_pin_context.h>
 #include <gal/graphics_abstraction_layer.h>
 #include <lixteen/sch/erc_rule_engine.h>
+#include <lixteen/sch_module_repeat_actions.h>
 #include <string_utils.h>
 #include <sch_pin.h>
 #include <project_sch.h>
@@ -2727,6 +2728,14 @@ void ERC_TESTER::RunTests( DS_PROXY_VIEW_ITEM* aDrawingSheet, SCH_EDIT_FRAME* aE
             aProgressReporter->AdvancePhase( _( "Checking for undefined netclasses..." ) );
 
         TestMissingNetclasses();
+    }
+
+    if( m_settings.IsTestEnabled( ERCE_SINGLE_GLOBAL_LABEL ) )
+    {
+        if( aProgressReporter )
+            aProgressReporter->AdvancePhase( wxString::FromUTF8( "正在校验复用模块防漏连完整性..." ) );
+
+        lixteen::sch_mod::TestLixteenRepeatModulesInErc( m_schematic );
     }
 
     m_schematic->ResolveERCExclusionsPostUpdate();

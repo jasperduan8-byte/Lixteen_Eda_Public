@@ -618,7 +618,7 @@ bool EDIT_TOOL::Init()
     {
         if( aSel.GetSize() == 0 )
         {
-            if( getView()->IsLayerVisible( LAYER_SCHEMATIC_DRAWINGSHEET ) )
+            if( getView()->IsLayerVisible( LAYER_DRAWINGSHEET ) )
             {
                 DS_PROXY_VIEW_ITEM* ds = canvas()->GetDrawingSheet();
                 VECTOR2D            cursor = getViewControls()->GetCursorPosition( false );

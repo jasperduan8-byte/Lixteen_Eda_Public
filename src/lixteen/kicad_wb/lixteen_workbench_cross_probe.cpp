@@ -1,7 +1,11 @@
 // Lixteen EDA Workbench Host — Cross-Probe, Quick Find, Global Net & Sheet Navigation domain.
 #include "kicad_wb/lixteen_workbench_host_internal.h"
+#include "kicad_wb/lixteen_modular_layout_dialog.h"
+#include "kicad_wb/lixteen_sequoia_confirm.h"
 #include <lixteen/contracts/cross_probe_contract.h>
+#include <wx/msgdlg.h>
 #include <wx/popupwin.h>
+#include <wx/textdlg.h>
 
 using namespace lixteen::wb::host_detail;
 
@@ -1306,6 +1310,58 @@ void LIXTEEN_WORKBENCH_HOST::NotifyEditorLinkContext(FRAME_T aSourceFrame,
     }
 
     const std::string action = j.value("action", std::string());
+    if (aSourceFrame == FRAME_PCB_EDITOR && action == "open_drc_config")
+    {
+        if (m_managerFrame)
+        {
+            std::weak_ptr<std::atomic<bool>> aliveWeak = m_aliveFlag;
+            m_managerFrame->CallAfter([this, aliveWeak]() {
+                const auto alive = aliveWeak.lock();
+                if (!alive || !alive->load() || !m_managerFrame) return;
+                OpenPcbDrcConfigDialog();
+            });
+        }
+        return;
+    }
+    if (aSourceFrame == FRAME_PCB_EDITOR && action == "drc_markers_changed")
+    {
+        if (m_managerFrame)
+        {
+            std::weak_ptr<std::atomic<bool>> aliveWeak = m_aliveFlag;
+            m_managerFrame->CallAfter([this, aliveWeak]() {
+                const auto alive = aliveWeak.lock();
+                if (!alive || !alive->load() || !m_managerFrame) return;
+                SyncExistingPcbDrcToSidebar(false);
+            });
+        }
+        return;
+    }
+    if (aSourceFrame == FRAME_PCB_EDITOR &&
+        (action == "modular_reuse" || action == "modular_library" ||
+         action == "modular_save" || action == "modular_group" ||
+         action == "modular_auto_cluster"))
+    {
+        if (m_managerFrame)
+        {
+            std::weak_ptr<std::atomic<bool>> aliveWeak = m_aliveFlag;
+            m_managerFrame->CallAfter([this, aliveWeak, action]() {
+                const auto alive = aliveWeak.lock();
+                if (!alive || !alive->load() || !m_managerFrame) return;
+                if (action == "modular_reuse")
+                    OpenModularLayoutDialog(0);
+                else if (action == "modular_library")
+                    OpenModularLayoutDialog(1);
+                else if (action == "modular_save")
+                    PromptSaveSelectedAsModularTemplate();
+                else if (action == "modular_group")
+                    ModularGroupSelectedPcbItems();
+                else if (action == "modular_auto_cluster")
+                    ModularAutoClusterPcbBoard();
+            });
+        }
+        return;
+    }
+
     if (aSourceFrame == FRAME_PCB_DISPLAY3D && action == "jump_to_schematic_from_3d")
     {
         const std::string refStr = j.value("ref", std::string());
@@ -1388,8 +1444,14 @@ void LIXTEEN_WORKBENCH_HOST::NotifyEditorLinkContext(FRAME_T aSourceFrame,
     ctx.current_sheet_title   = j.value("current_sheet_title", std::string());
     ctx.current_page_num      = j.value("current_page_num", 1);
     ctx.cross_probing_enabled = m_uiPrefs.cross_probing_enabled;
-    ctx.page_label            = j.value("page_label", aSourceFrame == FRAME_SCH ? (m_schLinkCtx.page_label.empty() ? std::string("A4") : m_schLinkCtx.page_label) : std::string());
-    ctx.page_protect          = j.value("page_protect", m_uiPrefs.sch_page_protect);
+    const std::string fallbackPageLbl =
+        aSourceFrame == FRAME_PCB_EDITOR
+            ? (m_pcbLinkCtx.page_label.empty() ? std::string("A4") : m_pcbLinkCtx.page_label)
+            : (m_schLinkCtx.page_label.empty() ? std::string("A4") : m_schLinkCtx.page_label);
+    ctx.page_label   = j.value("page_label", fallbackPageLbl);
+    ctx.page_protect = j.value("page_protect", m_uiPrefs.sch_page_protect);
+    ctx.page_warn    = j.value("page_warn", false);
+    ctx.show_frame   = j.value("show_frame", true);
     ctx.find_query            = m_quickFindQuery;
     ctx.find_hit_index        = m_quickFindIndex;
     ctx.find_hit_count        = static_cast<int>(m_quickFindHits.size());
@@ -1818,4 +1880,323 @@ bool LIXTEEN_WORKBENCH_HOST::NavigateToSchematicSheet(const std::filesystem::pat
         RefreshEditorBottomStrips(false);
     }
     return navigated;
+}
+
+// =============================================================================
+// Modular PCB Layout Reuse, Cross-Project Library & Functional Clustering
+// =============================================================================
+
+namespace
+{
+
+lixteen::pcb::ModFootprintSnap ParseBoardFpJson(const nlohmann::json& j)
+{
+    lixteen::pcb::ModFootprintSnap s;
+    s.ref          = j.value("ref", std::string());
+    s.value        = j.value("value", std::string());
+    s.footprint_id = j.value("footprint_id", std::string());
+    s.sheetfile    = j.value("sheetfile", std::string());
+    s.sheetpath     = j.value("sheetpath", std::string());
+    s.leaf_uuid    = j.value("leaf_uuid", std::string());
+    s.x_mm         = j.value("x_mm", 0.0);
+    s.y_mm         = j.value("y_mm", 0.0);
+    s.rot_deg      = j.value("rot_deg", 0.0);
+    s.bottom_layer = j.value("bottom_layer", false);
+    s.ref_rel_x_mm = j.value("ref_rel_x_mm", 0.0);
+    s.ref_rel_y_mm = j.value("ref_rel_y_mm", -1.5);
+    s.ref_rot_deg  = j.value("ref_rot_deg", 0.0);
+    s.ref_visible  = j.value("ref_visible", true);
+    s.val_rel_x_mm = j.value("val_rel_x_mm", 0.0);
+    s.val_rel_y_mm = j.value("val_rel_y_mm", 1.5);
+    s.val_rot_deg  = j.value("val_rot_deg", 0.0);
+    s.val_visible  = j.value("val_visible", false);
+    s.bbox_w_mm    = j.value("bbox_w_mm", 2.0);
+    s.bbox_h_mm    = j.value("bbox_h_mm", 2.0);
+    if (j.contains("pad_nets") && j["pad_nets"].is_object())
+    {
+        for (auto it = j["pad_nets"].begin(); it != j["pad_nets"].end(); ++it)
+        {
+            if (it.value().is_string())
+                s.pad_nets[it.key()] = it.value().get<std::string>();
+        }
+    }
+    return s;
+}
+
+bool QueryModularContextFromPcb(KICAD_MANAGER_FRAME* aMgr,
+                                lixteen::wb::ModularDialogContext& aOutCtx,
+                                std::string& aOutErr)
+{
+    if (!aMgr || !aMgr->Kiway().Player(FRAME_PCB_EDITOR, false))
+    {
+        aOutErr = "请先打开 PCB 编辑器。";
+        return false;
+    }
+
+    std::string payload = "LIXTEEN_MODULAR_GET_CONTEXT";
+    aMgr->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK, payload, aMgr);
+    const nlohmann::json j = nlohmann::json::parse(payload, nullptr, false);
+    if (!j.is_object() || !j.value("ok", false))
+    {
+        aOutErr = j.is_object() ? j.value("error", std::string("读取 PCB 上下文失败")) : "读取 PCB 上下文失败";
+        return false;
+    }
+
+    aOutCtx = lixteen::wb::ModularDialogContext{};
+    aOutCtx.selection_fp_count    = j.value("selection_fp_count", 0);
+    aOutCtx.selection_track_count = j.value("selection_track_count", 0);
+    aOutCtx.selection_via_count   = j.value("selection_via_count", 0);
+    aOutCtx.selection_zone_count  = j.value("selection_zone_count", 0);
+    aOutCtx.anchor_x_mm           = j.value("anchor_x_mm", 100.0);
+    aOutCtx.anchor_y_mm           = j.value("anchor_y_mm", 80.0);
+    aOutCtx.board_center_x_mm     = j.value("board_center_x_mm", 100.0);
+    aOutCtx.board_center_y_mm     = j.value("board_center_y_mm", 80.0);
+
+    if (j.contains("source_template") && j["source_template"].is_object())
+    {
+        if (lixteen::pcb::DeserializeModularTemplateJson(j["source_template"].dump(), aOutCtx.source_template)
+            && !aOutCtx.source_template.footprints.empty())
+        {
+            aOutCtx.has_source_template = true;
+        }
+    }
+
+    if (j.contains("board_footprints") && j["board_footprints"].is_array())
+    {
+        for (const auto& fj : j["board_footprints"])
+        {
+            if (fj.is_object())
+                aOutCtx.board_footprints.push_back(ParseBoardFpJson(fj));
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+std::filesystem::path LIXTEEN_WORKBENCH_HOST::GetModularLibraryDir() const
+{
+    std::filesystem::path root = GetUserLibraryRoot();
+    if (root.empty())
+        root = std::filesystem::current_path();
+    return root / "modules";
+}
+
+void LIXTEEN_WORKBENCH_HOST::OpenModularLayoutDialog(int aInitialTab)
+{
+    if (!m_managerFrame)
+        return;
+
+    lixteen::wb::ModularDialogContext ctx;
+    std::string                       err;
+    if (!QueryModularContextFromPcb(m_managerFrame, ctx, err))
+    {
+        lixteen::wb::ShowSequoiaNotice(m_managerFrame, "模块化布局", err, lixteen::wb::SequoiaDialogIcon::Info);
+        return;
+    }
+
+    auto onApply = [this](const lixteen::wb::ModularApplyRequest& aReq, std::string& aMsg) -> bool {
+        if (!m_managerFrame)
+            return false;
+
+        nlohmann::json matchArr = nlohmann::json::array();
+        for (const auto& m : aReq.matches)
+        {
+            nlohmann::json slotMap = nlohmann::json::object();
+            for (const auto& [si, ref] : m.slot_to_ref)
+                slotMap[std::to_string(si)] = ref;
+            matchArr.push_back({
+                {"label", m.label},
+                {"anchor_ref", m.anchor_ref},
+                {"match_method", m.match_method},
+                {"anchor_cur_x_mm", m.anchor_cur_x_mm},
+                {"anchor_cur_y_mm", m.anchor_cur_y_mm},
+                {"slot_to_ref", slotMap},
+            });
+        }
+
+        const int amode = (aReq.options.arrange_mode == lixteen::pcb::ModularArrangeMode::Grid2D) ? 1
+                        : (aReq.options.arrange_mode == lixteen::pcb::ModularArrangeMode::InPlaceOnAnchor) ? 2 : 0;
+        nlohmann::json reqJson = {
+            {"template", nlohmann::json::parse(lixteen::pcb::SerializeModularTemplateJson(aReq.tpl))},
+            {"matches", matchArr},
+            {"options", {
+                {"arrange_mode", amode},
+                {"origin_x_mm", aReq.options.origin_x_mm},
+                {"origin_y_mm", aReq.options.origin_y_mm},
+                {"gap_mm", aReq.options.gap_mm},
+                {"grid_cols", aReq.options.grid_cols},
+                {"rotation_deg", aReq.options.rotation_deg},
+                {"mirror_bottom", aReq.options.mirror_bottom},
+                {"copy_tracks", aReq.options.copy_tracks},
+                {"copy_vias", aReq.options.copy_vias},
+                {"copy_zones", aReq.options.copy_zones},
+                {"sync_silk", aReq.options.sync_silk},
+                {"create_group", aReq.options.create_group},
+                {"also_group_source", aReq.also_group_source},
+                {"source_refs", aReq.source_refs},
+            }},
+        };
+
+        std::string payload = "LIXTEEN_MODULAR_APPLY_REUSE:" + reqJson.dump();
+        m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK, payload, m_managerFrame);
+
+        const nlohmann::json rep = nlohmann::json::parse(payload, nullptr, false);
+        if (!rep.is_object() || !rep.value("ok", false))
+        {
+            aMsg = rep.is_object() ? rep.value("error", std::string("复用失败")) : "复用失败";
+            return false;
+        }
+
+        char buf[256]{};
+        std::snprintf(buf, sizeof(buf),
+                      "模块化复用完成：%d 个通道（移动 %d 器件 · 复制 %d 走线 · %d 过孔 · %d 覆铜 · %d 模块组），可按 Ctrl+Z 一步撤销",
+                      rep.value("applied_channels", 0),
+                      rep.value("moved_footprints", 0),
+                      rep.value("created_tracks", 0),
+                      rep.value("created_vias", 0),
+                      rep.value("created_zones", 0),
+                      rep.value("created_groups", 0));
+        aMsg = buf;
+        if (m_managerFrame)
+            m_managerFrame->SetStatusText(wxString::FromUTF8(aMsg));
+        SyncAllPlayerTitles();
+        return true;
+    };
+
+    lixteen::wb::LixteenModularLayoutDialog dlg(
+        m_managerFrame, ctx, GetModularLibraryDir(), aInitialTab, onApply);
+    dlg.ShowModal();
+}
+
+void LIXTEEN_WORKBENCH_HOST::PromptSaveSelectedAsModularTemplate()
+{
+    if (!m_managerFrame)
+        return;
+
+    lixteen::wb::ModularDialogContext ctx;
+    std::string                       err;
+    if (!QueryModularContextFromPcb(m_managerFrame, ctx, err))
+    {
+        lixteen::wb::ShowSequoiaNotice(m_managerFrame, "保存为复用模块", err, lixteen::wb::SequoiaDialogIcon::Info);
+        return;
+    }
+    if (!ctx.has_source_template)
+    {
+        lixteen::wb::ShowSequoiaNotice(m_managerFrame, "保存为复用模块",
+                                       "请先在 PCB 画布中框选要保存为模块的器件与走线。",
+                                       lixteen::wb::SequoiaDialogIcon::Info);
+        return;
+    }
+
+    std::string rawName;
+    if (!lixteen::wb::ShowSequoiaTextPrompt(m_managerFrame, "保存为跨工程复用模块",
+                                            "输入模块名称（保存后可在任意新工程复用）：",
+                                            ctx.source_template.name, rawName, "保存"))
+        return;
+
+    const std::string name = lixteen::util::TrimAscii(rawName);
+    if (name.empty())
+        return;
+
+    lixteen::pcb::ModularTemplate tpl = ctx.source_template;
+    tpl.name = name;
+    std::string slug;
+    for (char ch : name)
+    {
+        if (std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '-')
+            slug.push_back(ch);
+        else if (ch == ' ')
+            slug.push_back('_');
+    }
+    if (slug.empty()) slug = "module";
+    tpl.id = slug + "_" + std::to_string(static_cast<long long>(std::time(nullptr)));
+
+    if (lixteen::pcb::SaveModularTemplateToDir(GetModularLibraryDir(), tpl))
+    {
+        m_managerFrame->SetStatusText(wxString::FromUTF8("已存入跨工程复用模块库：" + tpl.name));
+    }
+    else
+    {
+        lixteen::wb::ShowSequoiaNotice(m_managerFrame, "保存失败",
+                                       "保存模块文件失败，请检查用户库目录权限。",
+                                       lixteen::wb::SequoiaDialogIcon::Warning);
+    }
+}
+
+void LIXTEEN_WORKBENCH_HOST::ModularGroupSelectedPcbItems()
+{
+    if (!m_managerFrame || !m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+        return;
+
+    std::string rawName;
+    if (!lixteen::wb::ShowSequoiaTextPrompt(m_managerFrame, "将选中项创建为模块组",
+                                            "请输入模块组名称（如：DC_DC_5V / 电机驱动_CH1）：",
+                                            "功能模块_1", rawName, "创建"))
+        return;
+
+    const std::string name = lixteen::util::TrimAscii(rawName);
+    if (name.empty())
+        return;
+
+    nlohmann::json req = {{"name", name}, {"lock", false}};
+    std::string    payload = "LIXTEEN_MODULAR_GROUP_SELECTION:" + req.dump();
+    m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK, payload, m_managerFrame);
+    const nlohmann::json rep = nlohmann::json::parse(payload, nullptr, false);
+    if (!rep.is_object() || !rep.value("ok", false))
+    {
+        lixteen::wb::ShowSequoiaNotice(
+            m_managerFrame, "创建模块组",
+            rep.is_object() ? rep.value("error", std::string("创建模块组失败")) : "创建模块组失败",
+            lixteen::wb::SequoiaDialogIcon::Info);
+    }
+    else
+    {
+        m_managerFrame->SetStatusText(wxString::Format(
+            wxString::FromUTF8("已创建模块组「%s」（含 %d 个成员，支持整体拖动与 Ctrl+Z 撤销）"),
+            wxString::FromUTF8(name), rep.value("member_count", 0)));
+    }
+}
+
+void LIXTEEN_WORKBENCH_HOST::ModularAutoClusterPcbBoard()
+{
+    if (!m_managerFrame || !m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+        return;
+
+    std::string payload = "LIXTEEN_MODULAR_AUTO_CLUSTER";
+    m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK, payload, m_managerFrame);
+    const nlohmann::json rep = nlohmann::json::parse(payload, nullptr, false);
+    if (!rep.is_object() || !rep.value("ok", false))
+    {
+        lixteen::wb::ShowSequoiaNotice(
+            m_managerFrame, "按功能一键分块",
+            rep.is_object() ? rep.value("error", std::string("自动分块失败")) : "自动分块失败",
+            lixteen::wb::SequoiaDialogIcon::Info);
+        return;
+    }
+
+    m_managerFrame->SetStatusText(wxString::Format(
+        wxString::FromUTF8("按功能一键分块完成：已整理为 %d 个功能模块（共 %d 个器件 · %d 个命名模块组），支持 Ctrl+Z 一步撤销"),
+        rep.value("cluster_count", 0), rep.value("moved_footprints", 0), rep.value("created_groups", 0)));
+    SyncAllPlayerTitles();
+}
+
+void LIXTEEN_WORKBENCH_HOST::ModularTransformSelectedPcbGroup(const std::string& aAction)
+{
+    if (!m_managerFrame || !m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+        return;
+
+    nlohmann::json req     = {{"action", aAction}};
+    std::string    payload = "LIXTEEN_MODULAR_TRANSFORM_GROUP:" + req.dump();
+    m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK, payload, m_managerFrame);
+    const nlohmann::json rep = nlohmann::json::parse(payload, nullptr, false);
+    if (!rep.is_object() || !rep.value("ok", false))
+    {
+        lixteen::wb::ShowSequoiaNotice(
+            m_managerFrame, "模块整块操作",
+            rep.is_object() ? rep.value("error", std::string("模块操作失败")) : "模块操作失败",
+            lixteen::wb::SequoiaDialogIcon::Info);
+        return;
+    }
+    SyncAllPlayerTitles();
 }

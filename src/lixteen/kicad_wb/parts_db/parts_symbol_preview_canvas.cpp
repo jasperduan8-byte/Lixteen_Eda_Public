@@ -62,6 +62,42 @@ void PartSymbolPreviewCanvas::SetHighlightedPinNumber(const std::string& aPinNum
     }
 }
 
+void PartSymbolPreviewCanvas::SetDnpOverlay(bool aDnp)
+{
+    if (m_dnpOverlay != aDnp)
+    {
+        m_dnpOverlay = aDnp;
+        Refresh(false);
+    }
+}
+
+int PartSymbolPreviewCanvas::SetLiveSymbolGeom(const RealKiCadSymbolGeom& aGeom,
+                                               const std::string&         aSymbolLabel,
+                                               const std::string&         aDisplayVal,
+                                               int                        aActiveUnit,
+                                               bool                       aDnp)
+{
+    m_spec           = agent::SynthSymbolSpec{};
+    m_realGeom       = aGeom;
+    m_hasRealGeom    = aGeom.valid;
+    m_hasSpec        = aGeom.valid;
+    m_missingDiskSym = !aGeom.valid;
+    m_symbolIdLabel  = aSymbolLabel;
+    m_partValue      = aDisplayVal;
+    m_partCategory.clear();
+    m_partSpecs.clear();
+    m_dnpOverlay     = aDnp;
+    m_activeUnit     = std::max(1, aActiveUnit);
+    m_maxUnits       = 1;
+    for (const auto& p : m_realGeom.pins)
+    {
+        if (p.unit >= 1) m_maxUnits = std::max(m_maxUnits, p.unit);
+    }
+    if (m_activeUnit > m_maxUnits) m_activeUnit = 1;
+    Refresh(false);
+    return m_maxUnits;
+}
+
 void PartSymbolPreviewCanvas::onLeftDown(wxMouseEvent& aEvt)
 {
     const wxPoint pos = aEvt.GetPosition();
@@ -1010,6 +1046,35 @@ void PartSymbolPreviewCanvas::paintRealKiCadSymbol(wxGraphicsContext& gc, const 
         }
     }
     gc.PopState();
+
+    // Optional DNP / NC red diagonal cross + crisp NC stamp
+    if (m_dnpOverlay)
+    {
+        const double x0 = FromDIP(18);
+        const double y0 = padTop + FromDIP(6);
+        const double x1 = sz.x - FromDIP(18);
+        const double y1 = sz.y - padBot - FromDIP(6);
+        if (x1 > x0 + FromDIP(12) && y1 > y0 + FromDIP(12))
+        {
+            gc.SetPen(wxPen(wxColour(220, 38, 38, 210), 2.2, wxPENSTYLE_SHORT_DASH));
+            gc.StrokeLine(x0, y0, x1, y1);
+            gc.StrokeLine(x1, y0, x0, y1);
+
+            const double bw = FromDIP(34);
+            const double bh = FromDIP(18);
+            const double bx = (x0 + x1 - bw) * 0.5;
+            const double by = (y0 + y1 - bh) * 0.5;
+            gc.SetBrush(wxBrush(wxColour(220, 38, 38, 238)));
+            gc.SetPen(*wxTRANSPARENT_PEN);
+            gc.DrawRoundedRectangle(bx, by, bw, bh, FromDIP(4));
+
+            wxFont ncF = LixteenMakeUiFont(wxFONTWEIGHT_BOLD, -1.5);
+            gc.SetFont(ncF, wxColour(255, 255, 255));
+            double nw = 0.0, nh = 0.0, nd = 0.0, ne = 0.0;
+            gc.GetTextExtent(wxS("NC"), &nw, &nh, &nd, &ne);
+            gc.DrawText(wxS("NC"), bx + (bw - nw) * 0.5, by + (bh - nh) * 0.5);
+        }
+    }
 
     // 7. Bottom-left concise pin count
     {

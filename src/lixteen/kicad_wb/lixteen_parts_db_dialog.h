@@ -174,11 +174,13 @@ private:
     void rebuildFootprintDynamicFacets();
     void rebuildFootprintList();
     void updateFootprintInspector();
+    void updateFootprintInspectorForRecord(const library::FootprintRecord& aRec);
     void applySelectedFootprintOrPick();
     void placeSelectedFootprintInPcb();
     void bindLocal3dModelForSelectedFootprint();
     void generateParametric3dForSelectedFootprint();
     void unbind3dModelForSelectedFootprint();
+    void selectFootprintDensityVariant(const std::string& aTargetTier);
     void switchSelectedFootprintDensityVariant();
     void toggleCustomFootprintCard(bool aCreateNew = false);
     void saveCustomFootprintFromCard();
@@ -337,6 +339,7 @@ private:
     MacCardPanel*                        m_fpInspCard = nullptr;
     FootprintPreviewCanvas*              m_fpPreview = nullptr;
     wxStaticText*                        m_fpInspTitle = nullptr;
+    MacStatusBadge*                      m_fpDensityBadge = nullptr;
     MacStatusBadge*                      m_fpVerifyBadge = nullptr;
     wxStaticText*                        m_fpInspMeta = nullptr;
     wxStaticText*                        m_fpInspPartsLbl = nullptr;
@@ -348,7 +351,7 @@ private:
     MacToolbarButton*                    m_fpApplyBtn = nullptr;
     MacToolbarButton*                    m_fpPlacePcbBtn = nullptr;
     MacToolbarButton*                    m_fpLrcBtn = nullptr;
-    MacToolbarButton*                    m_fpSwitchDensityBtn = nullptr;
+    MacSegmentedControl*                 m_fpVariantSeg = nullptr;
     MacToolbarButton*                    m_fpOpenNativeBtn = nullptr;
     MacToolbarButton*                    m_fpDeleteBtn = nullptr;
     MacToolbarButton*                    m_fpIpcWizardBtn = nullptr;

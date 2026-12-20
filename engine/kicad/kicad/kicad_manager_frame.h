@@ -389,6 +389,7 @@ private:
     std::unique_ptr<UPDATE_MANAGER>         m_updateManager;
 
     std::unique_ptr<LIXTEEN_WORKBENCH_HOST> m_lixteenHost;
+    wxStatusBar*                            m_detachedStatusBar = nullptr;
     LIXTEEN_CONTEXT_TOOLBAR*                m_lixteenToolbar = nullptr;
     LIXTEEN_MESSAGES_PANE*                  m_lixteenMessagesPane = nullptr;
     LIXTEEN_AGENT_PANE*                     m_lixteenAgentPane = nullptr;

@@ -69,7 +69,8 @@ public:
         m_headerPanel->SetSizer(hdrOut);
         root->Add(m_headerPanel, 0, wxEXPAND);
 
-        m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxNO_BORDER);
+        m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                        wxVSCROLL | wxNO_BORDER | wxCLIP_CHILDREN);
         m_scroll->SetName(wxS("LixteenSkipTheme"));
         m_scroll->SetScrollRate(0, FromDIP(14));
         auto* sSz = new wxBoxSizer(wxVERTICAL);
@@ -77,7 +78,7 @@ public:
         auto makeCard = [&](const char* title, wxBoxSizer*& outInner) {
             auto* card = new MacCardPanel(m_scroll, FromDIP(9));
             auto* hdr  = new InspectorSectionHeader(m_scroll, title, m_dark, true,
-                [this, card](bool aExp) { card->Show(aExp); SyncScrollWidthClamp(m_scroll); Layout(); },
+                [this, card](bool aExp) { ToggleInspectorSectionSmooth(m_scroll, this, card, aExp); },
                 !m_secHeaders.empty());
             sSz->Add(hdr, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(5));
             sSz->Add(card, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(3));
@@ -240,13 +241,14 @@ public:
 
         const bool isRule = z.value("is_rule_area", false);
         const std::string netName = z.value("net_name", std::string());
-        m_titleLbl->SetLabel(wxString::FromUTF8(
+        bool layoutChanged = false;
+        SetStaticTextIfChanged(m_titleLbl, wxString::FromUTF8(
             isRule ? "禁布区 / 规则区域 (Keepout)"
                    : ("动态覆铜 · " + (netName.empty() ? std::string("<无网络>") : netName))));
-        m_subLbl->SetLabel(wxString::FromUTF8(
+        SetStaticTextIfChanged(m_subLbl, wxString::FromUTF8(
             z.value("frozen", false) ? "🔒 已冻结填充（按 B 跳过）" : "直调铜层 · 优先级 · 自由修边"));
-        m_freezeChk->SetValue(z.value("frozen", false));
-        m_freezeChk->Show(!isRule);
+        SetCheckBoxIfChanged(m_freezeChk, z.value("frozen", false));
+        if (SetWindowShownIfChanged(m_freezeChk, !isRule)) layoutChanged = true;
 
         // Rebuild layer checkboxes only if layer set definition changed
         if (z.contains("copper_layers") && z["copper_layers"].is_array())
@@ -255,6 +257,7 @@ public:
             if (lsig != m_lastLayerSig)
             {
                 m_lastLayerSig = lsig;
+                wxWindowUpdateLocker lockLayers(m_layersCard);
                 m_layersGrid->Clear(true);
                 m_layerChecks.clear();
                 const SequoiaInspectorColors c = GetSequoiaInspectorColors();
@@ -274,6 +277,7 @@ public:
                     m_layerChecks.emplace_back(lid, ck);
                 }
                 m_layersCard->Layout();
+                layoutChanged = true;
             }
             else
             {
@@ -335,10 +339,13 @@ public:
         m_smoothSeg->SetSelectedIndex(std::clamp(z.value("corner_smoothing", 0), 0, 2));
         setNum(m_radInput.ctrl, z.value("corner_radius_mm", 0.5));
 
-        m_scroll->Show(!m_nativeMode);
+        if (SetWindowShownIfChanged(m_scroll, !m_nativeMode)) layoutChanged = true;
         m_syncing = false;
-        SyncScrollWidthClamp(m_scroll);
-        Layout();
+        if (layoutChanged)
+        {
+            RefreshSequoiaVerticalScroll(m_scroll);
+            Layout();
+        }
     }
 
     void ApplyTheme(bool aDark) override

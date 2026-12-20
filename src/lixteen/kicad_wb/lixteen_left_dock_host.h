@@ -48,6 +48,12 @@ public:
     bool      HasExtraPanelTab(const std::string& aKey) const;
     void      SetActiveExtraTabByIndex(int aExtraIdx, bool aNotify = true);
     void      SetActiveExtraTabByKey(const std::string& aKey, bool aNotify = true);
+    void SetVisibleDocumentScopes(bool aAllowSchExtras, bool aAllowPcbExtras);
+    bool IsExtraTabVisibleInScope(const std::string& aKey) const;
+    void SetBuiltInTabVisible(LeftDockTab aTab, bool aVisible);
+    bool IsBuiltInTabVisible(LeftDockTab aTab) const;
+    int  VisibleTabCount() const;
+    bool CloseActiveBuiltInTab();
     std::string ActiveExtraTabKey() const;
     wxString    ActiveCaptionOverride() const;
     std::size_t ExtraTabCount() const { return m_extraTabs.size(); }
@@ -76,8 +82,9 @@ private:
         wxWindow*   window = nullptr;
     };
 
-    void syncVisiblePages();
-    void syncStripExtraTabs();
+    void             syncVisiblePages();
+    void             syncStripExtraTabs();
+    std::vector<int> visibleExtraIndices() const;
 
     wxPanel*                                m_contentHost       = nullptr;
     wxWindow*                               m_projectsPage      = nullptr;
@@ -85,7 +92,14 @@ private:
     wxWindow*                               m_searchPage        = nullptr;
     BottomTabStrip*                         m_tabStrip          = nullptr;
     LeftDockTab                             m_activeTab         = LeftDockTab::Projects;
+    bool                                    m_builtInVisible[3] = {true, true, true};
     int                                     m_activeExtraIdx    = -1;
+    bool                                    m_allowSchExtras    = false;
+    bool                                    m_allowPcbExtras    = false;
+    bool                                    m_savedPcbWasExtra  = false;
+    bool                                    m_savedSchWasExtra  = false;
+    std::string                             m_savedPcbExtraKey;
+    std::string                             m_savedSchExtraKey;
     std::vector<ExtraTabEntry>              m_extraTabs;
     std::function<void(LeftDockTab)>        m_onTabChanged;
     std::function<void(const std::string&)> m_onExtraTabChanged;

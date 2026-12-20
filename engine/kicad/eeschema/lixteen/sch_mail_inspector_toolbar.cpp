@@ -23,6 +23,8 @@
 #include <view/view_controls.h>
 #include <sch_junction.h>
 #include <sch_label.h>
+#include <sch_text.h>
+#include <sch_textbox.h>
 #include <sch_line.h>
 #include <advanced_config.h>
 
@@ -58,9 +60,11 @@
 #include <lixteen/agent/agent_core.h>
 #include <lixteen/agent/sch_synthesis.h>
 #include <lixteen/cad/efficiency_ops.h>
+#include <lixteen/sch/sch_titleblock_engine.h>
 #include <lixteen/ai/design_evidence.h>
 #include <lixteen/kicad_wb_gal_beacon.h>
 #include <lixteen/contracts/cross_probe_contract.h>
+#include <lixteen/pcb/component_dnp_policy.h>
 #include <lixteen/workbench/messages_model.h>
 
 #include <eeschema_settings.h>
@@ -95,6 +99,37 @@ using namespace lixteen::sch_mail;
 
 void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload, bool& aHandled )
 {
+    auto toUtf8 = []( const wxString& s ) -> std::string
+    {
+        const wxScopedCharBuffer u = s.ToUTF8();
+        return u ? std::string( u.data(), u.length() ) : std::string();
+    };
+    auto color4dToHex = []( const COLOR4D& c ) -> std::string
+    {
+        if( c == COLOR4D::UNSPECIFIED || c.a <= 0.001 )
+            return std::string();
+        const int r = std::clamp( static_cast<int>( std::lround( c.r * 255.0 ) ), 0, 255 );
+        const int g = std::clamp( static_cast<int>( std::lround( c.g * 255.0 ) ), 0, 255 );
+        const int b = std::clamp( static_cast<int>( std::lround( c.b * 255.0 ) ), 0, 255 );
+        char buf[16]{};
+        std::snprintf( buf, sizeof( buf ), "#%02X%02X%02X", r, g, b );
+        return std::string( buf );
+    };
+    auto hexToColor4d = []( const std::string& hex, COLOR4D& out ) -> bool
+    {
+        if( hex.size() == 7 && hex[0] == '#' )
+        {
+            unsigned int rgb = 0;
+            if( std::sscanf( hex.c_str() + 1, "%x", &rgb ) == 1 )
+            {
+                out = COLOR4D( ( ( rgb >> 16 ) & 0xFF ) / 255.0,
+                               ( ( rgb >> 8 ) & 0xFF ) / 255.0,
+                               ( rgb & 0xFF ) / 255.0, 1.0 );
+                return true;
+            }
+        }
+        return false;
+    };
     do
     {
         if( payload.rfind( "LIXTEEN_SET_SCH_PAGE_PROTECT:", 0 ) == 0 )
@@ -143,6 +178,25 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
 
                     if( payload == "LIXTEEN_SYNC_PREFS" )
                     {
+                        if( SCH_SCREEN* screen = GetScreen() )
+                        {
+                            for( SCH_ITEM* item : screen->Items() )
+                            {
+                                if( !item )
+                                    continue;
+                                item->ClearCaches();
+                                if( item->Type() == SCH_SYMBOL_T )
+                                {
+                                    for( SCH_FIELD& f : static_cast<SCH_SYMBOL*>( item )->GetFields() )
+                                        f.ClearCaches();
+                                }
+                                else if( item->Type() == SCH_SHEET_T )
+                                {
+                                    for( SCH_FIELD& f : static_cast<SCH_SHEET*>( item )->GetFields() )
+                                        f.ClearCaches();
+                                }
+                            }
+                        }
                         view->UpdateAllItems( KIGFX::ALL );
                         view->RecacheAllItems();
                     }
@@ -166,6 +220,53 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
             const wxString initPage = wxString::FromUTF8( payload.substr( 23 ) );
             ShowSchematicSetupDialog( initPage );
             payload = R"({"ok":true})";
+            break;
+        }
+
+        if( payload == "LIXTEEN_GET_TITLEBLOCK_SHARED" )
+        {
+            aHandled = true;
+            nlohmann::json reply = { { "ok", false } };
+            if( SCH_SCREEN* scr = m_schematic ? m_schematic->RootScreen() : GetScreen() )
+            {
+                const TITLE_BLOCK& tb   = scr->GetTitleBlock();
+                const auto         defs = lixteen::sch::GetActiveTitleBlockDefaults();
+
+                lixteen::sch::TitleBlockFields raw;
+                raw.sheetTitle  = toUtf8( tb.GetTitle() );
+                raw.company     = toUtf8( tb.GetCompany() );
+                raw.revision    = toUtf8( tb.GetRevision() );
+                raw.date        = toUtf8( tb.GetDate() );
+                raw.author      = toUtf8( tb.GetComment( 0 ) );
+                raw.projectName = toUtf8( tb.GetComment( 1 ) );
+                raw.reviewer    = toUtf8( tb.GetComment( 2 ) );
+                raw.notes       = toUtf8( tb.GetComment( 3 ) );
+
+                lixteen::sch::TitleBlockAutoContext ctx;
+                ctx.projectName        = toUtf8( Prj().GetProjectName() );
+                ctx.sheetName          = toUtf8( GetScreenDesc() );
+                ctx.fileNameStem       = toUtf8( wxFileName( scr->GetFileName() ).GetName() );
+                ctx.osUserName         = lixteen::sch::DetectSystemUserName();
+                ctx.gitUserName        = lixteen::sch::DetectGitUserName();
+                ctx.rememberedCompany  = defs.company;
+                ctx.rememberedAuthor   = defs.author;
+                ctx.rememberedReviewer = defs.reviewer;
+                ctx.rememberedNotes    = defs.notes;
+                ctx.defaultDateMode    = defs.defaultDateMode;
+                const auto res = lixteen::sch::ResolveTitleBlockFields( raw, ctx );
+
+                reply = {
+                    { "ok", true },
+                    { "project_name", res.effective.projectName },
+                    { "company", res.effective.company },
+                    { "rev", res.effective.revision },
+                    { "author", res.effective.author },
+                    { "reviewer", res.effective.reviewer },
+                    { "notes", res.effective.notes },
+                    { "date", res.effective.date },
+                };
+            }
+            payload = reply.dump();
             break;
         }
 
@@ -228,6 +329,7 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                 { "editor", "schematic" },
                 { "is_single_component", false },
                 { "is_single_field", false },
+                { "is_single_sch_text", false },
                 { "is_single_dimension", false },
                 { "measure_active", measureActive },
                 { "selection_count", 0 },
@@ -284,6 +386,42 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                 }
 
                 const BOX2I& contentBox = s_pageCache.contentBox;
+                const auto   tbDefs     = lixteen::sch::GetActiveTitleBlockDefaults();
+                const auto   tbMetrics  = lixteen::sch::ComputeTitleBlockLayoutMetrics(
+                        pi.GetWidthMM(), pi.GetHeightMM(), tbDefs.config );
+
+                static const std::string s_osUser  = lixteen::sch::DetectSystemUserName();
+                static const std::string s_gitUser = lixteen::sch::DetectGitUserName();
+
+                lixteen::sch::TitleBlockFields rawTb;
+                rawTb.sheetTitle  = toUtf8( tb.GetTitle() );
+                rawTb.company     = toUtf8( tb.GetCompany() );
+                rawTb.revision    = toUtf8( tb.GetRevision() );
+                rawTb.date        = toUtf8( tb.GetDate() );
+                rawTb.author      = toUtf8( tb.GetComment( 0 ) );
+                rawTb.projectName = toUtf8( tb.GetComment( 1 ) );
+                rawTb.reviewer    = toUtf8( tb.GetComment( 2 ) );
+                rawTb.notes       = toUtf8( tb.GetComment( 3 ) );
+
+                lixteen::sch::TitleBlockAutoContext tbCtx;
+                tbCtx.projectName        = toUtf8( Prj().GetProjectName() );
+                tbCtx.sheetName          = toUtf8( GetScreenDesc() );
+                tbCtx.fileNameStem       = toUtf8( wxFileName( scr->GetFileName() ).GetName() );
+                tbCtx.osUserName         = s_osUser;
+                tbCtx.gitUserName        = s_gitUser;
+                tbCtx.rememberedCompany  = tbDefs.company;
+                tbCtx.rememberedAuthor   = tbDefs.author;
+                tbCtx.rememberedReviewer = tbDefs.reviewer;
+                tbCtx.rememberedNotes    = tbDefs.notes;
+                tbCtx.defaultDateMode    = tbDefs.defaultDateMode;
+
+                const auto resTb = lixteen::sch::ResolveTitleBlockFields( rawTb, tbCtx );
+                std::string dateDisplay = resTb.effective.date;
+                if( resTb.effective.dateMode == lixteen::sch::TitleBlockDateMode::AutoDate )
+                    dateDisplay = lixteen::sch::FormatCurrentLocalDateIso();
+                else if( resTb.effective.dateMode == lixteen::sch::TitleBlockDateMode::AutoDateTime )
+                    dateDisplay = lixteen::sch::FormatCurrentLocalDateTime();
+
                 reply["page"] = {
                     { "type", toUtf8( pi.GetTypeAsString() ) },
                     { "is_custom", pi.IsCustom() },
@@ -294,9 +432,35 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                     { "outside_count", s_pageCache.outsideCount },
                     { "content_w_mm", schIUScale.IUTomm( contentBox.GetWidth() ) },
                     { "content_h_mm", schIUScale.IUTomm( contentBox.GetHeight() ) },
-                    { "title", toUtf8( tb.GetTitle() ) },
-                    { "rev", toUtf8( tb.GetRevision() ) },
-                    { "company", toUtf8( tb.GetCompany() ) },
+                    { "page_number", toUtf8( scr->GetPageNumber() ) },
+                    { "page_count", std::max( 1, scr->GetPageCount() ) },
+                    { "sheet_name", tbCtx.sheetName },
+                    { "file_name", toUtf8( wxFileName( scr->GetFileName() ).GetFullName() ) },
+                    { "title", resTb.effective.sheetTitle },
+                    { "title_auto", resTb.sheetTitleAuto },
+                    { "project_name", resTb.effective.projectName },
+                    { "project_name_auto", resTb.projectNameAuto },
+                    { "company", resTb.effective.company },
+                    { "company_auto", resTb.companyAuto },
+                    { "rev", resTb.effective.revision },
+                    { "rev_auto", resTb.revisionAuto },
+                    { "author", resTb.effective.author },
+                    { "author_auto", resTb.authorAuto },
+                    { "reviewer", resTb.effective.reviewer },
+                    { "reviewer_auto", resTb.reviewerAuto },
+                    { "date", dateDisplay },
+                    { "date_mode", lixteen::sch::TitleBlockDateModeToString( resTb.effective.dateMode ) },
+                    { "date_auto", resTb.dateAuto },
+                    { "notes", resTb.effective.notes },
+                    { "notes_auto", resTb.notesAuto },
+                    { "tb_style", lixteen::sch::TitleBlockStyleToString( tbDefs.config.style ) },
+                    { "tb_lang", lixteen::sch::TitleBlockLangToString( tbDefs.config.lang ) },
+                    { "tb_zones", tbDefs.config.showZones },
+                    { "tb_auto_scale", tbDefs.config.autoScale },
+                    { "tb_user_scale", tbDefs.config.userScale },
+                    { "tb_width_mm", tbMetrics.tbWidthMm },
+                    { "tb_height_mm", tbMetrics.tbHeightMm },
+                    { "has_custom_wks", !BASE_SCREEN::m_DrawingSheetFileName.IsEmpty() },
                 };
             }
 
@@ -395,6 +559,12 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                     if( parentSym && fld->GetId() == FIELD_T::REFERENCE )
                         fieldText = toUtf8( parentSym->GetRef( &curSheet, false ) );
 
+                    const COLOR_SETTINGS* cs = GetColorSettings();
+                    const std::string defFieldHex =
+                            cs ? color4dToHex( cs->GetColor( LAYER_FIELDS ) ) : std::string( "#0F3D7A" );
+                    const std::string fldFont =
+                            fld->GetFont() ? toUtf8( fld->GetFont()->GetName() ) : std::string();
+
                     reply["is_single_field"] = true;
                     reply["uuid"]            = toUtf8( fld->m_Uuid.AsString() );
                     reply["field"]           = {
@@ -409,7 +579,10 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                         { "visible", fld->IsVisible() },
                         { "show_name", fld->IsNameShown() },
                         { "autoposition", fld->CanAutoplace() },
+                        { "font", fldFont },
                         { "font_size_mm", schIUScale.IUTomm( fld->GetSchTextSize() ) },
+                        { "color_hex", color4dToHex( fld->GetTextColor() ) },
+                        { "effective_default_color_hex", defFieldHex.empty() ? std::string( "#0F3D7A" ) : defFieldHex },
                         { "bold", fld->IsBold() },
                         { "italic", fld->IsItalic() },
                         { "h_justify", hJust },
@@ -433,9 +606,124 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                                     : nullptr;
                     emitSingleField( fld, parentSym );
                 }
+                else if( sel.Size() == 1 && sel.Front() )
+                {
+                    const KICAD_T t = sel.Front()->Type();
+                    if( t == SCH_TEXT_T || t == SCH_TEXTBOX_T || t == SCH_LABEL_T
+                        || t == SCH_GLOBAL_LABEL_T || t == SCH_HIER_LABEL_T )
+                    {
+                        const SCH_ITEM* schItem = static_cast<const SCH_ITEM*>( sel.Front() );
+                        const EDA_TEXT* edaTxt  = ( t == SCH_TEXTBOX_T )
+                                                          ? static_cast<const EDA_TEXT*>( static_cast<const SCH_TEXTBOX*>( sel.Front() ) )
+                                                          : static_cast<const EDA_TEXT*>( static_cast<const SCH_TEXT*>( sel.Front() ) );
+                        const bool isLabel = ( t == SCH_LABEL_T || t == SCH_GLOBAL_LABEL_T || t == SCH_HIER_LABEL_T );
+
+                        std::string itemKind  = "text";
+                        std::string kindLabel = "文本属性";
+                        std::string typeBadge = "SCH_TEXT";
+                        int         layerId   = LAYER_NOTES;
+                        if( t == SCH_TEXTBOX_T )
+                        {
+                            itemKind  = "textbox";
+                            kindLabel = "文本框属性";
+                            typeBadge = "SCH_TEXTBOX";
+                            layerId   = LAYER_NOTES;
+                        }
+                        else if( t == SCH_LABEL_T )
+                        {
+                            itemKind  = "label";
+                            kindLabel = "网络标号属性";
+                            typeBadge = "SCH_LABEL";
+                            layerId   = LAYER_LOCLABEL;
+                        }
+                        else if( t == SCH_GLOBAL_LABEL_T )
+                        {
+                            itemKind  = "global_label";
+                            kindLabel = "全局标号属性";
+                            typeBadge = "GLOBAL_LABEL";
+                            layerId   = LAYER_GLOBLABEL;
+                        }
+                        else if( t == SCH_HIER_LABEL_T )
+                        {
+                            itemKind  = "hier_label";
+                            kindLabel = "层次标号属性";
+                            typeBadge = "HIER_LABEL";
+                            layerId   = LAYER_HIERLABEL;
+                        }
+
+                        const VECTOR2I pos = schItem->GetPosition();
+                        int rotDeg = 0;
+                        if( isLabel )
+                        {
+                            const auto sp = static_cast<const SCH_LABEL_BASE*>( sel.Front() )->GetSpinStyle();
+                            if( sp == SPIN_STYLE::UP ) rotDeg = 90;
+                            else if( sp == SPIN_STYLE::LEFT ) rotDeg = 180;
+                            else if( sp == SPIN_STYLE::BOTTOM ) rotDeg = 270;
+                            else rotDeg = 0;
+                        }
+                        else
+                        {
+                            rotDeg = ( ( static_cast<int>( std::lround( edaTxt->GetTextAngle().AsDegrees() ) ) % 360 ) + 360 ) % 360;
+                            if( rotDeg >= 45 && rotDeg < 135 ) rotDeg = 90;
+                            else if( rotDeg >= 135 && rotDeg < 225 ) rotDeg = 180;
+                            else if( rotDeg >= 225 && rotDeg < 315 ) rotDeg = 270;
+                            else rotDeg = 0;
+                        }
+
+                        int hJust = 0;
+                        switch( edaTxt->GetHorizJustify() )
+                        {
+                        case GR_TEXT_H_ALIGN_LEFT:  hJust = -1; break;
+                        case GR_TEXT_H_ALIGN_RIGHT: hJust = 1;  break;
+                        default:                    hJust = 0;  break;
+                        }
+                        int vJust = 0;
+                        switch( edaTxt->GetVertJustify() )
+                        {
+                        case GR_TEXT_V_ALIGN_TOP:    vJust = -1; break;
+                        case GR_TEXT_V_ALIGN_BOTTOM: vJust = 1;  break;
+                        default:                     vJust = 0;  break;
+                        }
+
+                        const COLOR_SETTINGS* cs = GetColorSettings();
+                        std::string defHex = cs ? color4dToHex( cs->GetColor( layerId ) ) : std::string( "#0F3D7A" );
+                        if( defHex.empty() )
+                            defHex = "#0F3D7A";
+
+                        const std::string fontName =
+                                edaTxt->GetFont() ? toUtf8( edaTxt->GetFont()->GetName() ) : std::string();
+
+                        reply["is_single_sch_text"] = true;
+                        reply["uuid"]               = toUtf8( schItem->m_Uuid.AsString() );
+                        reply["sch_text"]           = {
+                            { "uuid", toUtf8( schItem->m_Uuid.AsString() ) },
+                            { "item_kind", itemKind },
+                            { "kind_label", kindLabel },
+                            { "type_badge", typeBadge },
+                            { "text", toUtf8( edaTxt->GetText() ) },
+                            { "multiline", t == SCH_TEXT_T || t == SCH_TEXTBOX_T },
+                            { "font", fontName },
+                            { "font_size_mm", schIUScale.IUTomm( edaTxt->GetTextWidth() ) },
+                            { "color_hex", color4dToHex( edaTxt->GetTextColor() ) },
+                            { "effective_default_color_hex", defHex },
+                            { "bold", edaTxt->IsBold() },
+                            { "italic", edaTxt->IsItalic() },
+                            { "h_justify", hJust },
+                            { "v_justify", vJust },
+                            { "supports_justify", !isLabel },
+                            { "rotation_deg", rotDeg },
+                            { "x_mm", schIUScale.IUTomm( pos.x ) },
+                            { "y_mm", schIUScale.IUTomm( pos.y ) },
+                            { "auto_thickness", edaTxt->GetAutoThickness() },
+                            { "thickness_mm", schIUScale.IUTomm( edaTxt->GetTextThickness() ) },
+                            { "has_hyperlink", t == SCH_TEXT_T || t == SCH_TEXTBOX_T },
+                            { "hyperlink", toUtf8( edaTxt->GetHyperlink() ) },
+                        };
+                    }
+                }
 
                 SCH_SYMBOL* singleSym = nullptr;
-                if( !reply.value( "is_single_field", false ) )
+                if( !reply.value( "is_single_field", false ) && !reply.value( "is_single_sch_text", false ) )
                 for( EDA_ITEM* item : sel )
                 {
                     SCH_SYMBOL* cand = nullptr;
@@ -489,18 +777,22 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                     reply["mirror_x"]     = singleSym->GetMirrorX();
                     reply["mirror_y"]     = singleSym->GetMirrorY();
 
-                    reply["dnp"]              = singleSym->GetDNP( &curSheet );
-                    reply["exclude_from_bom"] = singleSym->GetExcludedFromBOM( &curSheet );
-                    reply["exclude_from_sim"] = singleSym->GetExcludedFromSim( &curSheet );
-                    reply["exclude_from_pcb"] = singleSym->GetExcludedFromBoard( &curSheet );
-
                     const SCH_FIELD* rf = singleSym->GetField( FIELD_T::REFERENCE );
                     const SCH_FIELD* vf = singleSym->GetField( FIELD_T::VALUE );
                     const SCH_FIELD* ff = singleSym->GetField( FIELD_T::FOOTPRINT );
                     const SCH_FIELD* df = singleSym->GetField( FIELD_T::DATASHEET );
                     const SCH_FIELD* ds = singleSym->GetField( FIELD_T::DESCRIPTION );
+                    const std::string valUtf8 = vf ? toUtf8( vf->GetText() ) : std::string();
+                    const bool valNc = lixteen::pcb::IsComponentValueMarkedNc( valUtf8 );
+                    const bool effDnp = singleSym->GetDNP( &curSheet ) || valNc;
+                    reply["dnp"]              = effDnp;
+                    reply["dnp_from_nc"]      = valNc;
+                    reply["exclude_from_bom"] = singleSym->GetExcludedFromBOM( &curSheet ) || effDnp;
+                    reply["exclude_from_sim"] = singleSym->GetExcludedFromSim( &curSheet );
+                    reply["exclude_from_pcb"] = singleSym->GetExcludedFromBoard( &curSheet );
+
                     reply["ref_visible"]       = rf ? rf->IsVisible() : true;
-                    reply["value"]             = vf ? toUtf8( vf->GetText() ) : std::string();
+                    reply["value"]             = valUtf8;
                     reply["value_visible"]     = vf ? vf->IsVisible() : true;
                     reply["footprint"]         = ff ? toUtf8( ff->GetText() ) : std::string();
                     reply["footprint_visible"] = ff ? ff->IsVisible() : false;
@@ -526,7 +818,7 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                             continue;
                         const std::string fname = toUtf8( fld.GetCanonicalName() );
                         if( fname.empty() || fname == "ki_keywords" || fname == "ki_fp_filters" ||
-                            fname == "ki_locked" )
+                            fname == "ki_locked" || fname == lixteen::pcb::kLixteenOrigValueField )
                             continue;
                         fieldsArr.push_back( {
                             { "name", fname },
@@ -706,8 +998,36 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                 {
                     if( req.value( "open_page_setup_dialog", false ) )
                     {
+                        // Run synchronously instead of PostAction so clicks from the Inspector
+                        // panel open immediately without waiting for canvas mouse/key events.
                         if( m_toolManager )
-                            m_toolManager->PostAction( ACTIONS::pageSettings );
+                            m_toolManager->RunAction( ACTIONS::pageSettings, true );
+                        EmitLixteenSchLinkContext( this );
+                        reply["ok"] = true;
+                        payload     = reply.dump();
+                        break;
+                    }
+
+                    if( req.value( "focus_title_block", false ) )
+                    {
+                        if( SCH_SCREEN* scr = GetScreen(); scr && GetCanvas() && GetCanvas()->GetView() )
+                        {
+                            const PAGE_INFO& pi     = scr->GetPageSettings();
+                            const auto       tbDefs = lixteen::sch::GetActiveTitleBlockDefaults();
+                            const auto       m      = lixteen::sch::ComputeTitleBlockLayoutMetrics(
+                                    pi.GetWidthMM(), pi.GetHeightMM(), tbDefs.config );
+                            const double rbXMm = pi.GetWidthMM() - m.marginMm - m.zoneBandMm;
+                            const double rbYMm = pi.GetHeightMM() - m.marginMm - m.zoneBandMm;
+                            const double padMm = std::max( 8.0, m.tbHeightMm * 0.45 );
+                            const double vx0   = std::max( 0.0, rbXMm - m.tbWidthMm - padMm );
+                            const double vy0   = std::max( 0.0, rbYMm - m.tbHeightMm - padMm );
+                            const double vw    = m.tbWidthMm + padMm * 2.0 + m.marginMm + m.zoneBandMm;
+                            const double vh    = m.tbHeightMm + padMm * 2.0 + m.marginMm + m.zoneBandMm;
+                            BOX2D vp( VECTOR2D( schIUScale.mmToIU( vx0 ), schIUScale.mmToIU( vy0 ) ),
+                                      VECTOR2D( schIUScale.mmToIU( vw ), schIUScale.mmToIU( vh ) ) );
+                            GetCanvas()->GetView()->SetViewport( vp );
+                            GetCanvas()->Refresh();
+                        }
                         reply["ok"] = true;
                         payload     = reply.dump();
                         break;
@@ -722,21 +1042,180 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                         changed = true;
                     }
 
-                    if( req.contains( "title" ) || req.contains( "rev" ) || req.contains( "company" ) )
+                    // Adaptive title block style / zones / auto-scale / scale factor
+                    const bool hasTbStyleOp = req.contains( "tb_style" ) || req.contains( "tb_lang" )
+                                              || req.contains( "tb_zones" ) || req.contains( "tb_auto_scale" )
+                                              || req.contains( "tb_user_scale" );
+                    if( hasTbStyleOp )
+                    {
+                        auto defs = lixteen::sch::GetActiveTitleBlockDefaults();
+                        if( req.contains( "tb_style" ) && req["tb_style"].is_string() )
+                            defs.config.style = lixteen::sch::TitleBlockStyleFromString( req["tb_style"].get<std::string>() );
+                        if( req.contains( "tb_lang" ) && req["tb_lang"].is_string() )
+                            defs.config.lang = lixteen::sch::TitleBlockLangFromString( req["tb_lang"].get<std::string>() );
+                        if( req.contains( "tb_zones" ) && req["tb_zones"].is_boolean() )
+                            defs.config.showZones = req["tb_zones"].get<bool>();
+                        if( req.contains( "tb_auto_scale" ) && req["tb_auto_scale"].is_boolean() )
+                            defs.config.autoScale = req["tb_auto_scale"].get<bool>();
+                        if( req.contains( "tb_user_scale" ) && req["tb_user_scale"].is_number() )
+                            defs.config.userScale = std::clamp( req["tb_user_scale"].get<double>(), 0.75, 1.50 );
+                        lixteen::sch::SetActiveTitleBlockDefaults( defs, true );
+                        if( GetCanvas() && GetCanvas()->GetView() )
+                        {
+                            GetCanvas()->GetView()->MarkDirty();
+                            GetCanvas()->GetView()->UpdateAllItems( KIGFX::REPAINT );
+                            GetCanvas()->Refresh();
+                        }
+                        changed = true;
+                    }
+
+                    if( req.value( "reset_auto_fields", false ) )
                     {
                         if( SCH_SCREEN* scr = GetScreen() )
                         {
                             TITLE_BLOCK tb = scr->GetTitleBlock();
+                            tb.SetTitle( wxEmptyString );
+                            tb.SetRevision( wxEmptyString );
+                            tb.SetDate( wxEmptyString );
+                            tb.SetComment( 0, wxEmptyString );
+                            tb.SetComment( 1, wxEmptyString );
+                            scr->SetTitleBlock( tb );
+                            OnModify();
+                            OnPageSettingsChange();
+                            changed   = true;
+                            statusMsg = "已恢复自动生成标题栏信息";
+                        }
+                    }
+
+                    const bool hasTbFieldOp = req.contains( "title" ) || req.contains( "project_name" )
+                                              || req.contains( "company" ) || req.contains( "rev" )
+                                              || req.contains( "author" ) || req.contains( "reviewer" )
+                                              || req.contains( "date" ) || req.contains( "date_mode" )
+                                              || req.contains( "notes" );
+                    if( hasTbFieldOp )
+                    {
+                        if( SCH_SCREEN* scr = GetScreen() )
+                        {
+                            TITLE_BLOCK tb   = scr->GetTitleBlock();
+                            auto        defs = lixteen::sch::GetActiveTitleBlockDefaults();
+                            bool        defsDirty = false;
+
                             if( req.contains( "title" ) && req["title"].is_string() )
                                 tb.SetTitle( wxString::FromUTF8( req["title"].get<std::string>() ) );
+                            if( req.contains( "project_name" ) && req["project_name"].is_string() )
+                                tb.SetComment( 1, wxString::FromUTF8( req["project_name"].get<std::string>() ) );
                             if( req.contains( "rev" ) && req["rev"].is_string() )
                                 tb.SetRevision( wxString::FromUTF8( req["rev"].get<std::string>() ) );
                             if( req.contains( "company" ) && req["company"].is_string() )
-                                tb.SetCompany( wxString::FromUTF8( req["company"].get<std::string>() ) );
+                            {
+                                const std::string v = req["company"].get<std::string>();
+                                tb.SetCompany( wxString::FromUTF8( v ) );
+                                defs.company = v;
+                                defsDirty    = true;
+                            }
+                            if( req.contains( "author" ) && req["author"].is_string() )
+                            {
+                                const std::string v = req["author"].get<std::string>();
+                                tb.SetComment( 0, wxString::FromUTF8( v ) );
+                                defs.author = v;
+                                defsDirty   = true;
+                            }
+                            if( req.contains( "reviewer" ) && req["reviewer"].is_string() )
+                            {
+                                const std::string v = req["reviewer"].get<std::string>();
+                                tb.SetComment( 2, wxString::FromUTF8( v ) );
+                                defs.reviewer = v;
+                                defsDirty     = true;
+                            }
+                            if( req.contains( "notes" ) && req["notes"].is_string() )
+                            {
+                                const std::string v = req["notes"].get<std::string>();
+                                tb.SetComment( 3, wxString::FromUTF8( v ) );
+                                defs.notes = v;
+                                defsDirty  = true;
+                            }
+                            if( req.contains( "date_mode" ) && req["date_mode"].is_string() )
+                            {
+                                const auto mode = lixteen::sch::TitleBlockDateModeFromString( req["date_mode"].get<std::string>() );
+                                const std::string fixedVal = req.value( "date", lixteen::sch::FormatCurrentLocalDateTime() );
+                                tb.SetDate( wxString::FromUTF8( lixteen::sch::DateStringForMode( mode, fixedVal ) ) );
+                                if( mode != lixteen::sch::TitleBlockDateMode::Fixed )
+                                {
+                                    defs.defaultDateMode = mode;
+                                    defsDirty            = true;
+                                }
+                            }
+                            else if( req.contains( "date" ) && req["date"].is_string() )
+                            {
+                                tb.SetDate( wxString::FromUTF8( req["date"].get<std::string>() ) );
+                            }
+
+                            if( defsDirty )
+                                lixteen::sch::SetActiveTitleBlockDefaults( defs, true );
+
                             scr->SetTitleBlock( tb );
                             OnModify();
                             OnPageSettingsChange();
                             changed = true;
+                        }
+                    }
+
+                    if( req.value( "sync_shared_all_sheets", false ) && m_schematic )
+                    {
+                        if( SCH_SCREEN* curScr = GetScreen() )
+                        {
+                            const TITLE_BLOCK& srcTb = curScr->GetTitleBlock();
+                            const auto         defs  = lixteen::sch::GetActiveTitleBlockDefaults();
+                            SCH_SCREENS        screens( m_schematic->Root() );
+                            int                syncedCount = 0;
+
+                            auto toUtf8 = []( const wxString& s ) -> std::string
+                            {
+                                const wxScopedCharBuffer u = s.ToUTF8();
+                                return u ? std::string( u.data(), u.length() ) : std::string();
+                            };
+
+                            // Resolve effective shared values from current sheet so even auto-filled
+                            // values propagate cleanly to every sheet when requested.
+                            lixteen::sch::TitleBlockFields raw;
+                            raw.company     = toUtf8( srcTb.GetCompany() );
+                            raw.revision    = toUtf8( srcTb.GetRevision() );
+                            raw.date        = toUtf8( srcTb.GetDate() );
+                            raw.author      = toUtf8( srcTb.GetComment( 0 ) );
+                            raw.projectName = toUtf8( srcTb.GetComment( 1 ) );
+                            raw.reviewer    = toUtf8( srcTb.GetComment( 2 ) );
+                            raw.notes       = toUtf8( srcTb.GetComment( 3 ) );
+
+                            lixteen::sch::TitleBlockAutoContext ctx;
+                            ctx.projectName        = toUtf8( Prj().GetProjectName() );
+                            ctx.osUserName         = lixteen::sch::DetectSystemUserName();
+                            ctx.gitUserName        = lixteen::sch::DetectGitUserName();
+                            ctx.rememberedCompany  = defs.company;
+                            ctx.rememberedAuthor   = defs.author;
+                            ctx.rememberedReviewer = defs.reviewer;
+                            ctx.rememberedNotes    = defs.notes;
+                            ctx.defaultDateMode    = defs.defaultDateMode;
+                            const auto res = lixteen::sch::ResolveTitleBlockFields( raw, ctx );
+
+                            for( SCH_SCREEN* scr = screens.GetFirst(); scr; scr = screens.GetNext() )
+                            {
+                                TITLE_BLOCK tb2 = scr->GetTitleBlock();
+                                tb2.SetCompany( wxString::FromUTF8( res.effective.company ) );
+                                tb2.SetRevision( wxString::FromUTF8( res.effective.revision ) );
+                                tb2.SetComment( 0, wxString::FromUTF8( res.effective.author ) );
+                                tb2.SetComment( 1, wxString::FromUTF8( res.effective.projectName ) );
+                                tb2.SetComment( 2, wxString::FromUTF8( res.effective.reviewer ) );
+                                tb2.SetComment( 3, wxString::FromUTF8( res.effective.notes ) );
+                                if( res.effective.dateMode != lixteen::sch::TitleBlockDateMode::Fixed )
+                                    tb2.SetDate( wxString::FromUTF8( res.effective.date ) );
+                                scr->SetTitleBlock( tb2 );
+                                scr->SetContentModified();
+                                ++syncedCount;
+                            }
+                            OnModify();
+                            OnPageSettingsChange();
+                            changed   = true;
+                            statusMsg = "已同步工程共享信息到全部 " + std::to_string( syncedCount ) + " 页";
                         }
                     }
 
@@ -828,9 +1307,26 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                         if( ap && sym )
                             sym->AutoplaceFields( screen, AUTOPLACE_MANUAL );
                     }
+                    if( req.contains( "font" ) && req["font"].is_string() )
+                    {
+                        selFld->SetFontProp( wxString::FromUTF8( req["font"].get<std::string>() ) );
+                    }
+                    if( req.contains( "reset_default_color" ) && req["reset_default_color"].get<bool>() )
+                    {
+                        selFld->SetTextColor( COLOR4D::UNSPECIFIED );
+                    }
+                    else if( req.contains( "color_hex" ) && req["color_hex"].is_string() )
+                    {
+                        const std::string cHex = req["color_hex"].get<std::string>();
+                        COLOR4D col;
+                        if( cHex.empty() )
+                            selFld->SetTextColor( COLOR4D::UNSPECIFIED );
+                        else if( hexToColor4d( cHex, col ) )
+                            selFld->SetTextColor( col );
+                    }
                     if( req.contains( "font_size_mm" ) && req["font_size_mm"].is_number() )
                     {
-                        const double szMm = std::clamp( req["font_size_mm"].get<double>(), 0.4, 25.0 );
+                        const double szMm = std::clamp( req["font_size_mm"].get<double>(), 0.3, 40.0 );
                         selFld->SetSchTextSize( schIUScale.mmToIU( szMm ) );
                     }
                     if( req.contains( "bold" ) && req["bold"].is_boolean() )
@@ -867,6 +1363,145 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                     break;
                 }
 
+                if( req.value( "target", std::string() ) == "sch_text" && selTool && screen )
+                {
+                    SCH_ITEM* targetItem = nullptr;
+                    EDA_TEXT* edaTxt     = nullptr;
+                    if( selTool->GetSelection().Size() == 1 && selTool->GetSelection().Front() )
+                    {
+                        const KICAD_T t = selTool->GetSelection().Front()->Type();
+                        if( t == SCH_TEXT_T || t == SCH_TEXTBOX_T || t == SCH_LABEL_T
+                            || t == SCH_GLOBAL_LABEL_T || t == SCH_HIER_LABEL_T )
+                        {
+                            targetItem = static_cast<SCH_ITEM*>( selTool->GetSelection().Front() );
+                            edaTxt     = ( t == SCH_TEXTBOX_T )
+                                                 ? static_cast<EDA_TEXT*>( static_cast<SCH_TEXTBOX*>( targetItem ) )
+                                                 : static_cast<EDA_TEXT*>( static_cast<SCH_TEXT*>( targetItem ) );
+                        }
+                    }
+
+                    if( targetItem && edaTxt )
+                    {
+                        const KICAD_T t       = targetItem->Type();
+                        const bool    isLabel = ( t == SCH_LABEL_T || t == SCH_GLOBAL_LABEL_T || t == SCH_HIER_LABEL_T );
+
+                        SCH_COMMIT commit( this );
+                        commit.Modify( targetItem, screen );
+
+                        if( req.contains( "text" ) && req["text"].is_string() )
+                            edaTxt->SetText( wxString::FromUTF8( req["text"].get<std::string>() ) );
+
+                        if( req.contains( "font" ) && req["font"].is_string() )
+                            edaTxt->SetFontProp( wxString::FromUTF8( req["font"].get<std::string>() ) );
+
+                        if( req.contains( "font_size_mm" ) && req["font_size_mm"].is_number() )
+                        {
+                            const double szMm = std::clamp( req["font_size_mm"].get<double>(), 0.3, 40.0 );
+                            const int    iu   = schIUScale.mmToIU( szMm );
+                            edaTxt->SetTextSize( VECTOR2I( iu, iu ) );
+                        }
+
+                        if( req.contains( "reset_default_color" ) && req["reset_default_color"].get<bool>() )
+                        {
+                            edaTxt->SetTextColor( COLOR4D::UNSPECIFIED );
+                        }
+                        else if( req.contains( "color_hex" ) && req["color_hex"].is_string() )
+                        {
+                            const std::string cHex = req["color_hex"].get<std::string>();
+                            COLOR4D col;
+                            if( cHex.empty() )
+                                edaTxt->SetTextColor( COLOR4D::UNSPECIFIED );
+                            else if( hexToColor4d( cHex, col ) )
+                                edaTxt->SetTextColor( col );
+                        }
+
+                        if( req.contains( "bold" ) && req["bold"].is_boolean() )
+                            edaTxt->SetBold( req["bold"].get<bool>() );
+                        if( req.contains( "italic" ) && req["italic"].is_boolean() )
+                            edaTxt->SetItalic( req["italic"].get<bool>() );
+
+                        if( !isLabel )
+                        {
+                            if( req.contains( "h_justify" ) && req["h_justify"].is_number_integer() )
+                            {
+                                const int hj = req["h_justify"].get<int>();
+                                edaTxt->SetHorizJustify( hj < 0 ? GR_TEXT_H_ALIGN_LEFT
+                                                                : ( hj > 0 ? GR_TEXT_H_ALIGN_RIGHT : GR_TEXT_H_ALIGN_CENTER ) );
+                            }
+                            if( req.contains( "v_justify" ) && req["v_justify"].is_number_integer() )
+                            {
+                                const int vj = req["v_justify"].get<int>();
+                                edaTxt->SetVertJustify( vj < 0 ? GR_TEXT_V_ALIGN_TOP
+                                                               : ( vj > 0 ? GR_TEXT_V_ALIGN_BOTTOM : GR_TEXT_V_ALIGN_CENTER ) );
+                            }
+                        }
+
+                        if( req.contains( "rotation_deg" ) && req["rotation_deg"].is_number() )
+                        {
+                            const int deg = ( ( static_cast<int>( std::lround( req["rotation_deg"].get<double>() ) ) % 360 ) + 360 ) % 360;
+                            if( isLabel )
+                            {
+                                SPIN_STYLE sp = SPIN_STYLE::RIGHT;
+                                if( deg >= 45 && deg < 135 ) sp = SPIN_STYLE::UP;
+                                else if( deg >= 135 && deg < 225 ) sp = SPIN_STYLE::LEFT;
+                                else if( deg >= 225 && deg < 315 ) sp = SPIN_STYLE::BOTTOM;
+                                static_cast<SCH_LABEL_BASE*>( targetItem )->SetSpinStyle( sp );
+                            }
+                            else
+                            {
+                                edaTxt->SetTextAngle( EDA_ANGLE( static_cast<double>( deg ), DEGREES_T ) );
+                            }
+                        }
+
+                        if( req.contains( "x_mm" ) || req.contains( "y_mm" ) )
+                        {
+                            const VECTOR2I curPos = targetItem->GetPosition();
+                            const int nx = req.contains( "x_mm" ) && req["x_mm"].is_number()
+                                               ? schIUScale.mmToIU( req["x_mm"].get<double>() )
+                                               : curPos.x;
+                            const int ny = req.contains( "y_mm" ) && req["y_mm"].is_number()
+                                               ? schIUScale.mmToIU( req["y_mm"].get<double>() )
+                                               : curPos.y;
+                            const VECTOR2I delta( nx - curPos.x, ny - curPos.y );
+                            if( delta.x != 0 || delta.y != 0 )
+                                targetItem->Move( delta );
+                        }
+
+                        if( req.contains( "auto_thickness" ) && req["auto_thickness"].is_boolean() )
+                        {
+                            if( req["auto_thickness"].get<bool>() )
+                                edaTxt->SetTextThickness( 0 );
+                            else if( edaTxt->GetTextThickness() <= 0 )
+                                edaTxt->SetTextThickness( schIUScale.mmToIU( 0.15 ) );
+                        }
+                        if( req.contains( "thickness_mm" ) && req["thickness_mm"].is_number() )
+                        {
+                            const double thMm = std::clamp( req["thickness_mm"].get<double>(), 0.0, 5.0 );
+                            edaTxt->SetTextThickness( schIUScale.mmToIU( thMm ) );
+                        }
+                        if( req.contains( "hyperlink" ) && req["hyperlink"].is_string() )
+                        {
+                            edaTxt->SetHyperlink( wxString::FromUTF8( req["hyperlink"].get<std::string>() ) );
+                        }
+
+                        edaTxt->ClearRenderCache();
+                        edaTxt->ClearBoundingBoxCache();
+                        commit.Push( wxString::FromUTF8( "属性面板修改原理图文本属性" ) );
+                        OnModify();
+                        if( isLabel )
+                            RecalculateConnections( nullptr, GLOBAL_CLEANUP );
+                        if( GetCanvas() && GetCanvas()->GetView() )
+                        {
+                            GetCanvas()->GetView()->Update( targetItem, KIGFX::ALL );
+                            GetCanvas()->Refresh();
+                        }
+                        UpdateProperties();
+                        reply["ok"] = true;
+                    }
+                    payload = reply.dump();
+                    break;
+                }
+
                 if( !sym || !screen )
                 {
                     reply["error"] = "当前未选中原理图器件。";
@@ -887,9 +1522,63 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                         if( SCH_FIELD* rf = sym->GetField( FIELD_T::REFERENCE ) )
                             rf->SetVisible( req["ref_visible"].get<bool>() );
                     }
+                    auto setOrigValBackup = [&]( SCH_SYMBOL* aSym, const std::string& aOrig )
+                    {
+                        const wxString origName = wxString::FromUTF8( lixteen::pcb::kLixteenOrigValueField );
+                        if( SCH_FIELD* of = aSym->GetField( origName ) )
+                        {
+                            of->SetText( wxString::FromUTF8( aOrig ) );
+                            of->SetVisible( false );
+                        }
+                        else if( !aOrig.empty() )
+                        {
+                            SCH_FIELD nf( aSym, FIELD_T::USER, origName );
+                            nf.SetText( wxString::FromUTF8( aOrig ) );
+                            nf.SetVisible( false );
+                            aSym->AddField( nf );
+                        }
+                    };
+                    auto getOrigValBackup = [&]( SCH_SYMBOL* aSym ) -> std::string
+                    {
+                        const wxString origName = wxString::FromUTF8( lixteen::pcb::kLixteenOrigValueField );
+                        if( const SCH_FIELD* of = aSym->GetField( origName ) )
+                            return toUtf8( of->GetText() );
+                        return {};
+                    };
+
                     if( req.contains( "value" ) && req["value"].is_string() )
                     {
-                        sym->SetValueFieldText( wxString::FromUTF8( req["value"].get<std::string>() ), &curSheet );
+                        const std::string newValStr = req["value"].get<std::string>();
+                        const SCH_FIELD* curVf = sym->GetField( FIELD_T::VALUE );
+                        const std::string prevValStr = curVf ? toUtf8( curVf->GetText() ) : std::string();
+                        sym->SetValueFieldText( wxString::FromUTF8( newValStr ), &curSheet );
+
+                        if( !req.contains( "dnp" ) )
+                        {
+                            const bool nowNc = lixteen::pcb::IsComponentValueMarkedNc( newValStr );
+                            const bool wasNc = lixteen::pcb::IsComponentValueMarkedNc( prevValStr );
+                            if( nowNc )
+                            {
+                                if( !wasNc && !prevValStr.empty() )
+                                    setOrigValBackup( sym, prevValStr );
+                                sym->SetDNP( true, &curSheet );
+                                sym->SetExcludedFromBOM( true, &curSheet );
+                                sym->SetExcludedFromPosFiles( true, &curSheet );
+                                reply["sync_dnp_ref"]   = toUtf8( sym->GetRef( &curSheet, false ) );
+                                reply["sync_dnp_val"]   = true;
+                                reply["sync_dnp_value"] = newValStr;
+                            }
+                            else if( wasNc || sym->GetDNP( &curSheet ) )
+                            {
+                                setOrigValBackup( sym, "" );
+                                sym->SetDNP( false, &curSheet );
+                                sym->SetExcludedFromBOM( false, &curSheet );
+                                sym->SetExcludedFromPosFiles( false, &curSheet );
+                                reply["sync_dnp_ref"]   = toUtf8( sym->GetRef( &curSheet, false ) );
+                                reply["sync_dnp_val"]   = false;
+                                reply["sync_dnp_value"] = newValStr;
+                            }
+                        }
                     }
                     if( req.contains( "value_visible" ) && req["value_visible"].is_boolean() )
                     {
@@ -955,7 +1644,26 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                         sym->SetUnitProp( u );
                     }
                     if( req.contains( "dnp" ) && req["dnp"].is_boolean() )
-                        sym->SetDNP( req["dnp"].get<bool>(), &curSheet );
+                    {
+                        const bool wantDnp = req["dnp"].get<bool>();
+                        const SCH_FIELD* curVf = sym->GetField( FIELD_T::VALUE );
+                        const std::string curValStr = curVf ? toUtf8( curVf->GetText() ) : std::string();
+                        const std::string savedOrig = getOrigValBackup( sym );
+                        std::string nextVal;
+                        std::string nextSaved;
+                        lixteen::pcb::FormatValueForNcState( curValStr, savedOrig, wantDnp, nextVal, nextSaved );
+                        if( !wantDnp && nextVal.empty() )
+                            nextVal = toUtf8( sym->GetLibId().GetLibItemName() );
+                        setOrigValBackup( sym, nextSaved );
+                        if( !nextVal.empty() )
+                            sym->SetValueFieldText( wxString::FromUTF8( nextVal ), &curSheet );
+                        sym->SetDNP( wantDnp, &curSheet );
+                        sym->SetExcludedFromBOM( wantDnp, &curSheet );
+                        sym->SetExcludedFromPosFiles( wantDnp, &curSheet );
+                        reply["sync_dnp_ref"]   = toUtf8( sym->GetRef( &curSheet, false ) );
+                        reply["sync_dnp_val"]   = wantDnp;
+                        reply["sync_dnp_value"] = nextVal;
+                    }
                     if( req.contains( "exclude_from_bom" ) && req["exclude_from_bom"].is_boolean() )
                         sym->SetExcludedFromBOM( req["exclude_from_bom"].get<bool>(), &curSheet );
                     if( req.contains( "exclude_from_sim" ) && req["exclude_from_sim"].is_boolean() )
@@ -1000,6 +1708,506 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                     UpdateProperties();
                     reply["ok"] = true;
                 }
+            }
+            payload = reply.dump();
+            break;
+        }
+
+        if( payload.rfind( "LIXTEEN_SYNC_COMPONENT_DNP:", 0 ) == 0 )
+        {
+            aHandled = true;
+            const nlohmann::json req = nlohmann::json::parse( payload.substr( 27 ), nullptr, false );
+            nlohmann::json       reply = { { "ok", false }, { "updated", 0 } };
+
+            if( m_schematic && req.is_object() )
+            {
+                const std::string targetRef = req.value( "ref", std::string() );
+                const bool        wantDnp   = req.value( "dnp", false );
+                const std::string hintValue = req.value( "orig_value", std::string() );
+
+                if( !targetRef.empty() )
+                {
+                    const wxString targetRefWx = wxString::FromUTF8( targetRef );
+                    const wxString origFldName = wxString::FromUTF8( lixteen::pcb::kLixteenOrigValueField );
+                    SCH_SHEET_LIST allSheets   = m_schematic->BuildSheetListSortedByPageNumbers();
+                    SCH_COMMIT     commit( this );
+                    int            updated = 0;
+                    std::string    finalVal;
+
+                    for( const SCH_SHEET_PATH& sp : allSheets )
+                    {
+                        SCH_SCREEN* scr = sp.LastScreen();
+                        if( !scr )
+                            continue;
+                        for( SCH_ITEM* item : scr->Items().OfType( SCH_SYMBOL_T ) )
+                        {
+                            auto* sym = static_cast<SCH_SYMBOL*>( item );
+                            if( !sym || sym->IsPower() )
+                                continue;
+                            if( !sym->GetRef( &sp, false ).IsSameAs( targetRefWx, false ) )
+                                continue;
+
+                            commit.Modify( sym, scr );
+                            const SCH_FIELD* curVf = sym->GetField( FIELD_T::VALUE );
+                            const std::string curValStr = curVf ? toUtf8( curVf->GetText() ) : std::string();
+                            std::string savedOrig;
+                            if( const SCH_FIELD* of = sym->GetField( origFldName ) )
+                                savedOrig = toUtf8( of->GetText() );
+                            if( savedOrig.empty() && !hintValue.empty() && !lixteen::pcb::IsComponentValueMarkedNc( hintValue ) )
+                                savedOrig = hintValue;
+
+                            std::string nextVal;
+                            std::string nextSaved;
+                            lixteen::pcb::FormatValueForNcState( curValStr, savedOrig, wantDnp, nextVal, nextSaved );
+                            if( !wantDnp && nextVal.empty() )
+                                nextVal = toUtf8( sym->GetLibId().GetLibItemName() );
+
+                            if( SCH_FIELD* of = sym->GetField( origFldName ) )
+                            {
+                                of->SetText( wxString::FromUTF8( nextSaved ) );
+                                of->SetVisible( false );
+                            }
+                            else if( !nextSaved.empty() )
+                            {
+                                SCH_FIELD nf( sym, FIELD_T::USER, origFldName );
+                                nf.SetText( wxString::FromUTF8( nextSaved ) );
+                                nf.SetVisible( false );
+                                sym->AddField( nf );
+                            }
+
+                            if( !nextVal.empty() )
+                                sym->SetValueFieldText( wxString::FromUTF8( nextVal ), &sp );
+                            sym->SetDNP( wantDnp, &sp );
+                            sym->SetExcludedFromBOM( wantDnp, &sp );
+                            sym->SetExcludedFromPosFiles( wantDnp, &sp );
+                            finalVal = nextVal;
+                            ++updated;
+
+                            if( GetCanvas() && GetCanvas()->GetView() && scr == GetScreen() )
+                                GetCanvas()->GetView()->Update( sym, KIGFX::ALL );
+                        }
+                    }
+
+                    if( updated > 0 )
+                    {
+                        commit.Push( wxString::FromUTF8( "PCB 同步器件不贴装 (NC) 状态" ) );
+                        OnModify();
+                        if( GetCanvas() )
+                            GetCanvas()->Refresh();
+                        UpdateProperties();
+                    }
+                    reply["ok"]      = ( updated > 0 );
+                    reply["updated"] = updated;
+                    reply["value"]   = finalVal;
+                    reply["dnp"]     = wantDnp;
+                }
+            }
+            payload = reply.dump();
+            break;
+        }
+
+        if( payload.rfind( "LIXTEEN_GET_SYMBOL_PREVIEW_BY_REF:", 0 ) == 0 )
+        {
+            aHandled = true;
+            const nlohmann::json req = nlohmann::json::parse( payload.substr( 34 ), nullptr, false );
+            nlohmann::json       reply = { { "ok", false } };
+
+            if( m_schematic && req.is_object() )
+            {
+                const std::string targetRef = req.value( "ref", std::string() );
+                if( !targetRef.empty() )
+                {
+                    EnsureSchGraphReady( this );
+                    const wxString targetRefWx = wxString::FromUTF8( targetRef );
+                    SCH_SHEET_LIST allSheets   = m_schematic->BuildSheetListSortedByPageNumbers();
+
+                    SCH_SYMBOL*    foundSym = nullptr;
+                    SCH_SHEET_PATH foundPath;
+                    for( const SCH_SHEET_PATH& sp : allSheets )
+                    {
+                        SCH_SCREEN* scr = sp.LastScreen();
+                        if( !scr )
+                            continue;
+                        for( SCH_ITEM* item : scr->Items().OfType( SCH_SYMBOL_T ) )
+                        {
+                            auto* sym = static_cast<SCH_SYMBOL*>( item );
+                            if( !sym || sym->IsPower() )
+                                continue;
+                            if( sym->GetRef( &sp, false ).IsSameAs( targetRefWx, false ) )
+                            {
+                                foundSym  = sym;
+                                foundPath = sp;
+                                break;
+                            }
+                        }
+                        if( foundSym )
+                            break;
+                    }
+
+                    if( foundSym )
+                    {
+                        const int activeUnit = std::max( 1, foundSym->GetUnitSelection( &foundPath ) );
+                        const int bodyStyle  = foundSym->GetBodyStyle();
+                        const int unitCount  = std::max( 1, foundSym->GetUnitCount() );
+                        LIB_SYMBOL* libSym   = foundSym->GetLibSymbolRef() ? foundSym->GetLibSymbolRef().get() : nullptr;
+
+                        auto pinTypeZh = []( ELECTRICAL_PINTYPE t ) -> std::string
+                        {
+                            switch( t )
+                            {
+                            case ELECTRICAL_PINTYPE::PT_INPUT:         return "输入";
+                            case ELECTRICAL_PINTYPE::PT_OUTPUT:        return "输出";
+                            case ELECTRICAL_PINTYPE::PT_BIDI:          return "双向";
+                            case ELECTRICAL_PINTYPE::PT_TRISTATE:      return "三态";
+                            case ELECTRICAL_PINTYPE::PT_PASSIVE:       return "无源";
+                            case ELECTRICAL_PINTYPE::PT_POWER_IN:      return "电源输入";
+                            case ELECTRICAL_PINTYPE::PT_POWER_OUT:     return "电源输出";
+                            case ELECTRICAL_PINTYPE::PT_OPENCOLLECTOR: return "开漏/集电极";
+                            case ELECTRICAL_PINTYPE::PT_OPENEMITTER:   return "开射极";
+                            case ELECTRICAL_PINTYPE::PT_NC:            return "悬空 NC";
+                            default:                                   return "未指定";
+                            }
+                        };
+
+                        // Collect live pin -> net mapping across all matching units of this reference
+                        std::map<std::string, std::string> pinNetMap;
+                        std::map<std::string, std::string> pinTypeMap;
+                        for( const SCH_SHEET_PATH& sp : allSheets )
+                        {
+                            SCH_SCREEN* scr = sp.LastScreen();
+                            if( !scr )
+                                continue;
+                            for( SCH_ITEM* item : scr->Items().OfType( SCH_SYMBOL_T ) )
+                            {
+                                auto* sym = static_cast<SCH_SYMBOL*>( item );
+                                if( !sym || sym->IsPower() )
+                                    continue;
+                                if( !sym->GetRef( &sp, false ).IsSameAs( targetRefWx, false ) )
+                                    continue;
+                                for( SCH_PIN* pin : sym->GetPins( &sp ) )
+                                {
+                                    if( !pin )
+                                        continue;
+                                    const std::string pnum = toUtf8( pin->GetNumber() );
+                                    pinTypeMap[pnum] = pinTypeZh( pin->GetType() );
+                                    if( SCH_CONNECTION* conn = pin->Connection( &sp ) )
+                                    {
+                                        const std::string nn = toUtf8( conn->Name() );
+                                        if( !nn.empty() )
+                                            pinNetMap[pnum] = nn;
+                                    }
+                                }
+                            }
+                        }
+
+                        nlohmann::json rectsArr = nlohmann::json::array();
+                        nlohmann::json polysArr = nlohmann::json::array();
+                        nlohmann::json circsArr = nlohmann::json::array();
+                        nlohmann::json arcsArr  = nlohmann::json::array();
+                        nlohmann::json pinsArr  = nlohmann::json::array();
+
+                        auto fillCode = []( FILL_T fm ) -> int
+                        {
+                            if( fm == FILL_T::FILLED_WITH_BG_BODYCOLOR ) return 1;
+                            if( fm == FILL_T::FILLED_SHAPE ) return 2;
+                            return 0;
+                        };
+
+                        if( libSym )
+                        {
+                            for( const SCH_ITEM& li : libSym->GetDrawItems() )
+                            {
+                                const int itemUnit = li.GetUnit();
+                                const int itemStyle = li.GetBodyStyle();
+                                if( bodyStyle && itemStyle && itemStyle != bodyStyle )
+                                    continue;
+
+                                if( li.Type() == SCH_SHAPE_T )
+                                {
+                                    const auto& sh = static_cast<const SCH_SHAPE&>( li );
+                                    const int fc = fillCode( sh.GetFillMode() );
+                                    switch( sh.GetShape() )
+                                    {
+                                    case SHAPE_T::RECTANGLE:
+                                    {
+                                        const VECTOR2I s = sh.GetStart();
+                                        const VECTOR2I e = sh.GetEnd();
+                                        rectsArr.push_back( {
+                                            { "x1", schIUScale.IUTomm( s.x ) },
+                                            { "y1", -schIUScale.IUTomm( s.y ) },
+                                            { "x2", schIUScale.IUTomm( e.x ) },
+                                            { "y2", -schIUScale.IUTomm( e.y ) },
+                                            { "fill", fc },
+                                            { "unit", itemUnit },
+                                        } );
+                                        break;
+                                    }
+                                    case SHAPE_T::CIRCLE:
+                                    {
+                                        const VECTOR2I c = sh.GetCenter();
+                                        circsArr.push_back( {
+                                            { "cx", schIUScale.IUTomm( c.x ) },
+                                            { "cy", -schIUScale.IUTomm( c.y ) },
+                                            { "r", schIUScale.IUTomm( sh.GetRadius() ) },
+                                            { "fill", fc },
+                                            { "unit", itemUnit },
+                                        } );
+                                        break;
+                                    }
+                                    case SHAPE_T::ARC:
+                                    {
+                                        const VECTOR2I s = sh.GetStart();
+                                        const VECTOR2I m = sh.GetArcMid();
+                                        const VECTOR2I e = sh.GetEnd();
+                                        arcsArr.push_back( {
+                                            { "sx", schIUScale.IUTomm( s.x ) },
+                                            { "sy", -schIUScale.IUTomm( s.y ) },
+                                            { "mx", schIUScale.IUTomm( m.x ) },
+                                            { "my", -schIUScale.IUTomm( m.y ) },
+                                            { "ex", schIUScale.IUTomm( e.x ) },
+                                            { "ey", -schIUScale.IUTomm( e.y ) },
+                                            { "fill", fc },
+                                            { "unit", itemUnit },
+                                        } );
+                                        break;
+                                    }
+                                    case SHAPE_T::SEGMENT:
+                                    {
+                                        const VECTOR2I s = sh.GetStart();
+                                        const VECTOR2I e = sh.GetEnd();
+                                        polysArr.push_back( {
+                                            { "pts", { { schIUScale.IUTomm( s.x ), -schIUScale.IUTomm( s.y ) },
+                                                       { schIUScale.IUTomm( e.x ), -schIUScale.IUTomm( e.y ) } } },
+                                            { "fill", 0 },
+                                            { "unit", itemUnit },
+                                        } );
+                                        break;
+                                    }
+                                    case SHAPE_T::POLY:
+                                    {
+                                        const auto& poly = sh.GetPolyShape();
+                                        if( poly.OutlineCount() > 0 )
+                                        {
+                                            const auto& chain = poly.COutline( 0 );
+                                            nlohmann::json pts = nlohmann::json::array();
+                                            for( int pi = 0; pi < chain.PointCount(); ++pi )
+                                            {
+                                                const VECTOR2I pt = chain.CPoint( pi );
+                                                pts.push_back( { schIUScale.IUTomm( pt.x ), -schIUScale.IUTomm( pt.y ) } );
+                                            }
+                                            if( chain.IsClosed() && chain.PointCount() >= 2 )
+                                            {
+                                                const VECTOR2I p0 = chain.CPoint( 0 );
+                                                pts.push_back( { schIUScale.IUTomm( p0.x ), -schIUScale.IUTomm( p0.y ) } );
+                                            }
+                                            if( pts.size() >= 2 )
+                                            {
+                                                polysArr.push_back( {
+                                                    { "pts", std::move( pts ) },
+                                                    { "fill", fc },
+                                                    { "unit", itemUnit },
+                                                } );
+                                            }
+                                        }
+                                        break;
+                                    }
+                                    default:
+                                        break;
+                                    }
+                                }
+                                else if( li.Type() == SCH_PIN_T )
+                                {
+                                    const auto& pin = static_cast<const SCH_PIN&>( li );
+                                    const VECTOR2I pos = pin.GetPosition();
+                                    double angDeg = 0.0;
+                                    switch( pin.GetOrientation() )
+                                    {
+                                    case PIN_ORIENTATION::PIN_RIGHT: angDeg = 0.0;   break;
+                                    case PIN_ORIENTATION::PIN_UP:    angDeg = 90.0;  break;
+                                    case PIN_ORIENTATION::PIN_LEFT:  angDeg = 180.0; break;
+                                    case PIN_ORIENTATION::PIN_DOWN:  angDeg = 270.0; break;
+                                    default:                         angDeg = 0.0;   break;
+                                    }
+                                    const std::string pnum = toUtf8( pin.GetNumber() );
+                                    const std::string pnam = toUtf8( pin.GetName() );
+                                    auto itNet = pinNetMap.find( pnum );
+                                    auto itTyp = pinTypeMap.find( pnum );
+                                    pinsArr.push_back( {
+                                        { "x", schIUScale.IUTomm( pos.x ) },
+                                        { "y", -schIUScale.IUTomm( pos.y ) },
+                                        { "ang", angDeg },
+                                        { "len", schIUScale.IUTomm( pin.GetLength() ) },
+                                        { "number", pnum },
+                                        { "name", pnam },
+                                        { "type", itTyp != pinTypeMap.end() ? itTyp->second : pinTypeZh( pin.GetType() ) },
+                                        { "net", itNet != pinNetMap.end() ? itNet->second : std::string() },
+                                        { "unit", std::max( 1, itemUnit ) },
+                                        { "hidden", !pin.IsVisible() },
+                                    } );
+                                }
+                            }
+                        }
+
+                        const SCH_FIELD* vf = foundSym->GetField( FIELD_T::VALUE );
+                        const std::string valStr = vf ? toUtf8( vf->GetText() ) : std::string();
+                        const bool valNc = lixteen::pcb::IsComponentValueMarkedNc( valStr );
+
+                        reply["ok"]             = true;
+                        reply["ref"]            = toUtf8( foundSym->GetRef( &foundPath, false ) );
+                        reply["value"]          = valStr;
+                        reply["lib_id"]         = toUtf8( foundSym->GetLibId().Format() );
+                        reply["unit"]           = activeUnit;
+                        reply["unit_count"]     = unitCount;
+                        reply["dnp"]            = foundSym->GetDNP( &foundPath ) || valNc;
+                        reply["dnp_from_nc"]    = valNc;
+                        reply["hide_pin_names"] = libSym ? !libSym->GetShowPinNames() : false;
+                        reply["hide_pin_nums"]  = libSym ? !libSym->GetShowPinNumbers() : false;
+                        reply["rects"]          = std::move( rectsArr );
+                        reply["polylines"]      = std::move( polysArr );
+                        reply["circles"]        = std::move( circsArr );
+                        reply["arcs"]           = std::move( arcsArr );
+                        reply["pins"]           = std::move( pinsArr );
+                    }
+                }
+            }
+            payload = reply.dump();
+            break;
+        }
+
+        if( payload == "LIXTEEN_QUERY_SCH_PREFS" )
+        {
+            aHandled = true;
+            nlohmann::json reply;
+            reply["ok"] = false;
+            if( EESCHEMA_SETTINGS* cfg = eeconfig() )
+            {
+                auto* winCfg = GetWindowSettings( cfg );
+                reply["ok"] = true;
+                reply["default_font"] = toUtf8( cfg->m_Appearance.default_font );
+                reply["show_page_limits"] = cfg->m_Appearance.show_page_limits;
+                reply["show_hidden_pins"] = cfg->m_Appearance.show_hidden_pins;
+                reply["show_hidden_fields"] = cfg->m_Appearance.show_hidden_fields;
+                reply["show_directive_labels"] = cfg->m_Appearance.show_directive_labels;
+                reply["show_pin_alt_icons"] = cfg->m_Appearance.show_pin_alt_icons;
+                reply["footprint_preview"] = cfg->m_Appearance.footprint_preview;
+                reply["show_erc_errors"] = cfg->m_Appearance.show_erc_errors;
+                reply["show_erc_warnings"] = cfg->m_Appearance.show_erc_warnings;
+                reply["show_erc_exclusions"] = cfg->m_Appearance.show_erc_exclusions;
+                reply["line_mode"] = cfg->m_Drawing.line_mode;
+                reply["auto_start_wires"] = cfg->m_Drawing.auto_start_wires;
+                reply["drag_is_move"] = cfg->m_Input.drag_is_move;
+                reply["esc_clears_net_highlight"] = cfg->m_Input.esc_clears_net_highlight;
+                reply["allow_unconstrained_pin_swaps"] = cfg->m_Input.allow_unconstrained_pin_swaps;
+                reply["autoplace_enable"] = cfg->m_AutoplaceFields.enable;
+                reply["autoplace_align"] = cfg->m_AutoplaceFields.align_to_grid;
+                reply["repeat_offset_x_mil"] = schIUScale.IUToMils( cfg->m_Drawing.default_repeat_offset_x );
+                reply["repeat_offset_y_mil"] = schIUScale.IUToMils( cfg->m_Drawing.default_repeat_offset_y );
+                reply["repeat_label_inc"] = cfg->m_Drawing.repeat_label_increment;
+                reply["junction_size_choice"] = cfg->m_Drawing.junction_size_choice;
+                reply["default_junction_size_mil"] = schIUScale.IUToMils( cfg->m_Drawing.default_junction_size );
+                reply["hop_over_size_choice"] = cfg->m_Drawing.hop_over_size_choice;
+                reply["default_text_size_mil"] = schIUScale.IUToMils( cfg->m_Drawing.default_text_size );
+                reply["default_wire_thickness_mil"] = schIUScale.IUToMils( cfg->m_Drawing.default_wire_thickness );
+                reply["default_bus_thickness_mil"] = schIUScale.IUToMils( cfg->m_Drawing.default_bus_thickness );
+                reply["new_power_symbols"] = static_cast<int>( cfg->m_Drawing.new_power_symbols );
+                reply["field_names"] = toUtf8( cfg->m_Drawing.field_names );
+                reply["color_theme"] = toUtf8( cfg->m_ColorTheme );
+                if( winCfg )
+                {
+                    reply["grid_show"] = winCfg->grid.show;
+                    reply["grid_style"] = winCfg->grid.style;
+                }
+            }
+            payload = reply.dump();
+            break;
+        }
+
+        if( payload.rfind( "LIXTEEN_APPLY_SCH_PREFS:", 0 ) == 0 )
+        {
+            aHandled = true;
+            nlohmann::json reply;
+            reply["ok"] = false;
+            const nlohmann::json req = nlohmann::json::parse(
+                    payload.substr( sizeof( "LIXTEEN_APPLY_SCH_PREFS:" ) - 1 ), nullptr, false );
+            if( req.is_object() && eeconfig() )
+            {
+                EESCHEMA_SETTINGS* cfg = eeconfig();
+                if( req.contains( "default_font" ) && req["default_font"].is_string() )
+                    cfg->m_Appearance.default_font = wxString::FromUTF8( req["default_font"].get<std::string>() );
+                if( req.contains( "show_page_limits" ) )
+                    cfg->m_Appearance.show_page_limits = req["show_page_limits"].get<bool>();
+                if( req.contains( "show_hidden_pins" ) )
+                    cfg->m_Appearance.show_hidden_pins = req["show_hidden_pins"].get<bool>();
+                if( req.contains( "show_hidden_fields" ) )
+                    cfg->m_Appearance.show_hidden_fields = req["show_hidden_fields"].get<bool>();
+                if( req.contains( "show_directive_labels" ) )
+                    cfg->m_Appearance.show_directive_labels = req["show_directive_labels"].get<bool>();
+                if( req.contains( "show_pin_alt_icons" ) )
+                    cfg->m_Appearance.show_pin_alt_icons = req["show_pin_alt_icons"].get<bool>();
+                if( req.contains( "footprint_preview" ) )
+                    cfg->m_Appearance.footprint_preview = req["footprint_preview"].get<bool>();
+                if( req.contains( "show_erc_errors" ) )
+                    cfg->m_Appearance.show_erc_errors = req["show_erc_errors"].get<bool>();
+                if( req.contains( "show_erc_warnings" ) )
+                    cfg->m_Appearance.show_erc_warnings = req["show_erc_warnings"].get<bool>();
+                if( req.contains( "show_erc_exclusions" ) )
+                    cfg->m_Appearance.show_erc_exclusions = req["show_erc_exclusions"].get<bool>();
+                if( req.contains( "line_mode" ) )
+                    cfg->m_Drawing.line_mode = std::clamp( req["line_mode"].get<int>(), 0, 2 );
+                if( req.contains( "auto_start_wires" ) )
+                    cfg->m_Drawing.auto_start_wires = req["auto_start_wires"].get<bool>();
+                if( req.contains( "drag_is_move" ) )
+                    cfg->m_Input.drag_is_move = req["drag_is_move"].get<bool>();
+                if( req.contains( "esc_clears_net_highlight" ) )
+                    cfg->m_Input.esc_clears_net_highlight = req["esc_clears_net_highlight"].get<bool>();
+                if( req.contains( "allow_unconstrained_pin_swaps" ) )
+                    cfg->m_Input.allow_unconstrained_pin_swaps = req["allow_unconstrained_pin_swaps"].get<bool>();
+                if( req.contains( "autoplace_enable" ) )
+                    cfg->m_AutoplaceFields.enable = req["autoplace_enable"].get<bool>();
+                if( req.contains( "autoplace_align" ) )
+                    cfg->m_AutoplaceFields.align_to_grid = req["autoplace_align"].get<bool>();
+                if( req.contains( "repeat_offset_x_mil" ) )
+                    cfg->m_Drawing.default_repeat_offset_x = schIUScale.MilsToIU( req["repeat_offset_x_mil"].get<double>() );
+                if( req.contains( "repeat_offset_y_mil" ) )
+                    cfg->m_Drawing.default_repeat_offset_y = schIUScale.MilsToIU( req["repeat_offset_y_mil"].get<double>() );
+                if( req.contains( "repeat_label_inc" ) )
+                    cfg->m_Drawing.repeat_label_increment = req["repeat_label_inc"].get<int>();
+                if( req.contains( "junction_size_choice" ) )
+                    cfg->m_Drawing.junction_size_choice = std::clamp( req["junction_size_choice"].get<int>(), 0, 5 );
+                if( req.contains( "default_junction_size_mil" ) )
+                    cfg->m_Drawing.default_junction_size = schIUScale.MilsToIU( req["default_junction_size_mil"].get<double>() );
+                if( req.contains( "hop_over_size_choice" ) )
+                    cfg->m_Drawing.hop_over_size_choice = std::clamp( req["hop_over_size_choice"].get<int>(), 0, 4 );
+                if( req.contains( "default_text_size_mil" ) )
+                    cfg->m_Drawing.default_text_size = schIUScale.MilsToIU( std::max( 10.0, req["default_text_size_mil"].get<double>() ) );
+                if( req.contains( "default_wire_thickness_mil" ) )
+                    cfg->m_Drawing.default_wire_thickness = schIUScale.MilsToIU( std::max( 1.0, req["default_wire_thickness_mil"].get<double>() ) );
+                if( req.contains( "default_bus_thickness_mil" ) )
+                    cfg->m_Drawing.default_bus_thickness = schIUScale.MilsToIU( std::max( 2.0, req["default_bus_thickness_mil"].get<double>() ) );
+                if( req.contains( "new_power_symbols" ) )
+                    cfg->m_Drawing.new_power_symbols = static_cast<POWER_SYMBOLS>( std::clamp( req["new_power_symbols"].get<int>(), 0, 2 ) );
+                if( req.contains( "field_names" ) && req["field_names"].is_string() )
+                    cfg->m_Drawing.field_names = wxString::FromUTF8( req["field_names"].get<std::string>() );
+                if( req.contains( "color_theme" ) && req["color_theme"].is_string() )
+                {
+                    const std::string ct = req["color_theme"].get<std::string>();
+                    if( !ct.empty() )
+                        cfg->m_ColorTheme = wxString::FromUTF8( ct );
+                }
+                if( auto* winCfg = GetWindowSettings( cfg ) )
+                {
+                    if( req.contains( "grid_show" ) )
+                        winCfg->grid.show = req["grid_show"].get<bool>();
+                    if( req.contains( "grid_style" ) )
+                        winCfg->grid.style = std::clamp( req["grid_style"].get<int>(), 0, 2 );
+                }
+                Pgm().GetSettingsManager().Save( cfg );
+                CommonSettingsChanged( 0 );
+                if( GetCanvas() )
+                {
+                    GetCanvas()->Refresh();
+                }
+                reply["ok"] = true;
             }
             payload = reply.dump();
             break;

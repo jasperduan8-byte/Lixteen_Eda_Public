@@ -129,15 +129,16 @@ static std::mutex s_markupCacheMutex;
 static std::mutex s_defaultFontMutex;
 static std::mutex s_fontMapMutex;
 static std::mutex s_fontPrefMutex;
-static wxString   s_preferredDefaultFontName = wxS( "Sarasa UI SC" );
-static wxString   s_cjkFallbackFontName      = wxS( "Microsoft YaHei" );
+static wxString   s_preferredDefaultFontName = wxS( "Resource Han Rounded CN" );
+static wxString   s_cjkFallbackFontName      = wxS( "Resource Han Rounded CN" );
 static std::atomic<bool> s_showFootprintBadge{ false };
 
 
 void FONT::SetPreferredDefaultFontName( const wxString& aFontName )
 {
     std::lock_guard lock( s_fontPrefMutex );
-    s_preferredDefaultFontName = aFontName.IsEmpty() ? wxString( wxS( "Sarasa UI SC" ) ) : aFontName;
+    s_preferredDefaultFontName =
+        aFontName.IsEmpty() ? wxString( wxS( "Resource Han Rounded CN" ) ) : aFontName;
 }
 
 
@@ -215,12 +216,16 @@ FONT* FONT::GetFont( const wxString& aFontName, bool aBold, bool aItalic,
     FONT* font = OUTLINE_FONT::LoadFont( effectiveName, aBold, aItalic, aEmbeddedFiles,
                                          aForDrawingSheet );
 
-    if( !font && effectiveName != wxS( "Microsoft YaHei" ) )
-        font = OUTLINE_FONT::LoadFont( wxS( "Microsoft YaHei" ), aBold, aItalic, aEmbeddedFiles,
-                                       aForDrawingSheet );
+    if( !font && effectiveName != wxS( "Resource Han Rounded CN" ) )
+        font = OUTLINE_FONT::LoadFont( wxS( "Resource Han Rounded CN" ), aBold, aItalic,
+                                       aEmbeddedFiles, aForDrawingSheet );
 
     if( !font && effectiveName != wxS( "Sarasa UI SC" ) )
         font = OUTLINE_FONT::LoadFont( wxS( "Sarasa UI SC" ), aBold, aItalic, aEmbeddedFiles,
+                                       aForDrawingSheet );
+
+    if( !font && effectiveName != wxS( "Microsoft YaHei" ) )
+        font = OUTLINE_FONT::LoadFont( wxS( "Microsoft YaHei" ), aBold, aItalic, aEmbeddedFiles,
                                        aForDrawingSheet );
 
     if( !font )

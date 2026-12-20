@@ -504,6 +504,12 @@ public:
      */
     void SetSheetCount( int aSheetCount ) { m_sheetCount = aSheetCount; }
 
+    void SetDrawingSheetFileOverride( const wxString& aPath )
+    {
+        m_hasDrawingSheetFileOverride = true;
+        m_drawingSheetFileOverride    = aPath;
+    }
+
     void Append( DS_DRAW_ITEM_BASE* aItem )
     {
         m_graphicList.push_back( aItem );
@@ -573,6 +579,8 @@ protected:
 
     unsigned           m_idx;             // for GetFirst, GetNext functions
     int                m_penSize;         // The default line width for drawings.
+    bool               m_hasDrawingSheetFileOverride = false;
+    wxString           m_drawingSheetFileOverride;
                                           // used when an item has a pen size = 0
     bool               m_isFirstPage;     ///< Is this the first page or not.
     int                m_sheetCount;      ///< The number of sheets

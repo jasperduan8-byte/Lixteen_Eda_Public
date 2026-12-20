@@ -1,5 +1,6 @@
 // Lixteen EDA Workbench Host — Builtin Workbench Commands (CommandRegistry) & Custom Hotkeys domain.
 #include "kicad_wb/lixteen_workbench_host_internal.h"
+#include "kicad_wb/lixteen_help_center_dialog.h"
 #include <lixteen/contracts/cross_probe_contract.h>
 
 using namespace lixteen::wb::host_detail;
@@ -119,12 +120,9 @@ void LIXTEEN_WORKBENCH_HOST::registerBuiltinWorkbenchCommands()
                return RunEditorAction(FRAME_PCB_EDITOR, "common.Control.show3DViewer", false);
            });
     addCmd("builtin.sync_sch_to_pcb", "lixteen.sync_sch_to_pcb", kDocAll,
-           [this](const CommandExecutionContext&) { return RunSilentOneClickEcoSync(true); });
+           [this](const CommandExecutionContext&) { return OpenInteractiveEcoSyncDialog(true); });
     addCmd("builtin.sync_sch_to_pcb_dialog", "lixteen.sync_sch_to_pcb_dialog", kDocAll,
-           [this](const CommandExecutionContext&) {
-               return ActivePlayer() ? RunActiveEditorAction("common.Control.updatePcbFromSchematic")
-                                     : RunEditorAction(FRAME_SCH, "common.Control.updatePcbFromSchematic", true);
-           });
+           [this](const CommandExecutionContext&) { return OpenInteractiveEcoSyncDialog(true); });
     addCmd("builtin.sch.distribute_h", "lixteen.sch.distribute_h", kDocAll,
            [this](const CommandExecutionContext&) {
                return RunEditorAction(FRAME_SCH, "eeschema.Align.distributeHorizontally", true);
@@ -161,15 +159,30 @@ void LIXTEEN_WORKBENCH_HOST::registerBuiltinWorkbenchCommands()
            [this](const CommandExecutionContext&) {
                return RunEditorAction(FRAME_PCB_EDITOR, "pcbnew.InteractiveEdit.lixteenDxfOutlineOrigin", true);
            });
+    addCmd("builtin.pcb.modular_reuse", "lixteen.pcb.modular_reuse", kDocAll,
+           [this](const CommandExecutionContext&) {
+               OpenModularLayoutDialog(0);
+               return true;
+           });
+    addCmd("builtin.pcb.modular_library", "lixteen.pcb.modular_library", kDocAll,
+           [this](const CommandExecutionContext&) {
+               OpenModularLayoutDialog(1);
+               return true;
+           });
+    addCmd("builtin.pcb.modular_auto_cluster", "lixteen.pcb.modular_auto_cluster", kDocAll,
+           [this](const CommandExecutionContext&) {
+               ModularAutoClusterPcbBoard();
+               return true;
+           });
     addCmd("builtin.run_erc_drc", "lixteen.run_erc_drc", kDocAll,
            [this](const CommandExecutionContext&) {
                const auto kind = ActiveDocumentKind();
                if (kind == lixteen::workbench::DocumentKind::Schematic)
-                   RunLiveChecks(true, false);
+                   OpenInteractiveErcDialog();
                else if (kind == lixteen::workbench::DocumentKind::Pcb)
-                   RunLiveChecks(false, true);
+                   OpenInteractiveDrcDialog();
                else
-                   RunLiveChecks(true, true);
+                   OpenInteractiveDrcDialog();
                return true;
            });
     addCmd("builtin.toggle_check_inspector_pane", "lixteen.toggle_check_inspector_pane", kDocAll,
@@ -220,6 +233,25 @@ void LIXTEEN_WORKBENCH_HOST::registerBuiltinWorkbenchCommands()
                ShowShortcutsDialog();
                return true;
            });
+    addCmd("builtin.open_help_center", "lixteen.open_help_center", kDocAll,
+           [this](const CommandExecutionContext&) {
+               ShowHelpCenterDialog("quickstart");
+               return true;
+           });
+    {
+        lixteen::contracts::CommandSpec cloudSpec;
+        cloudSpec.id         = "workbench.cloud_account";
+        cloudSpec.menu_group = "Settings";
+        cloudSpec.label      = "Lixteen 账号与云同步...";
+        cloudSpec.tooltip    = "登录与 Lixteen Browser 共用的云账号，同步工作台设置、全域快捷键与自定义提示词";
+        cloudSpec.order      = 5;
+        cloudSpec.doc_mask   = kDocAll;
+        cloudSpec.execute    = [this](const CommandExecutionContext&) {
+            OpenCloudAccountDialog();
+            return true;
+        };
+        m_builtinCommandRegs.push_back(reg.RegisterScoped(std::move(cloudSpec)));
+    }
     addCmd("builtin.open_parts_db", "lixteen.open_parts_db", kDocAll,
            [this](const CommandExecutionContext&) {
                OpenPartsDatabaseDialog("footprints");
@@ -871,6 +903,8 @@ void LIXTEEN_WORKBENCH_HOST::SyncCustomHotkeysEverywhere(bool aRebuildMenubar)
             }
         }
     }
+    lixteen::wb::RefreshOpenHelpCenterShortcuts();
+    ScheduleDebouncedCloudPush("hotkeys");
 }
 
 bool LIXTEEN_WORKBENCH_HOST::SetWorkbenchCustomHotkey(const std::string& aId,

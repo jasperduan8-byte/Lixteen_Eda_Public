@@ -7,6 +7,7 @@
 
 #include <json_common.h>
 #include <kiway_player.h>
+#include <lixteen_snap_runtime.h>
 #include <wx/app.h>
 #include <wx/dcbuffer.h>
 #include <wx/filename.h>
@@ -190,16 +191,29 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::refreshStatusReadout(bool aForce)
                                    ? wxString::FromUTF8("栅格")
                                    : (wxString::FromUTF8("栅格 ") + gridPart);
 
-    const wxString key = coordPart + wxS("|") + gridLabel;
-    if (!aForce && key == m_lastStatusKey)
+    const bool     isPcbSnap  = (m_frameType == FRAME_PCB_EDITOR);
+    const auto     snapCfg    = LixteenGetSnapConfig();
+    const auto&    snapProf   = isPcbSnap ? snapCfg.pcb : snapCfg.sch;
+    const int      snapCnt    = lixteen::contracts::CountEnabledObjectSnaps(snapProf, isPcbSnap);
+    const uint64_t snapVer    = LixteenGetSnapConfigVersion();
+    const wxString snapLabel  = snapCfg.master_enabled
+                                    ? wxString::Format(wxString::FromUTF8("抓取点 · %d"), snapCnt)
+                                    : wxString::FromUTF8("抓取点 · 关");
+
+    const wxString key = coordPart + wxS("|") + gridLabel + wxS("|") + snapLabel;
+    if (!aForce && key == m_lastStatusKey && snapVer == m_lastSnapVersion)
         return;
 
     const bool lenChanged = (gridLabel.size() != m_gridDisplay.size()) ||
+                            (snapLabel.size() != m_snapDisplay.size()) ||
                             (std::abs(static_cast<int>(coordPart.size()) - static_cast<int>(m_coordDisplay.size())) > 4) ||
                             m_lastStatusKey.IsEmpty();
-    m_lastStatusKey = key;
-    m_coordDisplay  = coordPart;
-    m_gridDisplay   = gridLabel;
+    m_lastStatusKey   = key;
+    m_lastSnapVersion = snapVer;
+    m_snapMasterOn    = snapCfg.master_enabled;
+    m_coordDisplay    = coordPart;
+    m_snapDisplay     = snapLabel;
+    m_gridDisplay     = gridLabel;
 
     if (lenChanged)
         recomputeLayout();
@@ -388,7 +402,7 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::recomputeLayout()
 
     const int padX    = FromDIP(8);
     const int btnH    = FromDIP(LixteenScaleUiDip(24));
-    const int btnY    = (sz.y - btnH) / 2 + 1;
+    const int btnY    = std::max(FromDIP(4), (sz.y - btnH - FromDIP(2)) / 2);
     const int gap     = FromDIP(4);
     const int scrollW = FromDIP(LixteenScaleUiDip(22));
 
@@ -400,9 +414,10 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::recomputeLayout()
     int leftX = padX;
     int rightX = sz.x - padX;
     m_gridChipRect  = wxRect();
+    m_snapChipRect  = wxRect();
     m_coordTextRect = wxRect();
 
-    // Far-right unified clickable Grid pill + live Coordinates/Zoom readout (frees legacy statusbar space!)
+    // Far-right unified clickable Grid pill + Object Snap pill + live Coordinates/Zoom readout
     {
         dc.SetFont(smallF);
         const wxString gridTxt = m_gridDisplay.IsEmpty() ? wxString::FromUTF8("栅格") : m_gridDisplay;
@@ -413,6 +428,16 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::recomputeLayout()
         {
             m_gridChipRect = wxRect(rightX - gridW, btnY, gridW, btnH);
             rightX -= gridW + FromDIP(6);
+        }
+
+        const wxString snapTxt = m_snapDisplay.IsEmpty() ? wxString::FromUTF8("抓取点") : m_snapDisplay;
+        int sw = 0, sh = 0;
+        dc.GetTextExtent(snapTxt, &sw, &sh);
+        const int snapW = std::clamp(sw + FromDIP(30), FromDIP(LixteenScaleUiDip(74)), FromDIP(LixteenScaleUiDip(132)));
+        if (rightX - snapW > leftX + FromDIP(210))
+        {
+            m_snapChipRect = wxRect(rightX - snapW, btnY, snapW, btnH);
+            rightX -= snapW + FromDIP(6);
         }
 
         if (!m_coordDisplay.IsEmpty())
@@ -430,12 +455,8 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::recomputeLayout()
 
     if (m_frameType == FRAME_SCH)
     {
-        dc.SetFont(semiF);
-        int pw = 0, ph = 0;
-        dc.GetTextExtent(m_projectLabel, &pw, &ph);
-        const int chipW = std::clamp(pw + FromDIP(26), FromDIP(LixteenScaleUiDip(64)), FromDIP(LixteenScaleUiDip(168)));
-        m_leftChipRect = wxRect(leftX, btnY, chipW, btnH);
-        leftX += chipW + FromDIP(6);
+        // Schematic bottom strip displays ONLY sheet tabs (no redundant left project pill).
+        m_leftChipRect = wxRect();
 
         // Right: [+] button + page counter pill
         const int plusW = FromDIP(LixteenScaleUiDip(24));
@@ -613,6 +634,8 @@ LIXTEEN_EDITOR_BOTTOM_STRIP::HitResult LIXTEEN_EDITOR_BOTTOM_STRIP::hitTest(cons
         return {HitKind::RightAction1, -1};
     if (m_rightAction2Rect.Contains(aPos))
         return {HitKind::RightAction2, -1};
+    if (m_snapChipRect.Contains(aPos))
+        return {HitKind::SnapChip, -1};
     if (m_gridChipRect.Contains(aPos))
         return {HitKind::GridChip, -1};
 
@@ -1309,6 +1332,34 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onPaint(wxPaintEvent&)
                             static_cast<int>(std::lround(m_coordTextRect.y + (m_coordTextRect.height - th) * 0.5)),
                             false});
     }
+    if (!m_snapChipRect.IsEmpty())
+    {
+        const bool hov = (m_hoverHit.kind == HitKind::SnapChip);
+        drawPillBox(m_snapChipRect, hov ? pal.btnHoverBg : pal.btnCapsuleBg,
+                    hov ? pal.accentBlue : pal.btnCapsuleBorder, rad);
+
+        const double dotD = static_cast<double>(FromDIP(6));
+        const double dotX = m_snapChipRect.x + FromDIP(8);
+        const double dotY = m_snapChipRect.y + (m_snapChipRect.height - dotD) * 0.5;
+        gc->SetPen(*wxTRANSPARENT_PEN);
+        gc->SetBrush(gc->CreateBrush(wxBrush(m_snapMasterOn ? pal.accentBlue : pal.textSecondary)));
+        gc->DrawEllipse(dotX, dotY, dotD, dotD);
+
+        const wxString snapTxt = m_snapDisplay.IsEmpty() ? wxString::FromUTF8("抓取点") : m_snapDisplay;
+        dc.SetFont(smallF);
+        wxString fitted = wxControl::Ellipsize(snapTxt, dc, wxELLIPSIZE_END,
+                                               std::max(12, m_snapChipRect.width - FromDIP(28)));
+        int tw = 0, th = 0;
+        measureStrip(smallF, fitted, tw, th);
+        textRuns.push_back({fitted, smallF, m_snapMasterOn ? pal.textPrimary : pal.textSecondary,
+                            static_cast<int>(std::lround(dotX + dotD + FromDIP(5))),
+                            static_cast<int>(std::lround(m_snapChipRect.y + (m_snapChipRect.height - th) * 0.5)),
+                            false});
+        DrawMacChevronDown(*gc,
+                           m_snapChipRect.GetRight() - FromDIP(8),
+                           m_snapChipRect.y + m_snapChipRect.height * 0.5,
+                           FromDIP(3), pal.textToolbarIdle, 1.45);
+    }
     if (!m_gridChipRect.IsEmpty())
     {
         const bool hov = (m_hoverHit.kind == HitKind::GridChip);
@@ -1361,7 +1412,11 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onMouseMove(wxMouseEvent& aEvt)
         SetCursor(hit.kind != HitKind::None ? wxCursor(wxCURSOR_HAND) : wxCursor(wxCURSOR_ARROW));
 
         wxString tip;
-        if (hit.kind == HitKind::GridChip)
+        if (hit.kind == HitKind::SnapChip)
+        {
+            tip = wxString::FromUTF8("对象抓取点设置（左键展开配置浮窗 · 右键快速开关 · 按住 Alt 临时屏蔽）");
+        }
+        else if (hit.kind == HitKind::GridChip)
         {
             tip = wxString::FromUTF8("点击快速切换画布栅格（已将坐标与栅格整合至底栏，释放画布高度）");
         }
@@ -1505,6 +1560,9 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onLeftDown(wxMouseEvent& aEvt)
                 m_host->ToggleActiveLayersPane();
             }
             break;
+        case HitKind::SnapChip:
+            m_host->ShowEditorSnapPopover(m_frameType, this, wxPoint(m_snapChipRect.x, 0));
+            break;
         case HitKind::GridChip:
             m_host->ShowEditorGridPickerMenu(m_frameType, this, wxPoint(m_gridChipRect.x, 0));
             break;
@@ -1561,6 +1619,14 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onMiddleUp(wxMouseEvent& aEvt)
 void LIXTEEN_EDITOR_BOTTOM_STRIP::onRightUp(wxMouseEvent& aEvt)
 {
     const HitResult hit = hitTest(aEvt.GetPosition());
+    if (hit.kind == HitKind::SnapChip && m_host)
+    {
+        auto cfg = LixteenGetSnapConfig();
+        cfg.master_enabled = !cfg.master_enabled;
+        m_host->ApplyAndPersistSnapConfig(cfg, true);
+        refreshStatusReadout(true);
+        return;
+    }
     if (m_frameType == FRAME_SCH && (hit.kind == HitKind::TabBody || hit.kind == HitKind::TabClose))
     {
         showSheetContextMenu(hit.index, aEvt.GetPosition());

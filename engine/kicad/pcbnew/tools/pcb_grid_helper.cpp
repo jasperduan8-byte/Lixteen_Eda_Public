@@ -60,6 +60,8 @@
 #include <tools/pcb_tool_base.h>
 #include <view/view.h>
 #include <trace_helpers.h>
+#include <lixteen_snap_runtime.h>
+#include <wx/utils.h>
 
 namespace
 {
@@ -597,8 +599,13 @@ VECTOR2I PCB_GRID_HELPER::BestSnapAnchor( const VECTOR2I& aOrigin, const LSET& a
     wxLogTrace( traceSnap, "BestSnapAnchor: origin (%d, %d), enableSnap=%d, enableGrid=%d, enableSnapLine=%d",
                 aOrigin.x, aOrigin.y, m_enableSnap, m_enableGrid, m_enableSnapLine );
 
-    // Tuning constant: snap radius in screen space
-    const int snapSize = 25;
+    const lixteen::contracts::SnapConfigState snapCfg = LixteenGetSnapConfig();
+    const bool altBypass = wxGetKeyState( WXK_ALT );
+    const bool allowObjectSnap = m_enableSnap && snapCfg.master_enabled && !altBypass;
+    const bool allowGrid = m_enableGrid && snapCfg.pcb.grid_snap && !altBypass && canUseGrid();
+
+    // Tuning constant: user-configured snap radius in screen space (default 18px)
+    const int snapSize = snapCfg.snap_radius_px;
 
     // Snapping distance is in screen space, clamped to the current grid to ensure that the grid
     // points that are visible can always be snapped to.
@@ -608,7 +615,7 @@ VECTOR2I PCB_GRID_HELPER::BestSnapAnchor( const VECTOR2I& aOrigin, const LSET& a
     double snapScale = m_toolMgr->GetView()->ToWorld( snapSize );
     // warning: GetVisibleGrid().x sometimes returns a value > INT_MAX. Intermediate calculation
     // needs double.
-    int snapRange = KiROUND( m_enableGrid ? std::min( snapScale, GetVisibleGrid().x ) : snapScale );
+    int snapRange = KiROUND( allowGrid ? std::min( snapScale, GetVisibleGrid().x ) : snapScale );
 
     //Respect limits of coordinates representation
     const BOX2I visibilityHorizon = BOX2ISafe( VECTOR2D( aOrigin ) - snapRange / 2.0,
@@ -616,11 +623,15 @@ VECTOR2I PCB_GRID_HELPER::BestSnapAnchor( const VECTOR2I& aOrigin, const LSET& a
 
     clearAnchors();
 
-    const std::vector<BOARD_ITEM*> visibleItems = queryVisible( visibilityHorizon, aSkip );
-    computeAnchors( visibleItems, aOrigin, false, nullptr, &aLayers, false );
+    std::vector<BOARD_ITEM*> visibleItems;
+    if( allowObjectSnap )
+    {
+        visibleItems = queryVisible( visibilityHorizon, aSkip );
+        computeAnchors( visibleItems, aOrigin, false, nullptr, &aLayers, false );
+    }
 
-    ANCHOR*  nearest = nearestAnchor( aOrigin, SNAPPABLE );
-    VECTOR2I nearestGrid = Align( aOrigin, aGrid );
+    ANCHOR*  nearest = allowObjectSnap ? nearestAnchor( aOrigin, SNAPPABLE ) : nullptr;
+    VECTOR2I nearestGrid = allowGrid ? Align( aOrigin, aGrid ) : aOrigin;
     const VECTOR2D gridSize = GetGridSize( aGrid );
 
     const int hysteresisWorld = KiROUND( m_toolMgr->GetView()->ToWorld( ADVANCED_CFG::GetCfg().m_SnapHysteresis ) );
@@ -666,7 +677,7 @@ VECTOR2I PCB_GRID_HELPER::BestSnapAnchor( const VECTOR2I& aOrigin, const LSET& a
                 snapDist ? "set" : "none", snapDist ? *snapDist : -1 );
     wxLogTrace( traceSnap, "  m_snapItem: %s", m_snapItem ? "exists" : "none" );
 
-    showConstructionGeometry( m_enableSnap );
+    showConstructionGeometry( allowObjectSnap );
 
     SNAP_MANAGER&      snapManager = getSnapManager();
     SNAP_LINE_MANAGER& snapLineManager = snapManager.GetSnapLineManager();
@@ -711,7 +722,7 @@ VECTOR2I PCB_GRID_HELPER::BestSnapAnchor( const VECTOR2I& aOrigin, const LSET& a
 
     bool snapValid = false;
 
-    if( m_enableSnap )
+    if( allowObjectSnap )
     {
         wxLogTrace( traceSnap, "  Snap enabled, checking snap options..." );
 
@@ -891,7 +902,7 @@ VECTOR2I PCB_GRID_HELPER::BestSnapAnchor( const VECTOR2I& aOrigin, const LSET& a
 
         // If we're snapping to a grid, on-element snaps would be too intrusive
         // but they're useful when there isn't a grid to snap to
-        if( !m_enableGrid )
+        if( !allowGrid )
         {
             wxLogTrace( traceSnap, "    Grid disabled, checking point-on-element snap..." );
 
@@ -1119,10 +1130,9 @@ void PCB_GRID_HELPER::computeAnchors( const std::vector<BOARD_ITEM*>& aItems,
 {
     std::vector<PCB_INTERSECTABLE> intersectables;
 
-    // These could come from a more granular snap mode filter
-    // But when looking for drag points, we don't want construction geometry
-    const bool computeIntersections = !aForDrag;
-    const bool computePointsOnElements = !aForDrag;
+    const lixteen::contracts::SnapConfigState snapCfg = LixteenGetSnapConfig();
+    const bool computeIntersections = !aForDrag && ( aFrom || ( snapCfg.master_enabled && snapCfg.pcb.intersect ) );
+    const bool computePointsOnElements = !aForDrag && ( aFrom || ( snapCfg.master_enabled && ( snapCfg.pcb.seg_end || snapCfg.pcb.seg_mid || snapCfg.pcb.intersect ) ) );
     const bool excludeGraphics = aSelectionFilter && !aSelectionFilter->graphics;
     const bool excludeTracks = aSelectionFilter && !aSelectionFilter->tracks;
 
@@ -1360,6 +1370,10 @@ void PCB_GRID_HELPER::computeAnchors( BOARD_ITEM* aItem, const VECTOR2I& aRefPos
                 return false;
             };
 
+    const lixteen::contracts::SnapConfigState snapCfg = LixteenGetSnapConfig();
+    const lixteen::contracts::SnapEditorProfile& snapProf = snapCfg.pcb;
+    const bool filterTarget = !aFrom;
+
     // As defaults, these are probably reasonable to avoid spamming key points
     const KIGEOM::OVAL_KEY_POINT_FLAGS ovalKeyPointFlags = KIGEOM::OVAL_CENTER
                                                            | KIGEOM::OVAL_CAP_TIPS
@@ -1369,83 +1383,101 @@ void PCB_GRID_HELPER::computeAnchors( BOARD_ITEM* aItem, const VECTOR2I& aRefPos
     auto handlePadShape =
             [&]( PAD* aPad, PCB_LAYER_ID aLayer )
             {
-                addAnchor( aPad->GetPosition(), ORIGIN | SNAPPABLE, aPad, POINT_TYPE::PT_CENTER );
+                const bool isNpth         = ( aPad->GetAttribute() == PAD_ATTRIB::NPTH );
+                const bool allowHole      = !filterTarget || ( aPad->HasHole() && snapProf.hole_center );
+                const bool allowPadCenter = !filterTarget || ( !isNpth && snapProf.pad_center );
+
+                if( allowHole || allowPadCenter )
+                    addAnchor( aPad->GetPosition(), ORIGIN | SNAPPABLE, aPad, POINT_TYPE::PT_CENTER );
 
                 /// If we are getting a drag point, we don't want to center the edge of pads
                 if( aFrom )
                     return;
 
-                switch( aPad->GetShape( aLayer ) )
+                const bool allowPadCorners = allowPadCenter && snapProf.seg_end;
+                const bool allowPadMids    = allowPadCenter && snapProf.seg_mid;
+                const bool allowPadArcs    = allowPadCenter && snapProf.arc_center;
+
+                if( allowPadCorners || allowPadMids || allowPadArcs )
                 {
-                case PAD_SHAPE::CIRCLE:
-                {
-                    const CIRCLE circle( aPad->ShapePos( aLayer ), aPad->GetSizeX() / 2 );
-
-                    for( const TYPED_POINT2I& pt : KIGEOM::GetCircleKeyPoints( circle, false ) )
-                        addAnchor( pt.m_point, OUTLINE | SNAPPABLE, aPad, pt.m_types );
-
-                    break;
-                }
-                case PAD_SHAPE::OVAL:
-                {
-                    const SHAPE_SEGMENT oval = SHAPE_SEGMENT::BySizeAndCenter(
-                            aPad->GetSize( aLayer ), aPad->GetPosition(), aPad->GetOrientation() );
-
-                    for( const TYPED_POINT2I& pt : KIGEOM::GetOvalKeyPoints( oval, ovalKeyPointFlags ) )
-                        addAnchor( pt.m_point, OUTLINE | SNAPPABLE, aPad, pt.m_types );
-
-                    break;
-                }
-                case PAD_SHAPE::RECTANGLE:
-                case PAD_SHAPE::TRAPEZOID:
-                case PAD_SHAPE::ROUNDRECT:
-                case PAD_SHAPE::CHAMFERED_RECT:
-                {
-                    VECTOR2I half_size( aPad->GetSize( aLayer ) / 2 );
-                    VECTOR2I trap_delta( 0, 0 );
-
-                    if( aPad->GetShape( aLayer ) == PAD_SHAPE::TRAPEZOID )
-                        trap_delta = aPad->GetDelta( aLayer ) / 2;
-
-                    SHAPE_LINE_CHAIN corners;
-
-                    corners.Append( -half_size.x - trap_delta.y, half_size.y + trap_delta.x );
-                    corners.Append( half_size.x + trap_delta.y, half_size.y - trap_delta.x );
-                    corners.Append( half_size.x - trap_delta.y, -half_size.y + trap_delta.x );
-                    corners.Append( -half_size.x + trap_delta.y, -half_size.y - trap_delta.x );
-                    corners.SetClosed( true );
-
-                    corners.Rotate( aPad->GetOrientation() );
-                    corners.Move( aPad->ShapePos( aLayer ) );
-
-                    for( std::size_t ii = 0; ii < corners.GetSegmentCount(); ++ii )
+                    switch( aPad->GetShape( aLayer ) )
                     {
-                        const SEG& seg = corners.GetSegment( ii );
-                        addAnchor( seg.A, OUTLINE | SNAPPABLE, aPad, POINT_TYPE::PT_CORNER );
-                        addAnchor( seg.Center(), OUTLINE | SNAPPABLE, aPad, POINT_TYPE::PT_MID );
+                    case PAD_SHAPE::CIRCLE:
+                    {
+                        if( allowPadArcs )
+                        {
+                            const CIRCLE circle( aPad->ShapePos( aLayer ), aPad->GetSizeX() / 2 );
+                            for( const TYPED_POINT2I& pt : KIGEOM::GetCircleKeyPoints( circle, false ) )
+                                addAnchor( pt.m_point, OUTLINE | SNAPPABLE, aPad, pt.m_types );
+                        }
+                        break;
+                    }
+                    case PAD_SHAPE::OVAL:
+                    {
+                        if( allowPadArcs || allowPadCorners )
+                        {
+                            const SHAPE_SEGMENT oval = SHAPE_SEGMENT::BySizeAndCenter(
+                                    aPad->GetSize( aLayer ), aPad->GetPosition(), aPad->GetOrientation() );
+                            for( const TYPED_POINT2I& pt : KIGEOM::GetOvalKeyPoints( oval, ovalKeyPointFlags ) )
+                                addAnchor( pt.m_point, OUTLINE | SNAPPABLE, aPad, pt.m_types );
+                        }
+                        break;
+                    }
+                    case PAD_SHAPE::RECTANGLE:
+                    case PAD_SHAPE::TRAPEZOID:
+                    case PAD_SHAPE::ROUNDRECT:
+                    case PAD_SHAPE::CHAMFERED_RECT:
+                    {
+                        VECTOR2I half_size( aPad->GetSize( aLayer ) / 2 );
+                        VECTOR2I trap_delta( 0, 0 );
 
-                        if( ii == corners.GetSegmentCount() - 1 )
-                            addAnchor( seg.B, OUTLINE | SNAPPABLE, aPad, POINT_TYPE::PT_CORNER );
+                        if( aPad->GetShape( aLayer ) == PAD_SHAPE::TRAPEZOID )
+                            trap_delta = aPad->GetDelta( aLayer ) / 2;
+
+                        SHAPE_LINE_CHAIN corners;
+
+                        corners.Append( -half_size.x - trap_delta.y, half_size.y + trap_delta.x );
+                        corners.Append( half_size.x + trap_delta.y, half_size.y - trap_delta.x );
+                        corners.Append( half_size.x - trap_delta.y, -half_size.y + trap_delta.x );
+                        corners.Append( -half_size.x + trap_delta.y, -half_size.y - trap_delta.x );
+                        corners.SetClosed( true );
+
+                        corners.Rotate( aPad->GetOrientation() );
+                        corners.Move( aPad->ShapePos( aLayer ) );
+
+                        for( std::size_t ii = 0; ii < corners.GetSegmentCount(); ++ii )
+                        {
+                            const SEG& seg = corners.GetSegment( ii );
+                            if( allowPadCorners )
+                                addAnchor( seg.A, OUTLINE | SNAPPABLE, aPad, POINT_TYPE::PT_CORNER );
+                            if( allowPadMids )
+                                addAnchor( seg.Center(), OUTLINE | SNAPPABLE, aPad, POINT_TYPE::PT_MID );
+
+                            if( allowPadCorners && ii == corners.GetSegmentCount() - 1 )
+                                addAnchor( seg.B, OUTLINE | SNAPPABLE, aPad, POINT_TYPE::PT_CORNER );
+                        }
+
+                        break;
                     }
 
-                    break;
-                }
-
-                default:
-                {
-                    const auto& outline = aPad->GetEffectivePolygon( aLayer, ERROR_INSIDE );
-
-                    if( !outline->IsEmpty() )
+                    default:
                     {
-                        for( const VECTOR2I& pt : outline->Outline( 0 ).CPoints() )
-                            addAnchor( pt, OUTLINE | SNAPPABLE, aPad );
+                        if( allowPadCorners )
+                        {
+                            const auto& outline = aPad->GetEffectivePolygon( aLayer, ERROR_INSIDE );
+
+                            if( !outline->IsEmpty() )
+                            {
+                                for( const VECTOR2I& pt : outline->Outline( 0 ).CPoints() )
+                                    addAnchor( pt, OUTLINE | SNAPPABLE, aPad );
+                            }
+                        }
+                        break;
                     }
-
-                    break;
-                }
+                    }
                 }
 
-                if( aPad->HasHole() )
+                if( aPad->HasHole() && snapProf.hole_center && snapProf.arc_center )
                 {
                     // Holes are at the pad centre (it's the shape that may be offset)
                     const VECTOR2I hole_pos = aPad->GetPosition();
@@ -1461,11 +1493,6 @@ void PCB_GRID_HELPER::computeAnchors( BOARD_ITEM* aItem, const VECTOR2I& aRefPos
                     }
                     else
                     {
-                        // Oval
-
-                        // For now there's no way to have an off-angle hole, so this is the
-                        // same as the pad. In future, this may not be true:
-                        // https://gitlab.com/kicad/code/kicad/-/issues/4124
                         const SHAPE_SEGMENT oval =
                                 SHAPE_SEGMENT::BySizeAndCenter( hole_size, hole_pos, aPad->GetOrientation() );
                         snap_pts = KIGEOM::GetOvalKeyPoints( oval, ovalKeyPointFlags );
@@ -1489,16 +1516,23 @@ void PCB_GRID_HELPER::computeAnchors( BOARD_ITEM* aItem, const VECTOR2I& aRefPos
 
                 const int snapFlags = CORNER | SNAPPABLE;
 
-                addAnchor( aBox.GetCenter(), snapFlags, &aRelatedItem, POINT_TYPE::PT_CENTER );
+                if( !filterTarget || snapProf.comp_center || snapProf.arc_center )
+                    addAnchor( aBox.GetCenter(), snapFlags, &aRelatedItem, POINT_TYPE::PT_CENTER );
 
-                addAnchor( first.A,         snapFlags, &aRelatedItem, POINT_TYPE::PT_CORNER );
-                addAnchor( first.Center(),  snapFlags, &aRelatedItem, POINT_TYPE::PT_MID );
-                addAnchor( second.A,        snapFlags, &aRelatedItem, POINT_TYPE::PT_CORNER );
-                addAnchor( second.Center(), snapFlags, &aRelatedItem, POINT_TYPE::PT_MID );
-                addAnchor( third.A,         snapFlags, &aRelatedItem, POINT_TYPE::PT_CORNER );
-                addAnchor( third.Center(),  snapFlags, &aRelatedItem, POINT_TYPE::PT_MID );
-                addAnchor( fourth.A,        snapFlags, &aRelatedItem, POINT_TYPE::PT_CORNER );
-                addAnchor( fourth.Center(), snapFlags, &aRelatedItem, POINT_TYPE::PT_MID );
+                if( !filterTarget || snapProf.seg_end )
+                {
+                    addAnchor( first.A,  snapFlags, &aRelatedItem, POINT_TYPE::PT_CORNER );
+                    addAnchor( second.A, snapFlags, &aRelatedItem, POINT_TYPE::PT_CORNER );
+                    addAnchor( third.A,  snapFlags, &aRelatedItem, POINT_TYPE::PT_CORNER );
+                    addAnchor( fourth.A, snapFlags, &aRelatedItem, POINT_TYPE::PT_CORNER );
+                }
+                if( !filterTarget || snapProf.seg_mid )
+                {
+                    addAnchor( first.Center(),  snapFlags, &aRelatedItem, POINT_TYPE::PT_MID );
+                    addAnchor( second.Center(), snapFlags, &aRelatedItem, POINT_TYPE::PT_MID );
+                    addAnchor( third.Center(),  snapFlags, &aRelatedItem, POINT_TYPE::PT_MID );
+                    addAnchor( fourth.Center(), snapFlags, &aRelatedItem, POINT_TYPE::PT_MID );
+                }
             };
 
     const auto handleShape =
@@ -1513,20 +1547,27 @@ void PCB_GRID_HELPER::computeAnchors( BOARD_ITEM* aItem, const VECTOR2I& aRefPos
                 {
                     const int r = ( start - end ).EuclideanNorm();
 
-                    addAnchor( start, ORIGIN | SNAPPABLE, shape, POINT_TYPE::PT_CENTER );
-
-                    addAnchor( start + VECTOR2I( -r, 0 ), OUTLINE | SNAPPABLE, shape, POINT_TYPE::PT_QUADRANT );
-                    addAnchor( start + VECTOR2I( r, 0 ), OUTLINE | SNAPPABLE, shape, POINT_TYPE::PT_QUADRANT );
-                    addAnchor( start + VECTOR2I( 0, -r ), OUTLINE | SNAPPABLE, shape, POINT_TYPE::PT_QUADRANT );
-                    addAnchor( start + VECTOR2I( 0, r ), OUTLINE | SNAPPABLE, shape, POINT_TYPE::PT_QUADRANT );
+                    if( !filterTarget || snapProf.arc_center )
+                    {
+                        addAnchor( start, ORIGIN | SNAPPABLE, shape, POINT_TYPE::PT_CENTER );
+                        addAnchor( start + VECTOR2I( -r, 0 ), OUTLINE | SNAPPABLE, shape, POINT_TYPE::PT_QUADRANT );
+                        addAnchor( start + VECTOR2I( r, 0 ), OUTLINE | SNAPPABLE, shape, POINT_TYPE::PT_QUADRANT );
+                        addAnchor( start + VECTOR2I( 0, -r ), OUTLINE | SNAPPABLE, shape, POINT_TYPE::PT_QUADRANT );
+                        addAnchor( start + VECTOR2I( 0, r ), OUTLINE | SNAPPABLE, shape, POINT_TYPE::PT_QUADRANT );
+                    }
                     break;
                 }
 
                 case SHAPE_T::ARC:
-                    addAnchor( shape->GetStart(), CORNER | SNAPPABLE, shape, POINT_TYPE::PT_END );
-                    addAnchor( shape->GetEnd(), CORNER | SNAPPABLE, shape, POINT_TYPE::PT_END );
-                    addAnchor( shape->GetArcMid(), CORNER | SNAPPABLE, shape, POINT_TYPE::PT_MID );
-                    addAnchor( shape->GetCenter(), ORIGIN | SNAPPABLE, shape, POINT_TYPE::PT_CENTER );
+                    if( !filterTarget || snapProf.seg_end )
+                    {
+                        addAnchor( shape->GetStart(), CORNER | SNAPPABLE, shape, POINT_TYPE::PT_END );
+                        addAnchor( shape->GetEnd(), CORNER | SNAPPABLE, shape, POINT_TYPE::PT_END );
+                    }
+                    if( !filterTarget || snapProf.seg_mid )
+                        addAnchor( shape->GetArcMid(), CORNER | SNAPPABLE, shape, POINT_TYPE::PT_MID );
+                    if( !filterTarget || snapProf.arc_center )
+                        addAnchor( shape->GetCenter(), ORIGIN | SNAPPABLE, shape, POINT_TYPE::PT_CENTER );
                     break;
 
                 case SHAPE_T::RECTANGLE:
@@ -1536,9 +1577,13 @@ void PCB_GRID_HELPER::computeAnchors( BOARD_ITEM* aItem, const VECTOR2I& aRefPos
                 }
 
                 case SHAPE_T::SEGMENT:
-                    addAnchor( start, CORNER | SNAPPABLE, shape, POINT_TYPE::PT_END );
-                    addAnchor( end, CORNER | SNAPPABLE, shape, POINT_TYPE::PT_END );
-                    addAnchor( shape->GetCenter(), CORNER | SNAPPABLE, shape, POINT_TYPE::PT_MID );
+                    if( !filterTarget || snapProf.seg_end )
+                    {
+                        addAnchor( start, CORNER | SNAPPABLE, shape, POINT_TYPE::PT_END );
+                        addAnchor( end, CORNER | SNAPPABLE, shape, POINT_TYPE::PT_END );
+                    }
+                    if( !filterTarget || snapProf.seg_mid )
+                        addAnchor( shape->GetCenter(), CORNER | SNAPPABLE, shape, POINT_TYPE::PT_MID );
                     break;
 
                 case SHAPE_T::POLY:
@@ -1547,7 +1592,8 @@ void PCB_GRID_HELPER::computeAnchors( BOARD_ITEM* aItem, const VECTOR2I& aRefPos
                     lc.SetClosed( true );
                     for( const VECTOR2I& p : shape->GetPolyPoints() )
                     {
-                        addAnchor( p, CORNER | SNAPPABLE, shape, POINT_TYPE::PT_CORNER );
+                        if( !filterTarget || snapProf.seg_end )
+                            addAnchor( p, CORNER | SNAPPABLE, shape, POINT_TYPE::PT_CORNER );
                         lc.Append( p );
                     }
 
@@ -1556,12 +1602,16 @@ void PCB_GRID_HELPER::computeAnchors( BOARD_ITEM* aItem, const VECTOR2I& aRefPos
                 }
 
                 case SHAPE_T::BEZIER:
-                    addAnchor( start, CORNER | SNAPPABLE, shape, POINT_TYPE::PT_END );
-                    addAnchor( end, CORNER | SNAPPABLE, shape, POINT_TYPE::PT_END );
+                    if( !filterTarget || snapProf.seg_end )
+                    {
+                        addAnchor( start, CORNER | SNAPPABLE, shape, POINT_TYPE::PT_END );
+                        addAnchor( end, CORNER | SNAPPABLE, shape, POINT_TYPE::PT_END );
+                    }
                     KI_FALLTHROUGH;
 
                 default:
-                    addAnchor( shape->GetPosition(), ORIGIN | SNAPPABLE, shape );
+                    if( !filterTarget || snapProf.seg_end || snapProf.comp_center )
+                        addAnchor( shape->GetPosition(), ORIGIN | SNAPPABLE, shape );
                     break;
                 }
             };
@@ -1582,7 +1632,8 @@ void PCB_GRID_HELPER::computeAnchors( BOARD_ITEM* aItem, const VECTOR2I& aRefPos
             }
             else
             {
-                if( m_magneticSettings->pads != MAGNETIC_OPTIONS::CAPTURE_ALWAYS )
+                const bool wantPadOrHole = snapProf.pad_center || ( pad->HasHole() && snapProf.hole_center );
+                if( !wantPadOrHole )
                     continue;
             }
 
@@ -1637,14 +1688,17 @@ void PCB_GRID_HELPER::computeAnchors( BOARD_ITEM* aItem, const VECTOR2I& aRefPos
         if( !view->IsLayerVisible( fpRenderLayer ) )
             break;
 
-        VECTOR2I position = footprint->GetPosition();
-        VECTOR2I center = footprint->GetBoundingBox( false ).Centre();
-        VECTOR2I grid( GetGrid() );
+        if( !filterTarget || snapProf.comp_center )
+        {
+            VECTOR2I position = footprint->GetPosition();
+            VECTOR2I center = footprint->GetBoundingBox( false ).Centre();
+            VECTOR2I grid( GetGrid() );
 
-        addAnchor( position, ORIGIN | SNAPPABLE, footprint, POINT_TYPE::PT_CENTER );
+            addAnchor( position, ORIGIN | SNAPPABLE, footprint, POINT_TYPE::PT_CENTER );
 
-        if( ( center - position ).SquaredEuclideanNorm() > grid.SquaredEuclideanNorm() )
-            addAnchor( center, ORIGIN | SNAPPABLE, footprint, POINT_TYPE::PT_CENTER );
+            if( ( center - position ).SquaredEuclideanNorm() > grid.SquaredEuclideanNorm() )
+                addAnchor( center, ORIGIN | SNAPPABLE, footprint, POINT_TYPE::PT_CENTER );
+        }
 
         break;
     }
@@ -1657,7 +1711,9 @@ void PCB_GRID_HELPER::computeAnchors( BOARD_ITEM* aItem, const VECTOR2I& aRefPos
         }
         else
         {
-            if( m_magneticSettings->pads != MAGNETIC_OPTIONS::CAPTURE_ALWAYS )
+            PAD* padCheck = static_cast<PAD*>( aItem );
+            const bool wantPadOrHole = snapProf.pad_center || ( padCheck->HasHole() && snapProf.hole_center );
+            if( !wantPadOrHole )
                 break;
         }
 
@@ -1756,7 +1812,7 @@ void PCB_GRID_HELPER::computeAnchors( BOARD_ITEM* aItem, const VECTOR2I& aRefPos
         }
         else
         {
-            if( m_magneticSettings->tracks != MAGNETIC_OPTIONS::CAPTURE_ALWAYS )
+            if( !( snapProf.seg_end || snapProf.seg_mid || ( aItem->Type() == PCB_ARC_T && snapProf.arc_center ) ) )
                 break;
         }
 
@@ -1764,19 +1820,27 @@ void PCB_GRID_HELPER::computeAnchors( BOARD_ITEM* aItem, const VECTOR2I& aRefPos
         {
             PCB_TRACK* track = static_cast<PCB_TRACK*>( aItem );
 
-            addAnchor( track->GetStart(), CORNER | SNAPPABLE, track, POINT_TYPE::PT_END );
-            addAnchor( track->GetEnd(), CORNER | SNAPPABLE, track, POINT_TYPE::PT_END );
+            if( !filterTarget || snapProf.seg_end )
+            {
+                addAnchor( track->GetStart(), CORNER | SNAPPABLE, track, POINT_TYPE::PT_END );
+                addAnchor( track->GetEnd(), CORNER | SNAPPABLE, track, POINT_TYPE::PT_END );
+            }
 
             if( aItem->Type() == PCB_ARC_T )
             {
                 PCB_ARC* arc = static_cast<PCB_ARC*>( aItem );
 
-                for( const ANCHOR_SPEC& spec : GetArcAnchors( *arc, aFrom ) )
-                    addAnchor( spec.pos, spec.flags, arc, spec.pointType );
+                if( !filterTarget || snapProf.seg_mid )
+                    addAnchor( arc->GetMid(), CORNER | SNAPPABLE, arc, POINT_TYPE::PT_MID );
+                if( !aFrom && snapProf.arc_center )
+                    addAnchor( arc->GetCenter(), ORIGIN | SNAPPABLE, arc, POINT_TYPE::PT_CENTER );
             }
             else
             {
-                addAnchor( track->GetCenter(), ORIGIN, track, POINT_TYPE::PT_MID );
+                if( aFrom )
+                    addAnchor( track->GetCenter(), ORIGIN, track, POINT_TYPE::PT_MID );
+                else if( snapProf.seg_mid )
+                    addAnchor( track->GetCenter(), ORIGIN | SNAPPABLE, track, POINT_TYPE::PT_MID );
             }
         }
 
@@ -1804,7 +1868,7 @@ void PCB_GRID_HELPER::computeAnchors( BOARD_ITEM* aItem, const VECTOR2I& aRefPos
         }
         else
         {
-            if( m_magneticSettings->tracks != MAGNETIC_OPTIONS::CAPTURE_ALWAYS )
+            if( !snapProf.hole_center )
                 break;
         }
 
@@ -1826,7 +1890,8 @@ void PCB_GRID_HELPER::computeAnchors( BOARD_ITEM* aItem, const VECTOR2I& aRefPos
 
             for( auto iter = outline->CIterateWithHoles(); iter; iter++ )
             {
-                addAnchor( *iter, CORNER | SNAPPABLE, aItem, POINT_TYPE::PT_CORNER );
+                if( !filterTarget || snapProf.seg_end )
+                    addAnchor( *iter, CORNER | SNAPPABLE, aItem, POINT_TYPE::PT_CORNER );
                 lc.Append( *iter );
             }
 
@@ -1908,7 +1973,19 @@ void PCB_GRID_HELPER::computeAnchors( BOARD_ITEM* aItem, const VECTOR2I& aRefPos
             break;
 
         if( checkVisibility( aItem ) )
-            addAnchor( aItem->GetPosition(), ORIGIN, aItem );
+        {
+            if( aFrom )
+            {
+                addAnchor( aItem->GetPosition(), ORIGIN, aItem );
+            }
+            else if( snapProf.text_char )
+            {
+                addAnchor( aItem->GetPosition(), ORIGIN | SNAPPABLE, aItem, POINT_TYPE::PT_CENTER );
+                const VECTOR2I textCenter = aItem->GetBoundingBox().Centre();
+                if( textCenter != aItem->GetPosition() )
+                    addAnchor( textCenter, ORIGIN | SNAPPABLE, aItem, POINT_TYPE::PT_CENTER );
+            }
+        }
 
         break;
 

@@ -226,10 +226,14 @@ void populateMenuBarColumns( const std::function<void( ACTION_MENU* )>& aAddLang
     ACTION_MENU* pdfOutMenu = new ACTION_MENU( false, aControlTool );
     pdfOutMenu->SetTitle( wxString::FromUTF8( "PDF 图纸输出" ) );
     pdfOutMenu->SetIcon( BITMAPS::file_pdf );
-    if( isSch || isWelcome )
+    pdfOutMenu->Add( wxString::FromUTF8( "导出工程 PDF (原理图选页 / PCB 组合层)..." ),
+                     wxString::FromUTF8( "进入导出中心：自选原理图页码（Shift/Ctrl 多选）或 PCB 自定义组合层联合导出" ),
+                     ID_LIXTEEN_EXPORT_PROJECT_PDF_CENTER,
+                     BITMAPS::file_pdf );
+    if( isSch || isWelcome || isPcb )
     {
-        pdfOutMenu->Add( wxString::FromUTF8( "全套原理图 PDF..." ),
-                         wxString::FromUTF8( "导出多页清晰原理图 PDF" ),
+        pdfOutMenu->Add( wxString::FromUTF8( "全套原理图 PDF (快捷全页导出)..." ),
+                         wxString::FromUTF8( "快捷一键导出全部原理图页 PDF" ),
                          ID_LIXTEEN_EXPORT_SCH_PDF,
                          BITMAPS::file_pdf );
     }
@@ -684,7 +688,7 @@ void populateMenuBarColumns( const std::function<void( ACTION_MENU* )>& aAddLang
     panelsMenu->AppendCheckItem( ID_LIXTEEN_TOGGLE_SELECTION_FILTER,
                                  wxString::FromUTF8( "选择筛选器" ) );
     panelsMenu->AppendCheckItem( ID_SHOW_LIXTEEN_MESSAGES_PANE,
-                                 wxString::FromUTF8( "底部消息栏" ) );
+                                 wxString::FromUTF8( "系统消息栏" ) );
     panelsMenu->Add( KICAD_MANAGER_ACTIONS::showLocalHistory, ACTION_MENU::CHECK,
                      wxString::FromUTF8( "本地历史版本记录" ) );
     panelsMenu->AppendSeparator();
@@ -694,7 +698,7 @@ void populateMenuBarColumns( const std::function<void( ACTION_MENU* )>& aAddLang
     static constexpr const char* kDockPaneLabels[] = {
         "工程目录栏",
         "ERC / DRC 检查栏",
-        "底部消息栏",
+        "系统消息栏",
         "全局网络查找栏",
         "AI 设计助手栏",
         "属性与元件库栏",
@@ -751,8 +755,10 @@ void populateMenuBarColumns( const std::function<void( ACTION_MENU* )>& aAddLang
     for( size_t i = 0; i < fonts.size() && i < 16; ++i )
     {
         std::string lbl = fonts[i];
-        if( fonts[i] == "Sarasa UI SC" )
-            lbl += " (更纱黑体 · 默认)";
+        if( fonts[i] == "Resource Han Rounded CN" )
+            lbl += " (资源圆体 · 默认)";
+        else if( fonts[i] == "Sarasa UI SC" )
+            lbl += " (更纱黑体)";
         else if( fonts[i] == "Microsoft YaHei" )
             lbl += " (微软雅黑)";
 
@@ -982,26 +988,11 @@ void populateMenuBarColumns( const std::function<void( ACTION_MENU* )>& aAddLang
     }
 
     settingsMenu->AppendSeparator();
-
-    ACTION_MENU* interactionMenu = new ACTION_MENU( false, aControlTool );
-    interactionMenu->SetTitle( wxString::FromUTF8( "操作习惯与迁移预设 (0 学习成本)" ) );
-    interactionMenu->SetIcon( BITMAPS::hotkeys );
-    interactionMenu->AppendRadioItem( ID_LIXTEEN_HOTKEY_AD,
-                                      wxString::FromUTF8( "Altium Designer 习惯 (默认 · 空格旋转/右键平移)" ) );
-    interactionMenu->AppendRadioItem( ID_LIXTEEN_HOTKEY_ALLEGRO,
-                                      wxString::FromUTF8( "Cadence Allegro 习惯 (F3布线/F4移动/ix iy坐标)" ) );
-    interactionMenu->AppendRadioItem( ID_LIXTEEN_HOTKEY_PADS,
-                                      wxString::FromUTF8( "PADS 习惯 (F2走线/Ctrl+E移动/Ctrl+R旋转)" ) );
-    interactionMenu->AppendRadioItem( ID_LIXTEEN_HOTKEY_LCEDA,
-                                      wxString::FromUTF8( "立创 EDA 习惯 (W连线/Alt+W布线/空格旋转)" ) );
-    interactionMenu->AppendRadioItem( ID_LIXTEEN_HOTKEY_KICAD,
-                                      wxString::FromUTF8( "KiCad 原生习惯" ) );
-    interactionMenu->AppendSeparator();
-    interactionMenu->AppendCheckItem( ID_LIXTEEN_TOGGLE_RIGHT_DRAG_PAN,
-                                      wxString::FromUTF8( "右键拖动平移画布" ) );
-    interactionMenu->AppendCheckItem( ID_LIXTEEN_TOGGLE_CROSS_PROBE,
-                                      wxString::FromUTF8( "原理图 ⇄ PCB 交叉高亮与 3D 同步" ) );
-    settingsMenu->Add( interactionMenu );
+    settingsMenu->AppendCheckItem( ID_LIXTEEN_TOGGLE_RIGHT_DRAG_PAN,
+                                   wxString::FromUTF8( "右键拖动平移画布" ) );
+    settingsMenu->AppendCheckItem( ID_LIXTEEN_TOGGLE_CROSS_PROBE,
+                                   wxString::FromUTF8( "原理图 ⇄ PCB 交叉高亮与 3D 同步" ) );
+    settingsMenu->AppendSeparator();
 
     settingsMenu->Add( scMenuLabel( "快捷键中心...", "lixteen.open_hotkeys_dialog" ),
                        wxString::FromUTF8( "统一查看与自定义全部快捷键" ),
@@ -1152,14 +1143,14 @@ void KICAD_MANAGER_FRAME::doReCreateMenuBar()
 
     helpMenu->SetTitle( wxString::FromUTF8( "帮助" ) );
 
+    helpMenu->Add( scMenuLabel( "帮助中心与交互教程...", "lixteen.open_help_center", true ),
+                   wxString::FromUTF8( "打开离线全模块功能介绍、交互演示与实时快捷键速查中心" ),
+                   ID_LIXTEEN_HELP_GUIDE,
+                   BITMAPS::help );
     helpMenu->Add( scMenuLabel( "快捷键速查与自定义...", "lixteen.open_hotkeys_dialog", true ),
                    wxString::FromUTF8( "查看并一键修改快捷键" ),
                    ID_LIXTEEN_HELP_SHORTCUTS,
                    BITMAPS::hotkeys );
-    helpMenu->Add( wxString::FromUTF8( "工程导入与功能指南..." ),
-                   wxString::FromUTF8( "查看多格式工程导入、快捷键与常用操作说明" ),
-                   ID_LIXTEEN_HELP_GUIDE,
-                   BITMAPS::help );
     helpMenu->AppendSeparator();
     helpMenu->Add( wxString::FromUTF8( "检查软件更新..." ),
                    wxString::FromUTF8( "检查 Lixteen EDA 最新正式版本并自动下载升级" ),

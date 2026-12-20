@@ -35,7 +35,7 @@ WX_PROGRESS_REPORTER::WX_PROGRESS_REPORTER( wxWindow* aParent, const wxString& a
         PROGRESS_REPORTER_BASE( aNumPhases ),
         WX_PROGRESS_REPORTER_BASE( aTitle,
                                    ( aReserveSpaceForMessage ? wxString( ' ', 80 ) : wxString( wxT( "" ) ) ),
-                                   1, aParent,
+                                   1000, aParent,
                                    // wxPD_APP_MODAL |   // Don't use; messes up OSX when called from
                                                          // quasi-modal dialog
                                    wxPD_AUTO_HIDE |      // *MUST* use; otherwise wxWidgets will spin
@@ -72,7 +72,8 @@ bool WX_PROGRESS_REPORTER::updateUI()
     if( cur < 0 || cur > 1000 )
         cur = 0;
 
-    SetRange( 1000 );
+    if( GetRange() != 1000 )
+        SetRange( 1000 );
 
     wxString message;
     bool     messageChanged;

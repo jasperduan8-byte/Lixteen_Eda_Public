@@ -48,6 +48,7 @@
 #include <wx/msw/private.h>
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <richedit.h>
 #include <uxtheme.h>
 #ifdef _MSC_VER
 #pragma comment( lib, "comctl32.lib" )
@@ -350,6 +351,11 @@ void SyncSingleHwndTheme( HWND aHwnd, const LIXTEEN_UI_PALETTE& aPal )
             lixteen::theme_detail::InstallAppleStatusBarSubclass( aHwnd );
             ::InvalidateRect( aHwnd, nullptr, FALSE );
         }
+        else if( ::_wcsicmp( cls, L"msctls_progress32" ) == 0 )
+        {
+            lixteen::theme_detail::InstallAppleProgressBarSubclass( aHwnd );
+            ::InvalidateRect( aHwnd, nullptr, FALSE );
+        }
         return;
     }
 
@@ -425,10 +431,30 @@ void SyncSingleHwndTheme( HWND aHwnd, const LIXTEEN_UI_PALETTE& aPal )
     else if( ::_wcsicmp( cls, L"Edit" ) == 0 || ::_wcsicmp( cls, L"RICHEDIT50W" ) == 0 )
     {
         allow( isDark );
+        const bool isRich = ( ::_wcsicmp( cls, L"RICHEDIT50W" ) == 0 );
+        const LONG_PTR st = ::GetWindowLongPtrW( aHwnd, GWL_STYLE );
+        const UINT     dpi = ::GetDpiForWindow( aHwnd );
+        const WORD     padPx = static_cast<WORD>( ::MulDiv( 7, static_cast<int>( dpi > 0 ? dpi : 96u ), 96 ) );
         if( !lixteen::theme_detail::InstallAppleEditSubclass( aHwnd ) )
         {
             ::SetWindowTheme( aHwnd, isDark ? L"DarkMode_Explorer" : L"Explorer", nullptr );
             ::SendMessageW( aHwnd, WM_THEMECHANGED, 0, 0 );
+            if( ( st & ES_MULTILINE ) != 0 || isRich )
+            {
+                ::SendMessageW( aHwnd, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                                MAKELPARAM( padPx, padPx ) );
+            }
+            if( isRich )
+            {
+                // Comfortable 1.38x multi-line reading rhythm (20 = single space, 27..28 = ~1.38x)
+                PARAFORMAT2 pf{};
+                pf.cbSize           = sizeof( pf );
+                pf.dwMask           = PFM_LINESPACING | PFM_SPACEAFTER;
+                pf.bLineSpacingRule = 5;
+                pf.dyLineSpacing    = 27;
+                pf.dySpaceAfter     = 60;  // 3pt subtle paragraph gap
+                ::SendMessageW( aHwnd, EM_SETPARAFORMAT, 0, reinterpret_cast<LPARAM>( &pf ) );
+            }
         }
         ::RedrawWindow( aHwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE );
         markApplied();
@@ -461,8 +487,25 @@ void SyncSingleHwndTheme( HWND aHwnd, const LIXTEEN_UI_PALETTE& aPal )
         ::InvalidateRect( aHwnd, nullptr, TRUE );
         markApplied();
     }
-    else if( ::_wcsicmp( cls, L"msctls_trackbar32" ) == 0 ||
-             ::_wcsicmp( cls, L"tooltips_class32" ) == 0 ||
+    else if( ::_wcsicmp( cls, L"msctls_trackbar32" ) == 0 )
+    {
+        allow( isDark );
+        ::SetWindowTheme( aHwnd, isDark ? L"DarkMode_Explorer" : L"Explorer", nullptr );
+        ::SendMessageW( aHwnd, WM_THEMECHANGED, 0, 0 );
+        lixteen::theme_detail::InstallAppleTrackBarSubclass( aHwnd );
+        ::InvalidateRect( aHwnd, nullptr, TRUE );
+        markApplied();
+    }
+    else if( ::_wcsicmp( cls, L"msctls_progress32" ) == 0 )
+    {
+        allow( isDark );
+        ::SetWindowTheme( aHwnd, isDark ? L"DarkMode_Explorer" : L"Explorer", nullptr );
+        ::SendMessageW( aHwnd, WM_THEMECHANGED, 0, 0 );
+        lixteen::theme_detail::InstallAppleProgressBarSubclass( aHwnd );
+        ::InvalidateRect( aHwnd, nullptr, TRUE );
+        markApplied();
+    }
+    else if( ::_wcsicmp( cls, L"tooltips_class32" ) == 0 ||
              ::_wcsicmp( cls, L"ScrollBar" ) == 0 )
     {
         allow( isDark );
@@ -1083,20 +1126,25 @@ void LixteenApplyRecursiveDialogTheme( wxWindow* aDialogOrPage, bool aIsTopDialo
         }
         else if( auto* grid = wxDynamicCast( aWin, wxGrid ) )
         {
+            grid->UseNativeColHeader( false );
             grid->SetBackgroundColour( pal.cardBg );
             grid->SetDefaultCellBackgroundColour( pal.cardBg );
             grid->SetDefaultCellTextColour( pal.textPrimary );
             grid->SetGridLineColour( pal.hairline );
-            grid->SetLabelBackgroundColour( pal.subBarBg );
-            grid->SetLabelTextColour( pal.textPrimary );
+            grid->SetLabelBackgroundColour( pal.chromeBg );
+            grid->SetLabelTextColour( pal.textSecondary );
             grid->SetSelectionBackground( pal.accentBlueSoftBg );
             grid->SetSelectionForeground( pal.textPrimary );
+            grid->SetCellHighlightPenWidth( 1 );
+            grid->SetDefaultCellAlignment( wxALIGN_LEFT, wxALIGN_CENTRE );
             if( grid->GetGridWindow() )
                 grid->GetGridWindow()->SetBackgroundColour( pal.cardBg );
             if( grid->GetGridColLabelWindow() )
-                grid->GetGridColLabelWindow()->SetBackgroundColour( pal.subBarBg );
+                grid->GetGridColLabelWindow()->SetBackgroundColour( pal.chromeBg );
             if( grid->GetGridRowLabelWindow() )
-                grid->GetGridRowLabelWindow()->SetBackgroundColour( pal.subBarBg );
+                grid->GetGridRowLabelWindow()->SetBackgroundColour( pal.chromeBg );
+            if( grid->GetGridCornerLabelWindow() )
+                grid->GetGridCornerLabelWindow()->SetBackgroundColour( pal.chromeBg );
             return;
         }
         else if( auto* lc = wxDynamicCast( aWin, wxListCtrl ) )
@@ -1386,7 +1434,7 @@ bool LixteenHandleMswMenuBarPaint( void*          aHwnd,
                 gc->DrawRoundedRectangle( 2.0, 2.0,
                                           std::max( 2.0, static_cast<double>( iw ) - 4.0 ),
                                           std::max( 2.0, static_cast<double>( ih ) - 5.0 ),
-                                          5.5 );
+                                          6.0 );
             }
         }
 
@@ -1409,15 +1457,19 @@ bool LixteenHandleMswMenuBarPaint( void*          aHwnd,
                     g_cachedMenuBarFont = nullptr;
                 }
                 LOGFONTW lf{};
-                // Cap native Win32 menubar text at 11.5pt because Windows computes each menu
-                // item's rcItem slot width from the system menu font; exceeding 11.5pt would crowd
-                // adjacent top-level items like "设置" and "AI 与工具".
-                const double pt = std::min( LixteenGetUiBaseFontPt(), 11.5 );
+                // Cap native Win32 menubar text at 10.5pt so items stay proportional to toolbar
+                // controls and never crowd adjacent top-level menus like "设置" and "AI 与工具".
+                const double pt = std::min( std::max( 8.5, LixteenGetUiBaseFontPt() - 0.5 ), 10.5 );
                 lf.lfHeight     = -static_cast<LONG>( std::lround( pt * static_cast<double>( curDpi ) / 72.0 ) );
-                lf.lfWeight     = FW_NORMAL;
-                lf.lfCharSet    = DEFAULT_CHARSET;
-                lf.lfQuality    = CLEARTYPE_QUALITY;
-                const wxString face = LixteenGetUiFontFaceName();
+                const wxString face    = LixteenGetUiMediumFontFaceName();
+                const wxString regFace = LixteenGetUiFontFaceName();
+                lf.lfWeight            = ( face != regFace ) ? FW_NORMAL : FW_MEDIUM;
+                lf.lfCharSet           = DEFAULT_CHARSET;
+#ifdef CLEARTYPE_NATURAL_QUALITY
+                lf.lfQuality           = CLEARTYPE_NATURAL_QUALITY;
+#else
+                lf.lfQuality           = CLEARTYPE_QUALITY;
+#endif
                 std::wcsncpy( lf.lfFaceName, face.wc_str(), LF_FACESIZE - 1 );
                 lf.lfFaceName[LF_FACESIZE - 1] = L'\0';
                 g_cachedMenuBarFont     = ::CreateFontIndirectW( &lf );

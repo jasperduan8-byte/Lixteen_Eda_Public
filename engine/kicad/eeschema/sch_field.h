@@ -41,6 +41,14 @@ class SCH_TEXT;
 struct SCH_FIELD_RENDER_CACHE_DATA
 {
     VECTOR2I                                    pos;
+    const KIFONT::FONT*                         font   = nullptr;
+    wxString                                    text;
+    EDA_ANGLE                                   angle  = ANGLE_0;
+    VECTOR2I                                    size;
+    bool                                        bold   = false;
+    bool                                        italic = false;
+    GR_TEXT_H_ALIGN_T                           halign = GR_TEXT_H_ALIGN_LEFT;
+    GR_TEXT_V_ALIGN_T                           valign = GR_TEXT_V_ALIGN_CENTER;
     std::vector<std::unique_ptr<KIFONT::GLYPH>> glyphs;
 };
 
@@ -202,6 +210,7 @@ public:
     KIFONT::FONT* GetDrawFont( const RENDER_SETTINGS* aSettings ) const override;
 
     const BOX2I GetBoundingBox() const override;
+    const BOX2I GetLogicalBoundingBox() const;
 
     /**
      * Return whether the field will be rendered with the horizontal justification

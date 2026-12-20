@@ -624,6 +624,13 @@ void DIALOG_DRC::OnRunDRCClick( wxCommandEvent& aEvent )
     // set float level again, it can be lost due to window events during test run
     KIPLATFORM::UI::SetFloatLevel( this );
     refreshEditor();
+
+    // Always synchronize native DRC run results to the Lixteen left DRC sidebar.
+    if( m_frame && m_frame->HasKiway() )
+    {
+        if( KIWAY_EMBEDDED_HOST* host = m_frame->Kiway().GetEmbeddedHost() )
+            host->NotifyEditorLinkContext( FRAME_PCB_EDITOR, R"({"editor":"pcb","action":"drc_markers_changed"})" );
+    }
 }
 
 
@@ -1450,6 +1457,12 @@ void DIALOG_DRC::deleteAllMarkers( bool aIncludeExclusions )
 
     m_frame->GetBoard()->DeleteMARKERs( true, aIncludeExclusions );
     Thaw();
+
+    if( m_frame && m_frame->HasKiway() )
+    {
+        if( KIWAY_EMBEDDED_HOST* host = m_frame->Kiway().GetEmbeddedHost() )
+            host->NotifyEditorLinkContext( FRAME_PCB_EDITOR, R"({"editor":"drc_markers_changed"})" );
+    }
 }
 
 

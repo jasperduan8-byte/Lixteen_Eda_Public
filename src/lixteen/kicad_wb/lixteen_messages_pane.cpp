@@ -2,6 +2,9 @@
 #include "kicad_wb/lixteen_mac_widgets.h"
 #include "kicad_wb/lixteen_workbench_host.h"
 
+#include <lixteen_ui_fonts.h>
+
+#include <wx/control.h>
 #include <wx/dcbuffer.h>
 #include <wx/graphics.h>
 #include <wx/sizer.h>
@@ -115,7 +118,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(24); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(30)); }
 
     void OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aN) const override
     {
@@ -131,9 +134,9 @@ protected:
                 gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
                 gc->SetBrush(wxBrush(pal.accentSoftBg));
                 gc->SetPen(*wxTRANSPARENT_PEN);
-                gc->DrawRoundedRectangle(aRect.x + FromDIP(4), aRect.y + FromDIP(1),
+                gc->DrawRoundedRectangle(aRect.x + FromDIP(4), aRect.y + FromDIP(2),
                                          std::max(4, aRect.width - FromDIP(8)),
-                                         std::max(4, aRect.height - FromDIP(2)),
+                                         std::max(4, aRect.height - FromDIP(4)),
                                          FromDIP(6));
             }
         }
@@ -154,69 +157,68 @@ protected:
         const auto&                        entry = m_owner->m_consoleEntries[aN];
         const lixteen::wb::MacThemePalette pal   = lixteen::wb::GetMacPalette(m_mode);
 
-        std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(aDc));
-        if (!gc)
-        {
-            return;
-        }
-        gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
+        const wxFont tsFont    = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
+        const wxFont titleFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_PRIMARY, wxFONTWEIGHT_SEMIBOLD);
+        const wxFont detFont   = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_SECONDARY);
 
-        double x = aRect.x + FromDIP(10);
-
-        // Optional compact HH:MM:SS timestamp
+        int x = aRect.x + FromDIP(10);
+        int tsX = x;
+        int tsY = aRect.y;
+        wxString tsWx;
         if (!entry.timestamp.empty())
         {
-            wxFont tsFont = GetFont();
-            tsFont.SetPointSize(8);
-            gc->SetFont(tsFont, pal.textSecondary);
-            const wxString tsWx = wxString::FromUTF8(entry.timestamp);
-            double tw = 0.0, th = 0.0, td = 0.0, te = 0.0;
-            gc->GetTextExtent(tsWx, &tw, &th, &td, &te);
-            gc->DrawText(tsWx, x, aRect.y + (aRect.height - th) * 0.5);
-            x += tw + FromDIP(8);
+            tsWx = wxString::FromUTF8(entry.timestamp);
+            aDc.SetFont(tsFont);
+            int tw = 0, th = 0;
+            aDc.GetTextExtent(tsWx, &tw, &th);
+            tsY = aRect.y + (aRect.height - th) / 2;
+            x += tw + FromDIP(9);
         }
 
-        // Semantic status dot
+        // Semantic status dot (drawn via GC before crisp native GDI text runs)
         wxColour dotCol = pal.accentBlue;
         if (entry.severity == lixteen::workbench::DiagnosticSeverity::Error)
-        {
             dotCol = pal.statusRed;
-        }
         else if (entry.severity == lixteen::workbench::DiagnosticSeverity::Warning ||
                  entry.severity == lixteen::workbench::DiagnosticSeverity::Unconnected)
-        {
             dotCol = pal.statusAmber;
-        }
         else if (entry.code == "fab_package_exported" || entry.code == "check_summary_clean")
-        {
             dotCol = pal.statusGreen;
-        }
         else if (entry.code == "ai_review_summary")
-        {
             dotCol = pal.accentViolet;
-        }
 
         const double dotR = static_cast<double>(FromDIP(3));
-        gc->SetBrush(wxBrush(dotCol));
-        gc->SetPen(*wxTRANSPARENT_PEN);
-        gc->DrawEllipse(x, aRect.y + aRect.height * 0.5 - dotR, dotR * 2.0, dotR * 2.0);
-        x += dotR * 2.0 + FromDIP(7);
+        {
+            std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(aDc));
+            if (gc)
+            {
+                gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
+                gc->SetBrush(wxBrush(dotCol));
+                gc->SetPen(*wxTRANSPARENT_PEN);
+                gc->DrawEllipse(static_cast<double>(x), aRect.y + aRect.height * 0.5 - dotR,
+                                dotR * 2.0, dotR * 2.0);
+            }
+        }
+        x += static_cast<int>(std::lround(dotR * 2.0)) + FromDIP(8);
 
-        // Bold concise event title
+        aDc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
+        if (!tsWx.IsEmpty())
+        {
+            aDc.SetFont(tsFont);
+            aDc.SetTextForeground(pal.textSecondary);
+            aDc.DrawText(tsWx, tsX, tsY);
+        }
+
+        // Concise event title (crisp native rounded font, zero GDI+ distortion)
         const std::string titleStr = !entry.title.empty() ? entry.title : entry.code;
-        wxFont            titleFont = GetFont();
-        titleFont.SetPointSize(9);
-        titleFont.SetWeight(wxFONTWEIGHT_SEMIBOLD);
-        gc->SetFont(titleFont, pal.textPrimary);
-
-        const wxString titleWx = wxString::FromUTF8(titleStr);
-        double         tw = 0.0, th = 0.0, td = 0.0, te = 0.0;
-        gc->GetTextExtent(titleWx, &tw, &th, &td, &te);
-        const double maxTitleW = std::max(40.0, static_cast<double>(aRect.GetRight() - x - FromDIP(10)));
-        const wxString titleDraw = FitConsoleTextEndEllipsis(*gc, titleWx, maxTitleW);
-        gc->GetTextExtent(titleDraw, &tw, &th, &td, &te);
-        gc->DrawText(titleDraw, x, aRect.y + (aRect.height - th) * 0.5);
-        x += tw + FromDIP(10);
+        aDc.SetFont(titleFont);
+        aDc.SetTextForeground(pal.textPrimary);
+        const int      maxTitleW = std::max(40, aRect.GetRight() - x - FromDIP(10));
+        const wxString titleDraw = wxControl::Ellipsize(wxString::FromUTF8(titleStr), aDc, wxELLIPSIZE_END, maxTitleW);
+        int            tw = 0, th = 0;
+        aDc.GetTextExtent(titleDraw, &tw, &th);
+        aDc.DrawText(titleDraw, x, aRect.y + (aRect.height - th) / 2);
+        x += tw + FromDIP(12);
 
         // Muted detail tail
         if (!entry.detail.empty() && x + FromDIP(24) < aRect.GetRight() - FromDIP(8))
@@ -225,14 +227,13 @@ protected:
             std::replace(singleDetail.begin(), singleDetail.end(), '\n', ' ');
             std::replace(singleDetail.begin(), singleDetail.end(), '\r', ' ');
 
-            wxFont detFont = GetFont();
-            detFont.SetPointSize(8);
-            gc->SetFont(detFont, pal.textSecondary);
-            const double   remW    = aRect.GetRight() - x - FromDIP(10);
-            const wxString detDraw = FitConsoleTextEndEllipsis(*gc, wxString::FromUTF8(singleDetail), remW);
-            double         dtw = 0.0, dth = 0.0, dd = 0.0, de = 0.0;
-            gc->GetTextExtent(detDraw, &dtw, &dth, &dd, &de);
-            gc->DrawText(detDraw, x, aRect.y + (aRect.height - dth) * 0.5);
+            aDc.SetFont(detFont);
+            aDc.SetTextForeground(pal.textSecondary);
+            const int      remW    = aRect.GetRight() - x - FromDIP(10);
+            const wxString detDraw = wxControl::Ellipsize(wxString::FromUTF8(singleDetail), aDc, wxELLIPSIZE_END, remW);
+            int            dtw = 0, dth = 0;
+            aDc.GetTextExtent(detDraw, &dtw, &dth);
+            aDc.DrawText(detDraw, x, aRect.y + (aRect.height - dth) / 2);
         }
     }
 
@@ -311,7 +312,7 @@ LIXTEEN_MESSAGES_PANE::LIXTEEN_MESSAGES_PANE(wxWindow* aParent, LIXTEEN_WORKBENC
         lixteen::wb::MacIconId::None, lixteen::wb::MacButtonVariant::Ghost);
     m_posBtn->SetUseParentBg(true);
     m_posBtn->SetMinHeightDip(23);
-    m_posBtn->SetToolTip(wxString::FromUTF8("自定义系统消息栏停靠位置 (左侧 / 右侧 / 底部 / 浮动)"));
+    m_posBtn->SetToolTip(wxString::FromUTF8("自定义系统消息栏停靠位置 (并入左侧单栏 / 停靠右侧 / 独立浮动)"));
     m_posBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
     {
         if (m_host)
@@ -327,7 +328,7 @@ LIXTEEN_MESSAGES_PANE::LIXTEEN_MESSAGES_PANE(wxWindow* aParent, LIXTEEN_WORKBENC
         lixteen::wb::MacIconId::DeleteEraser, lixteen::wb::MacButtonVariant::Ghost);
     m_clearBtn->SetUseParentBg(true);
     m_clearBtn->SetMinHeightDip(23);
-    m_clearBtn->SetToolTip(wxString::FromUTF8("清空底部系统操作消息"));
+    m_clearBtn->SetToolTip(wxString::FromUTF8("清空系统操作消息"));
     m_clearBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
     {
         if (m_host)

@@ -198,7 +198,9 @@ enum class MacIconId
     AdGraphicLine,
     AdGraphicBezier,
     AdGraphicImage,
-    AdTextSerifA
+    AdTextSerifA,
+    UserAccount,
+    CloudSync
 };
 
 void DrawMacVectorIcon(wxGraphicsContext& aGc,

@@ -102,6 +102,12 @@ public:
     int LixteenStepStdValue( const TOOL_EVENT& aEvent );
     int LixteenFormatBrush( const TOOL_EVENT& aEvent );
 
+    // Lixteen Compact Repeat Module (Mode 1: Single xN Block) Actions
+    int LixteenPackRepeatModule( const TOOL_EVENT& aEvent );
+    int LixteenConfigRepeatModule( const TOOL_EVENT& aEvent );
+    int LixteenFanoutModuleToPins( const TOOL_EVENT& aEvent );
+    int LixteenAuditRepeatModules( const TOOL_EVENT& aEvent );
+
 private:
     void editFieldText( SCH_FIELD* aField );
 

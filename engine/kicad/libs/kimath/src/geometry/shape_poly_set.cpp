@@ -3118,7 +3118,10 @@ static SHAPE_POLY_SET partitionPolyIntoRegularCellGrid( const SHAPE_POLY_SET& aP
         n_cells_x = floor( w / h * n_cells_y ) + 1;
     }
 
-    SHAPE_POLY_SET ps1( aPoly ), ps2( aPoly ), maskSetOdd, maskSetEven;
+    if( n_cells_x <= 0 || n_cells_y <= 0 )
+        return aPoly;
+
+    SHAPE_POLY_SET maskSetOdd, maskSetEven;
 
     for( int yy = 0; yy < n_cells_y; yy++ )
     {
@@ -3149,18 +3152,35 @@ static SHAPE_POLY_SET partitionPolyIntoRegularCellGrid( const SHAPE_POLY_SET& aP
         }
     }
 
-    ps1.BooleanIntersection( maskSetOdd );
-    ps2.BooleanIntersection( maskSetEven );
-    ps1.Fracture();
-    ps2.Fracture();
+    SHAPE_POLY_SET ps1;
+    SHAPE_POLY_SET ps2;
+
+    if( maskSetOdd.OutlineCount() > 0 )
+    {
+        ps1 = aPoly;
+        ps1.BooleanIntersection( maskSetOdd );
+        // BooleanIntersection outputs strictly simplified Clipper2 PolyTree64 cells,
+        // so skip redundant Simplify() inside Fracture(false).
+        ps1.Fracture( false );
+    }
+
+    if( maskSetEven.OutlineCount() > 0 )
+    {
+        ps2 = aPoly;
+        ps2.BooleanIntersection( maskSetEven );
+        ps2.Fracture( false );
+    }
 
     for( int i = 0; i < ps2.OutlineCount(); i++ )
         ps1.AddOutline( ps2.COutline( i ) );
 
     if( ps1.OutlineCount() )
         return ps1;
-    else
-        return aPoly;
+
+    SHAPE_POLY_SET fallback( aPoly );
+    if( fallback.HasHoles() || fallback.IsSelfIntersecting() )
+        fallback.Fracture();
+    return fallback;
 }
 
 
@@ -3234,9 +3254,16 @@ void SHAPE_POLY_SET::cacheTriangulation( bool aPartition, bool aSimplify,
 
     if( aPartition )
     {
+        // Partition into regularly-sized grids (1cm in Pcbnew) BEFORE fracturing large polygons.
+        // Filled PCB zones stored in .kicad_pcb are already fractured (so IsSelfIntersecting()
+        // is always true). Running full-board Fracture() + splitSelfTouchingOutlines() prior to
+        // grid partitioning does O(N*H) hole-bridging and repeated full-board R-tree rebuilds
+        // whose output is immediately discarded by Clipper2 BooleanIntersection.
+        constexpr int kPartitionCellSize = 10000000;
+        bool          anySucceeded       = false;
+
         for( int ii = 0; ii < OutlineCount(); ++ii )
         {
-            // This partitions into regularly-sized grids (1cm in Pcbnew)
             SHAPE_POLY_SET flattened( Outline( ii ) );
 
             for( int jj = 0; jj < HoleCount( ii ); ++jj )
@@ -3244,33 +3271,55 @@ void SHAPE_POLY_SET::cacheTriangulation( bool aPartition, bool aSimplify,
 
             flattened.ClearArcs();
 
-            if( flattened.HasHoles() || flattened.IsSelfIntersecting() )
-            {
-                // Fracture first to merge holes into the outline before splitting
-                // self-touching outlines.  If splitSelfTouchingOutlines runs first,
-                // the new split polygon gets no holes and its triangles span the
-                // knockout areas.
-                flattened.Fracture();
-                flattened.splitSelfTouchingOutlines();
-            }
-            else if( aSimplify )
-                flattened.Simplify();
+            const BOX2I bb = flattened.BBox();
+            const bool  canPartition = bb.GetWidth() > 0 && bb.GetHeight() > 0
+                                       && ( bb.GetWidth() >= kPartitionCellSize
+                                            || bb.GetHeight() >= kPartitionCellSize );
 
-            SHAPE_POLY_SET partitions = partitionPolyIntoRegularCellGrid( flattened, 1e7 );
+            SHAPE_POLY_SET partitions;
+
+            if( canPartition )
+            {
+                partitions = partitionPolyIntoRegularCellGrid( flattened, kPartitionCellSize );
+                partitions.splitSelfTouchingOutlines();
+            }
+            else
+            {
+                if( flattened.HasHoles() || flattened.IsSelfIntersecting() )
+                {
+                    // Fracture first to merge holes into the outline before splitting
+                    // self-touching outlines.  If splitSelfTouchingOutlines runs first,
+                    // the new split polygon gets no holes and its triangles span the
+                    // knockout areas.
+                    flattened.Fracture();
+                    flattened.splitSelfTouchingOutlines();
+                }
+                else if( aSimplify )
+                {
+                    flattened.Simplify();
+                }
+
+                partitions = std::move( flattened );
+            }
 
             // This pushes the triangulation for all polys in partitions
             // to be referenced to the ii-th polygon
-            if( !triangulate( partitions, ii , m_triangulatedPolys, aHintData ) )
+            if( !triangulate( partitions, ii, m_triangulatedPolys, aHintData ) )
             {
                 wxLogTrace( TRIANGULATE_TRACE, "Failed to triangulate partitioned polygon %d", ii );
             }
             else
             {
-                m_hash = checksum();
-                m_hashValid = true;
-                // Set valid flag only after everything has been updated
-                m_triangulationValid = true;
+                anySucceeded = true;
             }
+        }
+
+        if( anySucceeded )
+        {
+            m_hash = checksum();
+            m_hashValid = true;
+            // Set valid flag only after everything has been updated
+            m_triangulationValid = true;
         }
     }
     else

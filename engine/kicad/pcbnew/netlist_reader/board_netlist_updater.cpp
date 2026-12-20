@@ -43,6 +43,7 @@
 #include <string_utils.h>
 #include <pcbnew_settings.h>
 #include <pcb_edit_frame.h>
+#include "../../../../src/lixteen/include/lixteen/pcb/component_dnp_policy.h"
 #include <netlist_reader/pcb_netlist.h>
 #include <connectivity/connectivity_data.h>
 #include <reporter.h>
@@ -78,6 +79,51 @@ BOARD_NETLIST_UPDATER::BOARD_NETLIST_UPDATER( PCB_EDIT_FRAME* aFrame, BOARD* aBo
 
 BOARD_NETLIST_UPDATER::~BOARD_NETLIST_UPDATER()
 {
+}
+
+
+bool BOARD_NETLIST_UPDATER::isEcoIdExcluded( const std::string& aId ) const
+{
+    return m_excludedEcoIds != nullptr && m_excludedEcoIds->count( aId ) > 0;
+}
+
+
+void BOARD_NETLIST_UPDATER::recordEcoItem( const std::string& aId,
+                                           LIXTEEN_ECO_CATEGORY aCategory,
+                                           const wxString& aRef,
+                                           const wxString& aSummary,
+                                           const wxString& aDetail,
+                                           bool aPassed,
+                                           bool aWarning )
+{
+    if( !m_collectEcoItems || aId.empty() )
+        return;
+
+    if( !m_recordedEcoIds.insert( aId ).second )
+    {
+        for( auto& existing : m_ecoItems )
+        {
+            if( existing.id == aId )
+            {
+                existing.summary = aSummary;
+                existing.detail  = aDetail;
+                existing.passed  = existing.passed && aPassed;
+                existing.warning = existing.warning || aWarning;
+                return;
+            }
+        }
+        return;
+    }
+
+    LIXTEEN_ECO_CHANGE_ITEM item;
+    item.id       = aId;
+    item.category = aCategory;
+    item.ref      = aRef;
+    item.summary  = aSummary;
+    item.detail   = aDetail;
+    item.passed   = aPassed;
+    item.warning  = aWarning;
+    m_ecoItems.push_back( std::move( item ) );
 }
 
 
@@ -151,12 +197,25 @@ FOOTPRINT* BOARD_NETLIST_UPDATER::addNewFootprint( COMPONENT* aComponent )
 FOOTPRINT* BOARD_NETLIST_UPDATER::addNewFootprint( COMPONENT* aComponent, const LIB_ID& aFootprintId )
 {
     wxString msg;
+    const wxString    refWx   = aComponent->GetReference();
+    const wxString    fpidWx  = aFootprintId.Format().wx_str();
+    const std::string refU8   = refWx.ToUTF8().data() ? std::string( refWx.ToUTF8().data() ) : std::string();
+    const std::string fpidU8  = fpidWx.ToUTF8().data() ? std::string( fpidWx.ToUTF8().data() ) : std::string();
+    const std::string ecoId   = "add_fp:" + refU8 + "|" + fpidU8;
+
+    if( isEcoIdExcluded( ecoId ) )
+        return nullptr;
 
     if( aFootprintId.empty() )
     {
         msg.Printf( _( "Cannot add %s (no footprint assigned)." ),
                     aComponent->GetReference() );
         m_reporter->Report( msg, RPT_SEVERITY_ERROR );
+        recordEcoItem( ecoId, LIXTEEN_ECO_CATEGORY::ADD_FOOTPRINT, refWx,
+                       wxString::FromUTF8( "新增封装 " ) + refWx + wxString::FromUTF8( "（未指定封装）" ),
+                       wxString::FromUTF8( "审查不通过：原理图器件 " ) + refWx +
+                               wxString::FromUTF8( " 尚未分配封装，请先关联封装或取消勾选此项" ),
+                       false );
         ++m_errorCount;
         return nullptr;
     }
@@ -169,9 +228,59 @@ FOOTPRINT* BOARD_NETLIST_UPDATER::addNewFootprint( COMPONENT* aComponent, const 
                     aComponent->GetReference(),
                     EscapeHTML( aFootprintId.Format().wx_str() ) );
         m_reporter->Report( msg, RPT_SEVERITY_ERROR );
+        recordEcoItem( ecoId, LIXTEEN_ECO_CATEGORY::ADD_FOOTPRINT, refWx,
+                       wxString::FromUTF8( "新增封装 " ) + refWx + wxS( " · " ) + fpidWx,
+                       wxString::FromUTF8( "审查不通过：未在当前工程库与全局封装库中找到「" ) + fpidWx +
+                               wxString::FromUTF8( "」，请先补齐封装或取消勾选" ),
+                       false );
         ++m_errorCount;
         return nullptr;
     }
+
+    // Validate reference annotation & schematic-pin vs footprint-pad compatibility
+    bool     ecoPass   = true;
+    wxString ecoDetail = wxString::FromUTF8( "封装库校验通过：" ) + fpidWx +
+                         wxString::Format( wxString::FromUTF8( "（%zu 个焊盘）" ), footprint->Pads().size() );
+    if( refWx.Contains( wxS( "?" ) ) )
+    {
+        ecoPass   = false;
+        ecoDetail = wxString::FromUTF8( "审查不通过：原理图器件位号「" ) + refWx +
+                    wxString::FromUTF8( "」尚未完成编号，请先执行原理图自动编号" );
+    }
+    else
+    {
+        wxString missingPins;
+        int      missingCnt = 0;
+        for( unsigned jj = 0; jj < aComponent->GetNetCount(); ++jj )
+        {
+            const COMPONENT_NET& cn = aComponent->GetNet( jj );
+            if( !cn.IsValid() || cn.GetNetName().IsEmpty() )
+                continue;
+            if( footprint->FindPadByNumber( cn.GetPinName() ) == nullptr )
+            {
+                if( missingCnt < 6 )
+                {
+                    if( !missingPins.IsEmpty() )
+                        missingPins += wxS( ", " );
+                    missingPins += cn.GetPinName();
+                }
+                ++missingCnt;
+            }
+        }
+        if( missingCnt > 0 )
+        {
+            ecoPass   = false;
+            ecoDetail = wxString::FromUTF8( "审查不通过：封装「" ) + fpidWx +
+                        wxString::FromUTF8( "」缺少与原理图引脚 [" ) + missingPins +
+                        ( missingCnt > 6 ? wxString::Format( wxString::FromUTF8( " 等 %d 个" ), missingCnt )
+                                         : wxString() ) +
+                        wxString::FromUTF8( "] 对应的焊盘" );
+        }
+    }
+    const wxString valPart = aComponent->GetValue().IsEmpty() ? wxString() : ( aComponent->GetValue() + wxS( " · " ) );
+    recordEcoItem( ecoId, LIXTEEN_ECO_CATEGORY::ADD_FOOTPRINT, refWx,
+                   wxString::FromUTF8( "新增封装 " ) + valPart + fpidWx,
+                   ecoDetail, ecoPass );
 
     footprint->SetStaticComponentClass(
             m_board->GetComponentClassManager().GetNoneComponentClass() );
@@ -406,12 +515,24 @@ FOOTPRINT* BOARD_NETLIST_UPDATER::replaceFootprint( NETLIST& aNetlist, FOOTPRINT
                                                     COMPONENT* aNewComponent )
 {
     wxString msg;
+    const wxString    refWx     = aFootprint->GetReference();
+    const wxString    oldFpidWx = aFootprint->GetFPID().Format().wx_str();
+    const wxString    newFpidWx = aNewComponent->GetFPID().Format().wx_str();
+    const std::string refU8     = refWx.ToUTF8().data() ? std::string( refWx.ToUTF8().data() ) : std::string();
+    const std::string ecoId     = "replace_fp:" + refU8;
+
+    if( isEcoIdExcluded( ecoId ) )
+        return nullptr;
 
     if( aNewComponent->GetFPID().empty() )
     {
         msg.Printf( _( "Cannot update %s (no footprint assigned)." ),
                     aNewComponent->GetReference() );
         m_reporter->Report( msg, RPT_SEVERITY_ERROR );
+        recordEcoItem( ecoId, LIXTEEN_ECO_CATEGORY::REPLACE_FOOTPRINT, refWx,
+                       wxString::FromUTF8( "更换封装：" ) + oldFpidWx + wxString::FromUTF8( " →（未分配）" ),
+                       wxString::FromUTF8( "审查不通过：原理图器件 " ) + refWx + wxString::FromUTF8( " 未指定新封装" ),
+                       false );
         ++m_errorCount;
         return nullptr;
     }
@@ -424,9 +545,51 @@ FOOTPRINT* BOARD_NETLIST_UPDATER::replaceFootprint( NETLIST& aNetlist, FOOTPRINT
                     aNewComponent->GetReference(),
                     EscapeHTML( aNewComponent->GetFPID().Format().wx_str() ) );
         m_reporter->Report( msg, RPT_SEVERITY_ERROR );
+        recordEcoItem( ecoId, LIXTEEN_ECO_CATEGORY::REPLACE_FOOTPRINT, refWx,
+                       wxString::FromUTF8( "更换封装：" ) + oldFpidWx + wxS( " → " ) + newFpidWx,
+                       wxString::FromUTF8( "审查不通过：未在封装库中找到「" ) + newFpidWx + wxString::FromUTF8( "」" ),
+                       false );
         ++m_errorCount;
         return nullptr;
     }
+
+    const bool lockedConflict = aFootprint->IsLocked() && !m_overrideLocks;
+    bool       ecoPass        = !lockedConflict;
+    wxString   ecoDetail      = lockedConflict
+                                        ? wxString::FromUTF8( "审查不通过：PCB 原封装已锁定且未勾选「覆盖锁定封装」" )
+                                        : ( wxString::FromUTF8( "新封装焊盘校验通过：" ) + newFpidWx +
+                                            wxString::FromUTF8( "（保留原位置与角度）" ) );
+    if( ecoPass )
+    {
+        wxString missingPins;
+        int      missingCnt = 0;
+        for( unsigned jj = 0; jj < aNewComponent->GetNetCount(); ++jj )
+        {
+            const COMPONENT_NET& cn = aNewComponent->GetNet( jj );
+            if( !cn.IsValid() || cn.GetNetName().IsEmpty() )
+                continue;
+            if( newFootprint->FindPadByNumber( cn.GetPinName() ) == nullptr )
+            {
+                if( missingCnt < 6 )
+                {
+                    if( !missingPins.IsEmpty() )
+                        missingPins += wxS( ", " );
+                    missingPins += cn.GetPinName();
+                }
+                ++missingCnt;
+            }
+        }
+        if( missingCnt > 0 )
+        {
+            ecoPass   = false;
+            ecoDetail = wxString::FromUTF8( "审查不通过：新封装「" ) + newFpidWx +
+                        wxString::FromUTF8( "」缺少原理图引脚 [" ) + missingPins +
+                        wxString::FromUTF8( "] 对应的焊盘" );
+        }
+    }
+    recordEcoItem( ecoId, LIXTEEN_ECO_CATEGORY::REPLACE_FOOTPRINT, refWx,
+                   wxString::FromUTF8( "更换封装：" ) + oldFpidWx + wxS( " → " ) + newFpidWx,
+                   ecoDetail, ecoPass );
 
     if( m_isDryRun )
     {
@@ -518,23 +681,37 @@ bool BOARD_NETLIST_UPDATER::updateFootprintParameters( FOOTPRINT* aFootprint, CO
     // Test for reference designator field change.
     if( aFootprint->GetReference() != aNetlistComponent->GetReference() )
     {
-        if( m_isDryRun )
+        const wxString    oldRef = aFootprint->GetReference();
+        const wxString    newRef = aNetlistComponent->GetReference();
+        const std::string ecoId  = "upd_ref:" +
+                                   std::string( oldRef.ToUTF8().data() ? oldRef.ToUTF8().data() : "" ) + "->" +
+                                   std::string( newRef.ToUTF8().data() ? newRef.ToUTF8().data() : "" );
+        if( !isEcoIdExcluded( ecoId ) )
         {
-            msg.Printf( _( "Change %s reference designator to %s." ),
-                        aFootprint->GetReference(),
-                        aNetlistComponent->GetReference() );
-        }
-        else
-        {
-            msg.Printf( _( "Changed %s reference designator to %s." ),
-                        aFootprint->GetReference(),
-                        aNetlistComponent->GetReference() );
+            const bool refOk = !newRef.Contains( wxS( "?" ) );
+            recordEcoItem( ecoId, LIXTEEN_ECO_CATEGORY::UPDATE_PARAMETERS, oldRef,
+                           wxString::FromUTF8( "更新位号：" ) + oldRef + wxS( " → " ) + newRef,
+                           refOk ? wxString::FromUTF8( "仅同步器件位号文本，保留焊盘与布线" )
+                                 : wxString::FromUTF8( "审查不通过：目标位号尚未编号，请先自动编号" ),
+                           refOk );
+            if( m_isDryRun )
+            {
+                msg.Printf( _( "Change %s reference designator to %s." ),
+                            aFootprint->GetReference(),
+                            aNetlistComponent->GetReference() );
+            }
+            else
+            {
+                msg.Printf( _( "Changed %s reference designator to %s." ),
+                            aFootprint->GetReference(),
+                            aNetlistComponent->GetReference() );
 
-            changed = true;
-            aFootprint->SetReference( aNetlistComponent->GetReference() );
-        }
+                changed = true;
+                aFootprint->SetReference( aNetlistComponent->GetReference() );
+            }
 
-        m_reporter->Report( msg, RPT_SEVERITY_ACTION );
+            m_reporter->Report( msg, RPT_SEVERITY_ACTION );
+        }
     }
 
     // Test for value field change.
@@ -548,25 +725,35 @@ bool BOARD_NETLIST_UPDATER::updateFootprintParameters( FOOTPRINT* aFootprint, CO
 
     if( aFootprint->GetValue() != netlistValue )
     {
-        if( m_isDryRun )
+        const wxString    refWx = aFootprint->GetReference();
+        const std::string ecoId = "upd_val:" +
+                                  std::string( refWx.ToUTF8().data() ? refWx.ToUTF8().data() : "" );
+        if( !isEcoIdExcluded( ecoId ) )
         {
-            msg.Printf( _( "Change %s value from %s to %s." ),
-                        aFootprint->GetReference(),
-                        EscapeHTML( aFootprint->GetValue() ),
-                        EscapeHTML( netlistValue ) );
-        }
-        else
-        {
-            msg.Printf( _( "Changed %s value from %s to %s." ),
-                        aFootprint->GetReference(),
-                        EscapeHTML( aFootprint->GetValue() ),
-                        EscapeHTML( netlistValue ) );
+            recordEcoItem( ecoId, LIXTEEN_ECO_CATEGORY::UPDATE_PARAMETERS, refWx,
+                           wxString::FromUTF8( "更新数值：" ) + aFootprint->GetValue() + wxS( " → " ) + netlistValue,
+                           wxString::FromUTF8( "更新封装 Value 字段文本，不影响铜箔与电气连接" ),
+                           true );
+            if( m_isDryRun )
+            {
+                msg.Printf( _( "Change %s value from %s to %s." ),
+                            aFootprint->GetReference(),
+                            EscapeHTML( aFootprint->GetValue() ),
+                            EscapeHTML( netlistValue ) );
+            }
+            else
+            {
+                msg.Printf( _( "Changed %s value from %s to %s." ),
+                            aFootprint->GetReference(),
+                            EscapeHTML( aFootprint->GetValue() ),
+                            EscapeHTML( netlistValue ) );
 
-            changed = true;
-            aFootprint->SetValue( netlistValue );
-        }
+                changed = true;
+                aFootprint->SetValue( netlistValue );
+            }
 
-        m_reporter->Report( msg, RPT_SEVERITY_ACTION );
+            m_reporter->Report( msg, RPT_SEVERITY_ACTION );
+        }
     }
 
     // Test for time stamp change.
@@ -652,7 +839,22 @@ bool BOARD_NETLIST_UPDATER::updateFootprintParameters( FOOTPRINT* aFootprint, CO
 
     if( !same )
     {
-        if( m_isDryRun )
+        const wxString    refWx        = aFootprint->GetReference();
+        const std::string fieldsEcoId  = "upd_fields:" +
+                                         std::string( refWx.ToUTF8().data() ? refWx.ToUTF8().data() : "" );
+        const bool        fieldsSkipped = isEcoIdExcluded( fieldsEcoId );
+        if( !fieldsSkipped && m_updateFields && ( !remove_only || m_removeExtraFields ) )
+        {
+            recordEcoItem( fieldsEcoId, LIXTEEN_ECO_CATEGORY::UPDATE_PARAMETERS, refWx,
+                           wxString::FromUTF8( "更新自定义属性与描述字段（" ) + refWx + wxString::FromUTF8( "）" ),
+                           wxString::FromUTF8( "同步原理图符号的自定义参数 / 规格书 / 物料字段到封装" ),
+                           true );
+        }
+        if( fieldsSkipped )
+        {
+            // User explicitly unchecked field updates for this footprint
+        }
+        else if( m_isDryRun )
         {
             if( m_updateFields && ( !remove_only || m_removeExtraFields ) )
             {
@@ -822,7 +1024,12 @@ bool BOARD_NETLIST_UPDATER::updateFootprintParameters( FOOTPRINT* aFootprint, CO
         m_reporter->Report( msg, RPT_SEVERITY_ACTION );
     }
 
-    bool netlistExcludeFromBOM = aNetlistComponent->GetProperties().count( wxT( "exclude_from_bom" ) ) > 0;
+    const wxScopedCharBuffer compValUtf8 = aNetlistComponent->GetValue().ToUTF8();
+    const bool valueMarkedNc =
+            ( compValUtf8 && lixteen::pcb::IsComponentValueMarkedNc( compValUtf8.data() ) );
+
+    bool netlistExcludeFromBOM =
+            aNetlistComponent->GetProperties().count( wxT( "exclude_from_bom" ) ) > 0 || valueMarkedNc;
 
     if( firstAssociatedVariant != nullptr && firstAssociatedVariant->m_hasExcludedFromBOM )
         netlistExcludeFromBOM = firstAssociatedVariant->m_excludedFromBOM;
@@ -858,7 +1065,8 @@ bool BOARD_NETLIST_UPDATER::updateFootprintParameters( FOOTPRINT* aFootprint, CO
         m_reporter->Report( msg, RPT_SEVERITY_ACTION );
     }
 
-    bool netlistDNP = aNetlistComponent->GetProperties().count( wxT( "dnp" ) ) > 0;
+    bool netlistDNP =
+            aNetlistComponent->GetProperties().count( wxT( "dnp" ) ) > 0 || valueMarkedNc;
 
     if( firstAssociatedVariant != nullptr && firstAssociatedVariant->m_hasDnp )
         netlistDNP = firstAssociatedVariant->m_dnp;
@@ -1197,8 +1405,25 @@ bool BOARD_NETLIST_UPDATER::updateComponentPadConnections( FOOTPRINT* aFootprint
         // Test if new footprint pad has no net (pads not on copper layers have no net).
         if( !net.IsValid() || !pad->IsOnCopperLayer() )
         {
+            const wxString    refWx  = aFootprint->GetReference();
+            const wxString    padWx  = pad->GetNumber();
+            const std::string padId  = "pad_net:" +
+                                       std::string( refWx.ToUTF8().data() ? refWx.ToUTF8().data() : "" ) + ":" +
+                                       std::string( padWx.ToUTF8().data() ? padWx.ToUTF8().data() : "" );
+
             if( !pad->GetNetname().IsEmpty() )
             {
+                if( isEcoIdExcluded( padId ) )
+                {
+                    if( !m_isDryRun && pad->GetNet() )
+                        pad->GetNet()->SetIsCurrent( true );
+                    continue;
+                }
+                recordEcoItem( padId, LIXTEEN_ECO_CATEGORY::CHANGE_PAD_NET, refWx + wxS( "." ) + padWx,
+                               wxString::FromUTF8( "断开网络：" ) + UnescapeString( pad->GetNetname() ) +
+                                       wxString::FromUTF8( " → 无网络" ),
+                               wxString::FromUTF8( "清除焊盘原有网络连接并刷新飞线" ),
+                               true );
                 if( m_isDryRun )
                 {
                     msg.Printf( _( "Disconnect %s pin %s." ),
@@ -1264,6 +1489,25 @@ bool BOARD_NETLIST_UPDATER::updateComponentPadConnections( FOOTPRINT* aFootprint
 
             if( pad->GetNetname() != netName )
             {
+                const wxString    refWx = aFootprint->GetReference();
+                const wxString    padWx = pad->GetNumber();
+                const std::string padId = "pad_net:" +
+                                          std::string( refWx.ToUTF8().data() ? refWx.ToUTF8().data() : "" ) + ":" +
+                                          std::string( padWx.ToUTF8().data() ? padWx.ToUTF8().data() : "" );
+                if( isEcoIdExcluded( padId ) )
+                {
+                    if( !m_isDryRun && pad->GetNet() )
+                        pad->GetNet()->SetIsCurrent( true );
+                    continue;
+                }
+                const wxString oldNetDisp = UnescapeString( pad->GetNetname() );
+                const wxString newNetDisp = UnescapeString( netName );
+                recordEcoItem( padId, LIXTEEN_ECO_CATEGORY::CHANGE_PAD_NET, refWx + wxS( "." ) + padWx,
+                               oldNetDisp.IsEmpty()
+                                       ? ( wxString::FromUTF8( "连接网络 → " ) + newNetDisp )
+                                       : ( wxString::FromUTF8( "修改网络：" ) + oldNetDisp + wxS( " → " ) + newNetDisp ),
+                               wxString::FromUTF8( "目标网络有效，同步后将自动刷新飞线连接" ),
+                               true );
 
                 if( netinfo == nullptr )
                 {
@@ -1799,10 +2043,20 @@ bool BOARD_NETLIST_UPDATER::updateCopperZoneNets( NETLIST& aNetlist )
 
             if( !updatedNetname.IsEmpty() )
             {
+                const std::string viaEcoId = "via_net:" + via->m_Uuid.AsString().ToStdString();
+                if( isEcoIdExcluded( viaEcoId ) )
+                    continue;
+
+                wxString originalNetname = via->GetNetname();
+                recordEcoItem( viaEcoId, LIXTEEN_ECO_CATEGORY::UPDATE_ZONE_NET,
+                               wxString::FromUTF8( "过孔" ),
+                               wxString::FromUTF8( "重连过孔网络：" ) + UnescapeString( originalNetname ) +
+                                       wxString::FromUTF8( " → " ) + UnescapeString( updatedNetname ),
+                               wxString::FromUTF8( "原理图网络更名，将自动迁移过孔网络归属" ),
+                               true );
+
                 if( m_isDryRun )
                 {
-                    wxString originalNetname = via->GetNetname();
-
                     msg.Printf( _( "Reconnect via from %s to %s." ),
                                 EscapeHTML( UnescapeString( originalNetname ) ),
                                 EscapeHTML( UnescapeString( updatedNetname ) ) );
@@ -1818,8 +2072,6 @@ bool BOARD_NETLIST_UPDATER::updateCopperZoneNets( NETLIST& aNetlist )
 
                     if( netinfo )
                     {
-                        wxString originalNetname = via->GetNetname();
-
                         m_commit.Modify( via );
                         via->SetNet( netinfo );
 
@@ -1892,10 +2144,21 @@ bool BOARD_NETLIST_UPDATER::updateCopperZoneNets( NETLIST& aNetlist )
 
             if( !updatedNetname.IsEmpty() )
             {
+                const std::string zoneEcoId = "zone_net:" + zone->m_Uuid.AsString().ToStdString();
+                if( isEcoIdExcluded( zoneEcoId ) )
+                    continue;
+
+                wxString originalNetname = zone->GetNetname();
+                wxString zoneRef = zone->GetZoneName().IsEmpty() ? wxString::FromUTF8( "覆铜区" ) : zone->GetZoneName();
+                recordEcoItem( zoneEcoId, LIXTEEN_ECO_CATEGORY::UPDATE_ZONE_NET,
+                               zoneRef,
+                               wxString::FromUTF8( "更新覆铜网络：" ) + UnescapeString( originalNetname ) +
+                                       wxString::FromUTF8( " → " ) + UnescapeString( updatedNetname ),
+                               wxString::FromUTF8( "原网络已不存在，将按相连焊盘自动重连覆铜网络" ),
+                               true );
+
                 if( m_isDryRun )
                 {
-                    wxString originalNetname = zone->GetNetname();
-
                     if( !zone->GetZoneName().IsEmpty() )
                     {
                         msg.Printf( _( "Reconnect copper zone '%s' from %s to %s." ),
@@ -1921,8 +2184,6 @@ bool BOARD_NETLIST_UPDATER::updateCopperZoneNets( NETLIST& aNetlist )
 
                     if( netinfo )
                     {
-                        wxString originalNetname = zone->GetNetname();
-
                         m_commit.Modify( zone );
                         zone->SetNet( netinfo );
 
@@ -2146,6 +2407,8 @@ bool BOARD_NETLIST_UPDATER::UpdateNetlist( NETLIST& aNetlist )
     m_errorCount = 0;
     m_warningCount = 0;
     m_newFootprintsCount = 0;
+    m_ecoItems.clear();
+    m_recordedEcoIds.clear();
 
     std::map<COMPONENT*, FOOTPRINT*> footprintMap;
 
@@ -2462,8 +2725,20 @@ bool BOARD_NETLIST_UPDATER::UpdateNetlist( NETLIST& aNetlist )
         if( isStaleVariantFootprint )
             doDelete = true;
 
+        const wxString    rmRefWx  = footprint->GetReference();
+        const wxString    rmFpidWx = footprint->GetFPID().Format().wx_str();
+        const std::string rmEcoId  = "rm_fp:" +
+                                     std::string( rmRefWx.ToUTF8().data() ? rmRefWx.ToUTF8().data() : "" ) + "|" +
+                                     footprint->m_Uuid.AsString().ToStdString();
+        if( doDelete && !matched && isEcoIdExcluded( rmEcoId ) )
+            doDelete = false;
+
         if( doDelete && !matched && footprint->IsLocked() && !m_overrideLocks )
         {
+            recordEcoItem( rmEcoId, LIXTEEN_ECO_CATEGORY::DELETE_FOOTPRINT, rmRefWx,
+                           wxString::FromUTF8( "删除多余封装：" ) + rmRefWx + wxS( " (" ) + rmFpidWx + wxS( ")" ),
+                           wxString::FromUTF8( "审查不通过：PCB 封装已锁定且未勾选「覆盖锁定封装」" ),
+                           false );
             if( m_isDryRun )
             {
                 msg.Printf( _( "Cannot remove unused footprint %s (footprint is locked)." ),
@@ -2482,6 +2757,10 @@ bool BOARD_NETLIST_UPDATER::UpdateNetlist( NETLIST& aNetlist )
 
         if( doDelete && !matched )
         {
+            recordEcoItem( rmEcoId, LIXTEEN_ECO_CATEGORY::DELETE_FOOTPRINT, rmRefWx,
+                           wxString::FromUTF8( "删除多余封装：" ) + rmRefWx + wxS( " (" ) + rmFpidWx + wxS( ")" ),
+                           wxString::FromUTF8( "原理图中已不存在此器件，可安全从 PCB 移除" ),
+                           true );
             if( m_isDryRun )
             {
                 msg.Printf( _( "Remove unused footprint %s." ),

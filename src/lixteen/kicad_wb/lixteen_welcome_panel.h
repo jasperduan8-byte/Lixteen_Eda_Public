@@ -18,6 +18,7 @@ class RecentProjectsVList;
 
 namespace lixteen::wb
 {
+class LixteenTopbarAvatarButton;
 class MacCardPanel;
 class MacStatusBadge;
 class MacToolbarButton;
@@ -71,6 +72,8 @@ private:
     lixteen::wb::MacToolbarButton*               m_openPcbBtn         = nullptr;
     lixteen::wb::MacToolbarButton*               m_runChecksBtn       = nullptr;
     lixteen::wb::MacToolbarButton*               m_runAiBtn           = nullptr;
+    lixteen::wb::MacToolbarButton*               m_helpCenterBtn      = nullptr;
+    lixteen::wb::LixteenTopbarAvatarButton*      m_cloudAccountBtn    = nullptr;
     RecentProjectsVList*                         m_recentList         = nullptr;
     lixteen::wb::MacToolbarButton*               m_openRecentBtn      = nullptr;
     wxStaticText*                                m_aiEndpointText     = nullptr;

@@ -67,6 +67,7 @@ private:
 
     void reloadAllItems();
     void rebuildFilteredList();
+    void rebuildSuggestionChips();
     void updateHeaderStats();
     void applyTheme(bool aDark);
     void setStatusMessage(const wxString& aMsg, bool aWarning = false);
@@ -111,12 +112,13 @@ private:
     wxStaticText*       m_titleLbl            = nullptr;
     wxStaticText*       m_hintLbl             = nullptr;
     MacStatusBadge*     m_modifiedBadge       = nullptr;
-    MacSegmentedControl* m_profileSeg         = nullptr;
     MacCardPanel*       m_searchCard          = nullptr;
     wxWindow*           m_searchIconCtrl      = nullptr;
     wxTextCtrl*         m_searchCtrl          = nullptr;
     MacToolbarButton*   m_searchClearBtn      = nullptr;
     MacToolbarButton*   m_keyLookupBtn        = nullptr;
+    wxPanel*            m_suggestPanel        = nullptr;
+    wxBoxSizer*         m_suggestSizer        = nullptr;
     MacSegmentedControl* m_catSeg             = nullptr;
     MacCardPanel*       m_conflictCard        = nullptr;
     wxStaticText*       m_conflictLabel       = nullptr;

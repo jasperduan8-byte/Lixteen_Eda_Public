@@ -64,6 +64,7 @@
 #include <pcb_marker.h>
 #include <confirm.h>
 #include <dialogs/dialog_page_settings.h>
+#include "../lixteen/pcb_titleblock_dialog.h"
 #include <dialogs/dialog_update_pcb.h>
 #include <dialogs/dialog_assign_netclass.h>
 #include <dialog_plot.h>
@@ -542,28 +543,11 @@ int BOARD_EDITOR_CONTROL::PageSettings( const TOOL_EVENT& aEvent )
     undoCmd.SetDescription( _( "Page Settings" ) );
     m_frame->SaveCopyInUndoList( undoCmd, UNDO_REDO::PAGESETTINGS );
 
-    DIALOG_PAGES_SETTINGS dlg( m_frame, m_frame->GetBoard()->GetEmbeddedFiles(), pcbIUScale.IU_PER_MILS,
-                               VECTOR2I( MAX_PAGE_SIZE_PCBNEW_MILS, MAX_PAGE_SIZE_PCBNEW_MILS ) );
-    dlg.SetWksFileName( BASE_SCREEN::m_DrawingSheetFileName );
+    lixteen::pcb_ui::LIXTEEN_PCB_TITLEBLOCK_DIALOG dlg( m_frame );
 
     if( dlg.ShowModal() == wxID_OK )
     {
-        m_frame->GetCanvas()->GetView()->UpdateAllItemsConditionally(
-                [&]( KIGFX::VIEW_ITEM* aItem ) -> int
-                {
-                    EDA_TEXT* text = dynamic_cast<EDA_TEXT*>( aItem );
-
-                    if( text && text->HasTextVars() )
-                    {
-                        text->ClearRenderCache();
-                        text->ClearBoundingBoxCache();
-                        return KIGFX::GEOMETRY | KIGFX::REPAINT;
-                    }
-
-                    return 0;
-                } );
-
-        m_frame->OnModify();
+        dlg.ApplyToFrame();
     }
     else
     {
@@ -2217,6 +2201,34 @@ int BOARD_EDITOR_CONTROL::GlobalFindNet( const TOOL_EVENT& aEvent )
 }
 
 
+int BOARD_EDITOR_CONTROL::LixteenModularReuse( const TOOL_EVENT& )
+{
+    if( m_frame && m_frame->HasKiway() )
+    {
+        if( KIWAY_EMBEDDED_HOST* host = m_frame->Kiway().GetEmbeddedHost() )
+        {
+            const nlohmann::json msg = { { "editor", "pcb" }, { "action", "modular_reuse" } };
+            host->NotifyEditorLinkContext( FRAME_PCB_EDITOR, msg.dump() );
+        }
+    }
+    return 0;
+}
+
+
+int BOARD_EDITOR_CONTROL::LixteenModularAutoCluster( const TOOL_EVENT& )
+{
+    if( m_frame && m_frame->HasKiway() )
+    {
+        if( KIWAY_EMBEDDED_HOST* host = m_frame->Kiway().GetEmbeddedHost() )
+        {
+            const nlohmann::json msg = { { "editor", "pcb" }, { "action", "modular_auto_cluster" } };
+            host->NotifyEditorLinkContext( FRAME_PCB_EDITOR, msg.dump() );
+        }
+    }
+    return 0;
+}
+
+
 namespace
 {
 
@@ -3023,6 +3035,8 @@ void BOARD_EDITOR_CONTROL::setTransitions()
     Go( &BOARD_EDITOR_CONTROL::LixteenZoneRefillRegion, PCB_ACTIONS::lixteenZoneRefillRegion.MakeEvent() );
     Go( &BOARD_EDITOR_CONTROL::LixteenZoneClearRegion,  PCB_ACTIONS::lixteenZoneClearRegion.MakeEvent() );
     Go( &BOARD_EDITOR_CONTROL::LixteenDxfOutlineOrigin, PCB_ACTIONS::lixteenDxfOutlineOrigin.MakeEvent() );
+    Go( &BOARD_EDITOR_CONTROL::LixteenModularReuse,     PCB_ACTIONS::lixteenModularReuse.MakeEvent() );
+    Go( &BOARD_EDITOR_CONTROL::LixteenModularAutoCluster, PCB_ACTIONS::lixteenModularAutoCluster.MakeEvent() );
     Go( &BOARD_EDITOR_CONTROL::LixteenZoneEditBoundary,         PCB_ACTIONS::lixteenZoneEditBoundary.MakeEvent() );
     Go( &BOARD_EDITOR_CONTROL::LixteenZoneSlice,                PCB_ACTIONS::lixteenZoneSlice.MakeEvent() );
     Go( &BOARD_EDITOR_CONTROL::LixteenZoneConvertDynamicStatic, PCB_ACTIONS::lixteenZoneConvertDynamicStatic.MakeEvent() );

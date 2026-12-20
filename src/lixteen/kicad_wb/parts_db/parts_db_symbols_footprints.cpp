@@ -543,7 +543,8 @@ void LIXTEEN_PARTS_DB_DIALOG::rebuildFootprintList()
 
 std::string LIXTEEN_PARTS_DB_DIALOG::GetSelectedFootprintId() const
 {
-    if (!m_fpListBox) return m_selectedFpId;
+    if (!m_selectedFpId.empty()) return m_selectedFpId;
+    if (!m_fpListBox) return {};
     const int sel = m_fpListBox->GetSelection();
     if (sel >= 0 && static_cast<std::size_t>(sel) < m_filteredFootprints.size())
         return m_filteredFootprints[static_cast<std::size_t>(sel)].footprint_id;
@@ -563,6 +564,8 @@ void LIXTEEN_PARTS_DB_DIALOG::updateFootprintInspector()
     {
         m_selectedFpId.clear();
         if (m_fpInspTitle) m_fpInspTitle->SetLabel(Wx("未命中封装"));
+        if (m_fpDensityBadge) m_fpDensityBadge->Hide();
+        if (m_fpVariantSeg) m_fpVariantSeg->Enable(false);
         if (m_fpInspMeta) m_fpInspMeta->SetLabel(Wx("请放宽筛选条件"));
         if (m_fpInspPartsLbl) m_fpInspPartsLbl->SetLabel(wxEmptyString);
         if (m_fpPreview) m_fpPreview->SetData(nullptr, library::FootprintPreviewGeometry{});
@@ -570,18 +573,54 @@ void LIXTEEN_PARTS_DB_DIALOG::updateFootprintInspector()
     }
 
     const auto& rec = m_filteredFootprints[static_cast<size_t>(sel)];
+    updateFootprintInspectorForRecord(rec);
+}
+
+void LIXTEEN_PARTS_DB_DIALOG::updateFootprintInspectorForRecord(const library::FootprintRecord& aRec)
+{
+    if (!m_host) return;
+    const auto& rec = aRec;
     m_selectedFpId  = rec.footprint_id;
 
-    auto&      db   = m_host->GetPartsDatabase();
+    auto&             db       = m_host->GetPartsDatabase();
+    const std::string tier     = library::ExtractFootprintDensityTier(rec.footprint_id);
+    const bool        isHd     = (tier == "HD") || (rec.density_tier == "HD");
+    const std::string oppTier  = isHd ? "N" : "HD";
+    const std::string oppId    = library::ApplyFootprintDensitySuffix(rec.footprint_id, oppTier);
+    const bool        hasOpp   = (db.FindFootprint(oppId) != nullptr);
+
     const auto geom = db.GetFootprintPreview(rec.footprint_id);
     if (m_fpPreview) m_fpPreview->SetData(&rec, geom);
-    if (m_fpInspTitle) m_fpInspTitle->SetLabel(Wx(rec.standard_code));
+    if (m_fpInspTitle)
+    {
+        std::string titleTxt = rec.standard_code;
+        if (isHd && titleTxt.find("_HD") == std::string::npos)
+            titleTxt += " · HD";
+        m_fpInspTitle->SetLabel(Wx(titleTxt));
+    }
+    if (m_fpDensityBadge)
+    {
+        m_fpDensityBadge->Show();
+        m_fpDensityBadge->SetBadge(Wx(isHd ? "高密 HD" : "标准 N"),
+                                   isHd ? MacBadgeTone::Warning : MacBadgeTone::Accent,
+                                   false);
+    }
+    if (m_fpVariantSeg)
+    {
+        m_fpVariantSeg->SetSelectedIndex(isHd ? 1 : 0);
+        m_fpVariantSeg->Enable(true);
+        m_fpVariantSeg->SetToolTip(Wx(hasOpp
+            ? (isHd ? "当前仅此封装为「高密 HD」；点击左侧「标准 N」仅切回此封装标准版，不影响左侧列表"
+                    : "当前仅此封装为「标准 N」；点击右侧「高密 HD」仅切换此封装为高密版，不影响左侧列表")
+            : (isHd ? "当前为「高密 HD」（此封装暂无标准 N 变体）"
+                    : "当前为「标准 N」（此封装暂无高密 HD 变体）")));
+    }
     if (m_fpVerifyBadge)
         m_fpVerifyBadge->SetBadge(Wx(VerifyStatusLabel(rec.verify_status)), VerifyBadgeTone(rec.verify_status), true);
 
     std::string meta = rec.kicad_fpid + "\n" +
                        std::to_string(rec.pin_count) + "P  |  " +
-                       (rec.density_tier == "HD" ? "高密 _HD" : "标准 N");
+                       (isHd ? "当前预览/放置: 高密 _HD" : "当前预览/放置: 标准 N");
     if (rec.body_z_mm > 0.01) meta += "  |  高度 " + FormatMm(rec.body_z_mm) + "mm";
     if (!rec.model_3d_path.empty()) meta += "\n3D: " + PathToUtf8(rec.model_3d_path.filename());
     if (m_fpInspMeta) m_fpInspMeta->SetLabel(Wx(meta));
@@ -607,6 +646,10 @@ void LIXTEEN_PARTS_DB_DIALOG::updateFootprintInspector()
     if (m_fpInspPartsLbl) m_fpInspPartsLbl->SetLabel(Wx(relTxt));
     if (m_fpViewPartsBtn)
         m_fpViewPartsBtn->SetLabel(Wx("查看复用此封装的 " + std::to_string(parts.size()) + " 种器件 →"));
+    if (m_fpPlacePcbBtn)
+        m_fpPlacePcbBtn->SetToolTip(Wx("直接放置当前密度变体: " + rec.kicad_fpid));
+    if (m_fpApplyBtn)
+        m_fpApplyBtn->SetToolTip(Wx("套用当前密度变体: " + rec.kicad_fpid));
     if (m_fpDeleteBtn) m_fpDeleteBtn->Enable(true);
     if (m_fpUnbind3dBtn) m_fpUnbind3dBtn->Enable(!rec.model_3d_path.empty());
     if (m_fpInspCard) m_fpInspCard->Layout();
@@ -733,23 +776,55 @@ void LIXTEEN_PARTS_DB_DIALOG::unbind3dModelForSelectedFootprint()
     setStatusMessage(Wx("已解绑 3D 模型"));
 }
 
-void LIXTEEN_PARTS_DB_DIALOG::switchSelectedFootprintDensityVariant()
+void LIXTEEN_PARTS_DB_DIALOG::selectFootprintDensityVariant(const std::string& aTargetTier)
 {
     if (!m_host || m_selectedFpId.empty()) return;
-    const std::string curTier    = library::ExtractFootprintDensityTier(m_selectedFpId);
-    const std::string targetTier = (curTier == "HD") ? "N" : "HD";
-    const std::string toggledId  = library::ApplyFootprintDensitySuffix(m_selectedFpId, targetTier);
-    const auto*       found      = m_host->GetPartsDatabase().FindFootprint(toggledId);
-    if (!found)
+    const std::string curTier = library::ExtractFootprintDensityTier(m_selectedFpId);
+    const std::string want    = (aTargetTier == "HD") ? "HD" : "N";
+    if (curTier == want)
     {
-        setStatusMessage(Wx("当前封装暂无对应的 " + targetTier + " 密度变体"), true);
+        if (m_fpVariantSeg) m_fpVariantSeg->SetSelectedIndex(want == "HD" ? 1 : 0);
         return;
     }
-    m_fpDensity = "ALL";
-    if (m_fpDensitySeg) m_fpDensitySeg->SetSelectedIndex(2);
-    m_selectedFpId = found->footprint_id;
-    rebuildFootprintList();
-    setStatusMessage(Wx("已切换至 " + found->footprint_id));
+
+    const std::string toggledId = library::ApplyFootprintDensitySuffix(m_selectedFpId, want);
+    const auto*       found     = m_host->GetPartsDatabase().FindFootprint(toggledId);
+    if (!found)
+    {
+        if (m_fpVariantSeg) m_fpVariantSeg->SetSelectedIndex(curTier == "HD" ? 1 : 0);
+        setStatusMessage(Wx(std::string("当前封装暂无对应的 ") +
+                            (want == "HD" ? "高密 HD" : "标准 N") + " 变体"),
+                         true);
+        return;
+    }
+
+    // Per-footprint independent density switch: NEVER overwrite m_fpDensity / m_fpDensitySeg!
+    // Update only the right inspector preview & active placement/apply target, and sync selection
+    // only if the target variant already exists inside the user's current left filter list.
+    const library::FootprintRecord targetCopy = *found;
+    if (m_fpListBox)
+    {
+        const std::string lowT = LowerAscii(targetCopy.footprint_id);
+        for (std::size_t i = 0; i < m_filteredFootprints.size(); ++i)
+        {
+            if (LowerAscii(m_filteredFootprints[i].footprint_id) == lowT)
+            {
+                m_fpListBox->SetSelection(static_cast<int>(i));
+                m_fpListBox->ScrollToRow(i);
+                break;
+            }
+        }
+    }
+    updateFootprintInspectorForRecord(targetCopy);
+    setStatusMessage(Wx("已仅将当前封装切换为 " + targetCopy.footprint_id +
+                        (want == "HD" ? "（高密 HD）" : "（标准 N）")));
+}
+
+void LIXTEEN_PARTS_DB_DIALOG::switchSelectedFootprintDensityVariant()
+{
+    if (m_selectedFpId.empty()) return;
+    const std::string curTier = library::ExtractFootprintDensityTier(m_selectedFpId);
+    selectFootprintDensityVariant(curTier == "HD" ? "N" : "HD");
 }
 
 void LIXTEEN_PARTS_DB_DIALOG::toggleCustomFootprintCard(bool aCreateNew)

@@ -26,6 +26,7 @@
 #include <eeschema_id.h>
 #include <tools/sch_actions.h>
 #include <tools/sch_navigate_tool.h>
+#include <lixteen/sch_module_repeat_actions.h>
 #include <common.h>
 #include "eda_doc.h"
 #include <cmath>
@@ -282,8 +283,16 @@ int SCH_NAVIGATE_TOOL::EnterSheet( const TOOL_EVENT& aEvent )
 
     if( selection.GetSize() == 1 )
     {
+        SCH_SHEET*     target = static_cast<SCH_SHEET*>( selection.Front() );
         SCH_SHEET_PATH pushed = m_frame->GetCurrentSheet();
-        pushed.push_back( (SCH_SHEET*) selection.Front() );
+        pushed.push_back( target );
+
+        // Transparently enter CH1 internal template circuit when opening a Lixteen xN repeat block
+        if( lixteen::sch_mod::IsRepeatModuleBlock( target ) )
+        {
+            if( SCH_SHEET* ch1 = lixteen::sch_mod::FindFirstChannelSheet( target ) )
+                pushed.push_back( ch1 );
+        }
 
         changeSheet( pushed );
     }
@@ -296,10 +305,27 @@ int SCH_NAVIGATE_TOOL::LeaveSheet( const TOOL_EVENT& aEvent )
 {
     if( CanGoUp() )
     {
-        SCH_SHEET_PATH popped = m_frame->GetCurrentSheet();
+        SCH_SHEET_PATH popped      = m_frame->GetCurrentSheet();
+        bool           leftChannel = lixteen::sch_mod::IsRepeatModuleChannel( popped.Last() );
         popped.pop_back();
 
+        // Skip auto-managed repeat wrapper directly back to the parent sheet
+        SCH_SHEET* leftOuterBlock = nullptr;
+        if( leftChannel && popped.size() > 1 && lixteen::sch_mod::IsRepeatModuleBlock( popped.Last() ) )
+        {
+            leftOuterBlock = popped.Last();
+            popped.pop_back();
+        }
+
         changeSheet( popped );
+
+        // Refresh component count & missing-net status on the outer xN card after editing internal circuit
+        if( leftOuterBlock && m_frame )
+        {
+            lixteen::sch_mod::RefreshRepeatModuleAuditFields( m_frame->Schematic(), leftOuterBlock );
+            if( m_frame->GetCanvas() && m_frame->GetCanvas()->GetView() )
+                m_frame->GetCanvas()->GetView()->Update( leftOuterBlock );
+        }
     }
     else
     {

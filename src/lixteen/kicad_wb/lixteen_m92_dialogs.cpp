@@ -1,6 +1,7 @@
 #include "kicad_wb/lixteen_m92_dialogs.h"
 #include "kicad_wb/lixteen_wx_util.h"
 #include "lixteen/util/str.h"
+#include "lixteen/pcb/component_dnp_policy.h"
 #include "kicad_wb/lixteen_workbench_host.h"
 #include "lixteen/library/naming_standard.h"
 
@@ -190,7 +191,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(46); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(50)); }
 
     void OnDrawBackground(wxDC& dc, const wxRect& rect, size_t n) const override
     {
@@ -240,8 +241,7 @@ protected:
         dc.SetClippingRegion(rect.x, rect.y, std::max(FromDIP(100), rect.width - rightReserve), rect.height);
         dc.DrawText(Wx(title), x0, y1);
 
-        wxFont fSub = GetFont();
-        fSub.SetPointSize(std::max(7, fSub.GetPointSize() - 1));
+        const wxFont fSub = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
         dc.SetFont(fSub);
         dc.SetTextForeground(pal.textSecondary);
         std::string sub = r.footprint_id + "  |  " + r.mpn + "  |  " + r.manufacturer;
@@ -340,20 +340,15 @@ LIXTEEN_QUICK_PART_SWAP_DIALOG::LIXTEEN_QUICK_PART_SWAP_DIALOG(
             Wx(m_batchTitleOverride.empty()
                    ? (m_payload.ref + "  ·  快速替换封装与标准库料号")
                    : m_batchTitleOverride));
-        wxFont tf = m_titleLbl->GetFont();
-        tf.SetPointSize(tf.GetPointSize() + 3);
-        tf.SetWeight(wxFONTWEIGHT_BOLD);
-        m_titleLbl->SetFont(tf);
+        LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
         col->Add(m_titleLbl, 0, wxBOTTOM, FromDIP(2));
 
         m_subLbl = new wxStaticText(
             this, wxID_ANY,
             Wx("符号: " + m_payload.lib_id + "  (" + std::to_string(std::max(1, m_payload.pin_count))
                + " 引脚)  ·  自动按 Value / 封装 / 耐压 / 介质筛选候选，双击候选直接替换且 100% 保持原连线"));
-        wxFont sf = m_subLbl->GetFont();
-        sf.SetPointSize(std::max(8, sf.GetPointSize() - 1));
-        m_subLbl->SetFont(sf);
-        col->Add(m_subLbl, 0);
+        LixteenSetWindowFontRole(m_subLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
+        col->Add(m_subLbl, 0, wxTOP, FromDIP(3));
         hdr->Add(col, 1, wxALIGN_CENTER_VERTICAL);
 
         m_wireBadge = new MacStatusBadge(this, wxString::FromUTF8("保持全部原连线"), MacBadgeTone::Success, true);
@@ -476,9 +471,7 @@ LIXTEEN_QUICK_PART_SWAP_DIALOG::LIXTEEN_QUICK_PART_SWAP_DIALOG(
         topR->Add(lbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
 
         m_fltSummaryLbl = new wxStaticText(m_candCard, wxID_ANY, wxEmptyString);
-        wxFont sf = m_fltSummaryLbl->GetFont();
-        sf.SetPointSize(std::max(7, sf.GetPointSize() - 1));
-        m_fltSummaryLbl->SetFont(sf);
+        LixteenSetWindowFontRole(m_fltSummaryLbl, LIXTEEN_FONT_ROLE::CAPTION);
         topR->Add(m_fltSummaryLbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
 
         m_resetFltBtn = new MacToolbarButton(m_candCard, wxID_ANY, wxString::FromUTF8("按当前值重填"),
@@ -512,9 +505,7 @@ LIXTEEN_QUICK_PART_SWAP_DIALOG::LIXTEEN_QUICK_PART_SWAP_DIALOG(
         auto* fltRow = new wxBoxSizer(wxHORIZONTAL);
         auto addFltLabel = [&](const char* txt) {
             auto* st = new wxStaticText(m_candCard, wxID_ANY, wxString::FromUTF8(txt));
-            wxFont f = st->GetFont();
-            f.SetPointSize(std::max(7, f.GetPointSize() - 1));
-            st->SetFont(f);
+            LixteenSetWindowFontRole(st, LIXTEEN_FONT_ROLE::CAPTION);
             fltRow->Add(st, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(3));
         };
 
@@ -1156,10 +1147,7 @@ LIXTEEN_PIN_STUB_DIALOG::LIXTEEN_PIN_STUB_DIALOG(
     auto* root = new wxBoxSizer(wxVERTICAL);
 
     m_titleLbl = new wxStaticText(this, wxID_ANY, Wx("连续引线与增量标号 · " + m_spec.ref));
-    wxFont tf = m_titleLbl->GetFont();
-    tf.SetPointSize(tf.GetPointSize() + 3);
-    tf.SetWeight(wxFONTWEIGHT_BOLD);
-    m_titleLbl->SetFont(tf);
+    LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
     root->Add(m_titleLbl, 0, wxLEFT | wxRIGHT | wxTOP, FromDIP(14));
 
     m_subLbl = new wxStaticText(
@@ -1381,8 +1369,7 @@ private:
 
         if (m_prims.empty() || !m_analysis.ok)
         {
-            wxFont f = GetFont();
-            f.SetPointSize(9);
+            const wxFont f = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_SECONDARY);
             gc->SetFont(f, m_dark ? wxColour(150, 162, 182) : wxColour(96, 108, 128));
             gc->DrawText(wxString::FromUTF8("请选择非正交 DXF 文件，或点击「加载当前板框」预览"), FromDIP(20), H * 0.48);
             return;
@@ -1495,9 +1482,7 @@ private:
         gc->StrokeLine(ox - 13.0, oy, ox + 13.0, oy);
         gc->StrokeLine(ox, oy - 13.0, ox, oy + 13.0);
 
-        wxFont tagFont = GetFont();
-        tagFont.SetPointSize(8);
-        tagFont.SetWeight(wxFONTWEIGHT_BOLD);
+        const wxFont tagFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BADGE_MICRO);
         gc->SetFont(tagFont, origCol);
         gc->DrawText(Wx("原点 (" + FmtD(m_analysis.anchor_x_mm, 2) + ", " + FmtD(m_analysis.anchor_y_mm, 2) + " mm)"),
                      std::min(W - FromDIP(170), ox + 18.0), std::max(6.0, oy - 12.0));
@@ -1537,10 +1522,7 @@ LIXTEEN_DXF_OUTLINE_DIALOG::LIXTEEN_DXF_OUTLINE_DIALOG(
         auto* hdr = new wxBoxSizer(wxHORIZONTAL);
         auto* col = new wxBoxSizer(wxVERTICAL);
         m_titleLbl = new wxStaticText(this, wxID_ANY, wxString::FromUTF8("非正交板框 DXF 导入与精确原点定位"));
-        wxFont tf = m_titleLbl->GetFont();
-        tf.SetPointSize(tf.GetPointSize() + 4);
-        tf.SetWeight(wxFONTWEIGHT_BOLD);
-        m_titleLbl->SetFont(tf);
+        LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
         col->Add(m_titleLbl, 0, wxBOTTOM, FromDIP(2));
 
         m_subLbl = new wxStaticText(
@@ -1962,7 +1944,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(52); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(54)); }
 
     void OnDrawBackground(wxDC& dc, const wxRect& rect, size_t n) const override
     {
@@ -2014,8 +1996,7 @@ protected:
             badgeFg = pal.accentBlueSoftFg;
         }
 
-        wxFont fSub = GetFont();
-        fSub.SetPointSize(std::max(7, fSub.GetPointSize() - 1));
+        const wxFont fSub = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
         dc.SetFont(fSub);
         const wxString badgeStr = Wx(row.status_badge);
         const wxSize   bsz      = dc.GetTextExtent(badgeStr);
@@ -2081,19 +2062,14 @@ LIXTEEN_PROJECT_PART_AUDIT_DIALOG::LIXTEEN_PROJECT_PART_AUDIT_DIALOG(
         auto* col = new wxBoxSizer(wxVERTICAL);
         m_titleLbl = new wxStaticText(this, wxID_ANY,
                                       wxString::FromUTF8("全工程器件快速替换与参数一致性管理"));
-        wxFont tf = m_titleLbl->GetFont();
-        tf.SetPointSize(tf.GetPointSize() + 3);
-        tf.SetWeight(wxFONTWEIGHT_BOLD);
-        m_titleLbl->SetFont(tf);
+        LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
         col->Add(m_titleLbl, 0, wxBOTTOM, FromDIP(2));
 
         m_subLbl = new wxStaticText(
             this, wxID_ANY,
             wxString::FromUTF8("自动扫描全部原理图页，检出 Value / 耐压 / 介质 / 封装 / LCSC 料号不一致的器件，支持勾选批量智能筛选替换（不断线、可 Ctrl+Z 撤销）"));
-        wxFont sf = m_subLbl->GetFont();
-        sf.SetPointSize(std::max(8, sf.GetPointSize() - 1));
-        m_subLbl->SetFont(sf);
-        col->Add(m_subLbl, 0);
+        LixteenSetWindowFontRole(m_subLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
+        col->Add(m_subLbl, 0, wxTOP, FromDIP(3));
         hdr->Add(col, 1, wxALIGN_CENTER_VERTICAL);
 
         m_summaryBadge = new MacStatusBadge(this, wxString::FromUTF8("扫描中..."), MacBadgeTone::Accent, true);
@@ -2258,7 +2234,10 @@ void LIXTEEN_PROJECT_PART_AUDIT_DIALOG::reloadFromSchematic()
 
     for (const auto& j : schArr)
     {
-        if (!j.is_object() || j.value("exclude_from_bom", false)) continue;
+        if (!j.is_object() ||
+            lixteen::pcb::ShouldExcludeFromBomOrPos(
+                j.value("dnp", false), j.value("exclude_from_bom", false), j.value("value", std::string())))
+            continue;
 
         AuditItem item;
         item.uuid         = j.value("uuid", std::string());

@@ -95,7 +95,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(34); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(36)); }
 
     void OnDrawBackground(wxDC& dc, const wxRect& r, size_t n) const override
     {
@@ -115,9 +115,7 @@ protected:
         std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(dc));
         if (!gc) return;
 
-        wxFont bf = GetFont();
-        bf.SetPointSize(8);
-        bf.SetWeight(wxFONTWEIGHT_BOLD);
+        const wxFont bf = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_SECONDARY, wxFONTWEIGHT_BOLD);
         wxColour fg = pal.textSecondary;
         std::string tag = "信息";
         if (iss.severity == library::LrcSeverity::Error)
@@ -133,8 +131,7 @@ protected:
         gc->SetFont(bf, fg);
         gc->DrawText(Wx("[" + tag + "]"), r.x + FromDIP(8), r.y + FromDIP(8));
 
-        wxFont sf = GetFont();
-        sf.SetPointSize(8);
+        const wxFont sf = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         gc->SetFont(sf, pal.textPrimary);
         gc->Clip(r.x + FromDIP(52), r.y, (std::max)(40, r.width - FromDIP(60)), r.height);
         gc->DrawText(Wx(iss.message), r.x + FromDIP(52), r.y + FromDIP(8));
@@ -170,7 +167,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(28); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(30)); }
 
     void OnDrawBackground(wxDC& dc, const wxRect& r, size_t n) const override
     {
@@ -190,11 +187,8 @@ protected:
         std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(dc));
         if (!gc) return;
 
-        wxFont bf = GetFont();
-        bf.SetPointSize(8);
-        bf.SetWeight(wxFONTWEIGHT_BOLD);
-        wxFont sf = GetFont();
-        sf.SetPointSize(8);
+        const wxFont bf = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_SECONDARY, wxFONTWEIGHT_BOLD);
+        const wxFont sf = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_SECONDARY);
 
         const int y = r.y + FromDIP(6);
         gc->SetFont(bf, pal.textPrimary);
@@ -277,7 +271,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(42); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(46)); }
 
     void OnDrawBackground(wxDC& dc, const wxRect& r, size_t n) const override
     {
@@ -297,23 +291,18 @@ protected:
         std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(dc));
         if (!gc) return;
 
-        wxFont tagF = GetFont();
-        tagF.SetPointSize(7);
-        tagF.SetWeight(wxFONTWEIGHT_BOLD);
+        const wxFont tagF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BADGE_MICRO);
         const wxColour tagFg = e.is_project_scope ? pal.statusAmber : pal.accentSoftFg;
         gc->SetFont(tagF, tagFg);
         gc->DrawText(Wx(e.is_project_scope ? "[当前工程]" : "[全局库表]"), r.x + FromDIP(8), r.y + FromDIP(6));
 
-        wxFont nameF = GetFont();
-        nameF.SetPointSize(9);
-        nameF.SetWeight(wxFONTWEIGHT_BOLD);
+        const wxFont nameF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_PRIMARY, wxFONTWEIGHT_BOLD);
         gc->SetFont(nameF, pal.textPrimary);
         gc->Clip(r.x + FromDIP(74), r.y + FromDIP(4), (std::max)(40, r.width - FromDIP(84)), FromDIP(18));
         gc->DrawText(Wx(e.nickname), r.x + FromDIP(74), r.y + FromDIP(4));
         gc->ResetClip();
 
-        wxFont uriF = GetFont();
-        uriF.SetPointSize(7);
+        const wxFont uriF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
         gc->SetFont(uriF, pal.textSecondary);
         gc->Clip(r.x + FromDIP(8), r.y + FromDIP(22), (std::max)(40, r.width - FromDIP(18)), FromDIP(16));
         gc->DrawText(Wx(e.uri), r.x + FromDIP(8), r.y + FromDIP(23));
@@ -342,10 +331,7 @@ bool ShowLibrarySettingsModal(wxWindow* aParent, LIXTEEN_WORKBENCH_HOST* aHost)
     auto* root = new wxBoxSizer(wxVERTICAL);
 
     auto* titleLbl = new wxStaticText(&dlg, wxID_ANY, Wx("全局库根目录"));
-    wxFont tf = titleLbl->GetFont();
-    tf.SetWeight(wxFONTWEIGHT_BOLD);
-    tf.SetPointSize(tf.GetPointSize() + 2);
-    titleLbl->SetFont(tf);
+    LixteenSetWindowFontRole(titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
     titleLbl->SetBackgroundColour(pal.chromeBg);
     titleLbl->SetForegroundColour(pal.textPrimary);
     root->Add(titleLbl, 0, wxLEFT | wxRIGHT | wxTOP, dlg.FromDIP(14));
@@ -353,15 +339,13 @@ bool ShowLibrarySettingsModal(wxWindow* aParent, LIXTEEN_WORKBENCH_HOST* aHost)
     auto* subLbl = new wxStaticText(
         &dlg, wxID_ANY,
         Wx("符号库 (symbols/)、封装库 (footprints/)、3D 模型 (3dmodels/)、规格书与数据库统一存放在此目录，切换后立即热生效。"));
-    wxFont sf = subLbl->GetFont();
-    sf.SetPointSize(8);
-    subLbl->SetFont(sf);
+    LixteenSetWindowFontRole(subLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
     subLbl->SetBackgroundColour(pal.chromeBg);
     subLbl->SetForegroundColour(pal.textSecondary);
     root->Add(subLbl, 0, wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, dlg.FromDIP(8));
 
     auto* statusLbl = new wxStaticText(&dlg, wxID_ANY, wxEmptyString);
-    statusLbl->SetFont(sf);
+    LixteenSetWindowFontRole(statusLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
     statusLbl->SetBackgroundColour(pal.chromeBg);
     statusLbl->SetForegroundColour(pal.statusAmber);
 
@@ -793,9 +777,7 @@ bool ShowLrcVerifyAndSignOffModal(wxWindow*                    aParent,
                    ? ("立创联网核验：点击右侧「联网核验」实时比对 " + partRec->lcsc_part + " 的官方型号、品牌、封装与规格书")
                    : ("该器件暂无立创编号，点击「联网核验」可按型号 " + partRec->mpn + " 联网查证")),
             wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-        wxFont nf = onlineStatusLbl->GetFont();
-        nf.SetPointSize(8);
-        onlineStatusLbl->SetFont(nf);
+        LixteenSetWindowFontRole(onlineStatusLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         onlineStatusLbl->SetBackgroundColour(pal.surfaceBg);
         onlineStatusLbl->SetForegroundColour(pal.textSecondary);
         nRow->Add(onlineStatusLbl, 1, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, dlg.FromDIP(10));
@@ -978,9 +960,7 @@ bool ShowLrcVerifyAndSignOffModal(wxWindow*                    aParent,
             Wx(report.error_count > 0
                    ? "存在阻塞性 LRC 错误，已禁止签核。请先修正焊盘间距/封装绑定后再复核。"
                    : "提示：点击右侧任意引脚行，上方符号与封装视图将同步高亮对应引脚与焊盘。"));
-        wxFont tf = tipLbl->GetFont();
-        tf.SetPointSize(8);
-        tipLbl->SetFont(tf);
+        LixteenSetWindowFontRole(tipLbl, LIXTEEN_FONT_ROLE::CAPTION);
         tipLbl->SetBackgroundColour(pal.chromeBg);
         tipLbl->SetForegroundColour(report.error_count > 0 ? pal.statusRed : pal.textSecondary);
         foot->Add(tipLbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, dlg.FromDIP(8));
@@ -1383,18 +1363,13 @@ bool ShowLixteenConfirmDialog(wxWindow*               aParent,
             auto* titleLbl = new wxStaticText(this, wxID_ANY, Wx(aTitleStr));
             titleLbl->SetBackgroundColour(aPal.surfaceBg);
             titleLbl->SetForegroundColour(aPal.textPrimary);
-            wxFont tf = titleLbl->GetFont();
-            tf.SetPointSize(11);
-            tf.SetWeight(wxFONTWEIGHT_BOLD);
-            titleLbl->SetFont(tf);
+            LixteenSetWindowFontRole(titleLbl, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_BOLD);
             textCol->Add(titleLbl, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
 
             auto* msgLbl = new wxStaticText(this, wxID_ANY, Wx(aMsgStr));
             msgLbl->SetBackgroundColour(aPal.surfaceBg);
             msgLbl->SetForegroundColour(aPal.textSecondary);
-            wxFont mf = msgLbl->GetFont();
-            mf.SetPointSize(9);
-            msgLbl->SetFont(mf);
+            LixteenSetWindowFontRole(msgLbl, LIXTEEN_FONT_ROLE::BODY_PRIMARY);
             msgLbl->Wrap(FromDIP(348));
             textCol->Add(msgLbl, 0, wxEXPAND);
 

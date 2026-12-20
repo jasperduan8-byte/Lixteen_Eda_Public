@@ -114,6 +114,10 @@ public:
     /// M9.2 Non-orthogonal DXF board outline import & precision origin alignment tool.
     static TOOL_ACTION lixteenDxfOutlineOrigin;
 
+    /// Modular layout reuse & auto-clustering workbench entries.
+    static TOOL_ACTION lixteenModularReuse;
+    static TOOL_ACTION lixteenModularAutoCluster;
+
     /// P1/P2 Pro PCB Canvas Actions (Allegro Copper Edit, Slice, Freeze, Via Stitching/Fence, Slots, Outline/Chamfer, Layout, Gloss, Panelize)
     static TOOL_ACTION lixteenZoneEditBoundary;
     static TOOL_ACTION lixteenZoneSlice;

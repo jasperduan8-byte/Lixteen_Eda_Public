@@ -71,6 +71,25 @@ struct CommandExecutedEvent
     bool        succeeded = false;
 };
 
+struct CloudAccountChangedEvent
+{
+    bool        signed_in = false;
+    std::string user_id;
+    std::string email;
+    std::string display_name;
+    std::string origin;
+};
+
+struct CloudSyncCompletedEvent
+{
+    bool        ok         = false;
+    bool        was_push   = false;
+    bool        conflict   = false;
+    int64_t     revision   = 0;
+    std::string synced_at_iso;
+    std::string message;
+};
+
 // -----------------------------------------------------------------------------
 // Re-entrancy-safe, thread-safe, RAII-managed typed EventBus
 // -----------------------------------------------------------------------------

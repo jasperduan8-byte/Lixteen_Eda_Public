@@ -28,7 +28,7 @@ public:
                                 LIXTEEN_WORKBENCH_HOST* aHost);
     ~LIXTEEN_EDITOR_BOTTOM_STRIP() override;
 
-    int PreferredHeightDip() const { return LixteenScaleUiDip(36); }
+    int PreferredHeightDip() const { return LixteenScaleUiDip(38); }
 
     void ApplyTheme(bool aDark);
     void RefreshContent(bool aForce = false);
@@ -80,6 +80,7 @@ private:
         TabSwatch,
         RightAction1,
         RightAction2,
+        SnapChip,
         GridChip
     };
 
@@ -141,10 +142,14 @@ private:
     wxRect    m_rightAction1Rect;
     wxRect    m_rightAction2Rect;
     wxRect    m_coordTextRect;
+    wxRect    m_snapChipRect;
     wxRect    m_gridChipRect;
     wxString  m_coordDisplay;
+    wxString  m_snapDisplay;
     wxString  m_gridDisplay;
     wxString  m_lastStatusKey;
+    bool      m_snapMasterOn    = true;
+    uint64_t  m_lastSnapVersion = 0;
     int       m_pollTickCount = 0;
     HitResult m_hoverHit;
     wxString  m_lastTooltip;

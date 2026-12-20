@@ -104,6 +104,16 @@ public:
      */
     void SetPageBorderColorLayer( int aLayerId ) { m_pageBorderColorLayer = aLayerId; }
 
+    /**
+     * Override drawing sheet template path per-editor (avoids static BASE_SCREEN::m_DrawingSheetFileName
+     * leaking between schematic and PCB views in the same process).
+     */
+    void SetDrawingSheetFile( const wxString& aPath )
+    {
+        m_hasExplicitDrawingSheetFile = true;
+        m_drawingSheetFile            = aPath;
+    }
+
     const PAGE_INFO& GetPageInfo() { return *m_pageInfo; }
     const TITLE_BLOCK& GetTitleBlock() { return *m_titleBlock; }
 
@@ -162,6 +172,9 @@ protected:
 
     /// Layer that is used for page border color
     int                 m_pageBorderColorLayer;
+
+    bool                m_hasExplicitDrawingSheetFile = false;
+    wxString            m_drawingSheetFile;
 };
 
 #endif /* DS_PROXY_VIEW_ITEM_H */

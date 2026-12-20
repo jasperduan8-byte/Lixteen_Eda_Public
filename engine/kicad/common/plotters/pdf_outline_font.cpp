@@ -477,98 +477,170 @@ void PDF_OUTLINE_FONT_MANAGER::EncodeString( const wxString& aText, KIFONT::OUTL
                                              bool aItalicRequested, bool aBoldRequested,
                                              std::vector<PDF_OUTLINE_FONT_RUN>* aRuns )
 {
-    if( !aRuns || !aFont )
+    if( !aRuns || !aFont || aText.IsEmpty() )
         return;
 
-    KIFONT::OUTLINE_FONT::EMBEDDING_PERMISSION permission = aFont->GetEmbeddingPermission();
-
-    if( permission != KIFONT::OUTLINE_FONT::EMBEDDING_PERMISSION::INSTALLABLE
-            && permission != KIFONT::OUTLINE_FONT::EMBEDDING_PERMISSION::EDITABLE )
+    auto isEmbeddable = []( const KIFONT::OUTLINE_FONT* f ) -> bool
     {
+        if( !f || !f->GetFace() )
+            return false;
+        const auto perm = f->GetEmbeddingPermission();
+        return perm == KIFONT::OUTLINE_FONT::EMBEDDING_PERMISSION::INSTALLABLE
+               || perm == KIFONT::OUTLINE_FONT::EMBEDDING_PERMISSION::EDITABLE;
+    };
+
+    if( !isEmbeddable( aFont ) )
         return;
-    }
 
-    // If italic requested and font has a dedicated italic variant discoverable via style linkage,
-    // the caller should already have selected that font (aFont). We still separate subsets by
-    // italic flag so synthetic slant and regular do not share widths.
-    PDF_OUTLINE_FONT_SUBSET* subset = ensureSubset( aFont, aItalicRequested, aBoldRequested );
-
-    if( !subset )
-        return;
-
-    UTF8        utf8Text( aText );
-    std::string textUtf8 = utf8Text.substr();
-
-    hb_buffer_t* buffer = hb_buffer_create();
-    hb_buffer_set_cluster_level( buffer, HB_BUFFER_CLUSTER_LEVEL_MONOTONE_GRAPHEMES );
-    hb_buffer_add_utf8( buffer, textUtf8.c_str(), (int) textUtf8.size(), 0, (int) textUtf8.size() );
-    hb_buffer_guess_segment_properties( buffer );
-
-    hb_font_t* hbFont = hb_ft_font_create_referenced( aFont->GetFace() );
-    hb_ft_font_set_funcs( hbFont );
-    hb_shape( hbFont, buffer, nullptr, 0 );
-
-    unsigned int         glyphCount = 0;
-    hb_glyph_info_t*     glyphInfo = hb_buffer_get_glyph_infos( buffer, &glyphCount );
-    hb_glyph_position_t* glyphPos = hb_buffer_get_glyph_positions( buffer, &glyphCount );
-
-    hb_font_destroy( hbFont );
-
-    if( glyphCount == 0 )
+    auto encodeSingleFontRun = [&]( KIFONT::OUTLINE_FONT* runFont, const wxString& runText )
     {
+        if( !runFont || runText.IsEmpty() || !isEmbeddable( runFont ) )
+            return;
+
+        // If italic requested and font has a dedicated italic variant discoverable via style linkage,
+        // the caller should already have selected that font (runFont). We still separate subsets by
+        // italic flag so synthetic slant and regular do not share widths.
+        PDF_OUTLINE_FONT_SUBSET* subset = ensureSubset( runFont, aItalicRequested, aBoldRequested );
+        if( !subset )
+            return;
+
+        UTF8        utf8Text( runText );
+        std::string textUtf8 = utf8Text.substr();
+
+        hb_buffer_t* buffer = hb_buffer_create();
+        hb_buffer_set_cluster_level( buffer, HB_BUFFER_CLUSTER_LEVEL_MONOTONE_GRAPHEMES );
+        hb_buffer_add_utf8( buffer, textUtf8.c_str(), (int) textUtf8.size(), 0, (int) textUtf8.size() );
+        hb_buffer_guess_segment_properties( buffer );
+
+        hb_font_t* hbFont = hb_ft_font_create_referenced( runFont->GetFace() );
+        hb_ft_font_set_funcs( hbFont );
+        hb_shape( hbFont, buffer, nullptr, 0 );
+
+        unsigned int         glyphCount = 0;
+        hb_glyph_info_t*     glyphInfo = hb_buffer_get_glyph_infos( buffer, &glyphCount );
+        hb_glyph_position_t* glyphPos = hb_buffer_get_glyph_positions( buffer, &glyphCount );
+
+        hb_font_destroy( hbFont );
+
+        if( glyphCount == 0 )
+        {
+            hb_buffer_destroy( buffer );
+            return;
+        }
+
+        PDF_OUTLINE_FONT_RUN run;
+        run.m_subset = subset;
+
+        bool hasVisibleGlyph = false;
+
+        for( unsigned int ii = 0; ii < glyphCount; ++ii )
+        {
+            uint32_t glyphIndex = glyphInfo[ii].codepoint;
+
+            size_t clusterStart = glyphInfo[ii].cluster;
+            size_t clusterEnd = ( ii + 1 < glyphCount ) ? glyphInfo[ii + 1].cluster : textUtf8.size();
+
+            if( clusterEnd < clusterStart )
+                std::swap( clusterStart, clusterEnd );
+
+            std::string clusterUtf8 = textUtf8.substr( clusterStart, clusterEnd - clusterStart );
+            std::u32string unicode = utf8ToU32( clusterUtf8 );
+
+            if( unicode.empty() )
+                unicode.push_back( 0 );
+
+            uint16_t cid = subset->EnsureGlyph( glyphIndex, unicode );
+
+            if( cid != 0 )
+                hasVisibleGlyph = true;
+
+            run.m_bytes.push_back( static_cast<char>( ( cid >> 8 ) & 0xFF ) );
+            run.m_bytes.push_back( static_cast<char>( cid & 0xFF ) );
+
+            // Capture HarfBuzz positioning information and convert to PDF units
+            PDF_OUTLINE_FONT_GLYPH glyph;
+            glyph.cid = cid;
+            // Convert from 26.6 fixed point to font units, then to PDF units
+            double xAdvanceFontUnits = glyphPos[ii].x_advance / 64.0;
+            double yAdvanceFontUnits = glyphPos[ii].y_advance / 64.0;
+            double xOffsetFontUnits = glyphPos[ii].x_offset / 64.0;
+            double yOffsetFontUnits = glyphPos[ii].y_offset / 64.0;
+
+            glyph.xAdvance = unitsToPdf( xAdvanceFontUnits, subset->UnitsPerEm() );
+            glyph.yAdvance = unitsToPdf( yAdvanceFontUnits, subset->UnitsPerEm() );
+            glyph.xOffset = unitsToPdf( xOffsetFontUnits, subset->UnitsPerEm() );
+            glyph.yOffset = unitsToPdf( yOffsetFontUnits, subset->UnitsPerEm() );
+            run.m_glyphs.push_back( glyph );
+        }
+
         hb_buffer_destroy( buffer );
-        return;
-    }
 
-    PDF_OUTLINE_FONT_RUN run;
-    run.m_subset = subset;
+        if( hasVisibleGlyph && !run.m_bytes.empty() )
+            aRuns->push_back( std::move( run ) );
+    };
 
-    bool hasVisibleGlyph = false;
+    // Lixteen: Split missing-glyph runs (e.g. Chinese/CJK inside Times New Roman / Arial / Consolas)
+    // to an embeddable CJK fallback font so PDF exports match the live canvas with zero tofu boxes.
+    KIFONT::OUTLINE_FONT* fallbackFont    = nullptr;
+    bool                  queriedFallback = false;
 
-    for( unsigned int ii = 0; ii < glyphCount; ++ii )
+    auto resolveFallback = [&]() -> KIFONT::OUTLINE_FONT*
     {
-        uint32_t glyphIndex = glyphInfo[ii].codepoint;
+        if( !queriedFallback )
+        {
+            queriedFallback = true;
+            if( const KIFONT::OUTLINE_FONT* fb = aFont->GetFallbackOutlineFont() )
+            {
+                if( isEmbeddable( fb ) )
+                    fallbackFont = const_cast<KIFONT::OUTLINE_FONT*>( fb );
+            }
+            if( !fallbackFont )
+            {
+                for( const wxString& cand : { wxS( "Resource Han Rounded CN" ), wxS( "Sarasa UI SC" ) } )
+                {
+                    if( KIFONT::FONT* sf = KIFONT::FONT::GetFont( cand, aFont->IsBold(), aFont->IsItalic() ) )
+                    {
+                        if( auto* ofb = dynamic_cast<KIFONT::OUTLINE_FONT*>( sf );
+                            ofb && ofb != aFont && isEmbeddable( ofb ) )
+                        {
+                            fallbackFont = ofb;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        return fallbackFont;
+    };
 
-        size_t clusterStart = glyphInfo[ii].cluster;
-        size_t clusterEnd = ( ii + 1 < glyphCount ) ? glyphInfo[ii + 1].cluster : textUtf8.size();
+    wxString currentRun;
+    bool     currentIsFallback = false;
 
-        if( clusterEnd < clusterStart )
-            std::swap( clusterStart, clusterEnd );
+    for( wxUniChar c : aText )
+    {
+        bool needFallback = false;
+        if( !aFont->HasCharGlyph( c ) )
+        {
+            KIFONT::OUTLINE_FONT* fb = resolveFallback();
+            if( fb && fb->HasCharGlyph( c ) )
+                needFallback = true;
+        }
 
-        std::string clusterUtf8 = textUtf8.substr( clusterStart, clusterEnd - clusterStart );
-        std::u32string unicode = utf8ToU32( clusterUtf8 );
-
-        if( unicode.empty() )
-            unicode.push_back( 0 );
-
-        uint16_t cid = subset->EnsureGlyph( glyphIndex, unicode );
-
-        if( cid != 0 )
-            hasVisibleGlyph = true;
-
-        run.m_bytes.push_back( static_cast<char>( ( cid >> 8 ) & 0xFF ) );
-        run.m_bytes.push_back( static_cast<char>( cid & 0xFF ) );
-
-        // Capture HarfBuzz positioning information and convert to PDF units
-        PDF_OUTLINE_FONT_GLYPH glyph;
-        glyph.cid = cid;
-        // Convert from 26.6 fixed point to font units, then to PDF units
-        double xAdvanceFontUnits = glyphPos[ii].x_advance / 64.0;
-        double yAdvanceFontUnits = glyphPos[ii].y_advance / 64.0;
-        double xOffsetFontUnits = glyphPos[ii].x_offset / 64.0;
-        double yOffsetFontUnits = glyphPos[ii].y_offset / 64.0;
-
-        glyph.xAdvance = unitsToPdf( xAdvanceFontUnits, subset->UnitsPerEm() );
-        glyph.yAdvance = unitsToPdf( yAdvanceFontUnits, subset->UnitsPerEm() );
-        glyph.xOffset = unitsToPdf( xOffsetFontUnits, subset->UnitsPerEm() );
-        glyph.yOffset = unitsToPdf( yOffsetFontUnits, subset->UnitsPerEm() );
-        run.m_glyphs.push_back( glyph );
+        if( !currentRun.IsEmpty() && needFallback != currentIsFallback )
+        {
+            encodeSingleFontRun( ( currentIsFallback && fallbackFont ) ? fallbackFont : aFont,
+                                 currentRun );
+            currentRun.clear();
+        }
+        currentIsFallback = needFallback;
+        currentRun.Append( c );
     }
 
-    hb_buffer_destroy( buffer );
-
-    if( hasVisibleGlyph && !run.m_bytes.empty() )
-        aRuns->push_back( std::move( run ) );
+    if( !currentRun.IsEmpty() )
+    {
+        encodeSingleFontRun( ( currentIsFallback && fallbackFont ) ? fallbackFont : aFont,
+                             currentRun );
+    }
 }
 
 std::vector<PDF_OUTLINE_FONT_SUBSET*> PDF_OUTLINE_FONT_MANAGER::AllSubsets() const

@@ -1,4 +1,6 @@
 #include "kicad_wb/lixteen_welcome_panel.h"
+#include "kicad_wb/cloud/lixteen_cloud_account_panel.h"
+#include "kicad_wb/cloud/lixteen_cloud_avatar_widgets.h"
 #include "kicad_wb/lixteen_mac_widgets.h"
 #include "kicad_wb/lixteen_workbench_host.h"
 
@@ -316,16 +318,13 @@ protected:
         const int rightPad = card.GetRight() - FromDIP(12);
         const int availW = std::max(FromDIP(60), rightPad - leftPad - FromDIP(46));
 
-        wxFont titleF = GetFont();
-        titleF.SetPointSize(10);
-        titleF.SetWeight(wxFONTWEIGHT_BOLD);
+        const wxFont titleF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_PRIMARY, wxFONTWEIGHT_BOLD);
         aDc.SetFont(titleF);
         aDc.SetTextForeground(selected ? pal.accentBlue : pal.textPrimary);
         const wxString titleClip = wxControl::Ellipsize(projName, aDc, wxELLIPSIZE_END, availW);
         aDc.DrawText(titleClip, leftPad, card.y + FromDIP(7));
 
-        wxFont pathF = GetFont();
-        pathF.SetPointSize(8);
+        const wxFont pathF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
         aDc.SetFont(pathF);
         aDc.SetTextForeground(pal.textSecondary);
         const wxString pathClip = wxControl::Ellipsize(dirText, aDc, wxELLIPSIZE_MIDDLE,
@@ -334,9 +333,7 @@ protected:
 
         if (selected || hovered)
         {
-            wxFont hintF = GetFont();
-            hintF.SetPointSize(8);
-            hintF.SetWeight(wxFONTWEIGHT_SEMIBOLD);
+            const wxFont hintF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_SEMIBOLD);
             aDc.SetFont(hintF);
             aDc.SetTextForeground(selected ? pal.accentBlue : pal.textSecondary);
             const wxString hint = wxString::FromUTF8("双击打开 ▸");
@@ -425,10 +422,7 @@ LIXTEEN_WELCOME_PANEL::LIXTEEN_WELCOME_PANEL(wxWindow* aParent, LIXTEEN_WORKBENC
     auto* heroTextCol  = new wxBoxSizer(wxVERTICAL);
     auto* heroTitleRow = new wxBoxSizer(wxHORIZONTAL);
     m_titleText        = new wxStaticText(m_scroll, wxID_ANY, wxString::FromUTF8("Lixteen EDA"));
-    wxFont titleFont   = m_titleText->GetFont();
-    titleFont.SetPointSize(titleFont.GetPointSize() + 6);
-    titleFont.SetWeight(wxFONTWEIGHT_BOLD);
-    m_titleText->SetFont(titleFont);
+    LixteenSetWindowFontRole(m_titleText, LIXTEEN_FONT_ROLE::HERO_TITLE);
     heroTitleRow->Add(m_titleText, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(10));
 
     const std::string verStr = "v" + std::string(lixteen::kVersion);
@@ -446,6 +440,35 @@ LIXTEEN_WELCOME_PANEL::LIXTEEN_WELCOME_PANEL(wxWindow* aParent, LIXTEEN_WORKBENC
     m_subtitleText->SetMinSize(wxSize(FromDIP(120), m_subtitleText->GetCharHeight() + FromDIP(2)));
     heroTextCol->Add(m_subtitleText, 0, wxEXPAND);
     heroRow->Add(heroTextCol, 1, wxALIGN_CENTER_VERTICAL);
+
+    m_helpCenterBtn = new lixteen::wb::MacToolbarButton(
+        m_scroll, wxID_ANY, wxString::FromUTF8("帮助中心 (F1)"),
+        lixteen::wb::MacIconId::CommandKey, lixteen::wb::MacButtonVariant::TintedAccent);
+    m_helpCenterBtn->SetUseParentBg(true);
+    m_helpCenterBtn->SetMinHeightDip(32);
+    m_helpCenterBtn->SetToolTip(wxString::FromUTF8("打开全模块功能介绍、交互演示与实时快捷键速查中心 (F1)"));
+    m_helpCenterBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
+    {
+        if (m_host)
+        {
+            m_host->ShowHelpCenterDialog("quickstart");
+        }
+    });
+    m_buttons.push_back(m_helpCenterBtn);
+    heroRow->Add(m_helpCenterBtn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(10));
+
+    m_cloudAccountBtn = new lixteen::wb::LixteenTopbarAvatarButton(m_scroll, true);
+    m_cloudAccountBtn->SetSignedOut(true, "登录 Lixteen 账号");
+    m_cloudAccountBtn->SetToolTip(wxString::FromUTF8("与 Lixteen Browser 共用账号与同步头像 · 点击打开账号卡片"));
+    m_cloudAccountBtn->SetOnClick([this]()
+    {
+        if (!m_host || !m_cloudAccountBtn) return;
+        m_cloudAccountBtn->SetActive(true);
+        lixteen::wb::ShowLixteenCloudAccountPopover(m_cloudAccountBtn, m_host);
+        m_cloudAccountBtn->SetActive(false);
+        RefreshWelcomeState();
+    });
+    heroRow->Add(m_cloudAccountBtn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(10));
 
     m_pageSizer->Add(heroRow, 0, wxEXPAND | wxTOP | wxLEFT | wxRIGHT, FromDIP(18));
 
@@ -465,10 +488,7 @@ LIXTEEN_WELCOME_PANEL::LIXTEEN_WELCOME_PANEL(wxWindow* aParent, LIXTEEN_WORKBENC
         auto* hdrLbl = new wxStaticText(card, wxID_ANY, wxString::FromUTF8(titleUtf8),
                                         wxDefaultPosition, wxDefaultSize,
                                         wxST_ELLIPSIZE_END | wxST_NO_AUTORESIZE);
-        wxFont f     = hdrLbl->GetFont();
-        f.SetPointSize(f.GetPointSize() + 2);
-        f.SetWeight(wxFONTWEIGHT_SEMIBOLD);
-        hdrLbl->SetFont(f);
+        LixteenSetWindowFontRole(hdrLbl, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_SEMIBOLD);
         hdrLbl->SetMinSize(wxSize(FromDIP(90), hdrLbl->GetCharHeight() + FromDIP(4)));
         m_cardTitles.push_back(hdrLbl);
         hdrRow->Add(hdrLbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
@@ -1007,6 +1027,10 @@ void LIXTEEN_WELCOME_PANEL::ApplyTheme(bool aDark)
             btn->ApplyTheme(aDark);
         }
     }
+    if (m_cloudAccountBtn)
+    {
+        m_cloudAccountBtn->ApplyTheme(aDark);
+    }
     Refresh();
 }
 
@@ -1215,6 +1239,38 @@ void LIXTEEN_WELCOME_PANEL::RefreshWelcomeState()
         {
             m_rawAiKeyStatus =
                 "当前模型（「" + cfg.model + "」）尚未保存密钥：请点击“AI 接口与密钥...”为该模型保存新密钥";
+        }
+    }
+
+    if (m_cloudAccountBtn && m_host)
+    {
+        const auto   sess     = m_host->GetCloudAccountSession();
+        const bool   signedIn = sess.has_value() && !sess->session_token.empty();
+        const wxSize prevBest = m_cloudAccountBtn->GetBestSize();
+        if (signedIn)
+        {
+            using Dot = lixteen::wb::LixteenTopbarAvatarButton::SyncDotTone;
+            Dot tone  = Dot::SyncedGreen;
+            if (m_host->IsCloudSyncBusy())
+                tone = Dot::SyncingBlue;
+            else if (m_host->HasCloudSyncConflict())
+                tone = Dot::ConflictAmber;
+
+            const std::string suffix = m_host->HasCloudSyncConflict() ? " · 云端冲突" : " · 已同步";
+            m_cloudAccountBtn->SetSignedIn(sess->user.name, sess->user.email, sess->user.image, tone, true, suffix);
+            m_cloudAccountBtn->SetToolTip(wxString::FromUTF8(
+                "已登录 Lixteen 账号：" + sess->user.email + "\n" + m_host->GetCloudSyncStatusSummary() +
+                "\n头像与 Lixteen Browser 同步 · 点击打开账号卡片"));
+        }
+        else
+        {
+            m_cloudAccountBtn->SetSignedOut(true, "登录 Lixteen 账号");
+            m_cloudAccountBtn->SetToolTip(wxString::FromUTF8(
+                "与 Lixteen Browser 共用账号与同步头像 · 登录开启设置与全域快捷键云同步"));
+        }
+        if (m_cloudAccountBtn->GetBestSize() != prevBest)
+        {
+            anyChanged = true;
         }
     }
 

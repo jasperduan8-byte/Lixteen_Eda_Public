@@ -2590,7 +2590,7 @@ int SCH_EDIT_TOOL::Properties( const TOOL_EVENT& aEvent )
             VECTOR2D            cursorPos = getViewControls()->GetCursorPosition( false );
 
             if( ds && ds->HitTestDrawingSheetItems( getView(), cursorPos ) )
-                m_toolMgr->PostAction( ACTIONS::pageSettings );
+                m_toolMgr->RunAction( ACTIONS::pageSettings, true );
         }
 
         return 0;
@@ -3766,5 +3766,9 @@ void SCH_EDIT_TOOL::setTransitions()
     Go( &SCH_EDIT_TOOL::LixteenStepStdValue,         SCH_ACTIONS::lixteenStepStdValueUp.MakeEvent() );
     Go( &SCH_EDIT_TOOL::LixteenStepStdValue,         SCH_ACTIONS::lixteenStepStdValueDown.MakeEvent() );
     Go( &SCH_EDIT_TOOL::LixteenFormatBrush,          SCH_ACTIONS::lixteenFormatBrush.MakeEvent() );
+    Go( &SCH_EDIT_TOOL::LixteenPackRepeatModule,     SCH_ACTIONS::lixteenPackRepeatModule.MakeEvent() );
+    Go( &SCH_EDIT_TOOL::LixteenConfigRepeatModule,   SCH_ACTIONS::lixteenConfigRepeatModule.MakeEvent() );
+    Go( &SCH_EDIT_TOOL::LixteenFanoutModuleToPins,   SCH_ACTIONS::lixteenFanoutModuleToPins.MakeEvent() );
+    Go( &SCH_EDIT_TOOL::LixteenAuditRepeatModules,   SCH_ACTIONS::lixteenAuditRepeatModules.MakeEvent() );
     // clang-format on
 }

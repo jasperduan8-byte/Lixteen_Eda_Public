@@ -49,11 +49,14 @@
 #include <sch_bus_entry.h>
 #include <sch_pin.h>
 #include <lixteen_library_bridge.h>
+#include <lixteen_snap_runtime.h>
 #include <lixteen/kicad_wb_gal_beacon.h>
 #include <sch_group.h>
 #include <sch_marker.h>
 #include <sch_no_connect.h>
 #include <sch_sheet_pin.h>
+#include <sch_sheet.h>
+#include <lixteen/sch_module_repeat_actions.h>
 #include <sch_table.h>
 #include <tool/tool_event.h>
 #include <tool/tool_manager.h>
@@ -425,7 +428,33 @@ bool SCH_SELECTION_TOOL::Init()
                 return false;
             };
 
+    auto repeatModuleSelection =
+            []( const SELECTION& aSel )
+            {
+                return aSel.GetSize() == 1 && aSel[0]->Type() == SCH_SHEET_T
+                       && lixteen::sch_mod::IsRepeatModuleBlock( static_cast<const SCH_SHEET*>( aSel[0] ) );
+            };
+
+    auto packableCircuitSelection =
+            []( const SELECTION& aSel )
+            {
+                if( aSel.Empty() )
+                    return false;
+                if( aSel.GetSize() == 1 && aSel[0]->Type() == SCH_SHEET_T )
+                    return false;
+                for( EDA_ITEM* it : aSel )
+                {
+                    if( it && it->Type() == SCH_SYMBOL_T && !static_cast<const SCH_SYMBOL*>( it )->IsPower() )
+                        return true;
+                }
+                return aSel.GetSize() >= 2;
+            };
+
     menu.AddItem( SCH_ACTIONS::enterSheet,            sheetSelection && SCH_CONDITIONS::Idle, 150 );
+    menu.AddItem( SCH_ACTIONS::lixteenConfigRepeatModule, repeatModuleSelection && schEditCondition && SCH_CONDITIONS::Idle, 149 );
+    menu.AddItem( SCH_ACTIONS::lixteenPackRepeatModule,   packableCircuitSelection && schEditCondition && SCH_CONDITIONS::Idle, 148 );
+    menu.AddItem( SCH_ACTIONS::lixteenFanoutModuleToPins, hasSymbolOrPinSelection && schEditCondition && SCH_CONDITIONS::Idle, 143 );
+    menu.AddItem( SCH_ACTIONS::lixteenAuditRepeatModules, schEditCondition && SCH_CONDITIONS::Idle, 147 );
     menu.AddItem( SCH_ACTIONS::selectOnPCB,           crossProbingSelection && schEditCondition && SCH_CONDITIONS::Idle, 150 );
     menu.AddItem( SCH_ACTIONS::lixteenGlobalRenameNet, singleNetLabelSelection && schEditCondition && SCH_CONDITIONS::Idle, 141 );
     menu.AddItem( SCH_ACTIONS::lixteenQuickSwapPart,  singleNonPowerSymbolSelection && schEditCondition && SCH_CONDITIONS::Idle, 142 );
@@ -2241,24 +2270,34 @@ void SCH_SELECTION_TOOL::GuessSelectionCandidates( SCH_COLLECTOR& collector, con
             else if( field )
             {
                 BOX2I     box = field->GetBoundingBox();
-                EDA_ANGLE orient = field->GetTextAngle();
+                EDA_ANGLE orient = field->GetDrawRotation();
 
-                if( field->GetParent() && field->GetParent()->Type() == SCH_SYMBOL_T )
+                int strokeDist = INT_MAX / 4;
+                const bool strokeHit = field->GetEffectiveTextShape( false, box, orient )->Collide(
+                        poss, INT_MAX / 4, &strokeDist );
+
+                if( LixteenGetSnapConfig().full_text_box_pick && box.Contains( aPos ) )
                 {
-                    if( static_cast<SCH_SYMBOL*>( field->GetParent() )->GetTransform().y1 )
-                    {
-                        if( orient.IsHorizontal() )
-                            orient = ANGLE_VERTICAL;
-                        else
-                            orient = ANGLE_HORIZONTAL;
-                    }
+                    // Full tight-glyph box pick: hitting any character (including inner counters
+                    // like the wedge of 'V') counts as a clean near-zero hit, while preserving
+                    // fine stroke ordering when two fields overlap directly.
+                    dist = strokeHit ? ( strokeDist / 8 ) : 0;
                 }
-
-                field->GetEffectiveTextShape( false, box, orient )->Collide( poss, INT_MAX / 4, &dist );
+                else
+                {
+                    dist = strokeDist;
+                }
             }
             else if( text )
             {
-                text->GetEffectiveTextShape( false )->Collide( poss, INT_MAX / 4, &dist );
+                int strokeDist = INT_MAX / 4;
+                const bool strokeHit =
+                        text->GetEffectiveTextShape( false )->Collide( poss, INT_MAX / 4, &strokeDist );
+
+                if( LixteenGetSnapConfig().full_text_box_pick && bbox.Contains( aPos ) )
+                    dist = strokeHit ? ( strokeDist / 8 ) : 0;
+                else
+                    dist = strokeDist;
             }
             else if( shape )
             {

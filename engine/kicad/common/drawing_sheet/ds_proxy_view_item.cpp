@@ -99,6 +99,9 @@ void DS_PROXY_VIEW_ITEM::buildDrawList( VIEW* aView,
     aDrawList->SetProject( m_project );
     aDrawList->SetProperties( aProperties );
 
+    if( m_hasExplicitDrawingSheetFile )
+        aDrawList->SetDrawingSheetFileOverride( m_drawingSheetFile );
+
     aDrawList->BuildDrawItemsList( *m_pageInfo, *m_titleBlock );
 }
 

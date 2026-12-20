@@ -37,11 +37,14 @@ if(MSVC AND _lixteen_standalone)
 endif()
 
 add_library(lixteen_core STATIC
+    workbench/auto_save_policy.cpp
     workbench/command_registry.cpp
     workbench/cross_probe_contract.cpp
+    workbench/help_center_catalog.cpp
     workbench/hotkey_keymap.cpp
     workbench/messages_model.cpp
     workbench/net_occurrence_dedup.cpp
+    workbench/snap_config_contract.cpp
     workbench/workbench_layout.cpp
     pcb/diff_pair_grouping.cpp
     workspace/git_server_manager.cpp
@@ -93,7 +96,12 @@ add_library(lixteen_core STATIC
     fab/altium_exporter.cpp
     fab/altium_sch_exporter.cpp
     fab/altium_pcb_exporter.cpp
+    fab/pdf_merger.cpp
     update/auto_updater.cpp
+    cloud/cloud_crypto_win.cpp
+    cloud/cloud_http_win.cpp
+    cloud/cloud_account.cpp
+    cloud/cloud_sync.cpp
 )
 
 target_compile_features(lixteen_core PUBLIC cxx_std_20)
@@ -125,9 +133,15 @@ if(_lixteen_standalone)
         pcb/copper_edit_ops.cpp
         pcb/via_stitching_ops.cpp
         pcb/panelization_engine.cpp
+        pcb/component_dnp_policy.cpp
+        pcb/drc_check_profile.cpp
+        pcb/modular_layout_engine.cpp
+        pcb/progressive_net_select.cpp
         pcb/video_exporter.cpp
         pcb/drc_rule_studio.cpp
         sch/erc_rule_engine.cpp
+        sch/sch_titleblock_engine.cpp
+        sch/sch_module_repeat_engine.cpp
     )
     target_compile_definitions(lixteen_core PUBLIC LIXTEEN_STANDALONE_CORE=1)
     target_include_directories(lixteen_core SYSTEM
@@ -201,6 +215,10 @@ if(NOT _lixteen_standalone AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/kicad_wb/lixt
         kicad_wb/lixteen_context_toolbar.cpp
         kicad_wb/lixteen_messages_pane.cpp
         kicad_wb/lixteen_check_inspector_pane.cpp
+        kicad_wb/lixteen_check_launcher_dialog.cpp
+        kicad_wb/lixteen_drc_config_dialog.cpp
+        kicad_wb/lixteen_modular_layout_dialog.cpp
+        kicad_wb/lixteen_pdf_export_dialog.cpp
         kicad_wb/lixteen_left_dock_host.cpp
         kicad_wb/lixteen_welcome_panel.cpp
         kicad_wb/lixteen_agent_pane.cpp
@@ -219,7 +237,14 @@ if(NOT _lixteen_standalone AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/kicad_wb/lixt
         kicad_wb/lixteen_editor_bottom_strip.cpp
         kicad_wb/lixteen_canvas_tool_dock.cpp
         kicad_wb/lixteen_command_palette.cpp
+        kicad_wb/lixteen_help_center_dialog.cpp
         kicad_wb/lixteen_hotkeys_dialog.cpp
+        kicad_wb/lixteen_quick_grid_dialog.cpp
+        kicad_wb/lixteen_snap_popover.cpp
+        kicad_wb/lixteen_settings_center_dialog.cpp
+        kicad_wb/cloud/lixteen_workbench_cloud_sync.cpp
+        kicad_wb/cloud/lixteen_cloud_avatar_widgets.cpp
+        kicad_wb/cloud/lixteen_cloud_account_panel.cpp
         kicad_wb/lixteen_parts_preview_widgets.cpp
         kicad_wb/parts_db/parts_symbol_preview_canvas.cpp
         kicad_wb/lixteen_library_v2_modals.cpp
@@ -230,12 +255,15 @@ if(NOT _lixteen_standalone AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/kicad_wb/lixt
         kicad_wb/inspectors/parts_sidebar_panel.cpp
         kicad_wb/inspectors/dimension_inspector_panel.cpp
         kicad_wb/inspectors/pcb_text_inspector_panel.cpp
+        kicad_wb/inspectors/sch_text_inspector_panel.cpp
         kicad_wb/inspectors/measure_inspector_panel.cpp
         kicad_wb/inspectors/routing_inspector_panel.cpp
+        kicad_wb/inspectors/meander_inspector_panel.cpp
         kicad_wb/inspectors/draw_preset_inspector_panel.cpp
         kicad_wb/inspectors/zone_inspector_panel.cpp
         kicad_wb/inspectors/field_page_inspector_panels.cpp
         kicad_wb/inspectors/rigid_flex_inspector_section.cpp
+        kicad_wb/inspectors/pcb_page_inspector_section.cpp
         kicad_wb/lixteen_parts_db_dialog.cpp
         kicad_wb/parts_db/parts_db_list_views.cpp
         kicad_wb/parts_db/parts_db_symbols_footprints.cpp
@@ -296,7 +324,7 @@ if(NOT _lixteen_standalone AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/kicad_wb/lixt
     )
 
     if(WIN32)
-        target_link_libraries(lixteen_kicad_wb PRIVATE Ws2_32)
+        target_link_libraries(lixteen_kicad_wb PRIVATE Ws2_32 windowscodecs Ole32)
         set(_lx_wv2_dll "${CMAKE_BINARY_DIR}/vcpkg_installed/x64-windows/bin/WebView2Loader.dll")
         if(EXISTS "${_lx_wv2_dll}")
             add_custom_command(TARGET lixteen_kicad_wb POST_BUILD

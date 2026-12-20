@@ -37,12 +37,14 @@
 #include <geometry/shape_poly_set.h>
 #include <geometry/shape_utils.h>
 #include <gr_text.h>
+#include <font/outline_font.h>
 #include <sch_pin.h>
 #include <math/util.h>
 #include <pin_layout_cache.h>
 #include <pgm_base.h>
 #include <sch_bitmap.h>
 #include <sch_bus_entry.h>
+#include <lixteen/pcb/component_dnp_policy.h>
 #include <sch_symbol.h>
 #include <sch_edit_frame.h>
 #include <sch_field.h>
@@ -54,6 +56,7 @@
 #include <sch_no_connect.h>
 #include <sch_sheet.h>
 #include <sch_sheet_pin.h>
+#include <lixteen/sch_module_repeat_actions.h>
 #include <sch_text.h>
 #include <sch_textbox.h>
 #include <sch_table.h>
@@ -498,13 +501,16 @@ COLOR4D SCH_PAINTER::getRenderColor( const SCH_ITEM* aItem, int aLayer, bool aDr
     }
     else if( aItem->IsSelected() && aDrawingShadows )
     {
-        color = m_schSettings.GetLayerColor( LAYER_SELECTION_SHADOWS );
+        const COLOR4D sheetBg = m_schSettings.GetLayerColor( LAYER_SCHEMATIC_BACKGROUND );
+        const bool    isDark  = ( sheetBg.r * 0.299 + sheetBg.g * 0.587 + sheetBg.b * 0.114 ) < 0.35;
+        // Soft sky-blue outer halo for selected symbol outlines, pins, and wires
+        color = isDark ? COLOR4D( 0.22, 0.74, 0.97, 0.54 )
+                       : COLOR4D( 0.35, 0.67, 0.96, 0.54 );
     }
     else if( aItem->IsSelected() && isBackgroundLayer( aLayer ) )
     {
-        // Selected items will be painted over all other items, so make backgrounds translucent so
-        // that non-selected overlapping objects are visible
-        color = color.WithAlpha( 0.5 );
+        // Keep selected symbol interior fill crisp and readable (avoid murky wash)
+        color = color.WithAlpha( 0.88 );
     }
 
     if( m_schSettings.m_ShowDisabled
@@ -790,24 +796,68 @@ static void boxText( KIGFX::GAL& aGal, const wxString& aText, const VECTOR2D& aP
         font = KIFONT::FONT::GetFont( defName, aAttrs.m_Bold, aAttrs.m_Italic );
     }
 
-    BOX2I box = GetTextExtents( aText, aPosition, *font, aAttrs, aFontMetrics );
+    BOX2I box;
+    bool  hasGlyphBox = false;
+    if( font && font->IsOutline() && !aText.IsEmpty() )
+    {
+        std::vector<std::unique_ptr<KIFONT::GLYPH>> glyphs;
+        static_cast<const KIFONT::OUTLINE_FONT*>( font )->GetLinesAsGlyphs(
+                &glyphs, aText, VECTOR2I( KiROUND( aPosition.x ), KiROUND( aPosition.y ) ),
+                aAttrs, aFontMetrics );
+        for( const auto& g : glyphs )
+        {
+            if( !g )
+                continue;
+            const BOX2D gb = g->BoundingBox();
+            if( gb.GetWidth() <= 0.0 && gb.GetHeight() <= 0.0 )
+                continue;
+            const BOX2I gbi( VECTOR2I( KiROUND( gb.GetX() ), KiROUND( gb.GetY() ) ),
+                             VECTOR2I( KiROUND( gb.GetWidth() ), KiROUND( gb.GetHeight() ) ) );
+            if( !hasGlyphBox )
+            {
+                box         = gbi;
+                hasGlyphBox = true;
+            }
+            else
+            {
+                box.Merge( gbi );
+            }
+        }
+    }
 
-    // Sleek, tight pill-like translucent selection wash + crisp border instead of a chunky flat block.
-    box.Inflate( schIUScale.mmToIU( 0.24 ), schIUScale.mmToIU( 0.16 ) );
+    if( !hasGlyphBox )
+        box = GetTextExtents( aText, aPosition, *font, aAttrs, aFontMetrics );
 
-    const COLOR4D baseCol = aGal.GetFillColor();
+    // Tight, exact glyph-aligned selection box matching unified schematic highlight language
+    box.Inflate( schIUScale.mmToIU( 0.22 ), schIUScale.mmToIU( 0.18 ) );
+
+    const VECTOR2I tl = box.GetOrigin();
+    const VECTOR2I br = box.GetEnd();
+    const VECTOR2I tr( br.x, tl.y );
+    const VECTOR2I bl( tl.x, br.y );
+    const COLOR4D  orangeCol( 0.95, 0.58, 0.08, 0.96 );
+
     {
         GAL_SCOPED_ATTRS scoped( aGal, GAL_SCOPED_ATTRS::ALL_ATTRS );
         aGal.SetIsFill( true );
         aGal.SetIsStroke( false );
-        aGal.SetFillColor( baseCol.WithAlpha( std::min( 0.24, baseCol.a * 0.30 ) ) );
-        aGal.DrawRectangle( box.GetOrigin(), box.GetEnd() );
+        aGal.SetFillColor( COLOR4D( 0.35, 0.67, 0.96, 0.15 ) );
+        aGal.DrawRectangle( tl, br );
         aGal.AdvanceDepth();
         aGal.SetIsFill( false );
         aGal.SetIsStroke( true );
-        aGal.SetStrokeColor( baseCol.WithAlpha( std::max( 0.85, baseCol.a ) ) );
-        aGal.SetLineWidth( static_cast<float>( schIUScale.MilsToIU( 5.0 ) ) );
-        aGal.DrawRectangle( box.GetOrigin(), box.GetEnd() );
+        aGal.SetStrokeColor( orangeCol );
+        aGal.SetLineWidth( static_cast<float>( schIUScale.MilsToIU( 6.0 ) ) );
+        aGal.DrawRectangle( tl, br );
+        aGal.AdvanceDepth();
+        aGal.SetIsFill( true );
+        aGal.SetIsStroke( false );
+        aGal.SetFillColor( orangeCol );
+        const int h = schIUScale.MilsToIU( 6 );
+        for( const VECTOR2I& c : { tl, tr, br, bl } )
+        {
+            aGal.DrawRectangle( VECTOR2I( c.x - h, c.y - h ), VECTOR2I( c.x + h, c.y + h ) );
+        }
     }
 }
 
@@ -2461,22 +2511,97 @@ void SCH_PAINTER::draw( const SCH_TEXT* aText, int aLayer, bool aDimmed )
                   || aText->Type() == SCH_GLOBAL_LABEL_T || aText->Type() == SCH_HIER_LABEL_T
                   || aText->Type() == SCH_DIRECTIVE_LABEL_T ) )
     {
-        // Sleek, tight translucent pill + crisp border for selected labels and standalone text.
-        BOX2I bbox = aText->GetBoundingBox();
+        // Compute exact glyph-aligned bounding box using the same draw offset as the actual glyphs
+        // (eliminates vertical shift on CJK / TrueType outline fonts where GetBoundingBox differs).
+        VECTOR2I drawOffset = text_offset;
+        if( aText->Type() == SCH_TEXT_T )
+            drawOffset += aText->GetOffsetToMatchSCH_FIELD( nullptr );
 
-        bbox.Inflate( schIUScale.mmToIU( 0.24 ), schIUScale.mmToIU( 0.16 ) );
+        BOX2I bbox;
+        bool  hasGlyphBox = false;
+        auto  mergeGlyphs = [&]( const std::vector<std::unique_ptr<KIFONT::GLYPH>>& aGlyphs )
+        {
+            for( const auto& g : aGlyphs )
+            {
+                if( !g )
+                    continue;
+                const BOX2D gb = g->BoundingBox();
+                if( gb.GetWidth() <= 0.0 && gb.GetHeight() <= 0.0 )
+                    continue;
+                const BOX2I gbi( VECTOR2I( KiROUND( gb.GetX() ), KiROUND( gb.GetY() ) ),
+                                 VECTOR2I( KiROUND( gb.GetWidth() ), KiROUND( gb.GetHeight() ) ) );
+                if( !hasGlyphBox )
+                {
+                    bbox        = gbi;
+                    hasGlyphBox = true;
+                }
+                else
+                {
+                    bbox.Merge( gbi );
+                }
+            }
+        };
+
+        if( font && font->IsOutline() && !shownText.IsEmpty() )
+        {
+            if( attrs.m_Size != aText->GetTextSize() )
+            {
+                std::vector<std::unique_ptr<KIFONT::GLYPH>> tmpGlyphs;
+                static_cast<const KIFONT::OUTLINE_FONT*>( font )->GetLinesAsGlyphs(
+                        &tmpGlyphs, shownText, aText->GetDrawPos() + drawOffset, attrs,
+                        aText->GetFontMetrics() );
+                mergeGlyphs( tmpGlyphs );
+            }
+            else if( auto* cache = aText->GetRenderCache( font, shownText, drawOffset ) )
+            {
+                mergeGlyphs( *cache );
+            }
+        }
+
+        if( !hasGlyphBox )
+        {
+            bbox = aText->GetBoundingBox();
+            bbox.Move( drawOffset );
+        }
+
+        bbox.Inflate( schIUScale.mmToIU( 0.14 ), schIUScale.mmToIU( 0.12 ) );
+
+        const COLOR4D sheetBg   = m_schSettings.GetLayerColor( LAYER_SCHEMATIC_BACKGROUND );
+        const bool    isDark    = ( sheetBg.r * 0.299 + sheetBg.g * 0.587 + sheetBg.b * 0.114 ) < 0.35;
+        const bool    brightOnly = aText->IsBrightened() && !aText->IsSelected();
+        const COLOR4D borderCol = brightOnly
+                ? m_schSettings.GetLayerColor( LAYER_BRIGHTENED ).WithAlpha( 0.96 )
+                : ( isDark ? COLOR4D( 0.98, 0.62, 0.18, 0.98 )
+                           : COLOR4D( 0.95, 0.58, 0.08, 0.98 ) );
+        const COLOR4D washCol = brightOnly
+                ? m_schSettings.GetLayerColor( LAYER_BRIGHTENED ).WithAlpha( isDark ? 0.20 : 0.16 )
+                : COLOR4D( 0.35, 0.67, 0.96, isDark ? 0.18 : 0.15 );
+
+        const VECTOR2I tl = bbox.GetOrigin();
+        const VECTOR2I br = bbox.GetEnd();
+        const VECTOR2I tr( br.x, tl.y );
+        const VECTOR2I bl( tl.x, br.y );
 
         GAL_SCOPED_ATTRS scoped( *m_gal, GAL_SCOPED_ATTRS::ALL_ATTRS );
         m_gal->SetIsFill( true );
         m_gal->SetIsStroke( false );
-        m_gal->SetFillColor( color.WithAlpha( std::min( 0.24, color.a * 0.30 ) ) );
-        m_gal->DrawRectangle( bbox.GetOrigin(), bbox.GetEnd() );
+        m_gal->SetFillColor( washCol );
+        m_gal->DrawRectangle( tl, br );
         m_gal->AdvanceDepth();
         m_gal->SetIsFill( false );
         m_gal->SetIsStroke( true );
-        m_gal->SetStrokeColor( color.WithAlpha( std::max( 0.88, color.a ) ) );
-        m_gal->SetLineWidth( static_cast<float>( schIUScale.MilsToIU( 5.0 ) ) );
-        m_gal->DrawRectangle( bbox.GetOrigin(), bbox.GetEnd() );
+        m_gal->SetStrokeColor( borderCol );
+        m_gal->SetLineWidth( static_cast<float>( schIUScale.MilsToIU( 6.0 ) ) );
+        m_gal->DrawRectangle( tl, br );
+        m_gal->AdvanceDepth();
+        m_gal->SetIsFill( true );
+        m_gal->SetIsStroke( false );
+        m_gal->SetFillColor( borderCol );
+        const int h = schIUScale.MilsToIU( 6 );
+        for( const VECTOR2I& c : { tl, tr, br, bl } )
+        {
+            m_gal->DrawRectangle( VECTOR2I( c.x - h, c.y - h ), VECTOR2I( c.x + h, c.y + h ) );
+        }
     }
     else if( aText->GetLayer() == LAYER_DEVICE )
     {
@@ -2904,6 +3029,13 @@ void SCH_PAINTER::draw( const SCH_SYMBOL* aSymbol, int aLayer )
 
     SCH_SHEET_PATH* sheetPath = optSheetPath ? &optSheetPath.value() : nullptr;
     bool DNP = aSymbol->GetDNP( sheetPath, variantName );
+    if( !DNP && !aSymbol->IsPower() )
+    {
+        const wxString valTxt = aSymbol->GetValue( true, sheetPath, false );
+        const wxScopedCharBuffer valUtf8 = valTxt.ToUTF8();
+        if( valUtf8 && lixteen::pcb::IsComponentValueMarkedNc( valUtf8.data() ) )
+            DNP = true;
+    }
     bool markExclusion = eeconfig()->m_Appearance.mark_sim_exclusions && aSymbol->GetExcludedFromSim( sheetPath,
                                                                                                       variantName );
 
@@ -3148,70 +3280,103 @@ void SCH_PAINTER::draw( const SCH_SYMBOL* aSymbol, int aLayer )
         draw( &tempSymbol, aLayer, false, aSymbol->GetUnit(), aSymbol->GetBodyStyle(), DNP );
     }
 
-    // Render a unified, unmistakable, high-aesthetic selection/highlight overlay ON TOP of
-    // LAYER_DEVICE (above LAYER_DEVICE_BACKGROUND) so the entire chip interior glows softly
-    // without leaving a hollow white center or patchy per-pin text boxes.
+    // Dual-frame crisp selection highlight overlay on LAYER_DEVICE:
+    //   1) Outer pin-inclusive subtle gray frame + very light translucent wash + 4 golden-yellow L-corner brackets
+    //   2) Inner body crisp amber-orange frame + 4 solid orange corner handles (no heavy interior wash obscuring text)
+    //   3) Combined with the soft sky-blue stroke/pin halo drawn on LAYER_SELECTION_SHADOWS.
     if( symHighlighted && aLayer == LAYER_DEVICE && !m_schSettings.IsPrinting() )
     {
-        BOX2I symBox = aSymbol->GetBodyBoundingBox();
+        BOX2I fullBox = aSymbol->GetBodyAndPinsBoundingBox();
+        BOX2I bodyBox = aSymbol->GetBodyBoundingBox();
 
-        if( symBox.GetWidth() <= 0 || symBox.GetHeight() <= 0 )
-            symBox = aSymbol->GetBodyAndPinsBoundingBox();
+        if( fullBox.GetWidth() <= 0 || fullBox.GetHeight() <= 0 )
+            fullBox = bodyBox;
+        if( bodyBox.GetWidth() <= 0 || bodyBox.GetHeight() <= 0 )
+            bodyBox = fullBox;
 
-        if( symBox.GetWidth() > 0 || symBox.GetHeight() > 0 )
+        if( fullBox.GetWidth() > 0 || fullBox.GetHeight() > 0 )
         {
-            const int boxPad = schIUScale.MilsToIU( 22 );
-            symBox.Inflate( boxPad, boxPad );
-
             const COLOR4D sheetBg = m_schSettings.GetLayerColor( LAYER_SCHEMATIC_BACKGROUND );
             const bool    isDark  = ( sheetBg.r * 0.299 + sheetBg.g * 0.587 + sheetBg.b * 0.114 ) < 0.35;
-            const COLOR4D baseCol = aSymbol->IsBrightened()
-                                            ? m_schSettings.GetLayerColor( LAYER_BRIGHTENED )
-                                            : m_schSettings.GetLayerColor( LAYER_SELECTION_SHADOWS );
-            const VECTOR2I tl = symBox.GetOrigin();
-            const VECTOR2I br = symBox.GetEnd();
-            const VECTOR2I tr( br.x, tl.y );
-            const VECTOR2I bl( tl.x, br.y );
+            const bool    brightOnly = aSymbol->IsBrightened() && !aSymbol->IsSelected();
+
+            BOX2I outerBox = fullBox;
+            outerBox.Inflate( schIUScale.MilsToIU( 14 ), schIUScale.MilsToIU( 14 ) );
+
+            BOX2I innerBox = bodyBox;
+            innerBox.Inflate( schIUScale.MilsToIU( 20 ), schIUScale.MilsToIU( 20 ) );
+
+            const VECTOR2I oTL = outerBox.GetOrigin();
+            const VECTOR2I oBR = outerBox.GetEnd();
+            const VECTOR2I oTR( oBR.x, oTL.y );
+            const VECTOR2I oBL( oTL.x, oBR.y );
+
+            const VECTOR2I iTL = innerBox.GetOrigin();
+            const VECTOR2I iBR = innerBox.GetEnd();
+            const VECTOR2I iTR( iBR.x, iTL.y );
+            const VECTOR2I iBL( iTL.x, iBR.y );
+
+            const COLOR4D outerWash = brightOnly
+                    ? m_schSettings.GetLayerColor( LAYER_BRIGHTENED ).WithAlpha( isDark ? 0.16 : 0.12 )
+                    : ( isDark ? COLOR4D( 0.98, 0.80, 0.15, 0.05 )
+                               : COLOR4D( 0.99, 0.97, 0.82, 0.15 ) );
+            const COLOR4D outerBorder = isDark ? COLOR4D( 0.48, 0.54, 0.64, 0.65 )
+                                               : COLOR4D( 0.58, 0.60, 0.63, 0.72 );
+            const COLOR4D bracketCol = brightOnly
+                    ? m_schSettings.GetLayerColor( LAYER_BRIGHTENED ).WithAlpha( 0.96 )
+                    : ( isDark ? COLOR4D( 0.98, 0.82, 0.16, 0.98 )
+                               : COLOR4D( 0.92, 0.76, 0.06, 0.98 ) );
+            const COLOR4D orangeCol = brightOnly
+                    ? m_schSettings.GetLayerColor( LAYER_BRIGHTENED ).WithAlpha( 0.98 )
+                    : ( isDark ? COLOR4D( 0.98, 0.62, 0.18, 0.98 )
+                               : COLOR4D( 0.95, 0.58, 0.08, 0.98 ) );
 
             GAL_SCOPED_ATTRS hlAttrs( *m_gal, GAL_SCOPED_ATTRS::ALL_ATTRS );
 
-            // 1. Uniform luminous translucent fill covering the entire symbol interior
+            // 1. Subtle translucent outer pin-inclusive wash & ultra-fine gray frame
             m_gal->AdvanceDepth();
             m_gal->SetIsFill( true );
             m_gal->SetIsStroke( false );
-            m_gal->SetFillColor( baseCol.WithAlpha( aSymbol->IsBrightened()
-                                                            ? ( isDark ? 0.24 : 0.20 )
-                                                            : ( isDark ? 0.22 : 0.16 ) ) );
-            m_gal->DrawRectangle( tl, br );
+            m_gal->SetFillColor( outerWash );
+            m_gal->DrawRectangle( oTL, oBR );
 
-            // 2. Soft outer glow halo for instant visibility even when zoomed out
             m_gal->AdvanceDepth();
             m_gal->SetIsFill( false );
             m_gal->SetIsStroke( true );
-            m_gal->SetLineWidth( static_cast<float>( schIUScale.MilsToIU( 22 ) ) );
-            m_gal->SetStrokeColor( baseCol.WithAlpha( isDark ? 0.28 : 0.24 ) );
-            m_gal->DrawRectangle( tl, br );
+            m_gal->SetLineWidth( static_cast<float>( schIUScale.MilsToIU( 4.5 ) ) );
+            m_gal->SetStrokeColor( outerBorder );
+            m_gal->DrawRectangle( oTL, oBR );
 
-            // 3. Crisp primary accent bounding frame
+            // 2. Four golden-yellow L-corner brackets on outer full bounding box
+            const int minOuterSpan = std::min( outerBox.GetWidth(), outerBox.GetHeight() );
+            const int armLen = std::clamp( minOuterSpan / 4, schIUScale.MilsToIU( 18 ), schIUScale.MilsToIU( 38 ) );
             m_gal->AdvanceDepth();
-            m_gal->SetLineWidth( static_cast<float>( schIUScale.MilsToIU( 9 ) ) );
-            m_gal->SetStrokeColor( baseCol.WithAlpha( 0.96 ) );
-            m_gal->DrawRectangle( tl, br );
+            m_gal->SetLineWidth( static_cast<float>( schIUScale.MilsToIU( 11.0 ) ) );
+            m_gal->SetStrokeColor( bracketCol );
+            triLine( VECTOR2D( oTL.x, oTL.y + armLen ), VECTOR2D( oTL ), VECTOR2D( oTL.x + armLen, oTL.y ) );
+            triLine( VECTOR2D( oTR.x - armLen, oTR.y ), VECTOR2D( oTR ), VECTOR2D( oTR.x, oTR.y + armLen ) );
+            triLine( VECTOR2D( oBL.x, oBL.y - armLen ), VECTOR2D( oBL ), VECTOR2D( oBL.x + armLen, oBL.y ) );
+            triLine( VECTOR2D( oBR.x - armLen, oBR.y ), VECTOR2D( oBR ), VECTOR2D( oBR.x, oBR.y - armLen ) );
 
-            // 4. Four crisp CAD corner accent handles on larger bodies
-            if( symBox.GetWidth() >= schIUScale.MilsToIU( 160 )
-                || symBox.GetHeight() >= schIUScale.MilsToIU( 160 ) )
+            // 3. Crisp amber-orange body selection frame (no obscuring fill inside)
+            m_gal->AdvanceDepth();
+            m_gal->SetLineWidth( static_cast<float>( schIUScale.MilsToIU( 9.5 ) ) );
+            m_gal->SetStrokeColor( orangeCol );
+            m_gal->DrawRectangle( iTL, iBR );
+
+            // 4. Four tiny solid orange square handles on inner body corners
+            const int h = ( innerBox.GetWidth() >= schIUScale.MilsToIU( 160 )
+                            || innerBox.GetHeight() >= schIUScale.MilsToIU( 160 ) )
+                                  ? schIUScale.MilsToIU( 10 )
+                                  : schIUScale.MilsToIU( 7 );
+            m_gal->AdvanceDepth();
+            m_gal->SetIsFill( true );
+            m_gal->SetIsStroke( false );
+            m_gal->SetFillColor( orangeCol );
+            for( const VECTOR2I& c : { iTL, iTR, iBR, iBL } )
             {
-                const int h = schIUScale.MilsToIU( 10 );
-                m_gal->AdvanceDepth();
-                m_gal->SetIsFill( true );
-                m_gal->SetIsStroke( false );
-                m_gal->SetFillColor( baseCol.WithAlpha( 0.98 ) );
-                for( const VECTOR2I& c : { tl, tr, br, bl } )
-                {
-                    m_gal->DrawRectangle( VECTOR2I( c.x - h, c.y - h ),
-                                          VECTOR2I( c.x + h, c.y + h ) );
-                }
+                m_gal->DrawRectangle( VECTOR2I( c.x - h, c.y - h ),
+                                      VECTOR2I( c.x + h, c.y + h ) );
             }
         }
     }
@@ -3551,13 +3716,15 @@ void SCH_PAINTER::draw( const SCH_FIELD* aField, int aLayer, bool aDimmed )
      *   to calculate so the easier way is to use no justifications (centered text) and use
      *   GetBoundingBox to know the text coordinate considered as centered
      */
-    BOX2I bbox = aField->GetBoundingBox();
+    BOX2I logicalBox = aField->GetLogicalBoundingBox();
 
     if( aField->GetParent() && aField->GetParent()->Type() == SCH_GLOBAL_LABEL_T )
     {
         SCH_GLOBALLABEL* label = static_cast<SCH_GLOBALLABEL*>( aField->GetParent() );
-        bbox.Offset( label->GetSchematicTextOffset( &m_schSettings ) );
+        logicalBox.Offset( label->GetSchematicTextOffset( &m_schSettings ) );
     }
+
+    BOX2I bbox = logicalBox;
 
     if( m_schSettings.GetDrawBoundingBoxes() )
         drawItemBoundingBox( aField );
@@ -3580,17 +3747,79 @@ void SCH_PAINTER::draw( const SCH_FIELD* aField, int aLayer, bool aDimmed )
     }
     else if( drawingShadows && getFont( aField )->IsOutline() )
     {
-        // Trying to draw glyph-shaped shadows on outline text is a fool's errand.  Just box it.
-        VECTOR2I textpos = bbox.Centre();
+        VECTOR2I textpos = logicalBox.Centre();
 
         attributes.m_Halign = GR_TEXT_H_ALIGN_CENTER;
         attributes.m_Valign = GR_TEXT_V_ALIGN_CENTER;
-        attributes.m_Angle = orient;
-        boxText( *m_gal, shownText, textpos, attributes, aField->GetFontMetrics() );
+        attributes.m_Angle  = orient;
+
+        BOX2I tightBox;
+        bool  hasGlyphBox = false;
+        if( auto* cache = aField->GetRenderCache( shownText, textpos, attributes ) )
+        {
+            for( const auto& g : *cache )
+            {
+                if( !g )
+                    continue;
+                const BOX2D gb = g->BoundingBox();
+                if( gb.GetWidth() <= 0.0 && gb.GetHeight() <= 0.0 )
+                    continue;
+                const BOX2I gbi( VECTOR2I( KiROUND( gb.GetX() ), KiROUND( gb.GetY() ) ),
+                                 VECTOR2I( KiROUND( gb.GetWidth() ), KiROUND( gb.GetHeight() ) ) );
+                if( !hasGlyphBox )
+                {
+                    tightBox    = gbi;
+                    hasGlyphBox = true;
+                }
+                else
+                {
+                    tightBox.Merge( gbi );
+                }
+            }
+        }
+        if( !hasGlyphBox )
+            tightBox = logicalBox;
+
+        tightBox.Inflate( schIUScale.mmToIU( 0.14 ), schIUScale.mmToIU( 0.12 ) );
+
+        const COLOR4D sheetBg    = m_schSettings.GetLayerColor( LAYER_SCHEMATIC_BACKGROUND );
+        const bool    isDark     = ( sheetBg.r * 0.299 + sheetBg.g * 0.587 + sheetBg.b * 0.114 ) < 0.35;
+        const bool    brightOnly = aField->IsBrightened() && !aField->IsSelected();
+        const COLOR4D borderCol  = brightOnly
+                ? m_schSettings.GetLayerColor( LAYER_BRIGHTENED ).WithAlpha( 0.96 )
+                : ( isDark ? COLOR4D( 0.98, 0.62, 0.18, 0.96 )
+                           : COLOR4D( 0.95, 0.58, 0.08, 0.96 ) );
+        const COLOR4D washCol    = brightOnly
+                ? m_schSettings.GetLayerColor( LAYER_BRIGHTENED ).WithAlpha( isDark ? 0.16 : 0.12 )
+                : COLOR4D( 0.35, 0.67, 0.96, isDark ? 0.14 : 0.11 );
+
+        const VECTOR2I tl = tightBox.GetOrigin();
+        const VECTOR2I br = tightBox.GetEnd();
+        const VECTOR2I tr( br.x, tl.y );
+        const VECTOR2I bl( tl.x, br.y );
+
+        GAL_SCOPED_ATTRS scoped( *m_gal, GAL_SCOPED_ATTRS::ALL_ATTRS );
+        m_gal->SetIsFill( true );
+        m_gal->SetIsStroke( false );
+        m_gal->SetFillColor( washCol );
+        m_gal->DrawRectangle( tl, br );
+        m_gal->AdvanceDepth();
+        m_gal->SetIsFill( false );
+        m_gal->SetIsStroke( true );
+        m_gal->SetStrokeColor( borderCol );
+        m_gal->SetLineWidth( static_cast<float>( schIUScale.MilsToIU( 5.0 ) ) );
+        m_gal->DrawRectangle( tl, br );
+        m_gal->AdvanceDepth();
+        m_gal->SetIsFill( true );
+        m_gal->SetIsStroke( false );
+        m_gal->SetFillColor( borderCol );
+        const int h = schIUScale.MilsToIU( 5 );
+        for( const VECTOR2I& c : { tl, tr, br, bl } )
+            m_gal->DrawRectangle( VECTOR2I( c.x - h, c.y - h ), VECTOR2I( c.x + h, c.y + h ) );
     }
     else
     {
-        VECTOR2I textpos = bbox.Centre();
+        VECTOR2I textpos = logicalBox.Centre();
 
         attributes.m_Halign = GR_TEXT_H_ALIGN_CENTER;
         attributes.m_Valign = GR_TEXT_V_ALIGN_CENTER;
@@ -4102,6 +4331,182 @@ void SCH_PAINTER::draw( const SCH_SHEET* aSheet, int aLayer )
 
     VECTOR2D pos  = aSheet->GetPosition();
     VECTOR2D size = aSheet->GetSize();
+
+    // Lixteen Compact Stacked xN Repeat Module Block rendering (Mode 1)
+    lixteen::sch::RepeatModuleSpec modSpec;
+    if( lixteen::sch_mod::ReadRepeatModuleSpec( aSheet, modSpec ) )
+    {
+        const COLOR4D canvasBg = m_schSettings.GetLayerColor( LAYER_SCHEMATIC_BACKGROUND );
+        const bool    isDark   = canvasBg.GetBrightness() < 0.45;
+
+        int      missingCnt = 0;
+        wxString missingSum;
+        if( const SCH_FIELD* fMiss = aSheet->GetField( wxString::FromUTF8( lixteen::sch::kFieldMissingCount ) ) )
+        {
+            long mv = 0;
+            if( fMiss->GetText().ToLong( &mv ) )
+                missingCnt = static_cast<int>( mv );
+        }
+        if( const SCH_FIELD* fSum = aSheet->GetField( wxString::FromUTF8( lixteen::sch::kFieldMissingSummary ) ) )
+            missingSum = fSum->GetText();
+
+        const COLOR4D normalAccent = isDark ? COLOR4D( 0.22, 0.74, 0.97, 1.0 )
+                                            : COLOR4D( 0.06, 0.46, 0.43, 1.0 );
+        const COLOR4D alertAccent  = isDark ? COLOR4D( 0.97, 0.44, 0.44, 1.0 )
+                                            : COLOR4D( 0.86, 0.15, 0.15, 1.0 );
+        const COLOR4D amberPill    = isDark ? COLOR4D( 0.96, 0.62, 0.04, 1.0 )
+                                            : COLOR4D( 0.85, 0.47, 0.02, 1.0 );
+        const COLOR4D okGreen      = isDark ? COLOR4D( 0.29, 0.87, 0.50, 1.0 )
+                                            : COLOR4D( 0.09, 0.56, 0.27, 1.0 );
+        const COLOR4D accent       = ( missingCnt > 0 ) ? alertAccent : normalAccent;
+        const COLOR4D inkMain      = isDark ? COLOR4D( 0.92, 0.95, 0.98, 1.0 )
+                                            : COLOR4D( 0.12, 0.15, 0.19, 1.0 );
+        const COLOR4D inkMuted     = isDark ? COLOR4D( 0.60, 0.66, 0.74, 1.0 )
+                                            : COLOR4D( 0.42, 0.45, 0.50, 1.0 );
+
+        const double stack1 = schIUScale.mmToIU( 1.05 );
+        const double stack2 = schIUScale.mmToIU( 2.10 );
+
+        if( aLayer == LAYER_SHEET_BACKGROUND && !m_schSettings.PrintBlackAndWhiteReq() )
+        {
+            GAL_SCOPED_ATTRS scopedBg( *m_gal, GAL_SCOPED_ATTRS::ALL_ATTRS );
+
+            // Layered stacked shadow cards behind main block to indicate xN multiplicity
+            if( modSpec.repeat_count >= 2 )
+            {
+                m_gal->SetIsFill( true );
+                m_gal->SetIsStroke( true );
+                m_gal->SetLineWidth( schIUScale.mmToIU( 0.14 ) );
+
+                if( modSpec.repeat_count >= 3 )
+                {
+                    m_gal->SetFillColor( accent.WithAlpha( isDark ? 0.08 : 0.05 ) );
+                    m_gal->SetStrokeColor( accent.WithAlpha( 0.35 ) );
+                    m_gal->DrawRectangle( pos + VECTOR2D( stack2, -stack2 ),
+                                          pos + size + VECTOR2D( stack2, -stack2 ) );
+                }
+                m_gal->SetFillColor( accent.WithAlpha( isDark ? 0.11 : 0.07 ) );
+                m_gal->SetStrokeColor( accent.WithAlpha( 0.55 ) );
+                m_gal->DrawRectangle( pos + VECTOR2D( stack1, -stack1 ),
+                                      pos + size + VECTOR2D( stack1, -stack1 ) );
+            }
+
+            // Main card fill
+            m_gal->SetIsFill( true );
+            m_gal->SetIsStroke( false );
+            m_gal->SetFillColor( accent.WithAlpha( isDark ? 0.12 : 0.06 ) );
+            m_gal->DrawRectangle( pos, pos + size );
+
+            // Subtle header strip fill
+            const double hdrH = std::min( size.y * 0.28, static_cast<double>( schIUScale.mmToIU( 5.0 ) ) );
+            m_gal->SetFillColor( accent.WithAlpha( isDark ? 0.22 : 0.13 ) );
+            m_gal->DrawRectangle( pos, VECTOR2D( pos.x + size.x, pos.y + hdrH ) );
+        }
+
+        if( aLayer == LAYER_SHEET || aLayer == LAYER_SELECTION_SHADOWS )
+        {
+            GAL_SCOPED_ATTRS scopedCard( *m_gal, GAL_SCOPED_ATTRS::ALL_ATTRS );
+
+            if( drawingShadows )
+            {
+                const COLOR4D selCol( 0.96, 0.62, 0.04, 0.95 );
+                m_gal->SetIsFill( false );
+                m_gal->SetIsStroke( true );
+                m_gal->SetStrokeColor( selCol );
+                m_gal->SetLineWidth( schIUScale.mmToIU( 0.36 ) );
+                m_gal->DrawRectangle( pos, pos + size );
+            }
+            else
+            {
+                const double hdrH = std::min( size.y * 0.28, static_cast<double>( schIUScale.mmToIU( 5.0 ) ) );
+
+                // Crisp main card frame + header divider
+                m_gal->SetIsFill( false );
+                m_gal->SetIsStroke( true );
+                m_gal->SetStrokeColor( m_schSettings.PrintBlackAndWhiteReq() ? COLOR4D::BLACK : accent );
+                m_gal->SetLineWidth( schIUScale.mmToIU( missingCnt > 0 ? 0.36 : 0.26 ) );
+                m_gal->DrawRectangle( pos, pos + size );
+
+                m_gal->SetLineWidth( schIUScale.mmToIU( 0.14 ) );
+                m_gal->SetStrokeColor( accent.WithAlpha( 0.45 ) );
+                m_gal->DrawLine( VECTOR2D( pos.x, pos.y + hdrH ),
+                                 VECTOR2D( pos.x + size.x, pos.y + hdrH ) );
+
+                // Top-right bold amber xN multiplier pill
+                const double pillW = std::min( size.x * 0.34, static_cast<double>( schIUScale.mmToIU( 11.5 ) ) );
+                const double pillH = hdrH * 0.72;
+                const double pillPad = schIUScale.mmToIU( 1.0 );
+                const VECTOR2D pillTL( pos.x + size.x - pillW - pillPad,
+                                       pos.y + ( hdrH - pillH ) * 0.5 );
+                const VECTOR2D pillBR( pillTL.x + pillW, pillTL.y + pillH );
+                m_gal->SetIsFill( true );
+                m_gal->SetIsStroke( false );
+                m_gal->SetFillColor( amberPill );
+                m_gal->DrawRectangle( pillTL, pillBR );
+
+                const wxString& fontName = !m_schSettings.GetDefaultFont().IsEmpty()
+                                                   ? m_schSettings.GetDefaultFont()
+                                                   : KIFONT::FONT::GetPreferredDefaultFontName();
+                KIFONT::FONT* boldFont = KIFONT::FONT::GetFont( fontName, true, false );
+                KIFONT::FONT* regFont  = KIFONT::FONT::GetFont( fontName, false, false );
+
+                auto drawCardText = [&]( const wxString& aTxt, const VECTOR2D& aPt, double aMmH,
+                                         const COLOR4D& aCol, KIFONT::FONT* aFont,
+                                         decltype( TEXT_ATTRIBUTES::m_Halign ) aHAlign )
+                {
+                    const int hIU = schIUScale.mmToIU( aMmH );
+                    TEXT_ATTRIBUTES attrs;
+                    attrs.m_Size        = VECTOR2I( hIU, hIU );
+                    attrs.m_StrokeWidth = schIUScale.mmToIU( aMmH * 0.12 );
+                    attrs.m_Font        = aFont;
+                    attrs.m_Halign      = aHAlign;
+                    attrs.m_Valign      = GR_TEXT_V_ALIGN_CENTER;
+                    m_gal->SetStrokeColor( aCol );
+                    m_gal->SetFillColor( aCol );
+                    strokeText( *m_gal, aTxt, aPt, attrs, KIFONT::METRICS::Default() );
+                };
+
+                // Header left: module title
+                const wxString modTitle = wxString::FromUTF8( "❖ " + modSpec.module_name );
+                drawCardText( modTitle,
+                              VECTOR2D( pos.x + schIUScale.mmToIU( 1.6 ), pos.y + hdrH * 0.52 ),
+                              1.65, inkMain, boldFont, GR_TEXT_H_ALIGN_LEFT );
+
+                // Header right pill: xN badge
+                const wxString multTxt = wxString::Format( wxString::FromUTF8( "×%d 路" ), modSpec.repeat_count );
+                drawCardText( multTxt,
+                              VECTOR2D( ( pillTL.x + pillBR.x ) * 0.5, ( pillTL.y + pillBR.y ) * 0.52 ),
+                              1.45, COLOR4D::WHITE, boldFont, GR_TEXT_H_ALIGN_CENTER );
+
+                // Body summary lines centered cleanly in body area
+                const double bodyTop = pos.y + hdrH;
+                const double bodyH   = std::max( 1.0, size.y - hdrH );
+                const double cx      = pos.x + size.x * 0.5;
+                const int    endCh   = modSpec.start_index + modSpec.repeat_count - 1;
+                const int    totPts  = std::max( 0, modSpec.parts_per_channel ) * modSpec.repeat_count;
+
+                const wxString line1 = wxString::Format(
+                        wxString::FromUTF8( "CH%d~CH%d · 共 %d 器件" ),
+                        modSpec.start_index, endCh, totPts );
+                drawCardText( line1, VECTOR2D( cx, bodyTop + bodyH * 0.30 ),
+                              1.45, inkMain, boldFont, GR_TEXT_H_ALIGN_CENTER );
+
+                const wxString line2 = ( missingCnt > 0 )
+                                               ? ( wxString::FromUTF8( "⚠ " ) + ( missingSum.IsEmpty()
+                                                           ? wxString::Format( wxString::FromUTF8( "漏连 %d 处" ), missingCnt )
+                                                           : missingSum ) )
+                                               : wxString::FromUTF8( "✓ 全路闭环" );
+                drawCardText( line2, VECTOR2D( cx, bodyTop + bodyH * 0.56 ),
+                              1.25, missingCnt > 0 ? alertAccent : okGreen, boldFont, GR_TEXT_H_ALIGN_CENTER );
+
+                drawCardText( wxString::FromUTF8( "双击进入内部电路" ),
+                              VECTOR2D( cx, bodyTop + bodyH * 0.80 ),
+                              1.05, inkMuted, regFont, GR_TEXT_H_ALIGN_CENTER );
+            }
+        }
+
+        return;
+    }
 
     if( aLayer == LAYER_SHEET_BACKGROUND )
     {

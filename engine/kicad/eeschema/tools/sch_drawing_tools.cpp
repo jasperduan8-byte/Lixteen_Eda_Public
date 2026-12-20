@@ -96,8 +96,8 @@ SCH_DRAWING_TOOLS::SCH_DRAWING_TOOLS() :
         m_lastTextItalic( false ),
         m_lastTextAngle( ANGLE_0 ),
         m_lastTextboxAngle( ANGLE_0 ),
-        m_lastTextHJustify( GR_TEXT_H_ALIGN_CENTER ),
-        m_lastTextVJustify( GR_TEXT_V_ALIGN_CENTER ),
+        m_lastTextHJustify( GR_TEXT_H_ALIGN_LEFT ),
+        m_lastTextVJustify( GR_TEXT_V_ALIGN_BOTTOM ),
         m_lastTextboxHJustify( GR_TEXT_H_ALIGN_LEFT ),
         m_lastTextboxVJustify( GR_TEXT_V_ALIGN_TOP ),
         m_lastFillStyle( FILL_T::NO_FILL ),
@@ -3401,6 +3401,8 @@ int SCH_DRAWING_TOOLS::TwoClickPlace( const TOOL_EVENT& aEvent )
                 txt->SetTextSize( VECTOR2I( iu, iu ) );
                 txt->SetBold( aBold );
                 txt->SetItalic( m_lastTextItalic );
+                txt->SetHorizJustify( m_lastTextHJustify );
+                txt->SetVertJustify( m_lastTextVJustify );
                 txt->SetTextAngle( m_lastTextAngle );
                 txt->SetFlags( IS_NEW | IS_MOVING );
                 return txt;

@@ -471,14 +471,15 @@ public:
         m_headerPanel->SetSizer(hdrOut);
         root->Add(m_headerPanel, 0, wxEXPAND);
 
-        m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxNO_BORDER);
+        m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                        wxVSCROLL | wxNO_BORDER | wxCLIP_CHILDREN);
         m_scroll->SetScrollRate(0, FromDIP(14));
         auto* sSz = new wxBoxSizer(wxVERTICAL);
 
         auto makeCard = [&](const char* title, wxBoxSizer*& outInner) -> MacCardPanel* {
             auto* card = new MacCardPanel(m_scroll, 10);
             auto* hdr  = new InspectorSectionHeader(m_scroll, title, m_dark, true,
-                [this, card](bool aExp) { card->Show(aExp); SyncScrollWidthClamp(m_scroll); Layout(); },
+                [this, card](bool aExp) { ToggleInspectorSectionSmooth(m_scroll, this, card, aExp); },
                 !m_secHeaders.empty());
             sSz->Add(hdr, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(5));
             sSz->Add(card, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(3));
@@ -501,10 +502,8 @@ public:
         auto makeCardPrimary = [&](wxWindow* p, const char* txt, int ptSize = 9, bool bold = true) {
             auto* st = new wxStaticText(p, wxID_ANY, wxString::FromUTF8(txt),
                                         wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-            wxFont f = st->GetFont();
-            f.SetPointSize(ptSize);
-            if (bold) f.SetWeight(wxFONTWEIGHT_SEMIBOLD);
-            st->SetFont(f);
+            LixteenSetWindowFontDelta(st, static_cast<double>(ptSize) - 9.5,
+                                      bold ? wxFONTWEIGHT_SEMIBOLD : wxFONTWEIGHT_NORMAL);
             m_primaryLabels.push_back(st);
             return st;
         };
@@ -700,7 +699,7 @@ public:
         auto addChk = [&](const char* lbl, const char* tip, const char* shortcut, const char* key, wxCheckBox*& outChk) {
             auto* row = new wxBoxSizer(wxHORIZONTAL);
             outChk = new wxCheckBox(optCard, wxID_ANY, wxString::FromUTF8(lbl));
-            wxFont f = outChk->GetFont(); f.SetPointSize(8); outChk->SetFont(f);
+            LixteenSetWindowFontRole(outChk, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
             outChk->SetMinSize(wxSize(FromDIP(60), -1));
             outChk->SetToolTip(wxString::FromUTF8(tip));
             outChk->Bind(wxEVT_CHECKBOX, [this, k = std::string(key), outChk](wxCommandEvent&) {
@@ -722,7 +721,7 @@ public:
 
         m_autoRetGndChk = new wxCheckBox(optCard, wxID_ANY, wxString::FromUTF8("差分换层自动附带双侧回流 GND 过孔"));
         {
-            wxFont f = m_autoRetGndChk->GetFont(); f.SetPointSize(8); m_autoRetGndChk->SetFont(f);
+            LixteenSetWindowFontRole(m_autoRetGndChk, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
             m_autoRetGndChk->SetMinSize(wxSize(FromDIP(60), -1));
             m_autoRetGndChk->SetToolTip(wxString::FromUTF8("高速差分对按 V / 双击 / * 换层打孔时，自动在两侧安全间距位置附带对称 GND 回流地孔"));
             m_autoRetGndChk->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
@@ -758,26 +757,27 @@ public:
         const bool inProg = r.value("in_progress", false);
         const bool isDiff = r.value("is_diff_pair", false);
         m_isDiffPair      = isDiff;
-        m_titleLbl->SetLabel(wxString::FromUTF8(isDiff ? "差分对布线 · Diff Pair" : "交互布线 · Routing"));
-        m_subLbl->SetLabel(wxString::FromUTF8(
+        bool layoutChanged = false;
+        SetStaticTextIfChanged(m_titleLbl, wxString::FromUTF8(isDiff ? "差分对布线 · Diff Pair" : "交互布线 · Routing"));
+        SetStaticTextIfChanged(m_subLbl, wxString::FromUTF8(
             inProg ? "走线中 · 双击 / V / * 放孔换层" : "点击焊盘或起点开始走线"));
 
         const std::string net = r.value("net_name", std::string());
         const std::string cls = r.value("net_class", std::string());
         const std::string dp  = r.value("diff_pair", std::string());
-        m_netNameLbl->SetLabel(wxString::FromUTF8(!dp.empty() ? dp : (net.empty() ? "待选取网络" : net)));
-        m_netClassLbl->SetLabel(wxString::FromUTF8(cls.empty() ? "Default" : cls));
+        SetStaticTextIfChanged(m_netNameLbl, wxString::FromUTF8(!dp.empty() ? dp : (net.empty() ? "待选取网络" : net)));
+        SetStaticTextIfChanged(m_netClassLbl, wxString::FromUTF8(cls.empty() ? "Default" : cls));
 
         const double lenMm = r.value("length_mm", 0.0);
         const double delPs = r.value("delay_ps", 0.0);
         const double zOhm  = r.value("z_ohm", 0.0);
-        m_lengthLbl->SetLabel(m_imperial
+        SetStaticTextIfChanged(m_lengthLbl, m_imperial
             ? wxString::Format("%.1f mil", lenMm / 0.0254)
             : wxString::Format("%.3f mm", lenMm));
         if (zOhm > 1.0)
-            m_delayLbl->SetLabel(wxString::Format("%.1f ps · %.1f Ω", delPs, zOhm));
+            SetStaticTextIfChanged(m_delayLbl, wxString::Format("%.1f ps · %.1f Ω", delPs, zOhm));
         else
-            m_delayLbl->SetLabel(wxString::Format("%.2f ps", delPs));
+            SetStaticTextIfChanged(m_delayLbl, wxString::Format("%.2f ps", delPs));
 
         if (r.contains("copper_layers") && r["copper_layers"].is_array() && m_layerBtn)
         {
@@ -852,8 +852,7 @@ public:
         setNum(m_widthInput.ctrl, trkW);
         setNum(m_diffGapInput.ctrl, dGap);
         setNum(m_diffViaGapInput.ctrl, dVGap);
-        if (m_diffRowPanel && m_diffRowPanel->IsShown() != isDiff)
-            m_diffRowPanel->Show(isDiff);
+        if (SetWindowShownIfChanged(m_diffRowPanel, isDiff)) layoutChanged = true;
 
         const std::string vt = r.value("via_type", std::string("through"));
         m_viaTypeSeg->SetSelectedIndex(vt == "blind" ? 1 : (vt == "micro" ? 2 : 0));
@@ -867,20 +866,21 @@ public:
         const std::string gl = r.value("gloss", std::string("medium"));
         m_glossSeg->SetSelectedIndex(gl == "low" ? 0 : (gl == "full" ? 2 : 1));
 
-        m_shoveViasChk->SetValue(r.value("shove_vias", true));
-        m_removeLoopsChk->SetValue(r.value("remove_loops", true));
-        m_smoothDragChk->SetValue(r.value("smooth_dragged", true));
-        m_showClrChk->SetValue(r.value("show_clearance", false));
+        SetCheckBoxIfChanged(m_shoveViasChk, r.value("shove_vias", true));
+        SetCheckBoxIfChanged(m_removeLoopsChk, r.value("remove_loops", true));
+        SetCheckBoxIfChanged(m_smoothDragChk, r.value("smooth_dragged", true));
+        SetCheckBoxIfChanged(m_showClrChk, r.value("show_clearance", false));
         if (m_autoRetGndChk)
         {
-            m_autoRetGndChk->SetValue(r.value("auto_return_gnd_vias", false));
-            if (m_autoRetGndChk->IsShown() != isDiff)
-                m_autoRetGndChk->Show(isDiff);
+            SetCheckBoxIfChanged(m_autoRetGndChk, r.value("auto_return_gnd_vias", false));
+            if (SetWindowShownIfChanged(m_autoRetGndChk, isDiff)) layoutChanged = true;
         }
 
         m_syncing = false;
-        SyncScrollWidthClamp(m_scroll);
-        Layout();
+        if (layoutChanged)
+        {
+            RefreshSequoiaVerticalScroll(m_scroll);
+        }
     }
 
     void ApplyTheme(bool aDark) override

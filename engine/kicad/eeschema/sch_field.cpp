@@ -337,14 +337,32 @@ SCH_FIELD::GetRenderCache( const wxString& forResolvedText, const VECTOR2I& forP
         if( !m_renderCache )
             m_renderCache = std::make_unique<SCH_FIELD_RENDER_CACHE_DATA>();
 
-        if( m_renderCache->glyphs.empty() )
+        const bool cacheStale = m_renderCache->glyphs.empty()
+                                || m_renderCache->font != font
+                                || m_renderCache->text != forResolvedText
+                                || m_renderCache->angle != aAttrs.m_Angle
+                                || m_renderCache->size != aAttrs.m_Size
+                                || m_renderCache->bold != aAttrs.m_Bold
+                                || m_renderCache->italic != aAttrs.m_Italic
+                                || m_renderCache->halign != aAttrs.m_Halign
+                                || m_renderCache->valign != aAttrs.m_Valign;
+
+        if( cacheStale )
         {
             m_renderCache->glyphs.clear();
 
             outlineFont->GetLinesAsGlyphs( &m_renderCache->glyphs, forResolvedText, forPosition, aAttrs,
                                            GetFontMetrics() );
 
-            m_renderCache->pos = forPosition;
+            m_renderCache->pos    = forPosition;
+            m_renderCache->font   = font;
+            m_renderCache->text   = forResolvedText;
+            m_renderCache->angle  = aAttrs.m_Angle;
+            m_renderCache->size   = aAttrs.m_Size;
+            m_renderCache->bold   = aAttrs.m_Bold;
+            m_renderCache->italic = aAttrs.m_Italic;
+            m_renderCache->halign = aAttrs.m_Halign;
+            m_renderCache->valign = aAttrs.m_Valign;
         }
 
         if( m_renderCache->pos != forPosition )
@@ -465,7 +483,7 @@ EDA_ANGLE SCH_FIELD::GetDrawRotation() const
 }
 
 
-const BOX2I SCH_FIELD::GetBoundingBox() const
+const BOX2I SCH_FIELD::GetLogicalBoundingBox() const
 {
     BOX2I bbox = GetTextBox( nullptr );
 
@@ -490,6 +508,62 @@ const BOX2I SCH_FIELD::GetBoundingBox() const
     bbox.Normalize();
 
     return bbox;
+}
+
+
+const BOX2I SCH_FIELD::GetBoundingBox() const
+{
+    const BOX2I logicalBox = GetLogicalBoundingBox();
+
+    KIFONT::FONT*  font  = GetDrawFont( nullptr );
+    const wxString shown = GetShownText( true );
+
+    if( font && font->IsOutline() && !shown.IsEmpty() )
+    {
+        TEXT_ATTRIBUTES attrs = GetAttributes();
+        if( m_parent && m_parent->Type() == SCH_SYMBOL_T
+            && ( m_id == FIELD_T::REFERENCE || m_id == FIELD_T::VALUE ) )
+        {
+            attrs.m_Bold = false;
+        }
+        attrs.m_Halign = GR_TEXT_H_ALIGN_CENTER;
+        attrs.m_Valign = GR_TEXT_V_ALIGN_CENTER;
+        attrs.m_Angle  = GetDrawRotation();
+
+        if( auto* cache = GetRenderCache( shown, logicalBox.Centre(), attrs ) )
+        {
+            BOX2I glyphBox;
+            bool  hasBox = false;
+
+            for( const auto& g : *cache )
+            {
+                if( !g )
+                    continue;
+                const BOX2D gb = g->BoundingBox();
+                if( gb.GetWidth() <= 0.0 && gb.GetHeight() <= 0.0 )
+                    continue;
+                const BOX2I gbi( VECTOR2I( KiROUND( gb.GetX() ), KiROUND( gb.GetY() ) ),
+                                 VECTOR2I( KiROUND( gb.GetWidth() ), KiROUND( gb.GetHeight() ) ) );
+                if( !hasBox )
+                {
+                    glyphBox = gbi;
+                    hasBox   = true;
+                }
+                else
+                {
+                    glyphBox.Merge( gbi );
+                }
+            }
+
+            if( hasBox )
+            {
+                glyphBox.Normalize();
+                return glyphBox;
+            }
+        }
+    }
+
+    return logicalBox;
 }
 
 
@@ -1322,7 +1396,7 @@ void SCH_FIELD::Plot( PLOTTER* aPlotter, bool aBackground, const SCH_PLOT_OPTS& 
          */
         hjustify = GR_TEXT_H_ALIGN_CENTER;
         vjustify = GR_TEXT_V_ALIGN_CENTER;
-        textpos = GetBoundingBox().Centre();
+        textpos = GetLogicalBoundingBox().Centre();
     }
     else if( m_parent && m_parent->Type() == LIB_SYMBOL_T )
     {

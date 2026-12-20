@@ -45,7 +45,9 @@ using namespace std::placeholders;
 #include <pcb_base_edit_frame.h>
 #include <pcb_edit_frame.h>
 #include <preview_items/ruler_item.h>
+#include <lixteen_snap_runtime.h>
 #include <lixteen_theme_bridge.h>
+#include <lixteen/pcb/progressive_net_select.h>
 #include <zone.h>
 #include <collectors.h>
 #include <dialog_filter_selection.h>
@@ -264,6 +266,8 @@ bool PCB_SELECTION_TOOL::Init()
     menu.AddItem( PCB_ACTIONS::lixteenZoneClearRegion,  pcbIdleCondition,           143 );
     menu.AddItem( PCB_ACTIONS::lixteenDxfOutlineOrigin, pcbIdleCondition,           144 );
     menu.AddItem( PCB_ACTIONS::lixteenGlobalFindNet,    pcbIdleCondition,           145 );
+    menu.AddItem( PCB_ACTIONS::lixteenModularReuse,     pcbIdleCondition,           146 );
+    menu.AddItem( PCB_ACTIONS::lixteenModularAutoCluster, pcbEmptyIdleCondition,    147 );
 
     menu.AddItem( ACTIONS::selectColumns,               tableCellSelection,  2 );
     menu.AddItem( ACTIONS::selectRows,                  tableCellSelection,  2 );
@@ -383,6 +387,15 @@ int PCB_SELECTION_TOOL::Main( const TOOL_EVENT& aEvent )
             LixteenDeleteMeasurement( LixteenGetMeasureRuntime().selectedId );
             m_frame->GetCanvas()->Refresh();
             continue;
+        }
+        else if( brd_editor && m_frame->ToolStackIsEmpty() && !m_selection.Empty()
+                 && ( ( evt->IsKeyPressed() && evt->KeyCode() == WXK_TAB
+                        && !evt->Modifier( MD_CTRL ) && !evt->Modifier( MD_ALT ) && !evt->Modifier( MD_SHIFT ) )
+                      || evt->IsAction( &PCB_ACTIONS::skip ) ) )
+        {
+            if( lixteenProgressiveTabSelectNet() )
+                continue;
+            evt->SetPassEvent();
         }
         else if( evt->IsMouseDown( BUT_LEFT ) )
         {
@@ -2949,6 +2962,192 @@ void PCB_SELECTION_TOOL::SelectAllItemsOnNet( int aNetCode, bool aSelect )
 }
 
 
+bool PCB_SELECTION_TOOL::lixteenProgressiveTabSelectNet()
+{
+    BOARD* brd = board();
+    if( !brd || m_selection.Empty() )
+        return false;
+
+    using namespace lixteen::pcb;
+
+    std::unordered_set<int> activeNets;
+    std::vector<uint64_t>   currentIds;
+    NetItemKind             seedKind = NetItemKind::Unknown;
+
+    for( EDA_ITEM* raw : m_selection.GetItems() )
+    {
+        if( !raw )
+            continue;
+
+        const uint64_t id = static_cast<uint64_t>( reinterpret_cast<uintptr_t>( raw ) );
+        switch( raw->Type() )
+        {
+        case PCB_TRACE_T:
+        case PCB_ARC_T:
+        {
+            auto* tr = static_cast<PCB_TRACK*>( raw );
+            if( tr->GetNetCode() > 0 )
+            {
+                activeNets.insert( tr->GetNetCode() );
+                currentIds.push_back( id );
+                if( seedKind == NetItemKind::Unknown )
+                    seedKind = ( raw->Type() == PCB_ARC_T ) ? NetItemKind::Arc : NetItemKind::Track;
+            }
+            break;
+        }
+        case PCB_VIA_T:
+        {
+            auto* via = static_cast<PCB_VIA*>( raw );
+            if( via->GetNetCode() > 0 )
+            {
+                activeNets.insert( via->GetNetCode() );
+                currentIds.push_back( id );
+                if( seedKind == NetItemKind::Unknown )
+                    seedKind = NetItemKind::Via;
+            }
+            break;
+        }
+        case PCB_ZONE_T:
+        {
+            auto* zn = static_cast<ZONE*>( raw );
+            if( !zn->GetIsRuleArea() && zn->GetNetCode() > 0 )
+            {
+                activeNets.insert( zn->GetNetCode() );
+                currentIds.push_back( id );
+                if( seedKind == NetItemKind::Unknown )
+                    seedKind = NetItemKind::Zone;
+            }
+            break;
+        }
+        case PCB_PAD_T:
+        {
+            auto* pad = static_cast<PAD*>( raw );
+            if( pad->GetNetCode() > 0 )
+            {
+                activeNets.insert( pad->GetNetCode() );
+                currentIds.push_back( id );
+                if( seedKind == NetItemKind::Unknown )
+                    seedKind = NetItemKind::Pad;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+
+    if( activeNets.empty() || currentIds.empty() )
+        return false;
+
+    ProgressiveNetGraph                         graph;
+    std::unordered_map<uint64_t, BOARD_ITEM*>   idToItem;
+
+    for( PCB_TRACK* tr : brd->Tracks() )
+    {
+        if( !tr || !activeNets.count( tr->GetNetCode() ) )
+            continue;
+        const uint64_t id = static_cast<uint64_t>( reinterpret_cast<uintptr_t>( tr ) );
+        idToItem[id]      = tr;
+
+        if( tr->Type() == PCB_VIA_T )
+        {
+            auto*        via = static_cast<PCB_VIA*>( tr );
+            NetSelectVia v;
+            v.id       = id;
+            v.net_code = via->GetNetCode();
+            v.x_mm     = pcbIUScale.IUTomm( via->GetPosition().x );
+            v.y_mm     = pcbIUScale.IUTomm( via->GetPosition().y );
+            v.dia_mm   = pcbIUScale.IUTomm( via->GetWidth() );
+            const LSET viaCu = via->GetLayerSet() & LSET::AllCuMask();
+            for( PCB_LAYER_ID lid : viaCu.CuStack() )
+                v.layers.push_back( static_cast<int>( lid ) );
+            graph.vias.push_back( std::move( v ) );
+        }
+        else
+        {
+            NetSelectTrack t;
+            t.id       = id;
+            t.net_code = tr->GetNetCode();
+            t.layer_id = static_cast<int>( tr->GetLayer() );
+            t.x1_mm    = pcbIUScale.IUTomm( tr->GetStart().x );
+            t.y1_mm    = pcbIUScale.IUTomm( tr->GetStart().y );
+            t.x2_mm    = pcbIUScale.IUTomm( tr->GetEnd().x );
+            t.y2_mm    = pcbIUScale.IUTomm( tr->GetEnd().y );
+            t.width_mm = pcbIUScale.IUTomm( tr->GetWidth() );
+            graph.tracks.push_back( std::move( t ) );
+        }
+    }
+
+    for( ZONE* zn : brd->Zones() )
+    {
+        if( !zn || zn->GetIsRuleArea() || !activeNets.count( zn->GetNetCode() ) )
+            continue;
+        const uint64_t id = static_cast<uint64_t>( reinterpret_cast<uintptr_t>( zn ) );
+        idToItem[id]      = zn;
+
+        NetSelectZone z;
+        z.id           = id;
+        z.net_code     = zn->GetNetCode();
+        z.is_rule_area = zn->GetIsRuleArea();
+        const LSET znCu = zn->GetLayerSet() & LSET::AllCuMask();
+        for( PCB_LAYER_ID lid : znCu.CuStack() )
+            z.layers.push_back( static_cast<int>( lid ) );
+        if( zn->Outline() && zn->Outline()->OutlineCount() > 0 )
+        {
+            const BOX2I bb = zn->Outline()->BBox();
+            z.min_x_mm     = pcbIUScale.IUTomm( bb.GetLeft() );
+            z.min_y_mm     = pcbIUScale.IUTomm( bb.GetTop() );
+            z.max_x_mm     = pcbIUScale.IUTomm( bb.GetRight() );
+            z.max_y_mm     = pcbIUScale.IUTomm( bb.GetBottom() );
+        }
+        graph.zones.push_back( std::move( z ) );
+    }
+
+    const ProgressiveTabResult res = ComputeProgressiveTabNetSelection( graph, currentIds, seedKind );
+    if( res.selected_ids.empty() )
+        return false;
+
+    bool added = false;
+    for( uint64_t id : res.selected_ids )
+    {
+        auto it = idToItem.find( id );
+        if( it != idToItem.end() && it->second && !it->second->IsSelected() )
+        {
+            select( it->second );
+            added = true;
+        }
+    }
+
+    if( added )
+    {
+        m_toolMgr->ProcessEvent( EVENTS::SelectedEvent );
+        if( m_frame && m_frame->GetCanvas() )
+            m_frame->GetCanvas()->ForceRefresh();
+    }
+
+    if( m_frame )
+    {
+        wxString netLbl;
+        if( NETINFO_ITEM* ni = brd->FindNet( res.net_code ) )
+            netLbl = ni->GetShortNetname();
+        if( res.stage == ProgressiveTabStage::SameLayerToTransition )
+        {
+            m_frame->SetStatusText( wxString::Format(
+                wxString::FromUTF8( "Tab 选网 [%s]：已选至换层处（%d 段走线 · %d 个过孔），再按 Tab 跨层并识别同网覆铜" ),
+                netLbl, res.track_count, res.via_count ) );
+        }
+        else
+        {
+            m_frame->SetStatusText( wxString::Format(
+                wxString::FromUTF8( "Tab 选网 [%s]：已选全网连接（%d 段走线 · %d 个过孔 · %d 块同网覆铜）" ),
+                netLbl, res.track_count, res.via_count, res.zone_count ) );
+        }
+    }
+
+    return true;
+}
+
+
 int PCB_SELECTION_TOOL::selectNet( const TOOL_EVENT& aEvent )
 {
     bool select = aEvent.IsAction( &PCB_ACTIONS::selectNet );
@@ -4344,6 +4543,12 @@ int PCB_SELECTION_TOOL::hitTestDistance( const VECTOR2I& aWhere, BOARD_ITEM* aIt
         // Add a bit of slop to text-shapes
         if( text->GetEffectiveTextShape()->Collide( loc, aMaxDistance, &distance ) )
             distance = std::clamp( distance - ( aMaxDistance / 2 ), 0, distance );
+
+        // When full-character-box picking is enabled, clicking anywhere inside the tight
+        // glyph bounding box (including open counters of letters like '2' over a filled
+        // copper zone) must stay competitive with distance=0 zones instead of getting pruned.
+        if( LixteenGetSnapConfig().full_text_box_pick && text->TextHitTest( aWhere, 0 ) )
+            distance = 0;
 
         break;
     }

@@ -160,4 +160,11 @@ if (Test-Path -LiteralPath $repoFontsDir) {
     New-Item -ItemType Directory -Force -Path $buildFontsDir | Out-Null
     Copy-Item -Path (Join-Path $repoFontsDir '*') -Destination $buildFontsDir -Force
 }
+
+$repoHelpDir = Join-Path $repoRoot 'assets\help'
+if (Test-Path -LiteralPath $repoHelpDir) {
+    $buildHelpDir = Join-Path $buildDir 'kicad\assets\help'
+    New-Item -ItemType Directory -Force -Path $buildHelpDir | Out-Null
+    Copy-Item -Path (Join-Path $repoHelpDir '*') -Destination $buildHelpDir -Recurse -Force
+}
 exit 0

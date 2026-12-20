@@ -33,6 +33,7 @@
 #include <design_block.h>
 #include <dialogs/dialog_symbol_fields_table.h>
 #include <dialogs/dialog_eeschema_page_settings.h>
+#include "../lixteen/sch_titleblock_dialog.h"
 #include <dialogs/dialog_paste_special.h>
 #include <dialogs/dialog_plot_schematic.h>
 #include <dialogs/dialog_symbol_remap.h>
@@ -516,18 +517,19 @@ int SCH_EDITOR_CONTROL::PageSetup( const TOOL_EVENT& aEvent )
     undoCmd.SetDescription( _( "Page Settings" ) );
     m_frame->SaveCopyInUndoList( undoCmd, UNDO_REDO::PAGESETTINGS, false );
 
-    DIALOG_EESCHEMA_PAGE_SETTINGS dlg( m_frame, m_frame->Schematic().GetEmbeddedFiles(),
-                                       VECTOR2I( MAX_PAGE_SIZE_EESCHEMA_MILS, MAX_PAGE_SIZE_EESCHEMA_MILS ) );
-    dlg.SetWksFileName( BASE_SCREEN::m_DrawingSheetFileName );
+    lixteen::sch_ui::LIXTEEN_SCH_TITLEBLOCK_DIALOG dlg( m_frame );
 
     if( dlg.ShowModal() == wxID_OK )
     {
-        // Update text variables
-        m_frame->GetCanvas()->GetView()->MarkDirty();
-        m_frame->GetCanvas()->GetView()->UpdateAllItems( KIGFX::REPAINT );
-        m_frame->GetCanvas()->Refresh();
+        dlg.ApplyToFrame();
 
-        m_frame->OnModify();
+        // Update text variables & redraw drawing sheet immediately
+        if( m_frame->GetCanvas() && m_frame->GetCanvas()->GetView() )
+        {
+            m_frame->GetCanvas()->GetView()->MarkDirty();
+            m_frame->GetCanvas()->GetView()->UpdateAllItems( KIGFX::REPAINT );
+            m_frame->GetCanvas()->Refresh();
+        }
     }
     else
     {

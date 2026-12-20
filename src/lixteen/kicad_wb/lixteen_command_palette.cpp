@@ -320,10 +320,8 @@ private:
         };
 
         m_slots.clear();
-        wxFont f = GetFont();
-        f.SetPointSize(std::max(8, f.GetPointSize() - 1));
-        wxFont fb = f;
-        fb.SetWeight(wxFONTWEIGHT_SEMIBOLD);
+        const wxFont f  = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_NORMAL);
+        const wxFont fb = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_SEMIBOLD);
 
         double curX  = FromDIP(14);
         const double pillH = FromDIP(22);
@@ -411,9 +409,7 @@ private:
         gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(pal.btnCapsuleBorder, 1.0)));
         gc->DrawRoundedRectangle(capX + 0.5, capY + 0.5, capW - 1.0, capH - 1.0, FromDIP(5));
 
-        wxFont kf = GetFont();
-        kf.SetPointSize(std::max(8, kf.GetPointSize() - 1));
-        kf.SetWeight(wxFONTWEIGHT_SEMIBOLD);
+        const wxFont kf = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_SEMIBOLD);
         gc->SetFont(kf, pal.textSecondary);
         double tw = 0.0, th = 0.0;
         const wxString escTxt = wxS("ESC");
@@ -522,9 +518,7 @@ protected:
             {
                 return;
             }
-            wxFont bf = GetFont();
-            bf.SetPointSize(std::max(8, bf.GetPointSize() - 1));
-            bf.SetWeight(wxFONTWEIGHT_SEMIBOLD);
+            const wxFont bf = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BADGE_MICRO, wxFONTWEIGHT_SEMIBOLD);
             const wxString wxTxt = wxString::FromUTF8(aTxt);
             double bw = 0.0, bh = 0.0;
             const wxColour pillFg = selected
@@ -557,9 +551,7 @@ protected:
 
         if (!item.shortcut.empty())
         {
-            wxFont sf = GetFont();
-            sf.SetPointSize(std::max(8, sf.GetPointSize() - 1));
-            sf.SetWeight(wxFONTWEIGHT_MEDIUM);
+            const wxFont sf = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_MEDIUM);
             const wxString scTxt = wxString::FromUTF8(item.shortcut);
             double         stw = 0.0, sth = 0.0;
             gc->SetFont(sf, selected ? wxColour(255, 255, 255, 224) : pal.textSecondary);
@@ -581,8 +573,7 @@ protected:
 
         if (!item.category.empty())
         {
-            wxFont cf = GetFont();
-            cf.SetPointSize(std::max(8, cf.GetPointSize() - 1));
+            const wxFont cf = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
             const wxString catTxt = wxString::FromUTF8(item.category);
             double         ctw = 0.0, cth = 0.0;
             const wxColour catFg = selected
@@ -620,8 +611,7 @@ protected:
 
         if (!item.subtitle.empty())
         {
-            wxFont subF = GetFont();
-            subF.SetPointSize(std::max(8, subF.GetPointSize() - 1));
+            const wxFont subF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
             const wxString subTxt = wxString::FromUTF8(item.subtitle);
             double sw = 0.0, sh = 0.0;
             gc->SetFont(subF, subCol);
@@ -695,8 +685,7 @@ private:
         gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(pal.hairline, 1.0)));
         gc->StrokeLine(0.0, 0.5, static_cast<double>(sz.x), 0.5);
 
-        wxFont f = GetFont();
-        f.SetPointSize(std::max(8, f.GetPointSize() - 1));
+        const wxFont f = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
         gc->SetFont(f, pal.textSecondary);
 
         const wxString leftTxt = wxString::FromUTF8("匹配 " + std::to_string(m_count) + " 项对象 / 图纸 / 命令");
@@ -941,19 +930,19 @@ std::vector<SpotlightCommandItem> BuildSpotlightCommandCatalog(
 
     // 4. ECO, Verification & AI Assistant
     items.push_back({
-        "eco.update_pcb", "同步检查", "一键静默同步原理图到 PCB (无弹窗 · 含阻抗重算)",
-        "eco update pcb sync silent 更新 同步 静默", aHost->GetEffectiveShortcut("lixteen.sync_sch_to_pcb"), MacIconId::SyncEco,
-        [aHost]() { (void)aHost->RunSilentOneClickEcoSync(true); }
+        "eco.update_pcb", "同步检查", "原理图 → PCB 同步与变更审查 (ECO)...",
+        "eco update pcb sync review validate 更新 同步 审查 变更", aHost->GetEffectiveShortcut("lixteen.sync_sch_to_pcb"), MacIconId::SyncEco,
+        [aHost]() { (void)aHost->OpenInteractiveEcoSyncDialog(true); }
     });
     items.push_back({
-        "eco.update_pcb_dialog", "同步检查", "同步预览选项 (高级 ECO 弹窗)...",
-        "eco update pcb dialog preview modal 同步 预览 弹窗", aHost->GetEffectiveShortcut("lixteen.sync_sch_to_pcb_dialog"), MacIconId::DesignRules,
-        [aHost]() { aHost->RunEditorAction(FRAME_SCH, "common.Control.updatePcbFromSchematic", true); }
-    });
-    items.push_back({
-        "verify.erc_drc", "同步检查", "立即运行 ERC + DRC 全板规则检查",
+        "verify.erc_drc", "同步检查", "运行规则检查 (配置检查项 · DRC / ERC)...",
         "erc drc verify check 规则 检查", aHost->GetEffectiveShortcut("lixteen.run_erc_drc"), MacIconId::RuleCheck,
-        [aHost]() { aHost->RunLiveChecks(true, true); }
+        [aHost]() {
+            if (aHost->ActiveDocumentKind() == lixteen::workbench::DocumentKind::Schematic)
+                aHost->OpenInteractiveErcDialog();
+            else
+                aHost->OpenInteractiveDrcDialog();
+        }
     });
     items.push_back({
         "ai.review", "设计助手", "启动设计规范深度检查",
@@ -1431,6 +1420,12 @@ std::vector<SpotlightCommandItem> BuildSpotlightCommandCatalog(
         [aHost]() { aHost->SetShowFootprintBadge(!aHost->GetUiPreferences().show_footprint_badge); }
     });
     items.push_back({
+        "help.center", "帮助指南", "打开帮助中心与交互教程 (F1)...",
+        "help center guide manual tutorial demo quickstart 帮助 教程 指南 演示 上手 快捷键",
+        aHost->GetEffectiveShortcut("lixteen.open_help_center"), MacIconId::HomeWelcome,
+        [aHost]() { aHost->ShowHelpCenterDialog("quickstart"); }
+    });
+    items.push_back({
         "help.shortcuts", "帮助指南", "打开快捷键速查与自定义中心...",
         "help shortcuts keymap ad 快捷键 帮助 自定义",
         aHost->GetEffectiveShortcut("lixteen.open_hotkeys_dialog"), MacIconId::CommandKey,
@@ -1748,9 +1743,7 @@ void ShowMacQuickFindModal(wxWindow* aParent,
                                       wxTE_PROCESS_ENTER | wxBORDER_NONE);
     searchCtrl->SetBackgroundColour(pal.chromeBg);
     searchCtrl->SetForegroundColour(pal.textPrimary);
-    wxFont sf = dlg.GetFont();
-    sf.SetPointSize(std::max(10, sf.GetPointSize() + 1));
-    searchCtrl->SetFont(sf);
+    LixteenSetWindowFontRole(searchCtrl, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_NORMAL);
     searchCtrl->SetHint(wxString::FromUTF8("输入位号(U1/R12)、网络(VCC_3V3)、引脚、图纸或命令..."));
     if (!aInitialQuery.empty())
     {
@@ -1800,7 +1793,7 @@ void ShowMacQuickFindModal(wxWindow* aParent,
             {
                 SpotlightCommandItem cmdItem;
                 cmdItem.id       = "pcb.quick_move_cmd";
-                cmdItem.category = "坐标指令 (AD/Allegro)";
+                cmdItem.category = "精准坐标移动指令";
                 cmdItem.title    = "执行坐标移动指令: " + qStr;
                 cmdItem.keywords = qStr;
                 cmdItem.shortcut = "Enter";

@@ -412,6 +412,9 @@ public:
             // Target has to be redrawn after changing its visibility
             MarkTargetDirty( layer.target );
             layer.visible = aVisible;
+
+            if( aLayer >= 0 && aLayer < VIEW_MAX_LAYERS )
+                m_layerVisibleCache[aLayer] = aVisible;
         }
     }
 
@@ -422,6 +425,9 @@ public:
      */
     inline bool IsLayerVisible( int aLayer ) const
     {
+        if( aLayer >= 0 && aLayer < VIEW_MAX_LAYERS )
+            return m_layerVisibleCache[aLayer];
+
         auto it = m_layers.find( aLayer );
 
         if( it == m_layers.end() )
@@ -503,6 +509,9 @@ public:
             return;
 
         it->second.target = aTarget;
+
+        if( aLayer >= 0 && aLayer < VIEW_MAX_LAYERS )
+            m_layerCachedCache[aLayer] = ( aTarget == TARGET_CACHED );
     }
 
     /**
@@ -654,6 +663,9 @@ public:
     /// Return true if the layer is cached.
     inline bool IsCached( int aLayer ) const
     {
+        if( aLayer >= 0 && aLayer < VIEW_MAX_LAYERS )
+            return m_layerCachedCache[aLayer];
+
         auto it = m_layers.find( aLayer );
 
         if( it == m_layers.end() )
@@ -888,8 +900,15 @@ protected:
     /// Whether to use rendering order modifier or not.
     bool                               m_enableOrderModifier;
 
+    /// Synchronize flat O(1) visibility/cached lookup caches from m_layers.
+    void syncLayerFastCaches();
+
     /// The set of possible displayed layers and its properties.
     std::map<int, VIEW_LAYER>          m_layers;
+
+    /// Direct-indexed O(1) fast caches eliminating 900k+ std::map lookups per zoom/pan frame.
+    bool                               m_layerVisibleCache[VIEW_MAX_LAYERS];
+    bool                               m_layerCachedCache[VIEW_MAX_LAYERS];
 
     /// Sorted list of pointers to members of m_layers.
     std::vector<VIEW_LAYER*>           m_orderedLayers;

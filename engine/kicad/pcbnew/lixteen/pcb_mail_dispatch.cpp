@@ -33,6 +33,7 @@
 #include <richio.h>
 #include <tool/tool_manager.h>
 #include <tools/pcb_actions.h>
+#include <lixteen/pcb/drc_check_profile.h>
 #include <tools/pcb_grid_helper.h>
 #include <tools/pcb_selection_tool.h>
 #include <router/pns_drag_algo.h>
@@ -106,6 +107,7 @@
 #include <lixteen/sim/sim_types.h>
 #include <view/view_overlay.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <board_stackup_manager/panel_board_stackup.h>
 #include <board_stackup_manager/stackup_predefined_prms.h>
 #include <import_gfx/dxf_import_plugin.h>
@@ -140,11 +142,175 @@ void PCB_EDIT_FRAME::lixteenHandleRunCheckMail( std::string& payload )
     if( handled ) return;
     lixteenHandlePcbEditAiMail( payload, handled );
     if( handled ) return;
+    lixteenHandlePcbModularLayoutMail( payload, handled );
+    if( handled ) return;
 
-    // Default fallback: run PCB DRC check and return serialized diagnostics.
+    // Default fallback: run PCB DRC check (supports LIXTEEN_RUN_PCB_DRC:<profile>,
+    // LIXTEEN_RUN_DRC_SELECTIVE:<json>, and LIXTEEN_COLLECT_EXISTING_PCB_DRC)
     BOARD* board = GetBoard();
     do
     {
+        auto serializeCurrentMarkers =
+                [&]( bool aIncludeUnconnected, bool aIncludeParity, bool aIncludeImpedance ) -> std::string
+                {
+                    std::vector<lixteen::workbench::DiagnosticEntry> entries;
+                    if( !board )
+                        return lixteen::workbench::SerializeEntriesPayload( entries );
+
+                    auto collectProvider =
+                            [&]( DRC_ITEMS_PROVIDER& aProvider, bool aForceUnconnected )
+                            {
+                                aProvider.SetSeverities( RPT_SEVERITY_ERROR | RPT_SEVERITY_WARNING );
+
+                                for( int i = 0; i < aProvider.GetCount(); ++i )
+                                {
+                                    std::shared_ptr<RC_ITEM> rcItem = aProvider.GetItem( i );
+
+                                    if( !rcItem )
+                                        continue;
+
+                                    PCB_MARKER* marker = dynamic_cast<PCB_MARKER*>( rcItem->GetParent() );
+
+                                    if( marker && marker->IsExcluded() )
+                                        continue;
+
+                                    lixteen::workbench::DiagnosticEntry entry;
+                                    entry.source = lixteen::workbench::DiagnosticSource::Drc;
+
+                                    if( aForceUnconnected )
+                                    {
+                                        entry.severity = lixteen::workbench::DiagnosticSeverity::Unconnected;
+                                    }
+                                    else if( marker && marker->GetSeverity() == RPT_SEVERITY_WARNING )
+                                    {
+                                        entry.severity = lixteen::workbench::DiagnosticSeverity::Warning;
+                                    }
+                                    else
+                                    {
+                                        entry.severity = lixteen::workbench::DiagnosticSeverity::Error;
+                                    }
+
+                                    entry.code   = rcItem->GetSettingsKey().ToStdString();
+                                    entry.title  = rcItem->GetErrorText( true ).ToUTF8().data();
+                                    entry.detail = rcItem->GetErrorMessage( true ).ToUTF8().data();
+
+                                    KIID        mainUuid   = rcItem->GetMainItemID();
+                                    KIID        auxUuid    = rcItem->GetAuxItemID();
+                                    KIID        targetUuid = ( mainUuid != niluuid ) ? mainUuid
+                                                                                     : ( marker ? marker->GetUUID() : niluuid );
+                                    BOARD_ITEM* resolved = ( targetUuid != niluuid )
+                                                                   ? board->ResolveItem( targetUuid, true )
+                                                                   : nullptr;
+
+                                    PCB_LAYER_ID layer = UNDEFINED_LAYER;
+
+                                    if( marker && marker->GetLayer() > UNDEFINED_LAYER )
+                                        layer = marker->GetLayer();
+                                    else if( resolved && resolved->GetLayerSet().any() )
+                                        layer = resolved->GetLayerSet().Seq().front();
+
+                                    VECTOR2I pos = marker ? marker->GetPosition()
+                                                          : ( resolved ? resolved->GetPosition() : VECTOR2I( 0, 0 ) );
+
+                                    wxString layerName = ( layer >= 0 && layer < PCB_LAYER_ID_COUNT )
+                                                                 ? board->GetLayerName( layer )
+                                                                 : wxString( "PCB" );
+                                    wxString locStr = wxString::Format( "%s (%.2f, %.2f mm)", layerName,
+                                                                        pcbIUScale.IUTomm( pos.x ),
+                                                                        pcbIUScale.IUTomm( pos.y ) );
+
+                                    entry.location             = locStr.ToUTF8().data();
+                                    entry.target.document      = lixteen::workbench::DocumentKind::Pcb;
+                                    entry.target.item_uuid     = ( targetUuid != niluuid ) ? targetUuid.AsString().ToStdString() : std::string();
+                                    entry.target.aux_item_uuid = ( auxUuid != niluuid ) ? auxUuid.AsString().ToStdString() : std::string();
+                                    entry.target.layer_id      = static_cast<int>( layer );
+                                    entry.target.pos_x_iu      = pos.x;
+                                    entry.target.pos_y_iu      = pos.y;
+
+                                    entries.push_back( std::move( entry ) );
+                                }
+                            };
+
+                    DRC_ITEMS_PROVIDER markersProvider( board, MARKER_BASE::MARKER_DRC,
+                                                        MARKER_BASE::MARKER_DRAWING_SHEET );
+                    DRC_ITEMS_PROVIDER ratsnestProvider( board, MARKER_BASE::MARKER_RATSNEST );
+                    DRC_ITEMS_PROVIDER parityProvider( board, MARKER_BASE::MARKER_PARITY );
+
+                    collectProvider( markersProvider, false );
+                    if( aIncludeUnconnected )
+                        collectProvider( ratsnestProvider, true );
+                    if( aIncludeParity )
+                        collectProvider( parityProvider, false );
+
+                    if( aIncludeImpedance )
+                    {
+                        for( auto& impEntry : LixteenEvaluateBoardImpedanceDrc( board, Prj() ) )
+                            entries.push_back( std::move( impEntry ) );
+                    }
+                    return lixteen::workbench::SerializeEntriesPayload( entries );
+                };
+
+        if( payload == "LIXTEEN_COLLECT_EXISTING_PCB_DRC" )
+        {
+            payload = serializeCurrentMarkers( true, true, false );
+            break;
+        }
+
+        bool                            isSelective          = false;
+        bool                            useDisabledSet       = false;
+        std::unordered_set<std::string> enabledProviders;
+        std::unordered_set<std::string> disabledProviders;
+        bool                            refillZones          = false;
+        bool                            reportAllTrackErrors = false;
+        bool                            testFootprints       = false;
+        bool                            runImpedance         = true;
+        bool                            runConnectivity      = true;
+        bool                            runParity            = true;
+
+        if( payload.rfind( "LIXTEEN_RUN_PCB_DRC:", 0 ) == 0 )
+        {
+            const lixteen::pcb::DrcRunProfile prof =
+                    lixteen::pcb::DeserializeDrcRunProfileJson( payload.substr( 20 ) );
+            useDisabledSet       = true;
+            disabledProviders    = lixteen::pcb::BuildDisabledDrcProviders( prof );
+            refillZones          = prof.refill_zones;
+            reportAllTrackErrors = prof.report_all_track_errors;
+            runImpedance         = lixteen::pcb::IsDrcImpedanceCheckEnabled( prof );
+            runConnectivity      = prof.IsItemEnabled( "connectivity" );
+            const bool wantSchParity = lixteen::pcb::IsDrcSchematicParityEnabled( prof );
+            const bool wantLibParity = prof.IsItemEnabled( "lib_parity" );
+            testFootprints       = ( wantSchParity || wantLibParity );
+            runParity            = wantSchParity;
+        }
+        else if( payload.rfind( "LIXTEEN_RUN_DRC_SELECTIVE:", 0 ) == 0 )
+        {
+            const nlohmann::json req = nlohmann::json::parse(
+                    payload.substr( sizeof( "LIXTEEN_RUN_DRC_SELECTIVE:" ) - 1 ), nullptr, false );
+            if( req.is_object() )
+            {
+                isSelective          = true;
+                refillZones          = req.value( "refill_zones", false );
+                reportAllTrackErrors = req.value( "report_all_track_errors", false );
+                runImpedance         = req.value( "run_impedance", true );
+                testFootprints       = req.value( "test_footprints", false );
+                if( req.contains( "enabled_providers" ) && req["enabled_providers"].is_array() )
+                {
+                    for( const auto& item : req["enabled_providers"] )
+                    {
+                        if( item.is_string() )
+                            enabledProviders.insert( item.get<std::string>() );
+                    }
+                }
+                if( enabledProviders.count( "library_parity" ) > 0 ||
+                    enabledProviders.count( "footprint checks" ) > 0 )
+                {
+                    testFootprints = true;
+                }
+                runConnectivity = ( enabledProviders.count( "connectivity" ) > 0 );
+                runParity       = ( enabledProviders.count( "schematic_parity" ) > 0 || testFootprints );
+            }
+        }
+
         DRC_TOOL* drcTool = m_toolManager ? m_toolManager->GetTool<DRC_TOOL>() : nullptr;
 
         if( !board || !drcTool )
@@ -200,100 +366,33 @@ void PCB_EDIT_FRAME::lixteenHandleRunCheckMail( std::string& payload )
             drcTool->GetDRCEngine()->SetDrawingSheet( GetCanvas()->GetDrawingSheet() );
 
         LIXTEEN_PCB_SILENT_PROGRESS_REPORTER reporter;
-        drcTool->RunTests( &reporter, false, false, false );
-
-        std::vector<lixteen::workbench::DiagnosticEntry> entries;
-
-        auto collectProvider =
-                [&]( DRC_ITEMS_PROVIDER& aProvider, bool aForceUnconnected )
+        struct ProviderFilterGuard
+        {
+            std::shared_ptr<DRC_ENGINE> engine;
+            ~ProviderFilterGuard()
+            {
+                if( engine )
                 {
-                    aProvider.SetSeverities( RPT_SEVERITY_ERROR | RPT_SEVERITY_WARNING );
+                    engine->SetEnabledProviders( nullptr );
+                    engine->ClearDisabledProviders();
+                }
+            }
+        } filterGuard{ drcTool->GetDRCEngine() };
 
-                    for( int i = 0; i < aProvider.GetCount(); ++i )
-                    {
-                        std::shared_ptr<RC_ITEM> rcItem = aProvider.GetItem( i );
+        if( isSelective )
+            drcTool->GetDRCEngine()->SetEnabledProviders( &enabledProviders );
+        if( useDisabledSet )
+            drcTool->GetDRCEngine()->SetDisabledProviders( disabledProviders );
 
-                        if( !rcItem )
-                            continue;
-
-                        PCB_MARKER* marker = dynamic_cast<PCB_MARKER*>( rcItem->GetParent() );
-
-                        if( marker && marker->IsExcluded() )
-                            continue;
-
-                        lixteen::workbench::DiagnosticEntry entry;
-                        entry.source = lixteen::workbench::DiagnosticSource::Drc;
-
-                        if( aForceUnconnected )
-                        {
-                            entry.severity = lixteen::workbench::DiagnosticSeverity::Unconnected;
-                        }
-                        else if( marker && marker->GetSeverity() == RPT_SEVERITY_WARNING )
-                        {
-                            entry.severity = lixteen::workbench::DiagnosticSeverity::Warning;
-                        }
-                        else
-                        {
-                            entry.severity = lixteen::workbench::DiagnosticSeverity::Error;
-                        }
-
-                        entry.code   = rcItem->GetSettingsKey().ToStdString();
-                        entry.title  = rcItem->GetErrorText( true ).ToUTF8().data();
-                        entry.detail = rcItem->GetErrorMessage( true ).ToUTF8().data();
-
-                        KIID        mainUuid   = rcItem->GetMainItemID();
-                        KIID        auxUuid    = rcItem->GetAuxItemID();
-                        KIID        targetUuid = ( mainUuid != niluuid ) ? mainUuid
-                                                                         : ( marker ? marker->GetUUID() : niluuid );
-                        BOARD_ITEM* resolved = ( targetUuid != niluuid )
-                                                       ? board->ResolveItem( targetUuid, true )
-                                                       : nullptr;
-
-                        PCB_LAYER_ID layer = UNDEFINED_LAYER;
-
-                        if( marker && marker->GetLayer() > UNDEFINED_LAYER )
-                            layer = marker->GetLayer();
-                        else if( resolved && resolved->GetLayerSet().any() )
-                            layer = resolved->GetLayerSet().Seq().front();
-
-                        VECTOR2I pos = marker ? marker->GetPosition()
-                                              : ( resolved ? resolved->GetPosition() : VECTOR2I( 0, 0 ) );
-
-                        wxString layerName = ( layer >= 0 && layer < PCB_LAYER_ID_COUNT )
-                                                     ? board->GetLayerName( layer )
-                                                     : wxString( "PCB" );
-                        wxString locStr = wxString::Format( "%s (%.2f, %.2f mm)", layerName,
-                                                            pcbIUScale.IUTomm( pos.x ),
-                                                            pcbIUScale.IUTomm( pos.y ) );
-
-                        entry.location             = locStr.ToUTF8().data();
-                        entry.target.document      = lixteen::workbench::DocumentKind::Pcb;
-                        entry.target.item_uuid     = ( targetUuid != niluuid ) ? targetUuid.AsString().ToStdString() : std::string();
-                        entry.target.aux_item_uuid = ( auxUuid != niluuid ) ? auxUuid.AsString().ToStdString() : std::string();
-                        entry.target.layer_id      = static_cast<int>( layer );
-                        entry.target.pos_x_iu      = pos.x;
-                        entry.target.pos_y_iu      = pos.y;
-
-                        entries.push_back( std::move( entry ) );
-                    }
-                };
-
-        DRC_ITEMS_PROVIDER markersProvider( board, MARKER_BASE::MARKER_DRC,
-                                            MARKER_BASE::MARKER_DRAWING_SHEET );
-        DRC_ITEMS_PROVIDER ratsnestProvider( board, MARKER_BASE::MARKER_RATSNEST );
-        DRC_ITEMS_PROVIDER parityProvider( board, MARKER_BASE::MARKER_PARITY );
-
-        collectProvider( markersProvider, false );
-        collectProvider( ratsnestProvider, true );
-        collectProvider( parityProvider, false );
-
-        for( auto& impEntry : LixteenEvaluateBoardImpedanceDrc( board, Prj() ) )
-            entries.push_back( std::move( impEntry ) );
+        drcTool->RunTests( &reporter, refillZones, reportAllTrackErrors, testFootprints );
 
         if( GetCanvas() )
             GetCanvas()->Refresh();
 
-        payload = lixteen::workbench::SerializeEntriesPayload( entries );
+        payload = serializeCurrentMarkers(
+                ( !isSelective && !useDisabledSet ) || runConnectivity,
+                ( !isSelective && !useDisabledSet ) || runParity,
+                runImpedance );
         break;
     } while( false );
 }

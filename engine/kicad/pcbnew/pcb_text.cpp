@@ -419,8 +419,61 @@ void PCB_TEXT::KeepUpright()
 }
 
 
+bool PCB_TEXT::GetTightGlyphBoundingBox( BOX2I& aOutBox ) const
+{
+    KIFONT::FONT*  font  = GetDrawFont( nullptr );
+    const wxString shown = GetShownText( true );
+
+    if( !font || !font->IsOutline() || shown.IsEmpty() )
+        return false;
+
+    auto* cache = GetRenderCache( font, shown );
+    if( !cache || cache->empty() )
+        return false;
+
+    BOX2I glyphBox;
+    bool  hasBox = false;
+
+    for( const auto& g : *cache )
+    {
+        if( !g )
+            continue;
+        const BOX2D gb = g->BoundingBox();
+        if( gb.GetWidth() <= 0.0 && gb.GetHeight() <= 0.0 )
+            continue;
+        const BOX2I gbi( VECTOR2I( KiROUND( gb.GetX() ), KiROUND( gb.GetY() ) ),
+                         VECTOR2I( KiROUND( gb.GetWidth() ), KiROUND( gb.GetHeight() ) ) );
+        if( !hasBox )
+        {
+            glyphBox = gbi;
+            hasBox   = true;
+        }
+        else
+        {
+            glyphBox.Merge( gbi );
+        }
+    }
+
+    if( !hasBox )
+        return false;
+
+    glyphBox.Normalize();
+    aOutBox = glyphBox;
+    return true;
+}
+
+
 const BOX2I PCB_TEXT::GetBoundingBox() const
 {
+    BOX2I glyphBox;
+    if( GetTightGlyphBoundingBox( glyphBox ) )
+    {
+        if( IsKnockout() )
+            glyphBox.Inflate( getKnockoutMargin() );
+
+        return glyphBox;
+    }
+
     EDA_ANGLE angle = GetDrawRotation();
     BOX2I     rect = GetTextBox( nullptr );
 
@@ -440,6 +493,13 @@ bool PCB_TEXT::TextHitTest( const VECTOR2I& aPoint, int aAccuracy ) const
 
     if( IsKnockout() )
         accuracy += GetKnockoutTextMargin( GetTextSize(), GetEffectiveTextPenWidth() );
+
+    if( GetDrawRotation().IsCardinal() )
+    {
+        BOX2I glyphBox;
+        if( GetTightGlyphBoundingBox( glyphBox ) )
+            return glyphBox.GetInflated( accuracy ).Contains( aPoint );
+    }
 
     return EDA_TEXT::TextHitTest( aPoint, accuracy );
 }

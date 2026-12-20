@@ -456,7 +456,21 @@ void PCB_DRAW_PANEL_GAL::DisplayBoard( BOARD* aBoard, PROGRESS_REPORTER* aReport
     if( m_drawingSheet )
         m_drawingSheet->SetFileName( TO_UTF8( aBoard->GetFileName() ) );
 
-    for( BOARD_ITEM* item : aBoard->GetItemSet() )
+    for( BOARD_ITEM* item : aBoard->Tracks() )
+        m_view->Add( item );
+    for( BOARD_ITEM* item : aBoard->Zones() )
+        m_view->Add( item );
+    for( BOARD_ITEM* item : aBoard->Generators() )
+        m_view->Add( item );
+    for( BOARD_ITEM* item : aBoard->Footprints() )
+        m_view->Add( item );
+    for( BOARD_ITEM* item : aBoard->Drawings() )
+        m_view->Add( item );
+    for( BOARD_ITEM* item : aBoard->Markers() )
+        m_view->Add( item );
+    for( BOARD_ITEM* item : aBoard->Groups() )
+        m_view->Add( item );
+    for( BOARD_ITEM* item : aBoard->Points() )
         m_view->Add( item );
 
     aBoard->UpdateBoardOutline();

@@ -179,6 +179,8 @@ public:
     // Virtual function
     const BOX2I GetBoundingBox() const override;
 
+    bool GetTightGlyphBoundingBox( BOX2I& aOutBox ) const;
+
     EDA_ITEM* Clone() const override;
 
     double Similarity( const BOARD_ITEM& aBoardItem ) const override;

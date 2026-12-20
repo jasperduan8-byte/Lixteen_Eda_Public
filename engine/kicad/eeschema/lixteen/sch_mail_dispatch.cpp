@@ -87,6 +87,7 @@
 #include <cmath>
 #include <filesystem>
 #include <unordered_map>
+#include <unordered_set>
 #ifdef __WXMSW__
 #include <wx/msw/wrapwin.h>
 #endif
@@ -105,9 +106,98 @@ void SCH_EDIT_FRAME::lixteenHandleRunCheckMail( std::string& payload )
     lixteenHandleSchEditAiMail( payload, handled );
     if( handled ) return;
 
-    // Default fallback: run schematic ERC check and return serialized diagnostics.
+    // Default fallback: run schematic ERC check (supports optional LIXTEEN_RUN_ERC_SELECTIVE:<json>)
     do
     {
+        bool                            isSelective      = false;
+        bool                            currentSheetOnly = false;
+        std::unordered_set<std::string> enabledGroups;
+
+        if( payload.rfind( "LIXTEEN_RUN_ERC_SELECTIVE:", 0 ) == 0 )
+        {
+            const nlohmann::json req = nlohmann::json::parse(
+                    payload.substr( sizeof( "LIXTEEN_RUN_ERC_SELECTIVE:" ) - 1 ), nullptr, false );
+            if( req.is_object() )
+            {
+                isSelective      = true;
+                currentSheetOnly = req.value( "current_sheet_only", false );
+                if( req.contains( "enabled_groups" ) && req["enabled_groups"].is_array() )
+                {
+                    for( const auto& item : req["enabled_groups"] )
+                    {
+                        if( item.is_string() )
+                            enabledGroups.insert( item.get<std::string>() );
+                    }
+                }
+            }
+        }
+
+        auto ercGroupForCode = []( int aErrCode, const std::string& aKey ) -> const char*
+        {
+            switch( aErrCode )
+            {
+            case ERCE_PIN_TO_PIN_ERROR:
+            case ERCE_PIN_TO_PIN_WARNING:
+            case ERCE_DUPLICATE_PIN_ERROR:
+            case ERCE_DRIVER_CONFLICT:
+            case ERCE_GROUND_PIN_NOT_GROUND:
+                return "pin_conflict";
+            case ERCE_PIN_NOT_CONNECTED:
+            case ERCE_NOCONNECT_CONNECTED:
+            case ERCE_NOCONNECT_NOT_CONNECTED:
+            case ERCE_MISSING_INPUT_PIN:
+            case ERCE_MISSING_BIDI_PIN:
+            case ERCE_MISSING_POWER_INPUT_PIN:
+                return "pin_unconnected";
+            case ERCE_WIRE_DANGLING:
+            case ERCE_UNCONNECTED_WIRE_ENDPOINT:
+            case ERCE_FOUR_WAY_JUNCTION:
+            case ERCE_ENDPOINT_OFF_GRID:
+            case ERCE_LABEL_MULTIPLE_WIRES:
+                return "wire_dangling";
+            case ERCE_POWERPIN_NOT_DRIVEN:
+            case ERCE_PIN_NOT_DRIVEN:
+            case ERCE_SIMILAR_POWER:
+            case ERCE_SIMILAR_LABEL_AND_POWER:
+                return "power_driven";
+            case ERCE_SINGLE_GLOBAL_LABEL:
+            case ERCE_LABEL_SINGLE_PIN:
+            case ERCE_LABEL_NOT_CONNECTED:
+            case ERCE_SAME_LOCAL_GLOBAL_LABEL:
+                return "label_isolated";
+            case ERCE_SIMILAR_LABELS:
+                return "label_similar";
+            case ERCE_HIERACHICAL_LABEL:
+            case ERCE_DUPLICATE_SHEET_NAME:
+            case ERCE_BUS_ALIAS_CONFLICT:
+            case ERCE_BUS_ENTRY_CONFLICT:
+            case ERCE_BUS_TO_BUS_CONFLICT:
+            case ERCE_BUS_TO_NET_CONFLICT:
+            case ERCE_BUS_ENTRY_NEEDED:
+                return "hier_bus";
+            case ERCE_UNANNOTATED:
+            case ERCE_DUPLICATE_REFERENCE:
+            case ERCE_EXTRA_UNITS:
+            case ERCE_MISSING_UNIT:
+            case ERCE_DIFFERENT_UNIT_VALUE:
+            case ERCE_DIFFERENT_UNIT_NET:
+                return "annotation";
+            case ERCE_FOOTPRINT_LINK_ISSUES:
+            case ERCE_FOOTPRINT_FILTERS:
+            case ERCE_DIFFERENT_UNIT_FP:
+                return "footprint_link";
+            case ERCE_LIB_SYMBOL_ISSUES:
+            case ERCE_LIB_SYMBOL_MISMATCH:
+                return "lib_parity";
+            default:
+                if( aKey.find( "uart" ) != std::string::npos || aKey.find( "serial" ) != std::string::npos )
+                    return "uart_swap";
+                if( aKey.find( "diff" ) != std::string::npos )
+                    return "diff_naming";
+                return "misc_erc";
+            }
+        };
+
         if( m_toolManager )
             m_toolManager->RunAction( ACTIONS::selectionClear );
 
@@ -147,6 +237,52 @@ void SCH_EDIT_FRAME::lixteenHandleRunCheckMail( std::string& payload )
 
         tester.RunTests( view ? view->GetDrawingSheet() : nullptr, this,
                          Kiway().KiFACE( KIWAY::FACE_CVPCB ), &Prj(), &reporter );
+
+        if( isSelective )
+        {
+            const std::string curSheetStr = m_schematic->CurrentSheet().PathAsString().ToStdString();
+            for( SCH_SCREEN* scr = screens.GetFirst(); scr; scr = screens.GetNext() )
+            {
+                if( !scr )
+                    continue;
+
+                std::vector<SCH_ITEM*> toDelete;
+                for( SCH_ITEM* item : scr->Items().OfType( SCH_MARKER_T ) )
+                {
+                    SCH_MARKER* m = static_cast<SCH_MARKER*>( item );
+                    std::shared_ptr<ERC_ITEM> rc =
+                            std::dynamic_pointer_cast<ERC_ITEM>( m->GetRCItem() );
+                    if( !rc )
+                        continue;
+
+                    const std::string key = rc->GetSettingsKey().ToStdString();
+                    const char*       grp = ercGroupForCode( rc->GetErrorCode(), key );
+                    bool              keep = ( enabledGroups.count( grp ) > 0 );
+                    if( keep && currentSheetOnly )
+                    {
+                        SCH_SHEET_PATH sp;
+                        if( rc->IsSheetSpecific() )
+                            sp = rc->GetSpecificSheetPath();
+                        else if( rc->MainItemHasSheetPath() )
+                            sp = rc->GetMainItemSheetPath();
+
+                        if( !sp.empty() && sp.PathAsString().ToStdString() != curSheetStr )
+                            keep = false;
+                        else if( sp.empty() && scr != GetScreen() )
+                            keep = false;
+                    }
+                    if( !keep )
+                        toDelete.push_back( item );
+                }
+                for( SCH_ITEM* delItem : toDelete )
+                {
+                    if( view && scr == GetScreen() )
+                        view->Remove( delItem );
+                    scr->Remove( delItem );
+                    delete delItem;
+                }
+            }
+        }
 
         if( SCH_SCREEN* screen = GetScreen(); screen && view )
         {

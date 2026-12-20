@@ -1,5 +1,10 @@
 #include "kicad_wb/lixteen_workbench_host_internal.h"
+#include "kicad_wb/lixteen_pdf_export_dialog.h"
+#include "kicad_wb/lixteen_settings_widgets.h"
+#include "lixteen/fab/pdf_merger.h"
+#include <wx/utils.h>
 #include "lixteen/fab/altium_exporter.h"
+#include "lixteen/pcb/component_dnp_policy.h"
 
 #include <wx/utils.h>
 
@@ -35,9 +40,9 @@ void AppendFabComponentsFromJsonArray(const nlohmann::json& aArr,
         item.rotation_deg     = c.value("rotation_deg", 0.0);
         item.is_smd           = c.value("is_smd", false);
         item.is_tht           = c.value("is_tht", false);
-        item.dnp              = c.value("dnp", false);
-        item.exclude_from_bom = c.value("exclude_from_bom", false);
-        item.exclude_from_pos = c.value("exclude_from_pos", false);
+        item.dnp              = c.value("dnp", false) || lixteen::pcb::IsComponentValueMarkedNc(item.value);
+        item.exclude_from_bom = c.value("exclude_from_bom", false) || item.dnp;
+        item.exclude_from_pos = c.value("exclude_from_pos", false) || item.dnp;
         aOutComps.push_back(std::move(item));
     }
 }
@@ -82,8 +87,9 @@ void MergeSchematicBomAttrsIntoFabComponents(
         pickIf(comp.mpn, s.value("mpn", std::string()));
         pickIf(comp.manufacturer, s.value("manufacturer", std::string()));
         pickIf(comp.specs, s.value("specs", std::string()));
-        if (s.value("dnp", false)) comp.dnp = true;
-        if (s.value("exclude_from_bom", false)) comp.exclude_from_bom = true;
+        if (s.value("dnp", false) || lixteen::pcb::IsComponentValueMarkedNc(comp.value)) comp.dnp = true;
+        if (s.value("exclude_from_bom", false) || comp.dnp) comp.exclude_from_bom = true;
+        if (comp.dnp) comp.exclude_from_pos = true;
     }
 }
 
@@ -320,8 +326,7 @@ bool LIXTEEN_WORKBENCH_HOST::ShowManufacturingExportModal(bool aAutoCancelForTes
     const lixteen::wb::MacThemePalette pal = lixteen::wb::GetMacPalette(m_uiPrefs.dark_ui);
     wxDialog dlg(m_managerFrame, wxID_ANY,
                  wxString::FromUTF8("一键导出制板与贴片生产包 (Gerber + Drill + BOM + CPL + 图纸)"),
-                 wxDefaultPosition,
-                 wxSize(m_managerFrame->FromDIP(580), m_managerFrame->FromDIP(580)),
+                 wxDefaultPosition, wxDefaultSize,
                  wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
     dlg.SetBackgroundColour(pal.chromeBg);
     dlg.SetEscapeId(wxID_CANCEL);
@@ -332,10 +337,7 @@ bool LIXTEEN_WORKBENCH_HOST::ShowManufacturingExportModal(bool aAutoCancelForTes
     auto* headerRow = new wxBoxSizer(wxHORIZONTAL);
     auto* titleLbl  = new wxStaticText(&dlg, wxID_ANY,
                                        wxString::FromUTF8("一键导出制板与贴片生产包"));
-    wxFont tf = titleLbl->GetFont();
-    tf.SetPointSize(tf.GetPointSize() + 3);
-    tf.SetWeight(wxFONTWEIGHT_BOLD);
-    titleLbl->SetFont(tf);
+    LixteenSetWindowFontRole(titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
     titleLbl->SetBackgroundColour(pal.chromeBg);
     titleLbl->SetForegroundColour(pal.textPrimary);
     headerRow->Add(titleLbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, dlg.FromDIP(10));
@@ -349,14 +351,12 @@ bool LIXTEEN_WORKBENCH_HOST::ShowManufacturingExportModal(bool aAutoCancelForTes
     root->Add(headerRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, dlg.FromDIP(16));
 
     // Profile & output path card
-    auto* profileCard = new lixteen::wb::MacCardPanel(&dlg, 10);
+    auto* profileCard = new lixteen::wb::MacCardPanel(&dlg, 12);
     profileCard->SetCardColours(pal.surfaceBg, pal.hairline);
     auto* profileSizer = new wxBoxSizer(wxVERTICAL);
 
     auto* profHead = new wxStaticText(profileCard, wxID_ANY, wxString::FromUTF8("制造输出规范"));
-    wxFont secFont = profHead->GetFont();
-    secFont.SetWeight(wxFONTWEIGHT_SEMIBOLD);
-    profHead->SetFont(secFont);
+    LixteenSetWindowFontRole(profHead, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_BOLD);
     profHead->SetBackgroundColour(pal.surfaceBg);
     profHead->SetForegroundColour(pal.textPrimary);
     profileSizer->Add(profHead, 0, wxBOTTOM, dlg.FromDIP(8));
@@ -371,17 +371,19 @@ bool LIXTEEN_WORKBENCH_HOST::ShowManufacturingExportModal(bool aAutoCancelForTes
     profileSeg->SetSegmentMetricsDip(210, 32);
     profileSeg->ApplyTheme(m_uiPrefs.dark_ui);
     profileSeg->SetSelectedIndex(0);
-    profileSizer->Add(profileSeg, 0, wxEXPAND | wxBOTTOM, dlg.FromDIP(6));
+    profileSizer->Add(profileSeg, 0, wxEXPAND | wxBOTTOM, dlg.FromDIP(8));
 
     auto* profileNote = new wxStaticText(
         profileCard, wxID_ANY,
         wxString::FromUTF8("Protel 扩展名 Gerber + Excellon 钻孔 + JLC 格式 BOM / CPL 坐标表"));
+    profileNote->SetName(wxS("LixteenMacMuted"));
+    LixteenSetWindowFontRole(profileNote, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
     profileNote->SetBackgroundColour(pal.surfaceBg);
     profileNote->SetForegroundColour(pal.textSecondary);
     profileSizer->Add(profileNote, 0, wxBOTTOM, dlg.FromDIP(12));
 
     auto* dirLabel = new wxStaticText(profileCard, wxID_ANY, wxString::FromUTF8("输出目录"));
-    dirLabel->SetFont(secFont);
+    LixteenSetWindowFontRole(dirLabel, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_BOLD);
     dirLabel->SetBackgroundColour(pal.surfaceBg);
     dirLabel->SetForegroundColour(pal.textPrimary);
     profileSizer->Add(dirLabel, 0, wxBOTTOM, dlg.FromDIP(6));
@@ -390,9 +392,10 @@ bool LIXTEEN_WORKBENCH_HOST::ShowManufacturingExportModal(bool aAutoCancelForTes
     auto* dirCtrl = new wxTextCtrl(
         profileCard, wxID_ANY,
         wxString::FromUTF8(defaultDir + "\\jlcpcb"),
-        wxDefaultPosition, wxSize(dlg.FromDIP(340), dlg.FromDIP(30)),
-        wxBORDER_SIMPLE);
-    dirCtrl->SetBackgroundColour(pal.chromeBg);
+        wxDefaultPosition, wxSize(dlg.FromDIP(360), dlg.FromDIP(LixteenScaleUiDip(30))),
+        wxBORDER_THEME);
+    LixteenSetWindowFontRole(dirCtrl, LIXTEEN_FONT_ROLE::MONO_CODE);
+    dirCtrl->SetBackgroundColour(pal.inputBg);
     dirCtrl->SetForegroundColour(pal.textPrimary);
     dirRow->Add(dirCtrl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, dlg.FromDIP(8));
 
@@ -435,16 +438,16 @@ bool LIXTEEN_WORKBENCH_HOST::ShowManufacturingExportModal(bool aAutoCancelForTes
         }
     });
 
-    // Options card with pill toggles (zero legacy checkboxes)
-    auto* optionsCard = new lixteen::wb::MacCardPanel(&dlg, 10);
+    // Options card with Apple Sequoia Switch rows + dynamic Fit() height (zero row squishing!)
+    auto* optionsCard = new lixteen::wb::MacCardPanel(&dlg, 12);
     optionsCard->SetCardColours(pal.surfaceBg, pal.hairline);
     auto* optSizer = new wxBoxSizer(wxVERTICAL);
 
     auto* optHead = new wxStaticText(optionsCard, wxID_ANY, wxString::FromUTF8("生产前处理选项"));
-    optHead->SetFont(secFont);
+    LixteenSetWindowFontRole(optHead, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_BOLD);
     optHead->SetBackgroundColour(pal.surfaceBg);
     optHead->SetForegroundColour(pal.textPrimary);
-    optSizer->Add(optHead, 0, wxBOTTOM, dlg.FromDIP(8));
+    optSizer->Add(optHead, 0, wxBOTTOM, dlg.FromDIP(10));
 
     bool optRefillZones    = true;
     bool optSmdOnlyCpl     = false;
@@ -453,37 +456,34 @@ bool LIXTEEN_WORKBENCH_HOST::ShowManufacturingExportModal(bool aAutoCancelForTes
     bool optBundleRefDes   = true;
     bool optBundleMcad     = false;
 
-    auto makeOptionToggle = [&](const std::string& aText, bool& aFlag, int aBottomGapDip)
+    auto addSwitchOpt = [&](const char* aTitle, const char* aSub, bool& aFlag, bool aTopDiv)
     {
-        auto* btn = new lixteen::wb::MacToolbarButton(
-            optionsCard, wxID_ANY, wxString::FromUTF8(aText),
-            lixteen::wb::MacIconId::None, lixteen::wb::MacButtonVariant::Capsule);
-        btn->SetUseParentBg(true);
-        btn->SetMinHeightDip(30);
-        btn->SetStatusDot(true, aFlag);
-        btn->SetActive(aFlag);
-        btn->ApplyTheme(m_uiPrefs.dark_ui);
-        btn->Bind(wxEVT_BUTTON, [btn, &aFlag](wxCommandEvent&)
-        {
-            aFlag = !aFlag;
-            btn->SetStatusDot(true, aFlag);
-            btn->SetActive(aFlag);
-        });
-        optSizer->Add(btn, 0, wxEXPAND | (aBottomGapDip > 0 ? wxBOTTOM : 0),
-                      aBottomGapDip > 0 ? dlg.FromDIP(aBottomGapDip) : 0);
+        lixteen::wb::AddSequoiaSwitchRow(
+            optionsCard, optSizer,
+            wxString::FromUTF8(aTitle),
+            wxString::FromUTF8(aSub),
+            aFlag,
+            [&aFlag](bool v) { aFlag = v; },
+            aTopDiv);
     };
 
-    makeOptionToggle("导出前自动重灌铜箔 (Refill Copper Zones)", optRefillZones, 6);
-    makeOptionToggle("坐标文件 (CPL) 仅保留贴片 SMD 器件", optSmdOnlyCpl, 6);
-    makeOptionToggle("BOM 与坐标自动排除不贴装器件 (Exclude DNP / #虚拟件 / 定位孔)", optExcludeDnp, 6);
-    makeOptionToggle("附带导出全套原理图 PDF (多页矢量可读图纸)", optBundleSchPdf, 6);
-    makeOptionToggle("附带导出 PCB 正反面位号装配图 PDF (SMT 检验 / 焊接调试)", optBundleRefDes, 6);
-    makeOptionToggle("附带导出整板 3D STEP 模型 (.step) 与 2D 结构 DXF (.dxf)", optBundleMcad, 0);
+    addSwitchOpt("导出前自动重灌铜箔 (Refill Copper Zones)",
+                 "确保所有铺铜网络与最新走线间距同步", optRefillZones, false);
+    addSwitchOpt("坐标文件 (CPL) 仅保留贴片 SMD 器件",
+                 "跳过插件 THT 焊盘，适配纯 SMT 贴片产线", optSmdOnlyCpl, true);
+    addSwitchOpt("BOM 与坐标自动排除不贴装器件",
+                 "自动过滤 DNP / #虚拟件 / 定位孔", optExcludeDnp, true);
+    addSwitchOpt("附带导出全套原理图 PDF（多页矢量图纸）",
+                 "内嵌圆润字体轮廓，任意设备清晰可读", optBundleSchPdf, true);
+    addSwitchOpt("附带导出 PCB 正反面位号装配图 PDF",
+                 "用于 SMT 首件检验与手工焊接调试", optBundleRefDes, true);
+    addSwitchOpt("附带导出整板 3D STEP 与 2D 结构 DXF",
+                 "同步交付结构件装配模型 (.step / .dxf)", optBundleMcad, true);
 
     auto* cardOuter2 = new wxBoxSizer(wxVERTICAL);
     cardOuter2->Add(optSizer, 1, wxEXPAND | wxALL, dlg.FromDIP(14));
     optionsCard->SetSizer(cardOuter2);
-    root->Add(optionsCard, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, dlg.FromDIP(12));
+    root->Add(optionsCard, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, dlg.FromDIP(12));
 
     auto* btnRow = new wxBoxSizer(wxHORIZONTAL);
     btnRow->AddStretchSpacer(1);
@@ -507,8 +507,13 @@ bool LIXTEEN_WORKBENCH_HOST::ShowManufacturingExportModal(bool aAutoCancelForTes
     root->Add(btnRow, 0, wxEXPAND | wxALL, dlg.FromDIP(16));
 
     dlg.SetSizer(root);
-    dlg.Layout();
     lixteen::wb::SyncWindowSubtreeExplorerTheme(&dlg, m_uiPrefs.dark_ui);
+    LixteenApplyUiFontToWindowTree(&dlg);
+    dlg.Fit();
+    const wxSize fitDip = dlg.ToDIP(dlg.GetBestSize());
+    const wxSize prefDip(std::max(640, fitDip.x), std::max(560, fitDip.y));
+    const wxSize minDip(std::max(580, fitDip.x), std::max(500, fitDip.y));
+    lixteen::wb::FitAndClampDialogToDisplay(&dlg, prefDip, minDip);
     dlg.CentreOnParent();
 
     if (aOutZeroLegacyControls)
@@ -1041,12 +1046,255 @@ bool LIXTEEN_WORKBENCH_HOST::ExportStandaloneCplCsv(const std::filesystem::path&
     return true;
 }
 
-void LIXTEEN_WORKBENCH_HOST::PromptExportSchematicPdf()
+void LIXTEEN_WORKBENCH_HOST::OpenProjectPdfExportDialog(bool aDefaultIncludeSch,
+                                                        bool aDefaultIncludePcb,
+                                                        int  aInitialTab)
+{
+    if (!m_managerFrame || !m_managerFrame->IsProjectActive())
+    {
+        LixteenShowMessageBox(wxString::FromUTF8("请先打开一个工程后再导出 PDF 图纸。"),
+                              wxString::FromUTF8("导出工程 PDF 图纸"),
+                              wxOK | wxICON_INFORMATION, m_managerFrame);
+        return;
+    }
+
+    const std::filesystem::path projDir(m_managerFrame->Prj().GetProjectPath().wc_str());
+    const std::filesystem::path defDir = projDir / "fab_output";
+    std::string stem = SafeUtf8(m_managerFrame->Prj().GetProjectName());
+    if (stem.empty()) stem = "project";
+
+    std::vector<lixteen::wb::SchPdfSheetInfo> schSheets;
+    if (openOrEnsurePlayer(FRAME_SCH, false))
+    {
+        std::string payload = "LIXTEEN_LIST_SCH_SHEETS";
+        m_managerFrame->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK, payload, m_managerFrame);
+        const nlohmann::json rep = nlohmann::json::parse(payload, nullptr, false);
+        if (rep.is_object() && rep.value("ok", false) && rep.contains("sheets") && rep["sheets"].is_array())
+        {
+            for (const auto& s : rep["sheets"])
+            {
+                if (!s.is_object()) continue;
+                lixteen::wb::SchPdfSheetInfo info;
+                info.page_number = s.value("page_number", std::string());
+                info.sheet_name  = s.value("sheet_name", std::string());
+                info.file_name   = s.value("file_name", std::string());
+                info.paper_size  = s.value("paper_size", std::string("A4"));
+                info.is_current  = s.value("is_current", false);
+                if (!info.page_number.empty())
+                    schSheets.push_back(std::move(info));
+            }
+        }
+    }
+
+    std::vector<lixteen::wb::PcbPdfLayerInfo> pcbLayers;
+    const auto pcbPath = projDir / PathFromUtf8(stem + ".kicad_pcb");
+    std::error_code pcbEc;
+    if (m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false) ||
+        aDefaultIncludePcb ||
+        std::filesystem::exists(pcbPath, pcbEc))
+    {
+        if (openOrEnsurePlayer(FRAME_PCB_EDITOR, false))
+        {
+            std::string payload = "LIXTEEN_LIST_PCB_LAYERS";
+            m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK, payload, m_managerFrame);
+            const nlohmann::json rep = nlohmann::json::parse(payload, nullptr, false);
+            if (rep.is_object() && rep.value("ok", false) && rep.contains("layers") && rep["layers"].is_array())
+            {
+                for (const auto& l : rep["layers"])
+                {
+                    if (!l.is_object()) continue;
+                    lixteen::wb::PcbPdfLayerInfo info;
+                    info.id        = l.value("id", 0);
+                    info.canonical = l.value("canonical", std::string());
+                    info.label     = l.value("label", std::string());
+                    info.color_hex = l.value("color", std::string("#64748b"));
+                    info.is_copper = l.value("is_copper", false);
+                    if (!info.canonical.empty())
+                        pcbLayers.push_back(std::move(info));
+                }
+            }
+        }
+    }
+
+    if (schSheets.empty() && pcbLayers.empty())
+    {
+        LixteenShowMessageBox(wxString::FromUTF8("当前工程未找到可导出的原理图页或 PCB 图层。"),
+                              wxString::FromUTF8("导出工程 PDF 图纸"),
+                              wxOK | wxICON_WARNING, m_managerFrame);
+        return;
+    }
+
+    lixteen::wb::LIXTEEN_PDF_EXPORT_DIALOG dlg(
+        m_managerFrame, this, schSheets, pcbLayers, defDir, stem,
+        aDefaultIncludeSch, aDefaultIncludePcb, aInitialTab);
+    if (dlg.ShowModal() != wxID_OK)
+        return;
+
+    const auto plan = dlg.BuildExportPlan();
+    if ((!plan.include_schematic || (!plan.sch_export_all && plan.sch_page_numbers.empty())) &&
+        (!plan.include_pcb || plan.pcb_pages.empty()))
+    {
+        return;
+    }
+
+    wxBusyCursor wait;
+    const bool doSch = plan.include_schematic && (plan.sch_export_all || !plan.sch_page_numbers.empty());
+    const bool doPcb = plan.include_pcb && !plan.pcb_pages.empty();
+    const bool doMerge = doSch && doPcb && plan.merge_single_pdf;
+
+    std::filesystem::path schOutPath;
+    std::filesystem::path pcbOutPath;
+    std::filesystem::path mergedOutPath = plan.output_path;
+    std::filesystem::path openDir;
+    std::error_code ec;
+
+    if (doMerge)
+    {
+        if (!mergedOutPath.has_extension()) mergedOutPath += L".pdf";
+        openDir    = mergedOutPath.parent_path();
+        schOutPath = openDir / PathFromUtf8("._lixteen_tmp_sch.pdf");
+        pcbOutPath = openDir / PathFromUtf8("._lixteen_tmp_pcb.pdf");
+    }
+    else if (doSch && doPcb)
+    {
+        openDir = plan.output_path;
+        if (openDir.extension() == L".pdf")
+            openDir = openDir.parent_path();
+        std::filesystem::create_directories(openDir, ec);
+        schOutPath = openDir / PathFromUtf8(stem + "_原理图.pdf");
+        pcbOutPath = openDir / PathFromUtf8(stem + "_PCB组合层图纸.pdf");
+    }
+    else if (doSch)
+    {
+        schOutPath = plan.output_path;
+        if (!schOutPath.has_extension()) schOutPath += L".pdf";
+        openDir = schOutPath.parent_path();
+    }
+    else
+    {
+        pcbOutPath = plan.output_path;
+        if (!pcbOutPath.has_extension()) pcbOutPath += L".pdf";
+        openDir = pcbOutPath.parent_path();
+    }
+
+    int schPages = 0;
+    int pcbPages = 0;
+    std::string errMsg;
+
+    if (doSch)
+    {
+        nlohmann::json req = {
+            {"output_file", PathToUtf8(schOutPath)},
+            {"black_and_white", plan.black_and_white},
+            {"plot_all", plan.sch_export_all},
+            {"plot_drawing_sheet", plan.plot_frame},
+        };
+        if (!plan.sch_export_all)
+            req["page_numbers"] = plan.sch_page_numbers;
+
+        std::string payload = "LIXTEEN_EXPORT_SCH_PDF:" + req.dump();
+        m_managerFrame->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK, payload, m_managerFrame);
+        const nlohmann::json reply = nlohmann::json::parse(payload, nullptr, false);
+        if (!reply.is_object() || !reply.value("ok", false))
+        {
+            errMsg = reply.is_object()
+                         ? reply.value("error", std::string("原理图 PDF 导出失败"))
+                         : std::string("原理图引擎未返回有效 PDF 响应");
+            LixteenShowMessageBox(wxString::FromUTF8("导出失败：" + errMsg),
+                                  wxString::FromUTF8("导出 PDF 失败"), wxOK | wxICON_ERROR, m_managerFrame);
+            return;
+        }
+        schPages = reply.value("page_count", 0);
+    }
+
+    if (doPcb)
+    {
+        nlohmann::json pagesArr = nlohmann::json::array();
+        for (const auto& pg : plan.pcb_pages)
+        {
+            pagesArr.push_back({
+                {"title", pg.title},
+                {"layers", pg.layers},
+                {"show_ref", pg.show_ref},
+                {"show_val", pg.show_val},
+                {"mirror", pg.mirror},
+                {"show_drill", pg.show_drill},
+            });
+        }
+        nlohmann::json req = {
+            {"kind", "pcb_custom_composites_pdf"},
+            {"output_file", PathToUtf8(pcbOutPath)},
+            {"black_and_white", plan.black_and_white},
+            {"plot_frame", plan.plot_frame},
+            {"fit_page", true},
+            {"pages", std::move(pagesArr)},
+        };
+        std::string payload = "LIXTEEN_EXPORT_PCB_DOC:" + req.dump();
+        m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK, payload, m_managerFrame);
+        const nlohmann::json reply = nlohmann::json::parse(payload, nullptr, false);
+        if (!reply.is_object() || !reply.value("ok", false))
+        {
+            errMsg = reply.is_object()
+                         ? reply.value("error", std::string("PCB 组合层 PDF 导出失败"))
+                         : std::string("PCB 引擎未返回有效 PDF 响应");
+            LixteenShowMessageBox(wxString::FromUTF8("导出失败：" + errMsg),
+                                  wxString::FromUTF8("导出 PDF 失败"), wxOK | wxICON_ERROR, m_managerFrame);
+            return;
+        }
+        pcbPages = reply.value("page_count", 0);
+    }
+
+    std::string resultMsg;
+    if (doMerge)
+    {
+        int mergedPages = 0;
+        if (!lixteen::fab::MergePdfFiles({schOutPath, pcbOutPath}, mergedOutPath, &errMsg, &mergedPages))
+        {
+            LixteenShowMessageBox(wxString::FromUTF8("合并原理图与 PCB PDF 失败：" + errMsg),
+                                  wxString::FromUTF8("合并失败"), wxOK | wxICON_ERROR, m_managerFrame);
+            return;
+        }
+        std::filesystem::remove(schOutPath, ec);
+        std::filesystem::remove(pcbOutPath, ec);
+        resultMsg = "工程合并 PDF 导出成功（原理图 " + std::to_string(schPages) + " 页 + PCB " +
+                    std::to_string(pcbPages) + " 页，共 " + std::to_string(mergedPages) + " 页）：\n" +
+                    PathToUtf8(mergedOutPath);
+    }
+    else if (doSch && doPcb)
+    {
+        resultMsg = "工程图纸 PDF 导出成功：\n· 原理图（" + std::to_string(schPages) + " 页）：" +
+                    PathToUtf8(schOutPath) + "\n· PCB 组合层（" + std::to_string(pcbPages) + " 页）：" +
+                    PathToUtf8(pcbOutPath);
+    }
+    else if (doSch)
+    {
+        resultMsg = "原理图 PDF 导出成功（共 " + std::to_string(schPages) + " 页）：\n" + PathToUtf8(schOutPath);
+    }
+    else
+    {
+        resultMsg = "PCB 组合层 PDF 导出成功（共 " + std::to_string(pcbPages) + " 页）：\n" + PathToUtf8(pcbOutPath);
+    }
+
+    lixteen::workbench::FocusTarget ft;
+    ft.document = doSch ? lixteen::workbench::DocumentKind::Schematic : lixteen::workbench::DocumentKind::Pcb;
+    AppendSystemConsoleMessage(lixteen::workbench::DiagnosticSeverity::Info,
+                               "project_pdf_exported", "工程 PDF 图纸已导出", resultMsg, ft);
+
+    if (plan.open_folder_after && !openDir.empty() && std::filesystem::exists(openDir, ec))
+    {
+        wxLaunchDefaultApplication(PathToWx(openDir));
+    }
+
+    LixteenShowMessageBox(wxString::FromUTF8(resultMsg),
+                          wxString::FromUTF8("导出完成"), wxOK | wxICON_INFORMATION, m_managerFrame);
+}
+
+void LIXTEEN_WORKBENCH_HOST::PromptQuickExportAllSchematicPdf()
 {
     if (!m_managerFrame || !m_managerFrame->IsProjectActive())
     {
         LixteenShowMessageBox(wxString::FromUTF8("请先打开包含原理图的工程。"),
-                     wxString::FromUTF8("导出原理图 PDF"), wxOK | wxICON_INFORMATION, m_managerFrame);
+                     wxString::FromUTF8("导出全套原理图 PDF"), wxOK | wxICON_INFORMATION, m_managerFrame);
         return;
     }
     const std::filesystem::path projDir(m_managerFrame->Prj().GetProjectPath().wc_str());
@@ -1054,7 +1302,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptExportSchematicPdf()
     std::string stem = SafeUtf8(m_managerFrame->Prj().GetProjectName());
     if (stem.empty()) stem = "schematic";
 
-    wxFileDialog dlg(m_managerFrame, wxString::FromUTF8("导出全套原理图 PDF"),
+    wxFileDialog dlg(m_managerFrame, wxString::FromUTF8("快捷导出全套原理图 PDF"),
                      PathToWx(defDir), wxString::FromUTF8(stem + "_原理图.pdf"),
                      wxString::FromUTF8("PDF 矢量图纸 (*.pdf)|*.pdf|黑白打印 PDF (*.pdf)|*.pdf"),
                      wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
@@ -1069,7 +1317,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptExportSchematicPdf()
     int          pages = 0;
     if (ExportSchematicPdf(outPath, bw, err, &pages))
     {
-        LixteenShowMessageBox(wxString::FromUTF8("原理图 PDF 导出成功（共 " + std::to_string(pages) +
+        LixteenShowMessageBox(wxString::FromUTF8("全套原理图 PDF 导出成功（共 " + std::to_string(pages) +
                                         " 页）：\n" + PathToUtf8(outPath)),
                      wxString::FromUTF8("导出完成"), wxOK | wxICON_INFORMATION, m_managerFrame);
     }
@@ -1078,6 +1326,11 @@ void LIXTEEN_WORKBENCH_HOST::PromptExportSchematicPdf()
         LixteenShowMessageBox(wxString::FromUTF8("导出原理图 PDF 失败：" + err),
                      wxString::FromUTF8("导出失败"), wxOK | wxICON_ERROR, m_managerFrame);
     }
+}
+
+void LIXTEEN_WORKBENCH_HOST::PromptExportSchematicPdf()
+{
+    OpenProjectPdfExportDialog(true, false, 0);
 }
 
 void LIXTEEN_WORKBENCH_HOST::PromptExportPcbAssemblyRefDesPdf()

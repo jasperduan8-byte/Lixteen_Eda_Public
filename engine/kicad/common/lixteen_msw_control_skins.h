@@ -12,6 +12,8 @@ void InstallAppleComboSubclass( HWND aHwnd );
 void InstallAppleCheckboxRadioSubclass( HWND aHwnd );
 void InstallAppleTabControlSubclass( HWND aHwnd );
 void InstallAppleStatusBarSubclass( HWND aHwnd );
+void InstallAppleTrackBarSubclass( HWND aHwnd );
+void InstallAppleProgressBarSubclass( HWND aHwnd );
 void InstallUpDownThemeSubclass( HWND aHwnd );
 
 }  // namespace lixteen::theme_detail

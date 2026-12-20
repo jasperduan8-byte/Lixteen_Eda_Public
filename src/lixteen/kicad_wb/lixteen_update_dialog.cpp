@@ -162,10 +162,7 @@ LixteenUpdateDialog::LixteenUpdateDialog(wxWindow* aParent, Options aOptions)
     auto* titleCol = new wxBoxSizer(wxVERTICAL);
     auto* topLine  = new wxBoxSizer(wxHORIZONTAL);
     m_titleLbl     = new wxStaticText(this, wxID_ANY, wxString::FromUTF8("Lixteen EDA 软件更新"));
-    wxFont tf      = m_titleLbl->GetFont();
-    tf.SetPointSize(tf.GetPointSize() + 3);
-    tf.SetWeight(wxFONTWEIGHT_BOLD);
-    m_titleLbl->SetFont(tf);
+    LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
     topLine->Add(m_titleLbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(10));
 
     m_statusBadge = new MacStatusBadge(

@@ -97,6 +97,65 @@ void SCH_EDIT_FRAME::lixteenHandleSchDocsExportMail( std::string& payload, bool&
 {
     do
     {
+        if( payload == "LIXTEEN_LIST_SCH_SHEETS" )
+        {
+            aHandled = true;
+            auto toUtf8 = []( const wxString& s ) -> std::string
+            {
+                const wxScopedCharBuffer buf = s.ToUTF8();
+                return buf ? std::string( buf.data(), buf.length() ) : std::string();
+            };
+
+            nlohmann::json reply = { { "ok", false }, { "sheets", nlohmann::json::array() } };
+            if( m_schematic )
+            {
+                SCH_SHEET_LIST sheetList;
+                sheetList.BuildSheetList( &m_schematic->Root(), true );
+                sheetList.SortByHierarchicalPageNumbers();
+                const std::string curPathStr = m_schematic->CurrentSheet().PathAsString().ToStdString();
+
+                for( size_t i = 0; i < sheetList.size(); ++i )
+                {
+                    const SCH_SHEET_PATH& sp = sheetList[ i ];
+                    SCH_SCREEN*           scr = sp.LastScreen();
+                    wxString              pageNum = sp.GetPageNumber();
+                    if( pageNum.IsEmpty() )
+                        pageNum = wxString::Format( wxS( "%zu" ), i + 1 );
+
+                    wxString sheetName;
+                    if( sp.size() <= 1 )
+                    {
+                        sheetName = scr ? wxFileName( scr->GetFileName() ).GetName() : wxString::FromUTF8( "顶层原理图" );
+                    }
+                    else
+                    {
+                        sheetName = sp.Last()->GetName();
+                    }
+
+                    wxString fileName = scr ? wxFileName( scr->GetFileName() ).GetFullName() : wxString();
+                    wxString paperSize = wxS( "A4" );
+                    if( scr )
+                    {
+                        const PAGE_INFO& pi = scr->GetPageSettings();
+                        paperSize = pi.GetTypeAsString() + ( pi.IsPortrait() ? wxString::FromUTF8( " 竖" )
+                                                                             : wxString::FromUTF8( " 横" ) );
+                    }
+
+                    reply["sheets"].push_back( {
+                            { "page_number", toUtf8( pageNum ) },
+                            { "sheet_name", toUtf8( sheetName ) },
+                            { "file_name", toUtf8( fileName ) },
+                            { "human_path", toUtf8( sp.PathHumanReadable() ) },
+                            { "paper_size", toUtf8( paperSize ) },
+                            { "is_current", sp.PathAsString().ToStdString() == curPathStr },
+                    } );
+                }
+                reply["ok"] = true;
+            }
+            payload = reply.dump();
+            break;
+        }
+
         if( payload.rfind( "LIXTEEN_EXPORT_SCH_PDF:", 0 ) == 0 )
         {
             aHandled = true;
@@ -118,6 +177,19 @@ void SCH_EDIT_FRAME::lixteenHandleSchDocsExportMail( std::string& payload, bool&
                     req.is_object() ? req.value( "plot_all", true ) : true;
             const bool plotDrawingSheet =
                     req.is_object() ? req.value( "plot_drawing_sheet", true ) : true;
+            std::vector<wxString> requestedPages;
+            if( req.is_object() && req.contains( "page_numbers" ) && req["page_numbers"].is_array() )
+            {
+                for( const auto& p : req["page_numbers"] )
+                {
+                    if( p.is_string() )
+                    {
+                        const std::string ps = p.get<std::string>();
+                        if( !ps.empty() )
+                            requestedPages.push_back( wxString::FromUTF8( ps ) );
+                    }
+                }
+            }
 
             if( outFileU8.empty() || !m_schematic )
             {
@@ -141,10 +213,12 @@ void SCH_EDIT_FRAME::lixteenHandleSchDocsExportMail( std::string& payload, bool&
             try
             {
                 SCH_SHEET_LIST sheetList;
-                if( plotAll )
+                if( plotAll || !requestedPages.empty() )
                 {
                     sheetList.BuildSheetList( &m_schematic->Root(), true );
                     sheetList.SortByHierarchicalPageNumbers();
+                    if( !plotAll && !requestedPages.empty() )
+                        sheetList.TrimToPageNumbers( requestedPages );
                 }
                 else
                 {
@@ -172,6 +246,8 @@ void SCH_EDIT_FRAME::lixteenHandleSchDocsExportMail( std::string& payload, bool&
 
                 SCH_PLOT_OPTS plotOpts;
                 plotOpts.m_plotAll             = plotAll;
+                if( !plotAll && !requestedPages.empty() )
+                    plotOpts.m_plotPages = requestedPages;
                 plotOpts.m_plotDrawingSheet    = plotDrawingSheet;
                 plotOpts.m_blackAndWhite       = blackAndWhite;
                 plotOpts.m_useBackgroundColor  = false;

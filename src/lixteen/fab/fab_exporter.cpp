@@ -2,6 +2,7 @@
 #include "lixteen/agent/sch_synthesis.h"
 #include "lixteen/library/naming_standard.h"
 #include "lixteen/library/parts_database.h"
+#include "lixteen/pcb/component_dnp_policy.h"
 #include "lixteen/util/csv.h"
 #include "lixteen/util/str.h"
 
@@ -222,7 +223,7 @@ std::vector<FabBomGroupRow> BuildNormalizedBomRows(
         {
             continue;
         }
-        if (exclude_dnp && c.dnp)
+        if (exclude_dnp && lixteen::pcb::ShouldExcludeFromBomOrPos(c.dnp, c.exclude_from_bom, c.value))
         {
             continue;
         }
@@ -384,7 +385,8 @@ int EnrichBomInputsFromDatabase(
     for (auto& c : comps)
     {
         const std::string ref = TrimAscii(c.ref);
-        if (ref.empty() || ref.front() == '#' || c.exclude_from_bom || c.dnp)
+        if (ref.empty() || ref.front() == '#' ||
+            lixteen::pcb::ShouldExcludeFromBomOrPos(c.dnp, c.exclude_from_bom, c.value))
         {
             continue;
         }
@@ -478,7 +480,7 @@ std::string FormatCplCsvUtf8Bom(
         {
             continue;
         }
-        if (exclude_dnp && c.dnp)
+        if (exclude_dnp && lixteen::pcb::ShouldExcludeFromBomOrPos(c.dnp, c.exclude_from_bom, c.value))
         {
             continue;
         }

@@ -27,6 +27,7 @@
 #include <wx/textdlg.h>
 #include <wx/toplevel.h>
 #include <wx/vlbox.h>
+#include <wx/wupdlock.h>
 
 #include <algorithm>
 #include <array>
@@ -198,49 +199,179 @@ inline SequoiaInspectorColors GetSequoiaInspectorColors(LIXTEEN_THEME_MODE aMode
     return c;
 }
 
-// Clamps a vertical wxScrolledWindow strictly to its client width so controls NEVER clip off the right edge
+// Pixel-accurate CJK + ASCII line wrapper (fixes wxStaticText::Wrap ignoring Chinese lines without spaces)
+inline wxString WrapTextCjkPx(wxWindow* aWin, const wxFont& aFont, const wxString& aText, int aMaxPx)
+{
+    if (!aWin || aText.IsEmpty()) return aText;
+    const int limitPx = std::max(aWin->FromDIP(96), aMaxPx);
+    wxInfoDC dc(aWin);
+    dc.SetFont(aFont.IsOk() ? aFont : aWin->GetFont());
+
+    wxString out;
+    size_t   pos = 0;
+    while (pos <= aText.length())
+    {
+        const size_t   nl   = aText.find(wxS('\n'), pos);
+        const wxString para = (nl == wxString::npos) ? aText.Mid(pos) : aText.Mid(pos, nl - pos);
+        if (!out.IsEmpty()) out += wxS('\n');
+
+        if (para.IsEmpty())
+        {
+            if (nl == wxString::npos) break;
+            pos = nl + 1;
+            continue;
+        }
+
+        int fullW = 0, fullH = 0;
+        dc.GetTextExtent(para, &fullW, &fullH);
+        if (fullW <= limitPx)
+        {
+            out += para;
+        }
+        else
+        {
+            wxString curLine;
+            for (size_t i = 0; i < para.length(); ++i)
+            {
+                const wxUniChar ch   = para[i];
+                const wxString  cand = curLine + ch;
+                int cw = 0, chPx = 0;
+                dc.GetTextExtent(cand, &cw, &chPx);
+                if (cw > limitPx && !curLine.IsEmpty())
+                {
+                    out += curLine;
+                    out += wxS('\n');
+                    curLine.clear();
+                    if (ch != wxS(' ')) curLine += ch;
+                }
+                else
+                {
+                    curLine = cand;
+                }
+            }
+            if (!curLine.IsEmpty()) out += curLine;
+        }
+
+        if (nl == wxString::npos) break;
+        pos = nl + 1;
+    }
+    return out;
+}
+
+inline bool SetStaticTextIfChanged(wxStaticText* aLbl, const wxString& aText, const wxColour* aFg = nullptr)
+{
+    if (!aLbl) return false;
+    bool changed = false;
+    if (aLbl->GetLabel() != aText)
+    {
+        aLbl->SetLabel(aText);
+        changed = true;
+    }
+    if (aFg && aFg->IsOk() && aLbl->GetForegroundColour() != *aFg)
+    {
+        aLbl->SetForegroundColour(*aFg);
+        aLbl->Refresh(false);
+        changed = true;
+    }
+    return changed;
+}
+
+inline bool SetWindowShownIfChanged(wxWindow* aWin, bool aShow)
+{
+    if (!aWin || aWin->IsShown() == aShow) return false;
+    aWin->Show(aShow);
+    return true;
+}
+
+inline bool SetCheckBoxIfChanged(wxCheckBox* aChk, bool aVal)
+{
+    if (!aChk || aChk->GetValue() == aVal) return false;
+    aChk->SetValue(aVal);
+    return true;
+}
+
+// Clamps a vertical wxScrolledWindow strictly to its client width in a single frozen pass
+// (eliminates FitInside() horizontal virtual-width blowout, scroll jump, and child erase flicker)
 inline void RefreshSequoiaVerticalScroll(wxScrolledWindow* aScroll)
 {
-    if (!aScroll) return;
+    if (!aScroll || aScroll->IsBeingDeleted()) return;
     wxSizer* sz = aScroll->GetSizer();
     if (!sz) return;
-    const int cw = aScroll->GetClientSize().x;
-    if (cw > 24)
+
+    wxWindowUpdateLocker lock(aScroll);
+    const wxSize clientSz = aScroll->GetClientSize();
+    const int    cw       = clientSz.x;
+    const int    ch       = clientSz.y;
+    if (cw <= 24)
     {
-        const wxSize minSz = sz->GetMinSize();
-        sz->SetDimension(0, 0, cw, std::max(minSz.y, aScroll->GetClientSize().y));
-        aScroll->FitInside();
-        const wxSize vs = aScroll->GetVirtualSize();
-        if (vs.x != cw)
+        aScroll->Layout();
+        return;
+    }
+
+    const int    minH    = sz->GetMinSize().y;
+    const int    targetH = std::max(minH, ch);
+    const wxSize curVs   = aScroll->GetVirtualSize();
+    if (curVs.x != cw || curVs.y != targetH)
+    {
+        aScroll->SetVirtualSize(cw, targetH);
+        // Vertical scrollbar appearance/disappearance changes client width once — settle cleanly inside lock
+        const wxSize clientSz2 = aScroll->GetClientSize();
+        if (clientSz2.x > 24 && clientSz2.x != cw)
         {
-            aScroll->SetVirtualSize(cw, vs.y);
+            const int targetH2 = std::max(sz->GetMinSize().y, clientSz2.y);
+            aScroll->SetVirtualSize(clientSz2.x, targetH2);
         }
     }
-    else
-    {
-        aScroll->FitInside();
-    }
     aScroll->Layout();
+}
+
+inline void ToggleInspectorSectionSmooth(wxScrolledWindow* aScroll,
+                                         wxWindow*         aOuterPanel,
+                                         wxWindow*         aCard,
+                                         bool              aExpand)
+{
+    wxWindow* lockTarget = aOuterPanel ? aOuterPanel : static_cast<wxWindow*>(aScroll);
+    std::unique_ptr<wxWindowUpdateLocker> lock;
+    if (lockTarget && !lockTarget->IsBeingDeleted())
+    {
+        lock = std::make_unique<wxWindowUpdateLocker>(lockTarget);
+    }
+    if (aCard && aCard->IsShown() != aExpand)
+    {
+        aCard->Show(aExpand);
+    }
+    if (aScroll)
+    {
+        RefreshSequoiaVerticalScroll(aScroll);
+    }
+    if (aOuterPanel)
+    {
+        aOuterPanel->Layout();
+    }
 }
 
 inline void SetupSequoiaVerticalScroll(wxScrolledWindow* aScroll)
 {
     if (!aScroll) return;
+    aScroll->SetWindowStyleFlag(aScroll->GetWindowStyleFlag() | wxCLIP_CHILDREN);
     aScroll->SetScrollRate(0, aScroll->FromDIP(14));
-    aScroll->Bind(wxEVT_SIZE, [aScroll](wxSizeEvent& aEvt) {
+    auto inResize = std::make_shared<bool>(false);
+    aScroll->Bind(wxEVT_SIZE, [aScroll, inResize](wxSizeEvent& aEvt) {
         aEvt.Skip();
-        if (!aScroll || aScroll->IsBeingDeleted()) return;
+        if (!aScroll || aScroll->IsBeingDeleted() || *inResize) return;
         wxSizer* sz = aScroll->GetSizer();
         if (!sz) return;
-        const int cw = aScroll->GetClientSize().x;
-        if (cw > 24)
+        const wxSize csz = aScroll->GetClientSize();
+        if (csz.x <= 24) return;
+        const wxSize vs      = aScroll->GetVirtualSize();
+        const int    targetH = std::max(sz->GetMinSize().y, csz.y);
+        if (vs.x != csz.x || vs.y != targetH)
         {
-            const wxSize vs = aScroll->GetVirtualSize();
-            if (vs.x != cw)
-            {
-                aScroll->SetVirtualSize(cw, std::max(vs.y, sz->GetMinSize().y));
-            }
+            *inResize = true;
+            wxWindowUpdateLocker lock(aScroll);
+            aScroll->SetVirtualSize(csz.x, targetH);
             aScroll->Layout();
+            *inResize = false;
         }
     });
 }

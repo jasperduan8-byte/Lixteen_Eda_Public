@@ -66,6 +66,7 @@ class WX_INFOBAR;
 #ifdef KICAD_IPC_API
 class KICAD_API_SERVER;
 class API_HANDLER_PCB;
+#include <lixteen/sch/sch_titleblock_engine.h>
 class API_HANDLER_COMMON;
 #endif
 
@@ -910,6 +911,8 @@ private:
      * Keep track of viewport so that track net labels can be adjusted when it changes.
      */
     BOX2D             m_lastNetnamesViewport;
+    BOX2D             m_pendingNetnamesViewport;
+    wxTimer           m_netnamesDebounceTimer;
 
     wxTimer*          m_eventCounterTimer;
 
@@ -924,6 +927,20 @@ public:
     bool NeedsInitialZoomFit() const { return m_lixteenNeedsInitialZoomFit; }
     void ClearNeedsInitialZoomFit() { m_lixteenNeedsInitialZoomFit = false; }
 
+    // Lixteen PCB drawing-sheet / page-fit / titleblock parity helpers
+    bool LixteenGetBoardContentBoxMm( double& aMinXMm, double& aMinYMm,
+                                      double& aMaxXMm, double& aMaxYMm ) const;
+    bool LixteenTranslateBoardItemsMm( double aDxMm, double aDyMm, const wxString& aUndoMsg );
+    bool LixteenApplyQuickPageSize( const std::string& aSizeCode,
+                                    bool               aPortrait,
+                                    double             aCustomWMm,
+                                    double             aCustomHMm,
+                                    const std::string& aAutoFitMode,
+                                    bool               aKeepBoardCoords,
+                                    std::string*       aOutMessage = nullptr );
+    bool LixteenQuerySchematicSharedTitleBlock( lixteen::sch::TitleBlockFields& aOutFields );
+    void LixteenFocusTitleBlockCorner();
+
 private:
     // Lixteen modular KiwayMailIn domain handlers (implemented in pcbnew/lixteen/*.cpp)
     void lixteenHandleRunCheckMail( std::string& aPayload );
@@ -931,6 +948,7 @@ private:
     void lixteenHandlePcbInspectorLayersMail( std::string& aPayload, bool& aHandled );
     void lixteenHandlePcbDocsExportMail( std::string& aPayload, bool& aHandled );
     void lixteenHandlePcbEditAiMail( std::string& aPayload, bool& aHandled );
+    void lixteenHandlePcbModularLayoutMail( std::string& aPayload, bool& aHandled );
     void lixteenHandlePcbAutotestMail( std::string& aPayload, bool& aHandled );
 
 #ifdef KICAD_IPC_API

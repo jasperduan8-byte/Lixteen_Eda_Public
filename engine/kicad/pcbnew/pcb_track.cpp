@@ -2112,6 +2112,14 @@ double PCB_TRACK::ViewGetLOD( int aLayer, const KIGFX::VIEW* aView ) const
         if( GetNetCode() <= NETINFO_LIST::UNCONNECTED )
             return LOD_HIDE;
 
+        // Check zoom LOD scale threshold FIRST (O(1) arithmetic) before allocating
+        // GetDisplayNetname(), computing GetViewport(), and running ClipLine() across
+        // 100k+ tracks on every zoom/pan frame when zoomed out.
+        const double lodScale = lodScaleForThreshold( aView, m_width, pcbIUScale.mmToIU( 4.0 ) );
+
+        if( lodScale >= aView->GetScale() )
+            return lodScale;
+
         // Hide netnames on dimmed tracks
         if( renderSettings->GetHighContrast() )
         {
@@ -2136,7 +2144,7 @@ double PCB_TRACK::ViewGetLOD( int aLayer, const KIGFX::VIEW* aView ) const
             return LOD_HIDE;
 
         // Netnames will be shown only if zoom is appropriate
-        return lodScaleForThreshold( aView, m_width, pcbIUScale.mmToIU( 4.0 ) );
+        return lodScale;
     }
 
     if( aLayer == LAYER_LOCKED_ITEM_SHADOW )

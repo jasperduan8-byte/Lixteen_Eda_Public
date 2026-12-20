@@ -39,6 +39,7 @@
 #include <list>
 #include <algorithm>
 #include <cassert>
+#include <vector>
 
 #ifdef __WIN32__
 #include <windows.h>
@@ -291,9 +292,23 @@ bool CACHED_CONTAINER::reallocate( unsigned int aSize )
 
 void CACHED_CONTAINER::defragment( VERTEX* aTarget )
 {
-    // Defragmentation
-    ITEMS::iterator it, it_end;
-    int             newOffset = 0;
+    // Sort items by source offset before entering the SEH block (MSVC forbids C++ objects
+    // with destructors in functions using __try) so contiguous runs copy in bulk memcpys
+    // and spatial VBO locality is preserved across resizes.
+    std::vector<VERTEX_ITEM*> sortedItems;
+    sortedItems.reserve( m_items.size() );
+    for( VERTEX_ITEM* item : m_items )
+        sortedItems.push_back( item );
+
+    std::sort( sortedItems.begin(), sortedItems.end(),
+               []( const VERTEX_ITEM* aLhs, const VERTEX_ITEM* aRhs )
+               {
+                   return aLhs->GetOffset() < aRhs->GetOffset();
+               } );
+
+    VERTEX_ITEM* const* itemsData  = sortedItems.data();
+    const size_t        itemsCount = sortedItems.size();
+    int                 newOffset  = 0;
 
     [&]()
     {
@@ -306,28 +321,75 @@ void CACHED_CONTAINER::defragment( VERTEX* aTarget )
     #endif
 #endif
         {
-            for( VERTEX_ITEM* item : m_items )
-            {
-                int itemOffset = item->GetOffset();
-                int itemSize = item->GetSize();
+            bool         hasRun       = false;
+            unsigned int runSrcOffset = 0;
+            unsigned int runDstOffset = 0;
+            unsigned int runSize      = 0;
 
-                // Move an item to the new container
-                memcpy( &aTarget[newOffset], &m_vertices[itemOffset], itemSize * VERTEX_SIZE );
+            for( size_t idx = 0; idx < itemsCount; ++idx )
+            {
+                VERTEX_ITEM*       item       = itemsData[idx];
+                const unsigned int itemOffset = item->GetOffset();
+                const unsigned int itemSize   = item->GetSize();
+
+                if( itemSize == 0 )
+                    continue;
+
+                if( hasRun && ( runSrcOffset + runSize == itemOffset ) )
+                {
+                    runSize += itemSize;
+                }
+                else
+                {
+                    if( hasRun && runSize > 0 )
+                    {
+                        memcpy( &aTarget[runDstOffset], &m_vertices[runSrcOffset],
+                                static_cast<size_t>( runSize ) * VERTEX_SIZE );
+                    }
+                    hasRun       = true;
+                    runSrcOffset = itemOffset;
+                    runDstOffset = static_cast<unsigned int>( newOffset );
+                    runSize      = itemSize;
+                }
 
                 // Update new offset
                 item->setOffset( newOffset );
 
                 // Move to the next free space
-                newOffset += itemSize;
+                newOffset += static_cast<int>( itemSize );
             }
 
             // Move the current item and place it at the end
-            if( m_item->GetSize() > 0 )
+            if( m_item && m_item->GetSize() > 0 )
             {
-                memcpy( &aTarget[newOffset], &m_vertices[m_item->GetOffset()],
-                        m_item->GetSize() * VERTEX_SIZE );
+                const unsigned int curOffset = m_item->GetOffset();
+                const unsigned int curSize   = m_item->GetSize();
+
+                if( hasRun && ( runSrcOffset + runSize == curOffset ) )
+                {
+                    runSize += curSize;
+                }
+                else
+                {
+                    if( hasRun && runSize > 0 )
+                    {
+                        memcpy( &aTarget[runDstOffset], &m_vertices[runSrcOffset],
+                                static_cast<size_t>( runSize ) * VERTEX_SIZE );
+                    }
+                    hasRun       = true;
+                    runSrcOffset = curOffset;
+                    runDstOffset = static_cast<unsigned int>( newOffset );
+                    runSize      = curSize;
+                }
+
                 m_item->setOffset( newOffset );
                 m_chunkOffset = newOffset;
+            }
+
+            if( hasRun && runSize > 0 )
+            {
+                memcpy( &aTarget[runDstOffset], &m_vertices[runSrcOffset],
+                        static_cast<size_t>( runSize ) * VERTEX_SIZE );
             }
         }
 #ifdef __WIN32__

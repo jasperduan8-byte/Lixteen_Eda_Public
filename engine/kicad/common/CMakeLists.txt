@@ -279,6 +279,7 @@ set( KICOMMON_SRCS
     lixteen_library_bridge.cpp
     lixteen_msw_control_skins.cpp
     lixteen_session_staging.cpp
+    lixteen_snap_runtime.cpp
     lixteen_theme_bridge.cpp
     lixteen_ui_fonts.cpp
     lixteen_vector_icons.cpp
@@ -288,9 +289,15 @@ set( KICOMMON_SRCS
     "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/copper_edit_ops.cpp"
     "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/via_stitching_ops.cpp"
     "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/panelization_engine.cpp"
+    "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/component_dnp_policy.cpp"
+    "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/drc_check_profile.cpp"
+    "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/modular_layout_engine.cpp"
+    "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/progressive_net_select.cpp"
     "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/video_exporter.cpp"
     "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/drc_rule_studio.cpp"
     "${CMAKE_SOURCE_DIR}/../../src/lixteen/sch/erc_rule_engine.cpp"
+    "${CMAKE_SOURCE_DIR}/../../src/lixteen/sch/sch_titleblock_engine.cpp"
+    "${CMAKE_SOURCE_DIR}/../../src/lixteen/sch/sch_module_repeat_engine.cpp"
     launch_ext.cpp
     layer_id.cpp
     lib_id.cpp
@@ -506,9 +513,15 @@ if( EXISTS "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/stackup_impedance.cpp" )
         "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/copper_edit_ops.cpp"
         "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/via_stitching_ops.cpp"
         "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/panelization_engine.cpp"
+        "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/component_dnp_policy.cpp"
+        "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/drc_check_profile.cpp"
+        "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/modular_layout_engine.cpp"
+        "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/progressive_net_select.cpp"
         "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/video_exporter.cpp"
         "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/drc_rule_studio.cpp"
         "${CMAKE_SOURCE_DIR}/../../src/lixteen/sch/erc_rule_engine.cpp"
+        "${CMAKE_SOURCE_DIR}/../../src/lixteen/sch/sch_titleblock_engine.cpp"
+        "${CMAKE_SOURCE_DIR}/../../src/lixteen/sch/sch_module_repeat_engine.cpp"
         PROPERTIES
             SKIP_PRECOMPILE_HEADERS ON
             COMPILE_DEFINITIONS "LIXTEEN_USE_KICAD_JSON_COMMON=1"
@@ -522,9 +535,15 @@ if( EXISTS "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/stackup_impedance.cpp" )
                 "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/copper_edit_ops.cpp"
                 "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/via_stitching_ops.cpp"
                 "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/panelization_engine.cpp"
+                "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/component_dnp_policy.cpp"
+                "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/drc_check_profile.cpp"
+                "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/modular_layout_engine.cpp"
+                "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/progressive_net_select.cpp"
                 "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/video_exporter.cpp"
                 "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/drc_rule_studio.cpp"
                 "${CMAKE_SOURCE_DIR}/../../src/lixteen/sch/erc_rule_engine.cpp"
+                "${CMAKE_SOURCE_DIR}/../../src/lixteen/sch/sch_titleblock_engine.cpp"
+                "${CMAKE_SOURCE_DIR}/../../src/lixteen/sch/sch_module_repeat_engine.cpp"
             APPEND PROPERTY COMPILE_OPTIONS "/utf-8"
         )
     endif()

@@ -1324,6 +1324,42 @@ void DrawMacVectorIcon(wxGraphicsContext& aGc,
             break;
         }
 
+        case MacIconId::UserAccount:
+        {
+            const wxColour acc = pickAccent(cBlue);
+            aGc.SetPen(mkPen(acc, w24 * 1.15));
+            aGc.SetBrush(*wxTRANSPARENT_BRUSH);
+            // Head circle
+            aGc.DrawEllipse(8.5, 4.2, 7.0, 7.0);
+            // Shoulders smooth arc
+            wxGraphicsPath p = aGc.CreatePath();
+            p.MoveToPoint(4.8, 19.8);
+            p.AddCurveToPoint(5.2, 14.6, 18.8, 14.6, 19.2, 19.8);
+            aGc.StrokePath(p);
+            break;
+        }
+
+        case MacIconId::CloudSync:
+        {
+            const wxColour acc = pickAccent(cBlue);
+            aGc.SetPen(mkPen(acc, w24 * 1.1));
+            aGc.SetBrush(*wxTRANSPARENT_BRUSH);
+            // Clean minimalist cloud silhouette
+            wxGraphicsPath c = aGc.CreatePath();
+            c.MoveToPoint(6.8, 17.6);
+            c.AddLineToPoint(17.2, 17.6);
+            c.AddCurveToPoint(20.6, 17.6, 21.0, 12.6, 17.8, 11.8);
+            c.AddCurveToPoint(17.6, 7.4, 11.6, 5.8, 9.2, 9.2);
+            c.AddCurveToPoint(6.2, 8.8, 3.6, 11.4, 4.0, 14.4);
+            c.AddCurveToPoint(4.2, 16.4, 5.4, 17.6, 6.8, 17.6);
+            aGc.StrokePath(c);
+            // Sync upward arrow inside cloud
+            aGc.SetPen(mkPen(acc, w24 * 0.95));
+            aGc.StrokeLine(12.0, 15.6, 12.0, 11.2);
+            StrokePts(aGc, {{9.8, 13.0}, {12.0, 10.8}, {14.2, 13.0}});
+            break;
+        }
+
         case MacIconId::None:
         default:
             break;

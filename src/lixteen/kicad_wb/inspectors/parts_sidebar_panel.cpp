@@ -122,6 +122,7 @@ public:
         m_detailsHdr = new InspectorSectionHeader(
             this, "详情与模型预览", m_dark, true,
             [this](bool aExp) {
+                wxWindowUpdateLocker lock(this);
                 if (m_detailsBody) m_detailsBody->Show(aExp);
                 Layout();
             });
@@ -254,7 +255,7 @@ private:
         }
 
     protected:
-        wxCoord OnMeasureItem(size_t) const override { return FromDIP(42); }
+        wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(50)); }
 
         void OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aN) const override
         {
@@ -273,14 +274,14 @@ private:
                     gc->DrawRoundedRectangle(aRect.x + FromDIP(4), aRect.y + FromDIP(2),
                                              (std::max)(4, aRect.width - FromDIP(8)),
                                              (std::max)(4, aRect.height - FromDIP(4)),
-                                             FromDIP(6));
+                                             FromDIP(7));
                 }
             }
             else
             {
                 aDc.SetPen(wxPen(pal.hairline, 1));
-                aDc.DrawLine(aRect.x + FromDIP(8), aRect.GetBottom(),
-                             aRect.GetRight() - FromDIP(8), aRect.GetBottom());
+                aDc.DrawLine(aRect.x + FromDIP(10), aRect.GetBottom(),
+                             aRect.GetRight() - FromDIP(10), aRect.GetBottom());
             }
         }
 
@@ -290,56 +291,106 @@ private:
             const auto&           p   = m_owner->m_filtered[aN];
             const MacThemePalette pal = GetMacPalette(m_owner->m_dark);
 
-            std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(aDc));
-            if (!gc) return;
-            gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
+            const wxFont titleFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_PRIMARY, wxFONTWEIGHT_SEMIBOLD);
+            const wxFont badgeFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BADGE_MICRO);
+            const wxFont subFont   = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
 
-            wxFont bf = GetFont();
-            bf.SetPointSize(7);
-            bf.SetWeight(wxFONTWEIGHT_BOLD);
+            const int padX   = FromDIP(10);
+            const int row1Y  = aRect.y + FromDIP(6);
+            int       tH     = 0;
+            {
+                aDc.SetFont(titleFont);
+                int tw = 0;
+                aDc.GetTextExtent(wxS("Ag"), &tw, &tH);
+            }
+            const int row2Y  = row1Y + tH + FromDIP(5);
+            const int pillH  = FromDIP(LixteenScaleUiDip(16));
 
-            double rightW = FromDIP(8);
+            // Pre-measure badges with native GDI
+            int lcscW = 0, lcscH = 0, lcscPillW = 0, lcscX = aRect.GetRight() - padX;
+            wxString lcscTxt;
+            wxColour lcscBg, lcscFg;
             if (!p.lcsc_part.empty())
             {
-                const bool     isBasic = (LowerAscii(p.jlcpcb_class) == "basic");
-                const wxColour lBg     = isBasic ? (m_owner->m_dark ? wxColour(18, 56, 36) : wxColour(220, 252, 231))
-                                                 : (m_owner->m_dark ? wxColour(64, 46, 18) : wxColour(254, 243, 199));
-                const wxColour lFg     = isBasic ? pal.statusGreen : pal.statusAmber;
-                double tw = 0, th = 0, td = 0, te = 0;
-                const wxString lTxt = wxString::FromUTF8(p.lcsc_part);
-                gc->SetFont(bf, lFg);
-                gc->GetTextExtent(lTxt, &tw, &th, &td, &te);
-                const double lw = tw + FromDIP(10);
-                DrawMiniBadge(*gc, bf, lTxt, aRect.GetRight() - lw - FromDIP(6),
-                              aRect.y + FromDIP(5), FromDIP(14), lBg, wxColour(), lFg, FromDIP(5));
-                rightW += lw + FromDIP(6);
+                const bool isBasic = (LowerAscii(p.jlcpcb_class) == "basic");
+                lcscBg = isBasic ? (m_owner->m_dark ? wxColour(18, 56, 36) : wxColour(220, 252, 231))
+                                 : (m_owner->m_dark ? wxColour(64, 46, 18) : wxColour(254, 243, 199));
+                lcscFg = isBasic ? pal.statusGreen : pal.statusAmber;
+                lcscTxt = wxString::FromUTF8(p.lcsc_part);
+                aDc.SetFont(badgeFont);
+                aDc.GetTextExtent(lcscTxt, &lcscW, &lcscH);
+                lcscPillW = lcscW + FromDIP(12);
+                lcscX     = aRect.GetRight() - padX - lcscPillW;
             }
 
-            wxFont tf = GetFont();
-            tf.SetWeight(wxFONTWEIGHT_BOLD);
-            gc->SetFont(tf, pal.textPrimary);
-            gc->Clip(aRect.x + FromDIP(9), aRect.y + FromDIP(2),
-                     (std::max)(20.0, static_cast<double>(aRect.width) - rightW - FromDIP(11)), FromDIP(19));
-            gc->DrawText(wxString::FromUTF8(FormatCleanPartDisplayName(p)), aRect.x + FromDIP(9), aRect.y + FromDIP(4));
-            gc->ResetClip();
-
-            const std::string pkgTxt = p.package_code.empty() ? p.footprint_id : p.package_code;
-            double            pkgW   = 0.0;
-            if (!pkgTxt.empty())
+            const std::string pkgRaw = p.package_code.empty() ? p.footprint_id : p.package_code;
+            wxString pkgTxt;
+            int pkgW = 0, pkgH = 0, pkgPillW = 0;
+            if (!pkgRaw.empty())
             {
-                DrawMiniBadge(*gc, bf, wxString::FromUTF8(pkgTxt),
-                              aRect.x + FromDIP(9), aRect.y + FromDIP(22), FromDIP(14),
-                              pal.btnCapsuleBg, pal.btnCapsuleBorder, pal.accentSoftFg, FromDIP(4), &pkgW);
-                pkgW += FromDIP(5);
+                pkgTxt = wxString::FromUTF8(pkgRaw);
+                aDc.SetFont(badgeFont);
+                aDc.GetTextExtent(pkgTxt, &pkgW, &pkgH);
+                pkgPillW = pkgW + FromDIP(10);
             }
-            wxFont sf = GetFont();
-            sf.SetPointSize(7);
-            gc->SetFont(sf, pal.textSecondary);
-            gc->Clip(aRect.x + FromDIP(9) + pkgW, aRect.y + FromDIP(21),
-                     (std::max)(16.0, static_cast<double>(aRect.width) - pkgW - FromDIP(15)), FromDIP(17));
-            gc->DrawText(wxString::FromUTF8(FormatCleanPartSubtitle(p)),
-                         aRect.x + FromDIP(9) + pkgW, aRect.y + FromDIP(23));
-            gc->ResetClip();
+
+            // 1. Draw rounded badge backgrounds via GC
+            {
+                std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(aDc));
+                if (gc)
+                {
+                    gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
+                    if (lcscPillW > 0)
+                    {
+                        const double ly = row1Y + (tH - pillH) * 0.5;
+                        gc->SetBrush(wxBrush(lcscBg));
+                        gc->SetPen(*wxTRANSPARENT_PEN);
+                        gc->DrawRoundedRectangle(lcscX, ly, lcscPillW, pillH, FromDIP(5));
+                    }
+                    if (pkgPillW > 0)
+                    {
+                        gc->SetBrush(wxBrush(pal.btnCapsuleBg));
+                        gc->SetPen(wxPen(pal.btnCapsuleBorder, 1.0));
+                        gc->DrawRoundedRectangle(aRect.x + padX + 0.5, row2Y + 0.5,
+                                                 pkgPillW - 1.0, pillH - 1.0, FromDIP(4));
+                    }
+                }
+            }
+
+            // 2. Draw crisp native rounded GDI text with graceful end-ellipsis (zero right-edge clipping)
+            aDc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
+            if (lcscPillW > 0)
+            {
+                aDc.SetFont(badgeFont);
+                aDc.SetTextForeground(lcscFg);
+                const int ly = row1Y + (tH - pillH) / 2;
+                aDc.DrawText(lcscTxt, lcscX + (lcscPillW - lcscW) / 2, ly + (pillH - lcscH) / 2);
+            }
+
+            aDc.SetFont(titleFont);
+            aDc.SetTextForeground(pal.textPrimary);
+            const int titleMaxW = (std::max)(24, (lcscPillW > 0 ? lcscX : aRect.GetRight()) - (aRect.x + padX) - FromDIP(8));
+            const wxString titleDraw = wxControl::Ellipsize(
+                wxString::FromUTF8(FormatCleanPartDisplayName(p)), aDc, wxELLIPSIZE_END, titleMaxW);
+            aDc.DrawText(titleDraw, aRect.x + padX, row1Y);
+
+            int subX = aRect.x + padX;
+            if (pkgPillW > 0)
+            {
+                aDc.SetFont(badgeFont);
+                aDc.SetTextForeground(pal.accentSoftFg);
+                aDc.DrawText(pkgTxt, subX + (pkgPillW - pkgW) / 2, row2Y + (pillH - pkgH) / 2);
+                subX += pkgPillW + FromDIP(6);
+            }
+
+            aDc.SetFont(subFont);
+            aDc.SetTextForeground(pal.textSecondary);
+            const int subMaxW = (std::max)(20, aRect.GetRight() - padX - subX);
+            const wxString subDraw = wxControl::Ellipsize(
+                wxString::FromUTF8(FormatCleanPartSubtitle(p)), aDc, wxELLIPSIZE_END, subMaxW);
+            int stw = 0, sth = 0;
+            aDc.GetTextExtent(subDraw, &stw, &sth);
+            aDc.DrawText(subDraw, subX, row2Y + (pillH - sth) / 2);
         }
 
     private:

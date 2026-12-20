@@ -50,6 +50,8 @@ struct CanvasLinkContext
     bool                             split_active          = false;
     std::string                      page_label            = "A4";
     bool                             page_protect          = true;
+    bool                             page_warn             = false;
+    bool                             show_frame            = true;
     std::string                      find_query;
     int                              find_hit_index        = -1;
     int                              find_hit_count        = 0;
@@ -135,6 +137,7 @@ private:
         SchFindMenu,
         SchCrosshair,
         SchCrosshairMenu,
+        SchZoomFit,
         SchPageSize,
         SchCalculator,
         SchSimulate,
@@ -142,6 +145,8 @@ private:
         PcbPlaceFootprint,
         PcbRouteTrack,
         PcbRouteMenu,
+        PcbTuneMeander,
+        PcbTuneMeanderMenu,
         PcbVia,
         PcbViaMenu,
         PcbZoneFill,
@@ -152,11 +157,14 @@ private:
         PcbPlaceDimension,
         PcbPlaceDimensionMenu,
         PcbAlignMenu,
+        PcbModularMenu,
         PcbMeasureRuler,
         PcbHighlightNet,
         PcbHighContrast,
         PcbCrosshair,
         PcbCrosshairMenu,
+        PcbZoomFit,
+        PcbPageSize,
         PcbRatsnest,
         PcbFlipBoard,
         PcbView3D,
@@ -172,6 +180,7 @@ private:
         std::string current_tool;
         bool        routing_active   = false;
         bool        diff_pair_route  = false;
+        bool        tuning_active    = false;
         bool        measure_active   = false;
         bool        text_active      = false;
         bool        high_contrast    = false;
@@ -255,13 +264,16 @@ private:
     void showSchUpdateSymPopup(const wxRect& aRect);
     void showSchFindPopup(const wxRect& aRect);
     void showSchPageSizePopup(const wxRect& aRect);
+    void showPcbPageSizePopup(const wxRect& aRect);
     void showPcbRoutePopup(const wxRect& aRect);
+    void showPcbTuneMeanderPopup(const wxRect& aRect);
     void showPcbViaPopup(const wxRect& aRect);
     void showPcbZonePopup(const wxRect& aRect);
     void showPcbEdgePopup(const wxRect& aRect);
     void showPcbTextPopup(const wxRect& aRect);
     void showPcbDimensionPopup(const wxRect& aRect);
     void showPcbAlignPopup(const wxRect& aRect);
+    void showPcbModularPopup(const wxRect& aRect);
     void showCrosshairPopup(bool aIsSch, const wxRect& aRect);
     void showPcb3DPopup(const wxRect& aRect);
     void showOverflowToolsPopup(const wxRect& aRect);

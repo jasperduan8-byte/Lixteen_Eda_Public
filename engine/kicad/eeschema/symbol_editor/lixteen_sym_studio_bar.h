@@ -12,15 +12,19 @@
 #include <sch_pin.h>
 #include <sch_shape.h>
 #include <symbol_edit_frame.h>
+#include <symbol_editor_settings.h>
+#include <tool/actions.h>
+#include <tool/tool_manager.h>
+#include <tools/sch_actions.h>
 #include <view/view.h>
+#include <widgets/lixteen_sequoia_studio_bar_base.h>
 #include <widgets/wx_infobar.h>
 
-#include <wx/button.h>
-#include <wx/panel.h>
-#include <wx/sizer.h>
+#include <wx/menu.h>
 #include <wx/textctrl.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <map>
 #include <string>
@@ -31,16 +35,16 @@ namespace lixteen::sym_studio
 
 inline ELECTRICAL_PINTYPE ParsePinElecType( const std::string& aStr )
 {
-    if( aStr == "input" )         return ELECTRICAL_PINTYPE::PT_INPUT;
-    if( aStr == "output" )        return ELECTRICAL_PINTYPE::PT_OUTPUT;
-    if( aStr == "bidirectional" ) return ELECTRICAL_PINTYPE::PT_BIDI;
-    if( aStr == "tri_state" )     return ELECTRICAL_PINTYPE::PT_TRISTATE;
-    if( aStr == "power_in" )      return ELECTRICAL_PINTYPE::PT_POWER_IN;
-    if( aStr == "power_out" )     return ELECTRICAL_PINTYPE::PT_POWER_OUT;
-    if( aStr == "open_collector" )return ELECTRICAL_PINTYPE::PT_OPENCOLLECTOR;
-    if( aStr == "open_emitter" )  return ELECTRICAL_PINTYPE::PT_OPENEMITTER;
-    if( aStr == "no_connect" )    return ELECTRICAL_PINTYPE::PT_NC;
-    if( aStr == "free" )          return ELECTRICAL_PINTYPE::PT_NIC;
+    if( aStr == "input" )          return ELECTRICAL_PINTYPE::PT_INPUT;
+    if( aStr == "output" )         return ELECTRICAL_PINTYPE::PT_OUTPUT;
+    if( aStr == "bidirectional" )  return ELECTRICAL_PINTYPE::PT_BIDI;
+    if( aStr == "tri_state" )      return ELECTRICAL_PINTYPE::PT_TRISTATE;
+    if( aStr == "power_in" )       return ELECTRICAL_PINTYPE::PT_POWER_IN;
+    if( aStr == "power_out" )      return ELECTRICAL_PINTYPE::PT_POWER_OUT;
+    if( aStr == "open_collector" ) return ELECTRICAL_PINTYPE::PT_OPENCOLLECTOR;
+    if( aStr == "open_emitter" )   return ELECTRICAL_PINTYPE::PT_OPENEMITTER;
+    if( aStr == "no_connect" )     return ELECTRICAL_PINTYPE::PT_NC;
+    if( aStr == "free" )           return ELECTRICAL_PINTYPE::PT_NIC;
     return ELECTRICAL_PINTYPE::PT_PASSIVE;
 }
 
@@ -139,80 +143,18 @@ inline std::vector<library::SymbolPinRecord> CollectSymbolPins( const LIB_SYMBOL
 }
 
 // ============================================================================
-// Sleek Sequoia Studio Quickbar Mounted Inside SYMBOL_EDIT_FRAME
+// macOS Sequoia Dual-Row Workbench Header Bar Mounted Inside SYMBOL_EDIT_FRAME
 // ============================================================================
-class LixteenSymStudioBar final : public wxPanel
+class LixteenSymStudioBar final : public lixteen::studio_ui::LixteenSequoiaStudioBarBase
 {
 public:
     explicit LixteenSymStudioBar( SYMBOL_EDIT_FRAME* aFrame )
-        : wxPanel( aFrame, wxID_ANY, wxDefaultPosition, wxSize( -1, 34 ) ),
+        : LixteenSequoiaStudioBarBase( aFrame ),
           m_frame( aFrame )
     {
-        SetMinSize( wxSize( 420, 34 ) );
-        auto* sizer = new wxBoxSizer( wxHORIZONTAL );
-
-        auto addPill = [&]( const char* aLabel, const char* aTip, std::function<void()> aCb ) -> wxButton*
-        {
-            auto* btn = new wxButton( this, wxID_ANY, wxString::FromUTF8( aLabel ),
-                                      wxDefaultPosition, wxSize( -1, 24 ), wxBU_EXACTFIT );
-            btn->SetToolTip( wxString::FromUTF8( aTip ) );
-            btn->Bind( wxEVT_BUTTON, [cb = std::move( aCb )]( wxCommandEvent& ) { cb(); } );
-            m_buttons.push_back( btn );
-            sizer->Add( btn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 4 );
-            return btn;
-        };
-
-        addPill( "芯片封装线长 (Alt+D)", "导入原厂芯片内部打线长度/延时 Excel/CSV/.pkg（自动按球号和网络名匹配，更新 PCB 自动计入等长）",
-                 [this]() { OpenBatchExcelDialog( "die" ); } );
-        addPill( "Excel改引脚 (Shift+T)", "外部 Excel/CSV 导入按球号 Diff 一键更改引脚名称、电气类型与分区",
-                 [this]() { OpenBatchExcelDialog( "excel" ); } );
-        addPill( "批量放引脚 (A)", "按前缀、范围、BGA 球号序列与差分对一键落下整排 100mil 等距引脚",
-                 [this]() { OpenBatchExcelDialog( "batch" ); } );
-        addPill( "灵活分区/批改", "批量替换引脚名称、批量改电气类型、一键合并单区或拆 2 区（信号+电源）",
-                 [this]() { OpenBatchExcelDialog( "unit" ); } );
-        m_topoBtn = addPill( "拓扑重排 (Alt+R)", "按原理图拓扑智能重排引脚（双侧左入右出 / 四面顶电源底地）",
-                             [this]() { CycleTopologyArrange(); } );
-        addPill( "拟合外框 (B)", "按左右最长引脚名自动拟合零重叠最佳矩形外框并对齐 100mil 格点",
-                 [this]() { RunAutoFitBodyBox(); } );
-        addPill( "低有效 ~ (I)", "一键为选中引脚切换 ~{NAME} 低有效上划线与反相小圆圈",
-                 [this]() { ToggleSelectedActiveLow(); } );
-        addPill( "一键美化 (Ctrl+Shift+K)", "强制 100mil 格点吸附 + 统一 100mil 引脚长 + 拓扑重排 + 拟合防重叠外框",
-                 [this]() { RunCleanAll(); } );
-
-        sizer->AddStretchSpacer();
-
-        m_srcBtn = new wxButton( this, wxID_ANY, wxString::FromUTF8( "SRC 体检 (F9)" ),
-                                 wxDefaultPosition, wxSize( -1, 24 ), wxBU_EXACTFIT );
-        m_srcBtn->SetToolTip( wxString::FromUTF8( "运行 8 项实时符号规范体检（格点 / 重号 / 外框重叠 / 芯片片内线长）" ) );
-        m_srcBtn->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { RunSrcReport( true ); } );
-        sizer->Add( m_srcBtn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 6 );
-
-        SetSizer( sizer );
+        buildItems();
+        StartStateSyncTimer( [this]() { syncLiveState(); }, 250 );
         ApplyTheme();
-    }
-
-    void ApplyTheme()
-    {
-        const LIXTEEN_THEME_MODE mode = LixteenGetActiveThemeMode();
-        const bool isDark = ( mode == LIXTEEN_THEME_MODE::DARK );
-        const bool isEye  = ( mode == LIXTEEN_THEME_MODE::EYECARE );
-
-        const wxColour bg  = isDark ? wxColour( 27, 31, 39 ) : ( isEye ? wxColour( 234, 242, 236 ) : wxColour( 245, 247, 250 ) );
-        const wxColour bbg = isDark ? wxColour( 40, 46, 58 ) : ( isEye ? wxColour( 244, 248, 245 ) : wxColour( 255, 255, 255 ) );
-        const wxColour fg  = isDark ? wxColour( 234, 239, 247 ) : wxColour( 24, 30, 42 );
-
-        SetBackgroundColour( bg );
-        for( wxButton* b : m_buttons )
-        {
-            b->SetBackgroundColour( bbg );
-            b->SetForegroundColour( fg );
-        }
-        if( m_srcBtn )
-        {
-            m_srcBtn->SetBackgroundColour( isDark ? wxColour( 22, 68, 52 ) : wxColour( 220, 252, 231 ) );
-            m_srcBtn->SetForegroundColour( isDark ? wxColour( 110, 231, 183 ) : wxColour( 21, 128, 61 ) );
-        }
-        Refresh();
     }
 
     void RefreshSrcBadge()
@@ -299,14 +241,12 @@ public:
 
         m_frame->SaveCopyInUndoList( wxString::FromUTF8( "符号批量编辑 / Excel 更新 / 封装线长导入" ), sym );
 
-        // 1. Persist chip internal pin-to-die length map onto symbol property LX_PinDieMap
         const std::string dieMapJson = res.value( "pin_die_map_json", std::string() );
         if( !dieMapJson.empty() )
         {
             UpsertSymbolHiddenField( sym, wxString::FromUTF8( library::kSymbolPinDieMapFieldName ), dieMapJson );
         }
 
-        // 2. Sync modified & newly added pins back onto live LIB_SYMBOL
         if( res.contains( "pins" ) && res["pins"].is_array() )
         {
             int maxUnit = 1;
@@ -385,14 +325,11 @@ public:
         }
     }
 
-    void CycleTopologyArrange()
+    void ApplyTopologyStyle( library::PinArrangementStyle aStyle )
     {
         LIB_SYMBOL* sym = m_frame ? m_frame->GetCurSymbol() : nullptr;
         if( !sym ) return;
-
-        m_topoStyle = ( m_topoStyle == library::PinArrangementStyle::LeftRightOnly )
-                          ? library::PinArrangementStyle::PowerTopGndBottom
-                          : library::PinArrangementStyle::LeftRightOnly;
+        m_topoStyle = aStyle;
 
         m_frame->SaveCopyInUndoList( wxString::FromUTF8( "按原理图拓扑智能重排引脚" ), sym );
         applyTopologyLayoutToUnit( sym, m_frame->GetUnit(), m_topoStyle );
@@ -400,17 +337,24 @@ public:
         m_frame->SyncView();
         RefreshSrcBadge();
 
-        if( m_topoBtn )
+        if( auto* it = FindItem( "topo" ) )
         {
-            m_topoBtn->SetLabel( wxString::FromUTF8(
-                m_topoStyle == library::PinArrangementStyle::LeftRightOnly
-                    ? "拓扑: 双侧 (Alt+R)" : "拓扑: 四面 (Alt+R)" ) );
-            Layout();
+            it->label = wxString::FromUTF8(
+                m_topoStyle == library::PinArrangementStyle::LeftRightOnly ? "拓扑: 双侧" : "拓扑: 四面" );
+            MarkDirty();
         }
         showBanner( wxString::FromUTF8(
             m_topoStyle == library::PinArrangementStyle::LeftRightOnly
                 ? "已按双侧原理图拓扑重排（左上电源 / 左下地 / 左入右出 + 组间 100mil 留白）"
                 : "已按四面拓扑重排（顶电源 / 底地 / 左输入 / 右输出）" ) );
+    }
+
+    void CycleTopologyArrange()
+    {
+        const auto nextStyle = ( m_topoStyle == library::PinArrangementStyle::LeftRightOnly )
+                                   ? library::PinArrangementStyle::PowerTopGndBottom
+                                   : library::PinArrangementStyle::LeftRightOnly;
+        ApplyTopologyStyle( nextStyle );
     }
 
     void RunAutoFitBodyBox()
@@ -492,17 +436,27 @@ public:
 
     void RunSrcReport( bool aShowBanner )
     {
+        using lixteen::studio_ui::StudioIcon;
+        using lixteen::studio_ui::StudioItemStyle;
+
+        auto* badge = FindItem( "src_badge" );
         LIB_SYMBOL* sym = m_frame ? m_frame->GetCurSymbol() : nullptr;
         if( !sym )
         {
-            if( m_srcBtn ) m_srcBtn->SetLabel( wxString::FromUTF8( "SRC 体检 (F9)" ) );
+            if( badge )
+            {
+                badge->label = wxString::FromUTF8( "SRC 体检" );
+                badge->icon  = StudioIcon::ShieldOk;
+                badge->style = StudioItemStyle::BadgeNeutral;
+                MarkDirty();
+            }
             return;
         }
-        const auto pins = CollectSymbolPins( sym );
-        const BOX2I bodyBox = sym->GetBodyBoundingBox( m_frame->GetUnit(), 1, false, false );
-        const double bodyW  = schIUScale.IUTomm( bodyBox.GetWidth() );
-        const bool   hasRF  = ( sym->GetField( FIELD_T::REFERENCE ) != nullptr && sym->GetField( FIELD_T::VALUE ) != nullptr );
-        const auto   checks = library::RunSymbolStudioSrc( pins, bodyW, {}, hasRF, 2.54 );
+        const auto   pins    = CollectSymbolPins( sym );
+        const BOX2I  bodyBox = sym->GetBodyBoundingBox( m_frame->GetUnit(), 1, false, false );
+        const double bodyW   = schIUScale.IUTomm( bodyBox.GetWidth() );
+        const bool   hasRF   = ( sym->GetField( FIELD_T::REFERENCE ) != nullptr && sym->GetField( FIELD_T::VALUE ) != nullptr );
+        const auto   checks  = library::RunSymbolStudioSrc( pins, bodyW, {}, hasRF, 2.54 );
 
         int errs = 0, warns = 0, dieCnt = 0;
         for( const auto& p : pins )
@@ -523,14 +477,28 @@ public:
             }
         }
 
-        if( m_srcBtn )
+        if( badge )
         {
             wxString dieTag = ( dieCnt > 0 ) ? wxString::Format( wxString::FromUTF8( " · 线长%d" ), dieCnt ) : wxString();
             if( errs == 0 && warns == 0 )
-                m_srcBtn->SetLabel( wxString::FromUTF8( "SRC 通过 ✓" ) + dieTag );
+            {
+                badge->label = wxString::FromUTF8( "SRC 通过" ) + dieTag;
+                badge->icon  = StudioIcon::ShieldOk;
+                badge->style = StudioItemStyle::BadgeSuccess;
+            }
+            else if( errs > 0 )
+            {
+                badge->label = wxString::Format( wxString::FromUTF8( "SRC %d错/%d警" ), errs, warns ) + dieTag;
+                badge->icon  = StudioIcon::ShieldErr;
+                badge->style = StudioItemStyle::BadgeError;
+            }
             else
-                m_srcBtn->SetLabel( wxString::Format( wxString::FromUTF8( "SRC:%d错/%d警" ), errs, warns ) + dieTag );
-            Layout();
+            {
+                badge->label = wxString::Format( wxString::FromUTF8( "SRC %d警" ), warns ) + dieTag;
+                badge->icon  = StudioIcon::ShieldWarn;
+                badge->style = StudioItemStyle::BadgeWarn;
+            }
+            MarkDirty();
         }
         if( aShowBanner )
         {
@@ -543,6 +511,318 @@ public:
     }
 
 private:
+    void runAction( const TOOL_ACTION& aAction )
+    {
+        if( m_frame && m_frame->GetToolManager() )
+        {
+            m_frame->GetToolManager()->RunAction( aAction, true );
+            syncLiveState();
+        }
+    }
+
+    bool isClassicToolbarsShown() const
+    {
+        if( !m_frame ) return false;
+        wxAuiManager& aui = m_frame->GetAuiManager();
+        return aui.GetPane( "TopMainToolbar" ).IsShown()
+               || aui.GetPane( "LeftToolbar" ).IsShown()
+               || aui.GetPane( "RightToolbar" ).IsShown();
+    }
+
+    void setClassicToolbarsShown( bool aShow )
+    {
+        if( !m_frame ) return;
+        wxAuiManager& aui = m_frame->GetAuiManager();
+        aui.GetPane( "TopMainToolbar" ).Show( aShow );
+        aui.GetPane( "LeftToolbar" ).Show( aShow );
+        aui.GetPane( "RightToolbar" ).Show( aShow );
+        aui.GetPane( "MsgPanel" ).Show( aShow );
+        aui.Update();
+    }
+
+    void buildItems()
+    {
+        using lixteen::studio_ui::StudioBarItem;
+        using lixteen::studio_ui::StudioIcon;
+        using lixteen::studio_ui::StudioItemStyle;
+
+        auto makeBtn = []( const char* aId, const char* aLbl, const char* aTip,
+                           StudioIcon aIco, StudioItemStyle aSt, bool aDrop,
+                           std::function<void( const wxRect& )> aCb ) {
+            StudioBarItem it;
+            it.id          = aId;
+            it.label       = wxString::FromUTF8( aLbl );
+            it.tooltip     = wxString::FromUTF8( aTip );
+            it.icon        = aIco;
+            it.style       = aSt;
+            it.hasDropdown = aDrop;
+            it.onClick     = std::move( aCb );
+            return it;
+        };
+
+        // ---- Row 1 Left: Core File / Edit / Properties / Units / Send ----
+        m_row1Left.clear();
+        m_row1Left.push_back( makeBtn( "new_sym", "新建", "在当前符号库中新建原理图符号 (Ctrl+N)",
+            StudioIcon::Plus, StudioItemStyle::Plain, false,
+            [this]( const wxRect& ) { runAction( SCH_ACTIONS::newSymbol ); } ) );
+        m_row1Left.push_back( makeBtn( "save_sym", "保存", "保存当前符号库修改 (Ctrl+S)",
+            StudioIcon::Save, StudioItemStyle::Plain, false,
+            [this]( const wxRect& ) { runAction( ACTIONS::save ); } ) );
+        m_row1Left.push_back( MakeSeparator() );
+        m_row1Left.push_back( makeBtn( "undo", "撤销", "撤销上一步操作 (Ctrl+Z)",
+            StudioIcon::Undo, StudioItemStyle::Plain, false,
+            [this]( const wxRect& ) { runAction( ACTIONS::undo ); } ) );
+        m_row1Left.push_back( makeBtn( "redo", "重做", "重做操作 (Ctrl+Y)",
+            StudioIcon::Redo, StudioItemStyle::Plain, false,
+            [this]( const wxRect& ) { runAction( ACTIONS::redo ); } ) );
+        m_row1Left.push_back( makeBtn( "xform", "旋转/镜像", "旋转或镜像选中图形与引脚",
+            StudioIcon::Rotate, StudioItemStyle::Plain, true,
+            [this]( const wxRect& r ) {
+                wxMenu m;
+                m.Append( 1, wxString::FromUTF8( "逆时针旋转 90° (R)" ) );
+                m.Append( 2, wxString::FromUTF8( "顺时针旋转 90°" ) );
+                m.AppendSeparator();
+                m.Append( 3, wxString::FromUTF8( "水平镜像 (X)" ) );
+                m.Append( 4, wxString::FromUTF8( "垂直镜像 (Y)" ) );
+                m.Bind( wxEVT_MENU, [this]( wxCommandEvent& e ) {
+                    if( e.GetId() == 1 ) runAction( SCH_ACTIONS::rotateCCW );
+                    else if( e.GetId() == 2 ) runAction( SCH_ACTIONS::rotateCW );
+                    else if( e.GetId() == 3 ) runAction( SCH_ACTIONS::mirrorH );
+                    else if( e.GetId() == 4 ) runAction( SCH_ACTIONS::mirrorV );
+                } );
+                ShowThemedPopupMenu( m, r );
+            } ) );
+        m_row1Left.push_back( MakeSeparator() );
+        m_row1Left.push_back( makeBtn( "sym_props", "符号属性", "编辑符号位号前缀、默认封装、描述与自定义字段",
+            StudioIcon::Props, StudioItemStyle::Plain, false,
+            [this]( const wxRect& ) { runAction( SCH_ACTIONS::symbolProperties ); } ) );
+        m_row1Left.push_back( makeBtn( "pin_table", "引脚表", "以表格视图批量核对和编辑全部引脚号/名称/电气类型",
+            StudioIcon::Table, StudioItemStyle::Plain, false,
+            [this]( const wxRect& ) { runAction( SCH_ACTIONS::pinTable ); } ) );
+        m_row1Left.push_back( makeBtn( "unit_sel", "单元 A", "切换多单元符号的当前编辑分区 (Unit A / B / ...)",
+            StudioIcon::Layers, StudioItemStyle::Plain, true,
+            [this]( const wxRect& r ) {
+                LIB_SYMBOL* sym = m_frame ? m_frame->GetCurSymbol() : nullptr;
+                if( !sym ) return;
+                const int cnt = std::max( 1, sym->GetUnitCount() );
+                wxMenu m;
+                for( int u = 1; u <= cnt; ++u )
+                {
+                    wxMenuItem* mi = m.AppendCheckItem( 100 + u, sym->GetUnitDisplayName( u, true ) );
+                    mi->Check( u == m_frame->GetUnit() );
+                }
+                m.Bind( wxEVT_MENU, [this]( wxCommandEvent& e ) {
+                    const int u = e.GetId() - 100;
+                    if( m_frame && u >= 1 )
+                    {
+                        m_frame->SetUnit( u );
+                        syncLiveState();
+                    }
+                } );
+                ShowThemedPopupMenu( m, r );
+            } ) );
+        m_row1Left.push_back( makeBtn( "add_to_sch", "放到原理图", "将当前正在编辑的符号直接放置到原理图画布",
+            StudioIcon::SendToCanvas, StudioItemStyle::AccentSoft, false,
+            [this]( const wxRect& ) { runAction( SCH_ACTIONS::addSymbolToSchematic ); } ) );
+
+        // ---- Row 1 Right: Fit / Hidden Fields / Sidebar / SRC Status Pill ----
+        m_row1Right.clear();
+        m_row1Right.push_back( makeBtn( "fit", "适配", "居中适配当前符号至画布全屏 (Home)",
+            StudioIcon::FitScreen, StudioItemStyle::Plain, false,
+            [this]( const wxRect& ) { runAction( ACTIONS::zoomFitScreen ); } ) );
+        m_row1Right.push_back( makeBtn( "hidden_fields", "隐藏字段: 关", "切换画布是否显示隐藏属性字段（默认关闭以避免遮挡符号）",
+            StudioIcon::EyeOff, StudioItemStyle::Plain, false,
+            [this]( const wxRect& ) { runAction( SCH_ACTIONS::showHiddenFields ); } ) );
+        m_row1Right.push_back( makeBtn( "panels", "侧栏", "控制符号库、属性面板、网格与经典工具栏显示",
+            StudioIcon::Sidebar, StudioItemStyle::Plain, true,
+            [this]( const wxRect& r ) {
+                wxMenu m;
+                wxAuiManager& aui = m_frame->GetAuiManager();
+                auto* miLib  = m.AppendCheckItem( 1, wxString::FromUTF8( "符号库侧栏（左侧）" ) );
+                auto* miProp = m.AppendCheckItem( 2, wxString::FromUTF8( "属性与筛选栏（右侧）" ) );
+                m.AppendSeparator();
+                auto* miGrid = m.AppendCheckItem( 3, wxString::FromUTF8( "显示画布栅格" ) );
+                auto* miPins = m.AppendCheckItem( 4, wxString::FromUTF8( "显示隐藏引脚" ) );
+                m.AppendSeparator();
+                auto* miCls  = m.AppendCheckItem( 5, wxString::FromUTF8( "显示经典工具栏与信息栏" ) );
+                miLib->Check( m_frame->IsLibraryTreeShown() );
+                miProp->Check( aui.GetPane( EDA_DRAW_FRAME::PropertiesPaneName() ).IsShown() );
+                miGrid->Check( m_frame->IsGridVisible() );
+                miPins->Check( m_frame->GetShowInvisiblePins() );
+                miCls->Check( isClassicToolbarsShown() );
+                m.Bind( wxEVT_MENU, [this]( wxCommandEvent& e ) {
+                    if( e.GetId() == 1 ) runAction( ACTIONS::showLibraryTree );
+                    else if( e.GetId() == 2 ) runAction( ACTIONS::showProperties );
+                    else if( e.GetId() == 3 ) runAction( ACTIONS::toggleGrid );
+                    else if( e.GetId() == 4 ) runAction( SCH_ACTIONS::showHiddenPins );
+                    else if( e.GetId() == 5 ) setClassicToolbarsShown( !isClassicToolbarsShown() );
+                } );
+                ShowThemedPopupMenu( m, r );
+            } ) );
+        m_row1Right.push_back( makeBtn( "src_badge", "SRC 体检", "运行 8 项实时符号规范体检（格点 / 重号 / 外框重叠 / 封装线长，快捷键 F9）",
+            StudioIcon::ShieldOk, StudioItemStyle::BadgeSuccess, false,
+            [this]( const wxRect& ) { RunSrcReport( true ); } ) );
+
+        // ---- Row 2 Left: Explicit Basic Drawing Tools Tray ----
+        m_row2Tools.clear();
+        m_row2Tools.push_back( makeBtn( "tool_select", "选择", "选择并拖动引脚、外框或文字 (Esc)",
+            StudioIcon::Select, StudioItemStyle::ToolInTray, false,
+            [this]( const wxRect& ) { runAction( ACTIONS::selectionTool ); } ) );
+        m_row2Tools.push_back( makeBtn( "tool_pin", "放引脚", "放置单个电气引脚（自动递增编号，快捷键 P）",
+            StudioIcon::Pin, StudioItemStyle::ToolInTray, false,
+            [this]( const wxRect& ) { runAction( SCH_ACTIONS::placeSymbolPin ); } ) );
+        m_row2Tools.push_back( makeBtn( "tool_line", "线段", "绘制符号折线 / 连接线段",
+            StudioIcon::Line, StudioItemStyle::ToolInTray, false,
+            [this]( const wxRect& ) { runAction( SCH_ACTIONS::drawSymbolLines ); } ) );
+        m_row2Tools.push_back( makeBtn( "tool_rect", "矩形框", "绘制器件符号矩形外框",
+            StudioIcon::Rect, StudioItemStyle::ToolInTray, false,
+            [this]( const wxRect& ) { runAction( SCH_ACTIONS::drawRectangle ); } ) );
+        m_row2Tools.push_back( makeBtn( "tool_arc", "圆/弧", "绘制圆、圆弧或贝塞尔曲线",
+            StudioIcon::CircleArc, StudioItemStyle::ToolInTray, true,
+            [this]( const wxRect& r ) {
+                wxMenu m;
+                m.Append( 1, wxString::FromUTF8( "绘制圆" ) );
+                m.Append( 2, wxString::FromUTF8( "绘制圆弧" ) );
+                m.Append( 3, wxString::FromUTF8( "绘制贝塞尔曲线" ) );
+                m.Bind( wxEVT_MENU, [this]( wxCommandEvent& e ) {
+                    if( e.GetId() == 1 ) runAction( SCH_ACTIONS::drawCircle );
+                    else if( e.GetId() == 2 ) runAction( SCH_ACTIONS::drawArc );
+                    else if( e.GetId() == 3 ) runAction( SCH_ACTIONS::drawBezier );
+                } );
+                ShowThemedPopupMenu( m, r );
+            } ) );
+        m_row2Tools.push_back( makeBtn( "tool_poly", "多边形", "绘制闭合多边形图形（如二极管 / 放大器三角体）",
+            StudioIcon::Polygon, StudioItemStyle::ToolInTray, false,
+            [this]( const wxRect& ) { runAction( SCH_ACTIONS::drawSymbolPolygon ); } ) );
+        m_row2Tools.push_back( makeBtn( "tool_text", "文本", "放置符号说明文字或带框文本框",
+            StudioIcon::Text, StudioItemStyle::ToolInTray, true,
+            [this]( const wxRect& r ) {
+                wxMenu m;
+                m.Append( 1, wxString::FromUTF8( "放置文本" ) );
+                m.Append( 2, wxString::FromUTF8( "绘制文本框" ) );
+                m.Bind( wxEVT_MENU, [this]( wxCommandEvent& e ) {
+                    if( e.GetId() == 1 ) runAction( SCH_ACTIONS::placeSymbolText );
+                    else if( e.GetId() == 2 ) runAction( SCH_ACTIONS::drawSymbolTextBox );
+                } );
+                ShowThemedPopupMenu( m, r );
+            } ) );
+        m_row2Tools.push_back( makeBtn( "tool_anchor", "锚点", "点击画布重设符号原点锚点",
+            StudioIcon::Anchor, StudioItemStyle::ToolInTray, false,
+            [this]( const wxRect& ) { runAction( SCH_ACTIONS::placeSymbolAnchor ); } ) );
+        m_row2Tools.push_back( makeBtn( "tool_delete", "删除", "交互删除画布中的引脚或图形元素",
+            StudioIcon::Delete, StudioItemStyle::ToolInTray, false,
+            [this]( const wxRect& ) { runAction( ACTIONS::deleteTool ); } ) );
+
+        // ---- Row 2 Right: Lixteen Studio Intelligent Chips ----
+        m_row2Chips.clear();
+        m_row2Chips.push_back( makeBtn( "batch_pin", "批量放引脚", "按前缀、范围、BGA 球号序列与差分对一键落下整排 100mil 引脚 (快捷键 A)",
+            StudioIcon::None, StudioItemStyle::Capsule, false,
+            [this]( const wxRect& ) { OpenBatchExcelDialog( "batch" ); } ) );
+        m_row2Chips.push_back( makeBtn( "excel_pin", "Excel改引脚", "外部 Excel/CSV 导入按球号 Diff 一键更改引脚名称、电气类型与分区 (Shift+T)",
+            StudioIcon::None, StudioItemStyle::Capsule, false,
+            [this]( const wxRect& ) { OpenBatchExcelDialog( "excel" ); } ) );
+        m_row2Chips.push_back( makeBtn( "die_len", "封装线长", "导入原厂芯片片内打线长度/延时 Excel/CSV/.pkg，更新 PCB 自动计入等长 (Alt+D)",
+            StudioIcon::None, StudioItemStyle::Capsule, false,
+            [this]( const wxRect& ) { OpenBatchExcelDialog( "die" ); } ) );
+        m_row2Chips.push_back( makeBtn( "unit_split", "分区/批改", "批量改名、批量改电气类型、一键合单区或拆多区 (Alt+U)",
+            StudioIcon::None, StudioItemStyle::Capsule, false,
+            [this]( const wxRect& ) { OpenBatchExcelDialog( "unit" ); } ) );
+        m_row2Chips.push_back( makeBtn( "topo", "拓扑重排", "按原理图拓扑智能重排引脚并留白分组 (Alt+R)",
+            StudioIcon::None, StudioItemStyle::Capsule, true,
+            [this]( const wxRect& r ) {
+                wxMenu m;
+                auto* miLR = m.AppendCheckItem( 1, wxString::FromUTF8( "双侧拓扑（左上电源 / 左下地 / 左入右出）" ) );
+                auto* mi4S = m.AppendCheckItem( 2, wxString::FromUTF8( "四面拓扑（顶电源 / 底地 / 左输入 / 右输出）" ) );
+                miLR->Check( m_topoStyle == library::PinArrangementStyle::LeftRightOnly );
+                mi4S->Check( m_topoStyle == library::PinArrangementStyle::PowerTopGndBottom );
+                m.Bind( wxEVT_MENU, [this]( wxCommandEvent& e ) {
+                    if( e.GetId() == 1 ) ApplyTopologyStyle( library::PinArrangementStyle::LeftRightOnly );
+                    else if( e.GetId() == 2 ) ApplyTopologyStyle( library::PinArrangementStyle::PowerTopGndBottom );
+                } );
+                ShowThemedPopupMenu( m, r );
+            } ) );
+        m_row2Chips.push_back( makeBtn( "fit_box", "拟合外框", "按最长引脚名自动拟合零重叠 100mil 矩形外框 (快捷键 B)",
+            StudioIcon::None, StudioItemStyle::Capsule, false,
+            [this]( const wxRect& ) { RunAutoFitBodyBox(); } ) );
+        m_row2Chips.push_back( makeBtn( "active_low", "低有效 ~", "为选中引脚一键切换 ~{NAME} 低有效上划线与反相小圆圈 (快捷键 I)",
+            StudioIcon::None, StudioItemStyle::Capsule, false,
+            [this]( const wxRect& ) { ToggleSelectedActiveLow(); } ) );
+        m_row2Chips.push_back( makeBtn( "clean_all", "一键美化", "强制 100mil 格点吸附 + 统一引脚长度 + 拓扑重排 + 拟合防重叠外框 (Ctrl+Shift+K)",
+            StudioIcon::Sparkle, StudioItemStyle::AccentSoft, false,
+            [this]( const wxRect& ) { RunCleanAll(); } ) );
+    }
+
+    void syncLiveState()
+    {
+        if( !m_frame ) return;
+        bool changed = false;
+
+        auto setActive = [&]( const char* aId, bool aAct ) {
+            if( auto* it = FindItem( aId ) )
+            {
+                if( it->active != aAct ) { it->active = aAct; changed = true; }
+            }
+        };
+
+        const bool isPin    = m_frame->IsCurrentTool( SCH_ACTIONS::placeSymbolPin );
+        const bool isLine   = m_frame->IsCurrentTool( SCH_ACTIONS::drawSymbolLines );
+        const bool isRect   = m_frame->IsCurrentTool( SCH_ACTIONS::drawRectangle );
+        const bool isArc    = m_frame->IsCurrentTool( SCH_ACTIONS::drawCircle )
+                              || m_frame->IsCurrentTool( SCH_ACTIONS::drawArc )
+                              || m_frame->IsCurrentTool( SCH_ACTIONS::drawBezier );
+        const bool isPoly   = m_frame->IsCurrentTool( SCH_ACTIONS::drawSymbolPolygon );
+        const bool isText   = m_frame->IsCurrentTool( SCH_ACTIONS::placeSymbolText )
+                              || m_frame->IsCurrentTool( SCH_ACTIONS::drawSymbolTextBox );
+        const bool isAnchor = m_frame->IsCurrentTool( SCH_ACTIONS::placeSymbolAnchor );
+        const bool isDel    = m_frame->IsCurrentTool( ACTIONS::deleteTool );
+        const bool isSelect = !( isPin || isLine || isRect || isArc || isPoly || isText || isAnchor || isDel );
+
+        setActive( "tool_select", isSelect );
+        setActive( "tool_pin", isPin );
+        setActive( "tool_line", isLine );
+        setActive( "tool_rect", isRect );
+        setActive( "tool_arc", isArc );
+        setActive( "tool_poly", isPoly );
+        setActive( "tool_text", isText );
+        setActive( "tool_anchor", isAnchor );
+        setActive( "tool_delete", isDel );
+
+        const bool showHidden = m_frame->GetShowInvisibleFields();
+        if( auto* hf = FindItem( "hidden_fields" ) )
+        {
+            const wxString wantLbl = wxString::FromUTF8( showHidden ? "隐藏字段: 开" : "隐藏字段: 关" );
+            const auto     wantIco = showHidden ? lixteen::studio_ui::StudioIcon::Eye
+                                                : lixteen::studio_ui::StudioIcon::EyeOff;
+            if( hf->label != wantLbl || hf->active != showHidden || hf->icon != wantIco )
+            {
+                hf->label  = wantLbl;
+                hf->active = showHidden;
+                hf->icon   = wantIco;
+                changed    = true;
+            }
+        }
+
+        if( auto* unitIt = FindItem( "unit_sel" ) )
+        {
+            LIB_SYMBOL* sym      = m_frame->GetCurSymbol();
+            const int   cnt      = sym ? std::max( 1, sym->GetUnitCount() ) : 1;
+            const bool  canPick  = ( cnt > 1 );
+            wxString    wantLbl  = sym ? sym->GetUnitDisplayName( std::clamp( m_frame->GetUnit(), 1, cnt ), true )
+                                       : wxString::FromUTF8( "单元 A" );
+            if( !canPick )
+                wantLbl = wxString::FromUTF8( "单单元" );
+            if( unitIt->label != wantLbl || unitIt->enabled != canPick )
+            {
+                unitIt->label   = wantLbl;
+                unitIt->enabled = canPick;
+                changed         = true;
+            }
+        }
+
+        if( changed )
+            MarkDirty();
+    }
+
     void showBanner( const wxString& aMsg, int aFlags = wxICON_INFORMATION )
     {
         if( m_frame && m_frame->GetInfoBar() )
@@ -561,7 +841,6 @@ private:
         const int  halfW = schIUScale.mmToIU( fit.body_w_mm * 0.5 );
         const int  halfH = schIUScale.mmToIU( fit.body_h_mm * 0.5 );
 
-        // Update existing main rectangle or create one
         SCH_SHAPE* rect = nullptr;
         for( SCH_ITEM& itemRef : aSym->GetDrawItems() )
         {
@@ -620,7 +899,6 @@ private:
             else                          left.push_back( r );
         }
 
-        // Convert to SymbolPinRecord to compute zero-overlap box width
         std::vector<library::SymbolPinRecord> recs;
         for( const auto& r : arranged )
         {
@@ -639,7 +917,7 @@ private:
             for( const auto& r : arr )
             {
                 if( !prevGrp.empty() && prevGrp != r.group )
-                    slots.push_back( nullptr ); // 100mil visual gap between functional groups
+                    slots.push_back( nullptr );
                 slots.push_back( &r );
                 prevGrp = r.group;
             }
@@ -655,7 +933,6 @@ private:
 
         auto snapGrid = [&]( int v ) { return KiROUND( static_cast<double>( v ) / grid ) * grid; };
 
-        // Place Left pins (note KiCad schematic Y increases downward in Eeschema 10)
         int yStartL = snapGrid( -static_cast<int>( lSlots.size() - 1 ) * grid / 2 );
         for( std::size_t i = 0; i < lSlots.size(); ++i )
         {
@@ -709,7 +986,6 @@ private:
             }
         }
 
-        // Update or create clean body rectangle matching the rearranged pins
         SCH_SHAPE* rect = nullptr;
         for( SCH_ITEM& itemRef : aSym->GetDrawItems() )
         {
@@ -740,9 +1016,6 @@ private:
 
     SYMBOL_EDIT_FRAME*           m_frame     = nullptr;
     library::PinArrangementStyle m_topoStyle = library::PinArrangementStyle::LeftRightOnly;
-    std::vector<wxButton*>       m_buttons;
-    wxButton*                    m_topoBtn   = nullptr;
-    wxButton*                    m_srcBtn    = nullptr;
 };
 
 }  // namespace lixteen::sym_studio

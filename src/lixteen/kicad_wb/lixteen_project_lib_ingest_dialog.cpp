@@ -230,7 +230,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(40); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(44)); }
 
     void OnDrawBackground(wxDC& dc, const wxRect& r, size_t n) const override
     {
@@ -364,10 +364,7 @@ LIXTEEN_PROJECT_LIB_INGEST_DIALOG::LIXTEEN_PROJECT_LIB_INGEST_DIALOG(wxWindow*  
     {
         auto* topRow = new wxBoxSizer(wxHORIZONTAL);
         m_titleLbl   = new wxStaticText(this, wxID_ANY, Wx("工程入库"));
-        wxFont tf    = m_titleLbl->GetFont();
-        tf.SetPointSize(tf.GetPointSize() + 3);
-        tf.SetWeight(wxFONTWEIGHT_BOLD);
-        m_titleLbl->SetFont(tf);
+        LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
         topRow->Add(m_titleLbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(12));
 
         m_dirCard    = new MacCardPanel(this, 8);
@@ -518,9 +515,7 @@ LIXTEEN_PROJECT_LIB_INGEST_DIALOG::LIXTEEN_PROJECT_LIB_INGEST_DIALOG(wxWindow*  
         lrcRow->Add(m_lrcBadge, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
         m_editInfoLbl = new wxStaticText(m_previewCard, wxID_ANY, Wx("选中左侧条目核对矢量预览"),
                                          wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-        wxFont ef = m_editInfoLbl->GetFont();
-        ef.SetPointSize(8);
-        m_editInfoLbl->SetFont(ef);
+        LixteenSetWindowFontRole(m_editInfoLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         lrcRow->Add(m_editInfoLbl, 1, wxALIGN_CENTER_VERTICAL);
         prSz->Add(lrcRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
 
@@ -595,9 +590,7 @@ LIXTEEN_PROJECT_LIB_INGEST_DIALOG::LIXTEEN_PROJECT_LIB_INGEST_DIALOG(wxWindow*  
         prSz->Add(m_editSymGraphOnlyBtn, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(6));
 
         m_replaceGuardLbl = new wxStaticText(m_previewCard, wxID_ANY, wxEmptyString);
-        wxFont gf = m_replaceGuardLbl->GetFont();
-        gf.SetPointSize(8);
-        m_replaceGuardLbl->SetFont(gf);
+        LixteenSetWindowFontRole(m_replaceGuardLbl, LIXTEEN_FONT_ROLE::CAPTION);
         m_replaceGuardLbl->Hide();
         prSz->Add(m_replaceGuardLbl, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(6));
 

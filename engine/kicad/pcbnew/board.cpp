@@ -171,7 +171,17 @@ BOARD::~BOARD()
 
     delete m_SolderMaskBridges;
 
-    BOARD_ITEM_SET ownedItems = GetItemSet();
+    // Collect owned pointers in a flat vector instead of building a 100k+ node std::set RB-tree.
+    std::vector<BOARD_ITEM*> ownedItems;
+    ownedItems.reserve( m_tracks.size() + m_zones.size() + m_generators.size() + m_footprints.size()
+                        + m_drawings.size() + m_groups.size() + m_points.size() );
+    ownedItems.insert( ownedItems.end(), m_tracks.begin(), m_tracks.end() );
+    ownedItems.insert( ownedItems.end(), m_zones.begin(), m_zones.end() );
+    ownedItems.insert( ownedItems.end(), m_generators.begin(), m_generators.end() );
+    ownedItems.insert( ownedItems.end(), m_footprints.begin(), m_footprints.end() );
+    ownedItems.insert( ownedItems.end(), m_drawings.begin(), m_drawings.end() );
+    ownedItems.insert( ownedItems.end(), m_groups.begin(), m_groups.end() );
+    ownedItems.insert( ownedItems.end(), m_points.begin(), m_points.end() );
 
     m_zones.clear();
     m_footprints.clear();
@@ -1204,45 +1214,96 @@ void BOARD::CacheTriangulation( PROGRESS_REPORTER* aReporter, const std::vector<
     if( zones.empty() )
         return;
 
+    struct TriangulateTask
+    {
+        std::shared_ptr<SHAPE_POLY_SET> fillPoly;
+        SHAPE_POLY_SET*                 outlinePoly = nullptr;
+        int                             weight      = 0;
+    };
+
+    std::vector<TriangulateTask> tasks;
+    tasks.reserve( zones.size() * 2 );
+
+    for( ZONE* zone : zones )
+    {
+        if( !zone )
+            continue;
+
+        for( std::shared_ptr<SHAPE_POLY_SET>& poly : zone->GetFilledPolysSnapshot() )
+        {
+            if( poly && poly->OutlineCount() > 0 )
+            {
+                TriangulateTask task;
+                task.weight   = poly->FullPointCount();
+                task.fillPoly = std::move( poly );
+                tasks.push_back( std::move( task ) );
+            }
+        }
+
+        if( SHAPE_POLY_SET* outline = zone->Outline(); outline && outline->OutlineCount() > 0 )
+        {
+            TriangulateTask task;
+            task.outlinePoly = outline;
+            task.weight      = outline->FullPointCount();
+            tasks.push_back( std::move( task ) );
+        }
+    }
+
+    if( tasks.empty() )
+        return;
+
+    // Schedule heaviest full-board copper layers first (LPT) so multi-layer power/GND planes
+    // saturate all CPU cores immediately instead of forming a long single-core tail.
+    std::sort( tasks.begin(), tasks.end(),
+               []( const TriangulateTask& a, const TriangulateTask& b )
+               {
+                   return a.weight > b.weight;
+               } );
+
     if( aReporter )
+    {
         aReporter->Report( _( "Tessellating copper zones..." ) );
+        aReporter->SetMaxProgress( static_cast<int>( tasks.size() ) );
+        aReporter->KeepRefreshing( false );
+    }
 
     thread_pool&                     tp = GetKiCadThreadPool();
     std::vector<std::future<size_t>> returns;
+    returns.reserve( tasks.size() );
 
-    returns.reserve( zones.size() );
-
-    auto cache_zones = [aReporter]( ZONE* aZone ) -> size_t
+    for( size_t idx = 0; idx < tasks.size(); ++idx )
     {
-        if( aReporter && aReporter->IsCancelled() )
-            return 0;
-
-        aZone->CacheTriangulation();
-
-        if( aReporter )
-            aReporter->AdvanceProgress();
-
-        return 1;
-    };
-
-    for( ZONE* zone : zones )
         returns.emplace_back( tp.submit_task(
-                [cache_zones, zone]
+                [aReporter, &tasks, idx]() -> size_t
                 {
-                    return cache_zones( zone );
-                } ) );
+                    if( aReporter && aReporter->IsCancelled() )
+                        return 0;
 
-    // Finalize the triangulation threads
+                    const TriangulateTask& t = tasks[idx];
+
+                    if( t.fillPoly )
+                        t.fillPoly->CacheTriangulation();
+                    else if( t.outlinePoly )
+                        t.outlinePoly->CacheTriangulation( false );
+
+                    if( aReporter )
+                        aReporter->AdvanceProgress();
+
+                    return 1;
+                } ) );
+    }
+
+    // Finalize the triangulation threads while keeping UI responsive
     for( const std::future<size_t>& ret : returns )
     {
-        std::future_status status = ret.wait_for( std::chrono::milliseconds( 250 ) );
+        std::future_status status = ret.wait_for( std::chrono::milliseconds( 50 ) );
 
         while( status != std::future_status::ready )
         {
             if( aReporter )
                 aReporter->KeepRefreshing();
 
-            status = ret.wait_for( std::chrono::milliseconds( 250 ) );
+            status = ret.wait_for( std::chrono::milliseconds( 50 ) );
         }
     }
 }

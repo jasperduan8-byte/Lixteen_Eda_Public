@@ -62,6 +62,7 @@
 #include <preview_items/draw_context.h>
 #include <preview_items/preview_utils.h>
 #include <view/view.h>
+#include <gal/painter.h>
 #include <view/view_controls.h>
 
 #include <router/pns_dp_meander_placer.h>
@@ -175,188 +176,200 @@ const BOX2I TUNING_STATUS_VIEW_ITEM::ViewBBox() const
 
 std::vector<int> TUNING_STATUS_VIEW_ITEM::ViewGetLayers() const
 {
-    return { LAYER_UI_START, LAYER_UI_START + 1 };
+    // Single-layer GL_LESS depth-safe draw (prevents background card from occluding text)
+    return { LAYER_UI_START + 1 };
 }
 
 
 void TUNING_STATUS_VIEW_ITEM::ViewDraw( int aLayer, KIGFX::VIEW* aView ) const
 {
-    KIGFX::GAL* gal = aView->GetGAL();
-    bool        viewFlipped = gal->IsFlippedX();
-    bool        drawingDropShadows = ( aLayer == LAYER_UI_START );
+    KIGFX::GAL* gal = aView ? aView->GetGAL() : nullptr;
+    if( !gal )
+        return;
+
+    const bool   isDarkCanvas = ( aView->GetPainter() && aView->GetPainter()->GetSettings() )
+                                    ? ( aView->GetPainter()->GetSettings()->GetBackgroundColor().GetBrightness() < 0.5 )
+                                    : true;
+    const double invScale     = 1.0 / std::max( 1e-9, gal->GetWorldScale() );
+    const double baseDepth    = gal->GetMinDepth();
 
     gal->Save();
     gal->Scale( { 1., 1. } );
 
-    KIGFX::PREVIEW::TEXT_DIMS headerDims = KIGFX::PREVIEW::GetConstantGlyphHeight( gal, -2 );
-    KIGFX::PREVIEW::TEXT_DIMS textDims = KIGFX::PREVIEW::GetConstantGlyphHeight( gal, -1 );
-    KIFONT::FONT*             font = KIFONT::FONT::GetFont();
+    KIGFX::PREVIEW::TEXT_DIMS headerDims = KIGFX::PREVIEW::GetConstantGlyphHeight( gal, -1 );
+    KIGFX::PREVIEW::TEXT_DIMS textDims   = KIGFX::PREVIEW::GetConstantGlyphHeight( gal, 0 );
+    KIFONT::FONT*             font       = KIFONT::FONT::GetFont();
     const KIFONT::METRICS&    fontMetrics = KIFONT::METRICS::Default();
-    TEXT_ATTRIBUTES           textAttrs;
 
-    // M9.2 Lixteen 3-Theme Live Length + Skew (mm / mil / ps) Floating HUD Bubble
+    const int mainStroke = std::max<int>( 1, KiROUND( textDims.GlyphSize.y * 0.16 ) );
+    const int subStroke  = std::max<int>( 1, KiROUND( headerDims.GlyphSize.y * 0.14 ) );
+
+    const COLOR4D bgCol  = isDarkCanvas ? COLOR4D( 0.05, 0.08, 0.13, 0.94 ) : COLOR4D( 0.97, 0.98, 1.00, 0.95 );
+    const COLOR4D fgMain = isDarkCanvas ? COLOR4D( 0.96, 0.98, 1.00, 1.00 ) : COLOR4D( 0.08, 0.12, 0.20, 1.00 );
+    const COLOR4D fgSub  = isDarkCanvas ? COLOR4D( 0.74, 0.82, 0.92, 0.96 ) : COLOR4D( 0.30, 0.38, 0.48, 0.96 );
+
+    TEXT_ATTRIBUTES textAttrs;
+    textAttrs.m_Halign   = GR_TEXT_H_ALIGN_LEFT;
+    textAttrs.m_Valign   = GR_TEXT_V_ALIGN_TOP;
+    textAttrs.m_Mirrored = gal->IsFlippedX();
+    if( gal->IsFlippedX() )
+        textAttrs.m_Halign = GR_TEXT_H_ALIGN_RIGHT;
+
+    // High-Contrast Live Length + Skew (mm / mil / ps) Floating HUD Bubble
     if( m_hasLixteenHud )
     {
-        const LIXTEEN_UI_PALETTE& uiPal = LixteenGetActiveUiPalette();
-        const int w1 = GRTextWidth( m_lixteenHeadline, font, textDims.GlyphSize, textDims.StrokeWidth,
+        const int w1 = GRTextWidth( m_lixteenHeadline, font, textDims.GlyphSize, mainStroke,
                                     false, false, fontMetrics );
-        const int w2 = GRTextWidth( m_lixteenLengthLine, font, headerDims.GlyphSize, headerDims.StrokeWidth,
+        const int w2 = GRTextWidth( m_lixteenLengthLine, font, headerDims.GlyphSize, subStroke,
                                     false, false, fontMetrics );
-        const int w3 = GRTextWidth( m_lixteenSkewLine, font, headerDims.GlyphSize, headerDims.StrokeWidth,
+        const int w3 = GRTextWidth( m_lixteenSkewLine, font, headerDims.GlyphSize, subStroke,
                                     false, false, fontMetrics );
-        const int maxW = std::max( { w1, w2, w3, textDims.GlyphSize.x * 24 } );
+        const int maxW = std::max( { w1, w2, w3, KiROUND( textDims.GlyphSize.x * 20.0 ) } );
 
-        const VECTOR2I margin( KiROUND( textDims.GlyphSize.x * 0.7 ), KiROUND( textDims.GlyphSize.y * 0.6 ) );
-        const int barH = std::max( 2, KiROUND( headerDims.GlyphSize.y * 0.45 ) );
-        const int cardH = KiROUND( textDims.GlyphSize.y * 1.45 )
-                          + KiROUND( headerDims.GlyphSize.y * 1.45 ) * 2 + barH + margin.y;
-        const VECTOR2I size( maxW + margin.x * 2, cardH );
-        const VECTOR2I offset( margin.x * 2, -( size.y + margin.y * 2 ) );
-        const VECTOR2I p0 = GetPosition() + offset - margin;
-        const VECTOR2I p1 = GetPosition() + offset + size + margin;
+        const int padX   = KiROUND( 12.0 * invScale );
+        const int padY   = KiROUND( 9.0 * invScale );
+        const int stripW = KiROUND( 4.0 * invScale );
+        const int row1H  = KiROUND( textDims.GlyphSize.y * 1.45 );
+        const int row2H  = KiROUND( headerDims.GlyphSize.y * 1.45 );
+        const int barH   = std::max<int>( 2, KiROUND( 5.0 * invScale ) );
+        const int cardW  = maxW + padX * 2 + stripW;
+        const int cardH  = padY * 2 + row1H + row2H * 2 + barH + KiROUND( 6.0 * invScale );
 
-        COLOR4D accentCol = uiPal.dark ? COLOR4D( 0.25, 0.62, 1.0, 1.0 ) : COLOR4D( 0.08, 0.42, 0.85, 1.0 );
+        const VECTOR2I offset( KiROUND( 18.0 * invScale ), -( cardH + KiROUND( 18.0 * invScale ) ) );
+        const VECTOR2I p0 = GetPosition() + offset;
+        const VECTOR2I p1 = p0 + VECTOR2I( cardW, cardH );
+
+        COLOR4D accentCol = isDarkCanvas ? COLOR4D( 0.30, 0.68, 1.00, 1.0 ) : COLOR4D( 0.10, 0.44, 0.88, 1.0 );
         if( m_lixteenStatusCode == 0 ) // Matched
-            accentCol = uiPal.dark ? COLOR4D( 0.24, 0.85, 0.48, 1.0 ) : COLOR4D( 0.08, 0.62, 0.28, 1.0 );
+            accentCol = isDarkCanvas ? COLOR4D( 0.22, 0.86, 0.48, 1.0 ) : COLOR4D( 0.08, 0.62, 0.28, 1.0 );
         else if( m_lixteenStatusCode == 1 || m_lixteenStatusCode == 3 ) // TooShort / SkewWarning
-            accentCol = uiPal.dark ? COLOR4D( 1.0, 0.72, 0.22, 1.0 ) : COLOR4D( 0.85, 0.48, 0.02, 1.0 );
+            accentCol = isDarkCanvas ? COLOR4D( 1.00, 0.74, 0.22, 1.0 ) : COLOR4D( 0.85, 0.48, 0.02, 1.0 );
         else if( m_lixteenStatusCode == 2 ) // TooLong
-            accentCol = uiPal.dark ? COLOR4D( 1.0, 0.36, 0.36, 1.0 ) : COLOR4D( 0.82, 0.16, 0.16, 1.0 );
+            accentCol = isDarkCanvas ? COLOR4D( 1.00, 0.38, 0.38, 1.0 ) : COLOR4D( 0.82, 0.16, 0.16, 1.0 );
 
-        if( drawingDropShadows )
-        {
-            const COLOR4D bgCol( uiPal.surfaceBg.Red() / 255.0, uiPal.surfaceBg.Green() / 255.0,
-                                 uiPal.surfaceBg.Blue() / 255.0, 0.94 );
-            gal->SetIsFill( true );
-            gal->SetIsStroke( true );
-            gal->SetLineWidth( gal->GetScreenWorldMatrix().GetScale().x * 2.0 );
-            gal->SetStrokeColor( accentCol.WithAlpha( 0.85 ) );
-            gal->SetFillColor( bgCol );
-            gal->DrawRectangle( p0, p1 );
-            gal->Restore();
-            return;
-        }
+        // 1. Background card strictly BEHIND border and text (GL_LESS depth-safe)
+        gal->SetLayerDepth( baseDepth + 2.0 );
+        gal->SetIsFill( true );
+        gal->SetIsStroke( false );
+        gal->SetFillColor( bgCol );
+        gal->DrawRectangle( p0, p1 );
 
-        const COLOR4D fgMain( uiPal.textPrimary.Red() / 255.0, uiPal.textPrimary.Green() / 255.0,
-                              uiPal.textPrimary.Blue() / 255.0, 1.0 );
-        const COLOR4D fgSub( uiPal.textSecondary.Red() / 255.0, uiPal.textSecondary.Green() / 255.0,
-                             uiPal.textSecondary.Blue() / 255.0, 1.0 );
-
-        textAttrs.m_Halign = GR_TEXT_H_ALIGN_LEFT;
-        if( gal->IsFlippedX() )
-        {
-            textAttrs.m_Mirrored = true;
-            textAttrs.m_Halign   = GR_TEXT_H_ALIGN_RIGHT;
-        }
+        // 2. Crisp border + left accent bar
+        gal->SetLayerDepth( baseDepth + 1.0 );
+        gal->SetIsFill( true );
+        gal->SetIsStroke( false );
+        gal->SetFillColor( accentCol );
+        gal->DrawRectangle( p0, VECTOR2I( p0.x + stripW, p1.y ) );
 
         gal->SetIsFill( false );
         gal->SetIsStroke( true );
-        VECTOR2I tp = GetPosition() + offset;
+        gal->SetLineWidth( 1.6 * invScale );
+        gal->SetStrokeColor( accentCol.WithAlpha( 0.90 ) );
+        gal->DrawRectangle( p0, p1 );
+
+        // 3. Progress bar track & active fill
+        const int contentX = p0.x + stripW + padX;
+        const int barY0    = p1.y - padY - barH;
+        const int barW     = maxW;
+        gal->SetLayerDepth( baseDepth + 0.6 );
+        gal->SetIsFill( true );
+        gal->SetIsStroke( false );
+        gal->SetFillColor( fgSub.WithAlpha( 0.24 ) );
+        gal->DrawRectangle( VECTOR2I( contentX, barY0 ), VECTOR2I( contentX + barW, barY0 + barH ) );
+
+        const double prog = std::clamp( m_lixteenProgress, 0.03, 1.0 );
+        gal->SetLayerDepth( baseDepth + 0.4 );
+        gal->SetFillColor( accentCol );
+        gal->DrawRectangle( VECTOR2I( contentX, barY0 ),
+                            VECTOR2I( contentX + KiROUND( barW * prog ), barY0 + barH ) );
+
+        // 4. Crisp high-contrast text strictly IN FRONT of card & progress bar
+        gal->SetLayerDepth( baseDepth + 0.15 );
+        gal->SetIsFill( false );
+        gal->SetIsStroke( true );
+
+        VECTOR2I tp( gal->IsFlippedX() ? ( p1.x - padX ) : contentX, p0.y + padY );
 
         textAttrs.m_Size        = textDims.GlyphSize;
-        textAttrs.m_StrokeWidth = textDims.StrokeWidth;
+        textAttrs.m_StrokeWidth = mainStroke;
         gal->SetStrokeColor( accentCol );
         font->Draw( gal, m_lixteenHeadline, tp, textAttrs, fontMetrics );
 
-        tp.y += KiROUND( textDims.GlyphSize.y * 1.45 );
+        tp.y += row1H;
         textAttrs.m_Size        = headerDims.GlyphSize;
-        textAttrs.m_StrokeWidth = headerDims.StrokeWidth;
+        textAttrs.m_StrokeWidth = subStroke;
         gal->SetStrokeColor( fgMain );
         font->Draw( gal, m_lixteenLengthLine, tp, textAttrs, fontMetrics );
 
-        tp.y += KiROUND( headerDims.GlyphSize.y * 1.45 );
+        tp.y += row2H;
         gal->SetStrokeColor( fgSub );
         font->Draw( gal, m_lixteenSkewLine, tp, textAttrs, fontMetrics );
 
-        // Visual progress gauge bar along bottom of bubble
-        const int barY0 = tp.y + KiROUND( headerDims.GlyphSize.y * 0.95 );
-        const int barW  = maxW;
-        gal->SetIsFill( true );
-        gal->SetIsStroke( false );
-        gal->SetFillColor( fgSub.WithAlpha( 0.25 ) );
-        gal->DrawRectangle( VECTOR2I( tp.x, barY0 ), VECTOR2I( tp.x + barW, barY0 + barH ) );
-        gal->SetFillColor( accentCol );
-        gal->DrawRectangle( VECTOR2I( tp.x, barY0 ),
-                            VECTOR2I( tp.x + KiROUND( barW * m_lixteenProgress ), barY0 + barH ) );
-
         gal->Restore();
         return;
     }
 
-    int      glyphWidth = textDims.GlyphSize.x;
-    VECTOR2I margin( KiROUND( glyphWidth * 0.4 ), glyphWidth );
-    VECTOR2I size( glyphWidth * 25 + margin.x * 2, headerDims.GlyphSize.y + textDims.GlyphSize.y );
-    VECTOR2I offset( margin.x * 2, -( size.y + margin.y * 2 ) );
+    // Fallback compact HUD when stackup/Lixteen HUD strings are unavailable
+    const int      glyphWidth = textDims.GlyphSize.x;
+    const int      padX       = KiROUND( 10.0 * invScale );
+    const int      padY       = KiROUND( 8.0 * invScale );
+    const int      stripW     = KiROUND( 4.0 * invScale );
+    const VECTOR2I size( glyphWidth * 26 + padX * 2 + stripW,
+                         KiROUND( headerDims.GlyphSize.y * 1.45 + textDims.GlyphSize.y * 1.45 ) + padY * 2 );
+    const VECTOR2I offset( KiROUND( 18.0 * invScale ), -( size.y + KiROUND( 18.0 * invScale ) ) );
+    const VECTOR2I p0 = GetPosition() + offset;
+    const VECTOR2I p1 = p0 + size;
 
-    if( drawingDropShadows )
-    {
-        gal->SetIsFill( true );
-        gal->SetIsStroke( true );
-        gal->SetLineWidth( gal->GetScreenWorldMatrix().GetScale().x * 2 );
-        gal->SetStrokeColor( wxSystemSettings::GetColour( wxSYS_COLOUR_BTNTEXT ) );
-        KIGFX::COLOR4D bgColor( wxSystemSettings::GetColour( wxSYS_COLOUR_BTNFACE ) );
-        gal->SetFillColor( bgColor.WithAlpha( 0.9 ) );
+    const bool    inRange   = ( m_current >= m_min && m_current <= m_max );
+    const COLOR4D red       = isDarkCanvas ? COLOR4D( 1.00, 0.42, 0.38, 1.0 ) : COLOR4D( 0.82, 0.16, 0.16, 1.0 );
+    const COLOR4D green     = isDarkCanvas ? COLOR4D( 0.24, 0.88, 0.50, 1.0 ) : COLOR4D( 0.08, 0.62, 0.28, 1.0 );
+    const COLOR4D accentCol = inRange ? green : red;
 
-        gal->DrawRectangle( GetPosition() + offset - margin,
-                            GetPosition() + offset + size + margin );
-        gal->Restore();
-        return;
-    }
+    gal->SetLayerDepth( baseDepth + 2.0 );
+    gal->SetIsFill( true );
+    gal->SetIsStroke( false );
+    gal->SetFillColor( bgCol );
+    gal->DrawRectangle( p0, p1 );
 
-    COLOR4D bg = wxSystemSettings::GetColour( wxSYS_COLOUR_BTNFACE );
-    COLOR4D normal = wxSystemSettings::GetColour( wxSYS_COLOUR_BTNTEXT );
-    COLOR4D red;
-    COLOR4D green;
-
-    double bg_h, bg_s, bg_l;
-    bg.ToHSL( bg_h, bg_s, bg_l );
-
-    // Choose colors with reasonable contrasting with the background
-    red.FromHSL( 0.0, 1.0, bg_l < 0.5 ? 0.7 : 0.3 );
-    green.FromHSL( 120.0, 1.0, bg_l < 0.5 ? 0.8 : 0.2 );
-
-    if( viewFlipped )
-        textAttrs.m_Halign = GR_TEXT_H_ALIGN_RIGHT;
-    else
-        textAttrs.m_Halign = GR_TEXT_H_ALIGN_LEFT;
-
+    gal->SetLayerDepth( baseDepth + 1.0 );
+    gal->SetFillColor( accentCol );
+    gal->DrawRectangle( p0, VECTOR2I( p0.x + stripW, p1.y ) );
     gal->SetIsFill( false );
     gal->SetIsStroke( true );
-    gal->SetStrokeColor( normal );
-    textAttrs.m_Halign = GR_TEXT_H_ALIGN_LEFT;
+    gal->SetLineWidth( 1.5 * invScale );
+    gal->SetStrokeColor( accentCol.WithAlpha( 0.88 ) );
+    gal->DrawRectangle( p0, p1 );
 
-    // Prevent text flipping when view is flipped
-    if( gal->IsFlippedX() )
-    {
-        textAttrs.m_Mirrored = true;
-        textAttrs.m_Halign = GR_TEXT_H_ALIGN_RIGHT;
-    }
+    gal->SetLayerDepth( baseDepth + 0.15 );
+    gal->SetIsFill( false );
+    gal->SetIsStroke( true );
+    gal->SetStrokeColor( fgSub );
 
-    textAttrs.m_Size = headerDims.GlyphSize;
-    textAttrs.m_StrokeWidth = headerDims.StrokeWidth;
+    const int contentX      = p0.x + stripW + padX;
+    textAttrs.m_Size        = headerDims.GlyphSize;
+    textAttrs.m_StrokeWidth = subStroke;
 
-    VECTOR2I textPos = GetPosition() + offset;
-    font->Draw( gal, m_currentLabel, textPos, textAttrs, KIFONT::METRICS::Default() );
+    VECTOR2I textPos( contentX, p0.y + padY );
+    font->Draw( gal, m_currentLabel, textPos, textAttrs, fontMetrics );
 
-    textPos.x += glyphWidth * 11 + margin.x;
+    textPos.x += glyphWidth * 11 + padX;
     font->Draw( gal, _( "min" ), textPos, textAttrs, fontMetrics );
 
-    textPos.x += glyphWidth * 7 + margin.x;
+    textPos.x += glyphWidth * 7 + padX;
     font->Draw( gal, _( "max" ), textPos, textAttrs, fontMetrics );
 
-    textAttrs.m_Size = textDims.GlyphSize;
-    textAttrs.m_StrokeWidth = textDims.StrokeWidth;
+    textAttrs.m_Size        = textDims.GlyphSize;
+    textAttrs.m_StrokeWidth = mainStroke;
 
-    textPos = GetPosition() + offset;
-    textPos.y += KiROUND( headerDims.LinePitch * 1.3 );
-    gal->SetStrokeColor( m_current < m_min || m_current > m_max ? red : green );
-    font->Draw( gal, m_currentText, textPos, textAttrs, KIFONT::METRICS::Default() );
+    textPos   = VECTOR2I( contentX, p0.y + padY + KiROUND( headerDims.GlyphSize.y * 1.45 ) );
+    gal->SetStrokeColor( inRange ? green : red );
+    font->Draw( gal, m_currentText, textPos, textAttrs, fontMetrics );
 
-    textPos.x += glyphWidth * 11 + margin.x;
+    textPos.x += glyphWidth * 11 + padX;
     gal->SetStrokeColor( m_current < m_min ? red : green );
     font->Draw( gal, m_minText, textPos, textAttrs, fontMetrics );
 
-    textPos.x += glyphWidth * 7 + margin.x;
+    textPos.x += glyphWidth * 7 + padX;
     gal->SetStrokeColor( m_current > m_max ? red : green );
     font->Draw( gal, m_maxText, textPos, textAttrs, fontMetrics );
 
@@ -2427,14 +2440,11 @@ int DRAWING_TOOL::PlaceTuningPattern( const TOOL_EVENT& aEvent )
     PNS::ROUTER*                 router = generatorTool->Router();
     PNS::ROUTER_MODE             routerMode = aEvent.Parameter<PNS::ROUTER_MODE>();
     LENGTH_TUNING_MODE           mode = fromPNSMode( routerMode );
-    PNS::MEANDER_SETTINGS        meanderSettings;
-
-    switch( mode )
-    {
-    case LENGTH_TUNING_MODE::SINGLE: meanderSettings = bds.m_SingleTrackMeanderSettings; break;
-    case DIFF_PAIR:                  meanderSettings = bds.m_DiffPairMeanderSettings;    break;
-    case DIFF_PAIR_SKEW:             meanderSettings = bds.m_SkewMeanderSettings;        break;
-    }
+    m_lixteenTuningMode = static_cast<int>( mode );
+    PNS::MEANDER_SETTINGS&       meanderSettings =
+        ( mode == DIFF_PAIR )      ? bds.m_DiffPairMeanderSettings
+      : ( mode == DIFF_PAIR_SKEW ) ? bds.m_SkewMeanderSettings
+                                   : bds.m_SingleTrackMeanderSettings;
 
     KIGFX::VIEW_CONTROLS*    controls = getViewControls();
     PCB_SELECTION_TOOL*      selectionTool = m_toolMgr->GetTool<PCB_SELECTION_TOOL>();
@@ -2547,6 +2557,7 @@ int DRAWING_TOOL::PlaceTuningPattern( const TOOL_EVENT& aEvent )
             {
                 if( m_tuningPattern && m_tuningPattern->GetPosition() != m_tuningPattern->GetEnd() )
                 {
+                    applyCommonSettings( m_tuningPattern, m_pickerItem );
                     m_tuningPattern->EditStart( generatorTool, m_board, nullptr );
                     m_tuningPattern->Update( generatorTool, m_board, nullptr );
 

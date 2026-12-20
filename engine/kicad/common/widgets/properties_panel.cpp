@@ -39,6 +39,9 @@
 #include <wx/settings.h>
 #include <wx/stattext.h>
 #include <wx/propgrid/advprops.h>
+#include <wx/eventfilter.h>
+#include <wx/popupwin.h>
+#include <wx/dialog.h>
 
 
 // This is provided by wx >3.3.0
@@ -54,11 +57,136 @@ public:
             wxPropertyGrid( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                             wxPG_DEFAULT_STYLE | wxPG_TOOLTIPS | wxBORDER_NONE )
     {
+        m_outsideFilter = std::make_unique<OutsideClickFilter>( this );
+        wxEvtHandler::AddFilter( m_outsideFilter.get() );
+
+        Bind( wxEVT_LEFT_DOWN, &PROPERTIES_PANEL_GRID::onLeftDown, this );
+        Bind( wxEVT_KILL_FOCUS, &PROPERTIES_PANEL_GRID::onGridOrChildKillFocus, this );
+        Bind( wxEVT_PG_SELECTED, [this]( wxPropertyGridEvent& aEvt ) {
+            if( wxWindow* ed = GetEditorControl() )
+                ed->Bind( wxEVT_KILL_FOCUS, &PROPERTIES_PANEL_GRID::onGridOrChildKillFocus, this );
+            aEvt.Skip();
+        } );
+    }
+
+    ~PROPERTIES_PANEL_GRID() override
+    {
+        if( m_outsideFilter )
+            wxEvtHandler::RemoveFilter( m_outsideFilter.get() );
+    }
+
+    void DismissSelectionAndEditor()
+    {
+        if( m_dismissing )
+            return;
+        m_dismissing = true;
+        if( IsEditorFocused() || GetEditorControl() != nullptr )
+        {
+            CommitChangesFromEditor();
+            UnfocusEditor();
+        }
+        if( GetSelectedProperty() != nullptr )
+            ClearSelection();
+        m_dismissing = false;
     }
 
 #if wxUSE_STATUSBAR
     wxStatusBar* GetStatusBar() override { return nullptr; }
 #endif
+
+private:
+    static bool IsSameOrDescendant( wxWindow* aWin, wxWindow* aAncestor )
+    {
+        for( wxWindow* cur = aWin; cur != nullptr; cur = cur->GetParent() )
+        {
+            if( cur == aAncestor )
+                return true;
+        }
+        return false;
+    }
+
+    static bool IsTransientPopupWindow( wxWindow* aWin )
+    {
+        for( wxWindow* cur = aWin; cur != nullptr; cur = cur->GetParent() )
+        {
+            if( dynamic_cast<wxPopupWindow*>( cur ) != nullptr )
+                return true;
+            const wxClassInfo* ci = cur->GetClassInfo();
+            if( ci )
+            {
+                const wxString cls( ci->GetClassName() );
+                if( cls.Contains( wxS( "Popup" ) ) || cls.Contains( wxS( "Combo" ) ) )
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    class OutsideClickFilter final : public wxEventFilter
+    {
+    public:
+        explicit OutsideClickFilter( PROPERTIES_PANEL_GRID* aGrid ) : m_grid( aGrid ) {}
+
+        int FilterEvent( wxEvent& aEvent ) override
+        {
+            const wxEventType t = aEvent.GetEventType();
+            if( t != wxEVT_LEFT_DOWN && t != wxEVT_RIGHT_DOWN && t != wxEVT_MIDDLE_DOWN )
+                return Event_Skip;
+
+            if( !m_grid || !m_grid->IsShownOnScreen() )
+                return Event_Skip;
+
+            if( m_grid->GetSelectedProperty() == nullptr && m_grid->GetEditorControl() == nullptr )
+                return Event_Skip;
+
+            wxWindow* target = dynamic_cast<wxWindow*>( aEvent.GetEventObject() );
+            if( !target )
+                return Event_Skip;
+
+            // Keep active if clicking inside the grid itself, its editor child, a popup dropdown, or a modal dialog
+            if( IsSameOrDescendant( target, m_grid ) || IsTransientPopupWindow( target ) )
+                return Event_Skip;
+
+            if( dynamic_cast<wxDialog*>( wxGetTopLevelParent( target ) ) != nullptr )
+                return Event_Skip;
+
+            m_grid->DismissSelectionAndEditor();
+            return Event_Skip;
+        }
+
+    private:
+        PROPERTIES_PANEL_GRID* m_grid = nullptr;
+    };
+
+    void onLeftDown( wxMouseEvent& aEvent )
+    {
+        const wxPropertyGridHitTestResult hit  = HitTest( aEvent.GetPosition() );
+        wxPGProperty*                     prop = hit.GetProperty();
+        if( !prop || prop->IsCategory() )
+            DismissSelectionAndEditor();
+        aEvent.Skip();
+    }
+
+    void onGridOrChildKillFocus( wxFocusEvent& aEvent )
+    {
+        wxWindow* nextFocus = aEvent.GetWindow();
+        if( !nextFocus || ( !IsSameOrDescendant( nextFocus, this ) && !IsTransientPopupWindow( nextFocus ) ) )
+        {
+            CallAfter( [this]() {
+                wxWindow* cur = wxWindow::FindFocus();
+                if( cur && ( IsSameOrDescendant( cur, this ) || IsTransientPopupWindow( cur ) ) )
+                    return;
+                // Do not dismiss while a child modal dialog (e.g. footprint/color picker) owns focus
+                if( cur && dynamic_cast<wxDialog*>( wxGetTopLevelParent( cur ) ) != nullptr )
+                    return;
+                DismissSelectionAndEditor();
+            } );
+        }
+        aEvent.Skip();
+    }
+
+    std::unique_ptr<OutsideClickFilter> m_outsideFilter;
+    bool                                m_dismissing = false;
 };
 
 
@@ -549,6 +677,22 @@ void PROPERTIES_PANEL::onShow( wxShowEvent& aEvent )
 
 void PROPERTIES_PANEL::onCharHook( wxKeyEvent& aEvent )
 {
+    if( aEvent.GetKeyCode() == WXK_ESCAPE )
+    {
+        if( m_grid )
+        {
+            m_grid->CommitChangesFromEditor();
+            m_grid->UnfocusEditor();
+            m_grid->ClearSelection();
+        }
+        if( m_frame )
+        {
+            if( wxWindow* canvas = m_frame->GetToolCanvas() )
+                canvas->SetFocus();
+        }
+        return;
+    }
+
     if( aEvent.GetKeyCode() == WXK_TAB
         && ( aEvent.GetModifiers() == wxMOD_NONE || aEvent.GetModifiers() == wxMOD_SHIFT ) )
     {

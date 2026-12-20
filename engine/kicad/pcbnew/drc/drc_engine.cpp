@@ -953,6 +953,14 @@ void DRC_ENGINE::RunTests( EDA_UNITS aUnits, bool aReportAllTrackErrors, bool aT
 
     for( DRC_TEST_PROVIDER* provider : m_testProviders )
     {
+        if( m_enabledProviders &&
+            m_enabledProviders->count( provider->GetName().ToStdString() ) == 0 )
+            continue;
+
+        if( !m_disabledProviders.empty() &&
+            m_disabledProviders.count( provider->GetName().ToStdString() ) > 0 )
+            continue;
+
         if( m_logReporter )
             m_logReporter->Report( wxString::Format( wxT( "Run DRC provider: '%s'" ), provider->GetName() ) );
 

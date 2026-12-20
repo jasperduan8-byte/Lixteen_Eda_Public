@@ -1043,7 +1043,7 @@ TOOL_ACTION ACTIONS::gridFastCycle( TOOL_ACTION_ARGS()
 TOOL_ACTION ACTIONS::gridNext( TOOL_ACTION_ARGS()
         .Name( "common.Control.gridNext" )
         .Scope( AS_GLOBAL )
-        .DefaultHotkey( 'N' )
+        .DefaultHotkey( 'G' )
         .LegacyHotkeyName( "Switch Grid To Next" )
         .FriendlyName( _("Switch to Next Grid" ) ) );
 
@@ -1095,6 +1095,7 @@ TOOL_ACTION ACTIONS::toggleGridOverrides( TOOL_ACTION_ARGS()
 TOOL_ACTION ACTIONS::gridProperties( TOOL_ACTION_ARGS()
         .Name( "common.Control.editGrids" )
         .Scope( AS_GLOBAL )
+        .DefaultHotkey( MD_SHIFT + 'G' )
         .FriendlyName( _( "Edit Grids..." ) )
         .Tooltip( _( "Edit grid definitions" ) )
         .Icon( BITMAPS::grid_select ) );

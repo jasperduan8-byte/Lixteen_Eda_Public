@@ -1,0 +1,2608 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Lixteen EDA 帮助与文档中心</title>
+<style>
+@font-face {
+  font-family: "Resource Han Rounded CN";
+  src: url("../fonts/ResourceHanRoundedCN-Regular.ttf") format("truetype"),
+       url("../../assets/fonts/ResourceHanRoundedCN-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Resource Han Rounded CN";
+  src: url("../fonts/ResourceHanRoundedCN-Medium.ttf") format("truetype"),
+       url("../../assets/fonts/ResourceHanRoundedCN-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Resource Han Rounded CN";
+  src: url("../fonts/ResourceHanRoundedCN-Bold.ttf") format("truetype"),
+       url("../../assets/fonts/ResourceHanRoundedCN-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root,
+html[data-theme="light"] {
+  --chrome-bg: #F2F2F7;
+  --subbar-bg: #F9F9FB;
+  --surface-bg: #FFFFFF;
+  --card-bg: #FFFFFF;
+  --input-bg: #FFFFFF;
+  --pill-slot: #E5E5EA;
+  --pill-active: #FFFFFF;
+  --btn-bg: #FFFFFF;
+  --btn-border: #D4D4DA;
+  --btn-hover: #E8E8EE;
+  --text-primary: #0C0E12;
+  --text-secondary: #42464E;
+  --text-muted: #6E7380;
+  --hairline: #DEDEE4;
+  --accent: #007AFF;
+  --accent-soft-bg: #E5F1FF;
+  --accent-soft-fg: #004CB0;
+  --teal: #307E98;
+  --teal-soft-bg: #E8F3F8;
+  --teal-soft-fg: #0E4C64;
+  --green: #28A74E;
+  --green-soft-bg: #E4F6EA;
+  --green-soft-fg: #0C5E28;
+  --amber: #D67E08;
+  --amber-soft-bg: #FFF4D8;
+  --amber-soft-fg: #884400;
+  --red: #FF3B30;
+  --red-soft-bg: #FFEAE9;
+  --red-soft-fg: #B41410;
+  --kbd-bg: #F4F5F8;
+  --kbd-border: #D2D5DE;
+  --kbd-shadow: #C7CBD6;
+  --canvas-bg: #FAFBFE;
+  --canvas-grid: #E8ECF2;
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.07);
+}
+
+html[data-theme="dark"] {
+  --chrome-bg: #222224;
+  --subbar-bg: #1E1E20;
+  --surface-bg: #1A1A1C;
+  --card-bg: #28282A;
+  --input-bg: #1C1C1E;
+  --pill-slot: #2E2E31;
+  --pill-active: #444448;
+  --btn-bg: #2E2E32;
+  --btn-border: #424248;
+  --btn-hover: #36363A;
+  --text-primary: #FAFBFE;
+  --text-secondary: #BEC2CA;
+  --text-muted: #8E939E;
+  --hairline: #343438;
+  --accent: #0A84FF;
+  --accent-soft-bg: #162E4E;
+  --accent-soft-fg: #8CC8FF;
+  --teal: #64D2FF;
+  --teal-soft-bg: #1A2E3A;
+  --teal-soft-fg: #A8E8FF;
+  --green: #30D158;
+  --green-soft-bg: #163422;
+  --green-soft-fg: #82F0A2;
+  --amber: #FF9F0A;
+  --amber-soft-bg: #3E2C12;
+  --amber-soft-fg: #FFDC86;
+  --red: #FF453A;
+  --red-soft-bg: #421A1C;
+  --red-soft-fg: #FFAEA8;
+  --kbd-bg: #343439;
+  --kbd-border: #4E4E56;
+  --kbd-shadow: #18181B;
+  --canvas-bg: #16171A;
+  --canvas-grid: #262830;
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+html[data-theme="eyecare"] {
+  --chrome-bg: #E3EAE5;
+  --subbar-bg: #EAF0EC;
+  --surface-bg: #F0F5F1;
+  --card-bg: #F5F9F6;
+  --input-bg: #F6FAF7;
+  --pill-slot: #D4DDD7;
+  --pill-active: #F6FAF7;
+  --btn-bg: #F3F7F4;
+  --btn-border: #C0CCC4;
+  --btn-hover: #DAE3DD;
+  --text-primary: #0E1812;
+  --text-secondary: #34443A;
+  --text-muted: #586B5E;
+  --hairline: #C6D1C9;
+  --accent: #186CDC;
+  --accent-soft-bg: #DCEAF6;
+  --accent-soft-fg: #0A429A;
+  --teal: #2A7266;
+  --teal-soft-bg: #DCECE7;
+  --teal-soft-fg: #0E463C;
+  --green: #228C4A;
+  --green-soft-bg: #DAF0E2;
+  --green-soft-fg: #0C5428;
+  --amber: #B86C0E;
+  --amber-soft-bg: #F4EAD0;
+  --amber-soft-fg: #7A3E04;
+  --red: #D43430;
+  --red-soft-bg: #F4DEDE;
+  --red-soft-fg: #961614;
+  --kbd-bg: #E9F0EB;
+  --kbd-border: #BAC8BF;
+  --kbd-shadow: #AEBEB4;
+  --canvas-bg: #ECF3EE;
+  --canvas-grid: #D8E3DC;
+  --shadow-sm: 0 1px 3px rgba(20, 44, 28, 0.05);
+  --shadow-md: 0 6px 18px rgba(20, 44, 28, 0.08);
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  font-family: "Resource Han Rounded CN", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  font-size: var(--base-font-size, 14px);
+  line-height: 1.6;
+  background: var(--surface-bg);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+.app-shell {
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--surface-bg);
+}
+
+/* Sidebar */
+.sidebar {
+  width: 266px;
+  min-width: 244px;
+  background: var(--chrome-bg);
+  border-right: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+}
+
+.sidebar-brand {
+  padding: 15px 15px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.brand-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #007AFF 0%, #24A0ED 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 2px 8px rgba(0, 122, 255, 0.28);
+}
+
+.brand-title { font-size: 15px; font-weight: 700; line-height: 1.25; }
+.brand-sub { font-size: 12px; color: var(--text-muted); display: flex; align-items: center; gap: 6px; }
+.ver-pill {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--accent-soft-bg);
+  color: var(--accent-soft-fg);
+}
+
+.search-wrap { padding: 11px 12px 7px; }
+.search-box { position: relative; display: flex; align-items: center; }
+.search-box svg { position: absolute; left: 10px; width: 15px; height: 15px; color: var(--text-muted); pointer-events: none; }
+.search-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 28px 0 32px;
+  border-radius: 8px;
+  border: 1px solid var(--btn-border);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.search-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.search-clear {
+  position: absolute;
+  right: 7px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
+  background: var(--pill-slot);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.search-clear.visible { display: flex; }
+
+.nav-list { flex: 1; overflow-y: auto; padding: 3px 10px 12px; }
+.nav-group-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  padding: 10px 8px 4px;
+  letter-spacing: 0.03em;
+}
+.nav-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 7.5px 9px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s, color 0.14s;
+  margin-bottom: 2px;
+}
+.nav-item:hover { background: var(--btn-hover); }
+.nav-item.active { background: var(--accent-soft-bg); color: var(--accent-soft-fg); font-weight: 600; }
+.nav-item svg { width: 15px; height: 15px; flex-shrink: 0; opacity: 0.86; }
+.nav-item .nav-badge {
+  margin-left: auto;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--pill-slot);
+  color: var(--text-secondary);
+}
+.nav-item.active .nav-badge {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent-soft-fg);
+}
+
+.sidebar-footer {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--hairline);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+/* Main Stage */
+.main-area { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--surface-bg); }
+.topbar {
+  height: 50px;
+  padding: 0 20px;
+  background: var(--subbar-bg);
+  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.menu-toggle {
+  display: none;
+  border: 1px solid var(--btn-border);
+  background: var(--btn-bg);
+  color: var(--text-primary);
+  border-radius: 7px;
+  width: 32px;
+  height: 30px;
+  cursor: pointer;
+}
+.crumb-title { font-size: 14.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.demo-chip {
+  font-size: 11.5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--teal-soft-bg);
+  color: var(--teal-soft-fg);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.topbar-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
+.segmented {
+  display: inline-flex;
+  background: var(--pill-slot);
+  padding: 2px;
+  border-radius: 8px;
+  gap: 2px;
+}
+.seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.seg-btn.active {
+  background: var(--pill-active);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--btn-border);
+  background: var(--btn-bg);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, transform 0.08s;
+  white-space: nowrap;
+}
+.btn:hover { background: var(--btn-hover); }
+.btn:active { transform: scale(0.98); }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: #FFFFFF; }
+.btn-primary:hover { filter: brightness(1.06); background: var(--accent); }
+.btn-tinted { background: var(--accent-soft-bg); border-color: transparent; color: var(--accent-soft-fg); font-weight: 600; }
+
+.content-scroll { flex: 1; overflow-y: auto; padding: 20px 26px 44px; }
+.content-inner { max-width: 1040px; margin: 0 auto; }
+
+.section-page { display: none; }
+.section-page.active { display: block; animation: fadeIn 0.16s ease-out; }
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.hero-banner {
+  background: var(--card-bg);
+  border: 1px solid var(--hairline);
+  border-radius: 14px;
+  padding: 18px 22px;
+  margin-bottom: 16px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.hero-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft-bg);
+  color: var(--accent-soft-fg);
+  margin-bottom: 6px;
+}
+.hero-h1 { margin: 0 0 6px; font-size: 20px; font-weight: 700; letter-spacing: -0.015em; }
+.hero-desc { margin: 0; color: var(--text-secondary); font-size: 13.5px; max-width: 720px; }
+.hero-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.card {
+  background: var(--card-bg);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-bottom: 16px;
+  box-shadow: var(--shadow-sm);
+}
+.card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 11px;
+}
+.card-title { margin: 0; font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+.card-subtitle { margin: 2px 0 0; font-size: 12.5px; color: var(--text-secondary); }
+
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+
+.mini-card {
+  background: var(--subbar-bg);
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  padding: 13px 14px;
+}
+.mini-card h4 {
+  margin: 0 0 6px;
+  font-size: 13.5px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.mini-card p { margin: 0; font-size: 12.5px; color: var(--text-secondary); line-height: 1.58; }
+
+.step-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #FFFFFF;
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.howto-steps {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 8px;
+}
+.howto-step {
+  background: var(--subbar-bg);
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.howto-step h4 { margin: 0 0 4px; font-size: 13.5px; font-weight: 700; }
+.howto-step p { margin: 0; font-size: 12.5px; color: var(--text-secondary); line-height: 1.56; }
+
+.tip-box {
+  background: var(--accent-soft-bg);
+  color: var(--accent-soft-fg);
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 12.5px;
+  margin-top: 10px;
+  line-height: 1.55;
+}
+.warn-box {
+  background: var(--amber-soft-bg);
+  color: var(--amber-soft-fg);
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 12.5px;
+  margin-top: 10px;
+  line-height: 1.55;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--pill-slot);
+  color: var(--text-secondary);
+}
+.tag-blue { background: var(--accent-soft-bg); color: var(--accent-soft-fg); }
+.tag-green { background: var(--green-soft-bg); color: var(--green-soft-fg); }
+.tag-amber { background: var(--amber-soft-bg); color: var(--amber-soft-fg); }
+.tag-red { background: var(--red-soft-bg); color: var(--red-soft-fg); }
+.tag-teal { background: var(--teal-soft-bg); color: var(--teal-soft-fg); }
+
+kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5px 6.5px;
+  border-radius: 6px;
+  font-family: "Consolas", "Cascadia Mono", monospace;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--kbd-bg);
+  border: 1px solid var(--kbd-border);
+  box-shadow: 0 1px 0 var(--kbd-shadow);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+code {
+  font-family: "Consolas", "Cascadia Mono", monospace;
+  font-size: 0.92em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--pill-slot);
+  color: var(--text-primary);
+}
+
+/* Interactive Demo Stage */
+.demo-stage {
+  background: var(--canvas-bg);
+  border: 1px solid var(--hairline);
+  border-radius: 11px;
+  padding: 14px;
+  margin-top: 8px;
+}
+.demo-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hairline);
+}
+.control-group { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-secondary); }
+.control-group input[type="range"] { accent-color: var(--accent); width: 115px; cursor: pointer; }
+.control-group select {
+  height: 29px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--btn-border);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+}
+.demo-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--card-bg);
+  border: 1px solid var(--hairline);
+  font-size: 12.5px;
+}
+
+.stepper-tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.step-tab {
+  border: 1px solid var(--hairline);
+  background: var(--subbar-bg);
+  color: var(--text-primary);
+  border-radius: 10px;
+  padding: 9px 10px;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  transition: all 0.14s;
+}
+.step-tab:hover { border-color: var(--accent); }
+.step-tab.active { background: var(--accent-soft-bg); border-color: var(--accent); color: var(--accent-soft-fg); }
+.step-num { font-size: 11px; font-weight: 700; opacity: 0.8; margin-bottom: 2px; }
+.step-name { font-size: 12.5px; font-weight: 700; }
+
+.clean-list { margin: 0; padding-left: 18px; font-size: 13px; color: var(--text-secondary); }
+.clean-list li { margin-bottom: 6px; }
+.clean-list li strong { color: var(--text-primary); }
+
+.data-table-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--hairline); border-radius: 10px; }
+.data-table { width: 100%; border-collapse: collapse; font-size: 12.8px; }
+.data-table th {
+  text-align: left;
+  padding: 8px 11px;
+  background: var(--subbar-bg);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  border-bottom: 1px solid var(--hairline);
+  white-space: nowrap;
+}
+.data-table td { padding: 8.5px 11px; border-bottom: 1px solid var(--hairline); vertical-align: top; }
+.data-table tr:last-child td { border-bottom: none; }
+.data-table tr:hover td { background: color-mix(in srgb, var(--accent) 4%, transparent); }
+
+.pill-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.filter-pill {
+  border: 1px solid var(--btn-border);
+  background: var(--btn-bg);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 5px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.filter-pill:hover { background: var(--btn-hover); }
+.filter-pill.active { background: var(--accent); border-color: var(--accent); color: #FFFFFF; font-weight: 600; }
+
+.search-results-view { display: none; }
+.search-results-view.active { display: block; }
+.hit-item {
+  background: var(--card-bg);
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  padding: 11px 14px;
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+}
+.hit-item:hover { border-color: var(--accent); background: var(--subbar-bg); }
+
+.toast {
+  position: fixed;
+  bottom: 20px;
+  right: 24px;
+  background: var(--card-bg);
+  color: var(--text-primary);
+  border: 1px solid var(--accent);
+  box-shadow: var(--shadow-md);
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  opacity: 0;
+  transform: translateY(10px);
+  pointer-events: none;
+  transition: all 0.2s;
+  z-index: 999;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+
+@media (max-width: 880px) {
+  .sidebar { position: fixed; left: 0; top: 0; bottom: 0; z-index: 100; transform: translateX(-100%); transition: transform 0.2s; box-shadow: var(--shadow-md); }
+  .sidebar.open { transform: translateX(0); }
+  .menu-toggle { display: inline-flex; align-items: center; justify-content: center; }
+  .grid-2, .grid-3, .grid-4, .howto-steps { grid-template-columns: 1fr; }
+  .stepper-tabs { grid-template-columns: 1fr 1fr; }
+  .content-scroll { padding: 15px; }
+}
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <!-- Sidebar -->
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="22" height="22" fill="none">
+          <path d="M8 7v14c0 2.2 1.8 4 4 4h11" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="22.5" cy="11.5" r="3.2" stroke="#FFD60A" stroke-width="2.4" fill="#fff"/>
+          <path d="M14 14h5.5" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">帮助与文档中心</div>
+        <div class="brand-sub">实操手册与速查 <span class="ver-pill" id="verPill">v1.0.19</span></div>
+      </div>
+    </div>
+
+    <div class="search-wrap">
+      <div class="search-box">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <input id="globalSearch" class="search-input" type="text" placeholder="搜索功能、参数或快捷键 ( / )" autocomplete="off" />
+        <button id="searchClearBtn" class="search-clear" title="清空搜索">×</button>
+      </div>
+    </div>
+
+    <nav class="nav-list" id="navList" aria-label="帮助目录"></nav>
+
+    <div class="sidebar-footer">
+      <button class="btn btn-tinted" onclick="sendHostAction('open_hotkeys')">自定义快捷键</button>
+      <button class="btn" onclick="sendHostAction('open_settings')">设置中心</button>
+    </div>
+  </aside>
+
+  <!-- Main Stage -->
+  <main class="main-area">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="menu-toggle" id="menuToggleBtn" title="切换目录">☰</button>
+        <span class="crumb-title" id="crumbTitle">3 分钟快速上手</span>
+        <span class="demo-chip" id="demoChip">5 步导览 + 鼠标演练</span>
+      </div>
+      <div class="topbar-right">
+        <div class="segmented" role="group" aria-label="主题预览">
+          <button class="seg-btn active" data-theme-btn="light">浅色</button>
+          <button class="seg-btn" data-theme-btn="eyecare">护眼</button>
+          <button class="seg-btn" data-theme-btn="dark">暗色</button>
+        </div>
+        <button class="btn" id="fontDecBtn" title="缩小阅读字号">A-</button>
+        <button class="btn" id="fontIncBtn" title="放大阅读字号">A+</button>
+      </div>
+    </header>
+
+    <div class="content-scroll" id="contentScroll">
+      <div class="content-inner">
+
+        <!-- Unified Global Search Results -->
+        <section id="searchResultsView" class="search-results-view">
+          <div class="hero-banner">
+            <div>
+              <span class="hero-badge">全文即时搜索</span>
+              <h1 class="hero-h1" id="searchHeadline">搜索结果</h1>
+              <p class="hero-desc" id="searchSummary">同时检索 12 个专题文档、参数含义与本机实时快捷键。</p>
+            </div>
+            <button class="btn" onclick="clearGlobalSearch()">返回文档</button>
+          </div>
+          <div id="searchModHits"></div>
+          <div id="searchScHits"></div>
+        </section>
+
+        <!-- ==================== 1. QUICK START ==================== -->
+        <section class="section-page active" data-section="quickstart">
+          <div class="hero-banner">
+            <div>
+              <span class="hero-badge">快速入门 · 5 步上手</span>
+              <h1 class="hero-h1">3 分钟上手 Lixteen EDA</h1>
+              <p class="hero-desc">从新建或导入工程开始，顺着画原理图、同步 PCB、布线铺铜、3D 核对到出制板文件，快速熟悉常用入口与鼠标操作。</p>
+            </div>
+            <div class="hero-actions">
+              <button class="btn btn-primary" onclick="sendHostAction('open_new_project')">新建工程</button>
+              <button class="btn btn-tinted" onclick="sendHostAction('open_smart_import')">导入外部工程</button>
+              <button class="btn" onclick="selectSection('hotkeys')">快捷键速查</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">交互演示 1：5 步硬件画板流程</h2>
+                <p class="card-subtitle">点击切换各阶段，查看对应入口、快捷键与跳转教程</p>
+              </div>
+              <span class="tag tag-blue" id="qsStepBadge">步骤 1 / 5</span>
+            </div>
+            <div class="stepper-tabs" id="qsStepperTabs">
+              <button class="step-tab active" data-step="0"><div class="step-num">STEP 01</div><div class="step-name">建工程 / 导入</div></button>
+              <button class="step-tab" data-step="1"><div class="step-num">STEP 02</div><div class="step-name">画原理图与 ERC</div></button>
+              <button class="step-tab" data-step="2"><div class="step-num">STEP 03</div><div class="step-name">F8 同步与布线</div></button>
+              <button class="step-tab" data-step="3"><div class="step-num">STEP 04</div><div class="step-name">3D 与软硬板</div></button>
+              <button class="step-tab" data-step="4"><div class="step-num">STEP 05</div><div class="step-name">PDF 与制板包</div></button>
+            </div>
+            <div class="demo-stage" id="qsStepStage"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">鼠标与画布操作习惯（全编辑器一致）</h2>
+                <p class="card-subtitle">点击下方胶囊查看对应鼠标按键和画布响应</p>
+              </div>
+              <span class="tag tag-teal">全视图统一</span>
+            </div>
+            <div class="demo-stage">
+              <div class="demo-controls" id="mouseBtns">
+                <button class="filter-pill active" data-mouse="wheel">滚轮：上下平移</button>
+                <button class="filter-pill" data-mouse="ctrl_wheel">Ctrl + 滚轮：缩放画布</button>
+                <button class="filter-pill" data-mouse="shift_wheel">Shift + 滚轮：左右平移</button>
+                <button class="filter-pill" data-mouse="rmb">右键拖拽：自由抓手平移</button>
+                <button class="filter-pill" data-mouse="orbit3d">3D 视图：左键 360° 旋转</button>
+              </div>
+              <div class="grid-2" style="margin-bottom:0; align-items:center;">
+                <svg id="mouseSvg" viewBox="0 0 360 155" width="100%" style="max-height:155px; display:block;"></svg>
+                <div id="mouseExplain" style="font-size:13px; color:var(--text-secondary);"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">特色功能快速直达</h2><span class="tag tag-blue">推荐优先了解</span></div>
+            <div class="grid-4" style="margin-bottom:0;">
+              <div class="mini-card" style="cursor:pointer;" onclick="selectSection('crossprobe')">
+                <h4>联动查找与标注 →</h4>
+                <p>三端联动自动切铜层、全局跨页搜网与 PCB 尺寸标注参数。</p>
+              </div>
+              <div class="mini-card" style="cursor:pointer;" onclick="selectSection('modular')">
+                <h4>模块化多通道 →</h4>
+                <p>原理图批量复制通道、PCB 自动对齐布局与跨工程模板库。</p>
+              </div>
+              <div class="mini-card" style="cursor:pointer;" onclick="selectSection('viewer3d')">
+                <h4>3D 与软硬结合板 →</h4>
+                <p>软板分区、弯折线、6 种补强放置与全部参数含义。</p>
+              </div>
+              <div class="mini-card" style="cursor:pointer;" onclick="selectSection('library')">
+                <h4>封装与符号工作室 →</h4>
+                <p>单焊盘生成 SOP/QFN/BGA、阻焊桥验算与片内线长同步。</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 2. WORKSPACE ==================== -->
+        <section class="section-page" data-section="workspace">
+          <div class="hero-banner">
+            <div>
+              <span class="hero-badge">工作台与协作</span>
+              <h1 class="hero-h1">多工程管理、分屏对照与云同步</h1>
+              <p class="hero-desc">同窗挂载多个工程、双击直达目标原理图子页、只读导入第三方格式，以及与 Lixteen 账号和 Git 仓库配合使用。</p>
+            </div>
+            <div class="hero-actions">
+              <button class="btn btn-primary" onclick="sendHostAction('open_smart_import')">导入外部工程</button>
+              <button class="btn btn-tinted" onclick="sendHostAction('open_cloud_account')">Lixteen 账号同步</button>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header"><h3 class="card-title">多工程切换与按需开页</h3><span class="tag tag-green">不打断操作</span></div>
+              <ul class="clean-list">
+                <li><strong>双击直达子页</strong>：在左侧工程树双击某工程下的任意原理图子页，只打开您点的那一页，不会把第 1 页一并展开。</li>
+                <li><strong>切工程不弹确认框</strong>：切换到另一个工程时，未保存改动自动暂存在进程私有暂存区，切回来继续画。</li>
+                <li><strong>退出统一分组保存</strong>：关闭软件时弹出 1 次按项目彩色分组的保存列表，勾选要保存的文档即可。</li>
+                <li><strong>常用快捷键</strong>：<kbd>Ctrl+Alt+P</kbd> 切换下一个已开工程，<kbd>Ctrl+F4</kbd> 仅关闭当前活动文档页签。</li>
+              </ul>
+            </div>
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header"><h3 class="card-title">Lixteen 账号云同步与 Git 协作</h3><span class="tag tag-blue">多机一致</span></div>
+              <ul class="clean-list">
+                <li><strong>共用账号</strong>：点击顶部圆形头像登录，与 Lixteen Browser 共用账号与头像，登录凭据加密存于 Windows 凭据管理器。</li>
+                <li><strong>同步 4 大类设置</strong>：界面主题与字号、全域自定义快捷键、原理图/PCB/3D 默认工艺参数、常用快捷指令。</li>
+                <li><strong>内网离线同步包</strong>：涉密/断网环境可在设置里导出配置归档文件，拷贝到另一台电脑直接导入。</li>
+                <li><strong>Git 与局域网库</strong>：支持从本地或公司 Git 仓库直接拉取打开工程，并自动挂载团队封装/符号/3D 共享库。</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div><h3 class="card-title">支持的外部工程格式（只读导入，不改原文件）</h3><p class="card-subtitle">直接把文件或整个文件夹拖到「欢迎页」即可识别导入</p></div>
+              <span class="tag tag-teal">源文件零改动</span>
+            </div>
+            <div class="data-table-wrap">
+              <table class="data-table">
+                <thead><tr><th>来源格式</th><th>支持扩展名</th><th>导入说明</th></tr></thead>
+                <tbody>
+                  <tr><td><strong>Altium Designer</strong></td><td><code>.PrjPcb</code> / <code>.SchDoc</code> / <code>.PcbDoc</code></td><td>完整导入多页原理图、PCB、规则与提取本地器件库；软件也支持回导 Altium 格式</td></tr>
+                  <tr><td><strong>嘉立创 EDA</strong></td><td><code>.epro</code> / <code>.zip</code> / <code>.json</code></td><td>自动区分专业版与标准版，还原符号、封装与 3D 模型关联</td></tr>
+                  <tr><td><strong>OrCAD + Allegro</strong></td><td><code>.dsn</code> + <code>.brd</code></td><td>支持跨目录自动配对，将原理图 <code>.dsn</code> 与板图 <code>.brd</code> 合并为单个联动工程</td></tr>
+                  <tr><td><strong>PADS / Eagle</strong></td><td><code>.asc</code> / <code>.sch</code> / <code>.brd</code></td><td>按文件头内容识别，未映射规则保留清晰诊断提示</td></tr>
+                  <tr><td><strong>原生 KiCad</strong></td><td><code>.kicad_pro</code> / <code>.kicad_sch</code> / <code>.kicad_pcb</code></td><td>无需转换直接打开编辑，完全兼容 KiCad 10 文件格式</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 3. CROSS-PROBE, NET SEARCH & DIMENSIONS (NEW) ==================== -->
+        <section class="section-page" data-section="crossprobe">
+          <div class="hero-banner">
+            <div>
+              <span class="hero-badge">特色核心专题</span>
+              <h1 class="hero-h1">联动查找显示、全局网络追踪与尺寸标注</h1>
+              <p class="hero-desc">复杂多页原理图和多层板核对器件、追踪走线、标注结构尺寸的核心方法：三端联动自动切层、全局跨页搜网与尺寸标注全参数详解。</p>
+            </div>
+            <div class="hero-actions">
+              <button class="btn btn-tinted" onclick="selectSection('hotkeys', 'global')">查看查找与联动快捷键</button>
+            </div>
+          </div>
+
+          <!-- Interactive Demo: 3-way Cross-Probe & Auto-Layer Switch -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">交互演示 2：原理图 ⇄ PCB ⇄ 3D 三端联动与自动切层</h2>
+                <p class="card-subtitle">点击下方不同目标，观察 PCB 如何自动切换活动铜层并同步高亮 3D 模型与跨页子图</p>
+              </div>
+              <span class="tag tag-amber" id="cpLayerBadge">当前自动置顶层：B.Cu (底层)</span>
+            </div>
+            <div class="demo-stage">
+              <div class="demo-controls" id="cpTargetBtns">
+                <button class="filter-pill active" data-cp="u1_bot">点选 U2 (底层 B.Cu 芯片)</button>
+                <button class="filter-pill" data-cp="r1_top">点选 R1 (顶层 F.Cu 电阻)</button>
+                <button class="filter-pill" data-cp="net_in1">搜网 USB_DP (内层 In1.Cu 差分)</button>
+                <button class="filter-pill" data-cp="from_3d">在 3D 视图轻点 J1 连接器</button>
+              </div>
+              <svg id="cpDemoSvg" viewBox="0 0 760 205" width="100%" style="display:block; max-height:215px;"></svg>
+              <div class="demo-readout" id="cpDemoText">
+                选中原理图上的 U2 按 F4：PCB 自动将活动铜层切至 B.Cu（底层置顶显示），居中高亮 U2，同时 3D 视图同步框出该芯片模型。
+              </div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header"><h3 class="card-title">原理图 ⇄ PCB ⇄ 3D 联动怎么用</h3><span class="tag tag-blue">F4 / Ctrl+\</span></div>
+              <ul class="clean-list">
+                <li><strong>左右分屏对照</strong>：按 <kbd>Ctrl+\</kbd> 把原理图和 PCB 左右并排显示（自动收起中间多余面板，留出最大画布），核对器件位置最省心。</li>
+                <li><strong>对侧飞跃并自动切铜层</strong>：选中任意器件、引脚或网络按 <kbd>F4</kbd>（或右键定位），软件跳到对侧视图居中放大；若目标在背面或内层，PCB 会自动切换活动层至 <code>B.Cu</code> / <code>In*.Cu</code> 置顶。</li>
+                <li><strong>3D 双向定位</strong>：在 3D 视图里轻点任意元件（不拖拽），原理图和 2D PCB 会立即同步居中高亮该元件；3D 顶部工具栏可直接切回原理图或 PCB。</li>
+                <li><strong>高对比高亮与按需整网亮</strong>：2D/3D 高亮采用高对比「电光琥珀金」，在绿油上也一眼能看清；「点击自动高亮整网」默认关闭，需要时可在「设置 → PCB」开启。</li>
+              </ul>
+            </div>
+
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header"><h3 class="card-title">全局网络查找与多页跳转</h3><span class="tag tag-teal">Ctrl+Alt+N / Ctrl+K</span></div>
+              <ul class="clean-list">
+                <li><strong>全局网络侧边栏 (<kbd>Ctrl+Alt+N</kbd>)</strong>：输入网络名关键词（如 <code>I2C</code>、<code>3V3</code>、<code>CLK</code>），自动把全工程多页中重复出现的同名网络去重归组，展开即可看到每一页、每一个器件引脚和过孔位置。</li>
+                <li><strong>一键直达不乱开页</strong>：双击某条子页命中项，只跳转并高亮该子页的对应引脚，不会把整套工程所有页都打开。</li>
+                <li><strong>全局命令与速查 (<kbd>Ctrl+K</kbd>)</strong>：可同时按「器件 / 网络 / 引脚 / 子页 / 命令」分类过滤，选中一条后还能直接点右侧的 <code>原理图</code> 或 <code>PCB</code> 小按钮直达任意一端。</li>
+                <li><strong>顺序遍历命中点</strong>：查找出多个结果后，连按 <kbd>F3</kbd>（下一个）或 <kbd>Shift+F3</kbd>（上一个）逐处核查。</li>
+              </ul>
+            </div>
+          </div>
+
+          <!-- PCB Dimensioning How-To & Parameter Dictionary -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">PCB 尺寸标注：如何放置与参数详解</h2>
+                <p class="card-subtitle">结构定位孔距、板框长宽、连接器伸出量等机械尺寸标注，推荐放在 User.Drawings / Edge.Cuts 配套标注层</p>
+              </div>
+              <span class="tag tag-green">机械出图必备</span>
+            </div>
+            <div class="howto-steps" style="margin-bottom:14px;">
+              <div class="howto-step">
+                <span class="step-badge">1</span>
+                <div>
+                  <h4>选择标注类型并开始放置</h4>
+                  <p>在 PCB 顶部「图形/标注」工具下拉选择：<strong>对齐标注</strong>（量斜边/两孔直线距）、<strong>正交标注</strong>（量水平/垂直距）、<strong>中心标注</strong>（十字定位孔心）或<strong>引导线标注</strong>（拉箭头写工艺说明）。</p>
+                </div>
+              </div>
+              <div class="howto-step">
+                <span class="step-badge">2</span>
+                <div>
+                  <h4>吸附基准点与拉出标注线</h4>
+                  <p>先点第 1 个安装孔心或板框角点（光标自动磁吸中心/端点），再点第 2 个点，向板外移动鼠标决定文字位置后左键落定。</p>
+                </div>
+              </div>
+              <div class="howto-step">
+                <span class="step-badge">3</span>
+                <div>
+                  <h4>右侧属性栏免弹窗实时改参数</h4>
+                  <p>选中已放置的尺寸标注，右侧「尺寸属性卡」即时展开，修改单位、小数位、前后缀或字高时画布立刻同步刷新，无需反复开属性弹窗。</p>
+                </div>
+              </div>
+              <div class="howto-step">
+                <span class="step-badge">4</span>
+                <div>
+                  <h4>随 DXF / 装配图 PDF 一起输出</h4>
+                  <p>把尺寸放在 <code>User.Drawings</code> 层，在「PDF 导出中心 → PCB 组合层」勾选 <code>Edge.Cuts + User.Drawings</code> 即可一键输出带清晰尺寸的结构装配图。</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="data-table-wrap">
+              <table class="data-table">
+                <thead><tr><th style="width:165px;">标注参数</th><th style="width:160px;">常用推荐值</th><th>参数含义与工程用法</th></tr></thead>
+                <tbody>
+                  <tr><td><strong>单位格式 (Units)</strong></td><td><code>mm</code> / <code>mil</code> / 自动</td><td>决定显示数值的单位；机械定位孔与结构板框统一用 <code>mm</code>，芯片焊盘间距按习惯可选 <code>mil</code> 或 <code>mm</code></td></tr>
+                  <tr><td><strong>小数精度 (Precision)</strong></td><td><code>2 位小数 (0.01)</code></td><td>控制标注数字保留几位小数；板厂 CNC 铣边公差通常为 ±0.10mm，保留 2 位小数清晰够用</td></tr>
+                  <tr><td><strong>前缀 / 后缀 (Prefix/Suffix)</strong></td><td><code>Φ</code> / <code>±0.10mm</code> / <code>4×</code></td><td>在自动测得的数值前后追加符号，例如标注 4 个 M3 安装孔可直接写前缀 <code>4×Φ</code>、后缀 <code>NPTH</code></td></tr>
+                  <tr><td><strong>引线延伸 / 偏移 (Ext. Offset)</strong></td><td>偏移 <code>0.5mm</code> · 延伸 <code>1.0mm</code></td><td>引线端点与被测实物之间的留白间隙，留 0.5mm 空隙可防止标注线和板框线黏在一起</td></tr>
+                  <tr><td><strong>字高与线宽 (Text / Line)</strong></td><td>字高 <code>1.2mm</code> · 线宽 <code>0.15mm</code></td><td>控制尺寸数字大小和箭头/尺寸线粗细，导出 A4 PDF 装配图时清晰易读</td></tr>
+                  <tr><td><strong>所在图层 (Layer)</strong></td><td><code>User.Drawings</code></td><td>切勿把尺寸标在丝印层（否则会印到板子上），放在 <code>User.Drawings</code> 既不进丝印又可随 PDF/DXF 导出</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 4. MODULAR DESIGN (NEW) ==================== -->
+        <section class="section-page" data-section="modular">
+          <div class="hero-banner">
+            <div>
+              <span class="hero-badge">特色复用模块</span>
+              <h1 class="hero-h1">模块化设计与多通道复用</h1>
+              <p class="hero-desc">遇到多路 Buck 电源、多通道运放/ADC 采样、多相电机驱动或跨项目复用的标准接口时，只画好第 1 路，其余通道一键对齐复制。</p>
+            </div>
+            <div class="hero-actions">
+              <button class="btn btn-tinted" onclick="selectSection('pcb')">查看 PCB 布局布线</button>
+            </div>
+          </div>
+
+          <!-- Interactive Demo: Modular Multi-Channel Layout Reuse -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">交互演示 3：PCB 多通道模块化布局自动对齐复用</h2>
+                <p class="card-subtitle">点击切换步骤，直观查看如何把第 1 通道的器件位置、角度与局部走线一键复用到其余通道</p>
+              </div>
+              <span class="tag tag-green" id="modStageTag">步骤 1 · 完成母通道 CH1</span>
+            </div>
+            <div class="demo-stage">
+              <div class="demo-controls" id="modStepBtns">
+                <button class="filter-pill active" data-mod="0">① 画好 CH1（其余通道散乱）</button>
+                <button class="filter-pill" data-mod="1">② 自动拓扑匹配各通道器件</button>
+                <button class="filter-pill" data-mod="2">③ 一键同步相对坐标、角度与走线</button>
+              </div>
+              <svg id="modDemoSvg" viewBox="0 0 760 195" width="100%" style="display:block; max-height:205px;"></svg>
+              <div class="demo-readout" id="modDemoText">
+                先把 CH1 的芯片、电感、电容摆整齐并完成局部短走线，其余 CH2 / CH3 通道仍处于刚导入的散乱状态。
+              </div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header"><h3 class="card-title">原理图：如何一键做多通道复用</h3><span class="tag tag-blue">零漏连校验</span></div>
+              <ol class="clean-list">
+                <li><strong>框选源子电路</strong>：先把第 1 通道电路画完整（含器件、导线与通道内网络标号），鼠标框选整块子电路。</li>
+                <li><strong>打开模块复用对话框</strong>：右键或菜单选择「模块复用 / 多通道复制」。</li>
+                <li><strong>设置阵列与命名规则</strong>：指定通道数量、网格行列间距、位号步进规则（如每通道 <code>+100</code>：CH1 用 <code>R101</code>，CH2 用 <code>R201</code>）及对外总线/通道网络名（如 <code>CH{i}_ADC</code>）。</li>
+                <li><strong>一键生成并核查</strong>：软件自动网格对齐生成外框与各通道电路，并对公共电源/地线与独立通道信号做连接完整性审计，防止误短接或漏连。</li>
+              </ol>
+            </div>
+
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header"><h3 class="card-title">PCB：模块化布局的 3 种用法</h3><span class="tag tag-green">单步 Ctrl+Z 撤回</span></div>
+              <ul class="clean-list">
+                <li><strong>① 同板多通道自动复用</strong>：摆好布通第 1 路后，点顶部 <strong>「模块化 ▾ → 多通道布局复用」</strong>，系统支持<strong>层次子图</strong>与<strong>扁平拓扑</strong>双引擎自动匹配其余通道，一键把相对坐标、旋转角度、过孔和走线复制过去。</li>
+                <li><strong>② 跨工程模板库 (<code>.lxmod.json</code>)</strong>：把调试通过的 USB-C 接口、以太网 PHY 或 DC-DC 电源保存为模块模板（自带 2D 矢量缩略图），新项目直接挑选模板映射套用。</li>
+                <li><strong>③ 开局按功能一键自动聚类</strong>：刚从原理图同步完满屏杂乱元件时，点 <strong>「模块化 ▾ → 自动聚类」</strong>，自动按子页或功能块聚拢分堆，极大减少找件时间。</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><h3 class="card-title">模块化复用关键参数说明</h3><span class="tag tag-teal">参数词典</span></div>
+            <div class="data-table-wrap">
+              <table class="data-table">
+                <thead><tr><th style="width:170px;">参数项</th><th>作用与设置建议</th></tr></thead>
+                <tbody>
+                  <tr><td><strong>参考锚点器件 (Anchor)</strong></td><td>各通道布局的原点基准（通常选通道内的核心 IC 或功率电感），其余器件以相对锚点的 <code>(ΔX, ΔY, Δθ)</code> 精确对齐</td></tr>
+                  <tr><td><strong>匹配模式 (层次 / 扁平)</strong></td><td>用层次化子图画的电路自动按子图路径精准匹配；如果是在单页上复制出来的电路，扁平拓扑引擎会自动按器件引脚连接关系配对，无需手填对照表</td></tr>
+                  <tr><td><strong>同步范围</strong></td><td>可自由勾选：仅同步器件坐标与旋转角度 / 同时复制通道内走线与过孔 / 同时复制局部覆铜区（自动重映射为目标通道对应网络，绝不串网）</td></tr>
+                  <tr><td><strong>成组变换 (PCB_GROUP)</strong></td><td>复用完成后自动打成 <code>PCB_GROUP</code> 分组，选中组内任意器件可整块平移、90° 旋转或整块翻面到背面，不破坏内部相对位置</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 5. 3D MODELS & RIGID-FLEX FPC ==================== -->
+        <section class="section-page" data-section="viewer3d">
+          <div class="hero-banner">
+            <div>
+              <span class="hero-badge">3D 装配与软硬结合板</span>
+              <h1 class="hero-h1">3D 模型管理、软硬结合板 (FPC) 设计与弯折</h1>
+              <p class="hero-desc">从封装 3D 模型对齐、9 种油墨外观截图，到软硬结合板如何划分区、如何放弯折线与补强片，以及每个工程参数的实际意义。</p>
+            </div>
+            <div class="hero-actions">
+              <button class="btn btn-tinted" onclick="selectSection('hotkeys', 'viewer3d')">查看 3D 快捷键</button>
+            </div>
+          </div>
+
+          <!-- Interactive Demo: Rigid-Flex Bend & Stiffener -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">交互演示 4：软硬结合板 (FPC) 弯折角度与补强模拟</h2>
+                <p class="card-subtitle">拖动角度滑块、切换弯折形态与 6 种补强材料，查看中性层弧长守恒与最小弯折半径校核</p>
+              </div>
+              <span class="tag tag-green" id="flexRStatus">R = 10.19 mm · 合规 (≥1.20mm)</span>
+            </div>
+            <div class="demo-stage">
+              <div class="demo-controls">
+                <label class="control-group">弯折角 <strong id="flexAngleVal">90°</strong>: <input id="flexAngle" type="range" min="0" max="180" value="90" /></label>
+                <div class="segmented" id="flexTypeSeg">
+                  <button class="seg-btn active" data-flex="arc">圆弧弯折</button>
+                  <button class="seg-btn" data-flex="s">S 型双弯</button>
+                  <button class="seg-btn" data-flex="u">U 型对折</button>
+                </div>
+                <label class="control-group">补强材料:
+                  <select id="flexStiffener">
+                    <option value="pi">PI 聚酰亚胺 (0.15mm)</option>
+                    <option value="fr4">FR4 玻纤板 (0.40mm)</option>
+                    <option value="sus">SUS304 不锈钢 (0.20mm)</option>
+                    <option value="al">铝合金片 (0.50mm)</option>
+                    <option value="psa">3M PSA 背胶 (0.10mm)</option>
+                    <option value="emi">EMI 屏蔽膜 (0.02mm)</option>
+                  </select>
+                </label>
+              </div>
+              <svg id="flexSvg" viewBox="0 0 740 245" width="100%" style="display:block; max-height:245px;"></svg>
+              <div class="demo-readout" id="flexReadout">
+                中性层弧长守恒 L_flex = 16.00 mm · 弯折角 90° · 补强层：PI 聚酰亚胺 (0.15 mm) · IPC-2223 推荐最小半径 ≥ 1.20 mm
+              </div>
+            </div>
+          </div>
+
+          <!-- Rigid-Flex 4-Step How-To -->
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">软硬结合板 (Rigid-Flex) 如何设计与放置（4 步实操）</h2><span class="tag tag-amber">侧车文件 .lixteen_flex.json</span></div>
+            <div class="howto-steps">
+              <div class="howto-step">
+                <span class="step-badge">1</span>
+                <div>
+                  <h4>先画整板外框并划分硬/软区域</h4>
+                  <p>在 <code>Edge.Cuts</code> 画好包含硬板岛和柔性排线桥在内的完整板框；取消选中任何器件（0 选态），在右侧板级属性栏展开 <strong>「软硬结合板 / FPC」</strong> 区块，点击「自动识别区域」或手工框选柔性区。</p>
+                </div>
+              </div>
+              <div class="howto-step">
+                <span class="step-badge">2</span>
+                <div>
+                  <h4>放置弯折线与设定弯折范围</h4>
+                  <p>在柔性桥上添加弯折项，设置弯折中心位置、弯折区弧长宽度、目标角度与形态（圆弧/S 型/U 型/分段）；2D 画布会叠加虚线弯折带，方便走线时主动避让。</p>
+                </div>
+              </div>
+              <div class="howto-step">
+                <span class="step-badge">3</span>
+                <div>
+                  <h4>在连接器/金手指背面放置补强片</h4>
+                  <p>在软板金手指插拔口或 FPC 上焊有芯片/连接器的区域，添加补强片：选定所在面（Top / Bottom）、轮廓坐标、材料与厚度，2D 与 3D 视图会实时画出补强区域。</p>
+                </div>
+              </div>
+              <div class="howto-step">
+                <span class="step-badge">4</span>
+                <div>
+                  <h4>进 3D 实时弯折验证与录制视频</h4>
+                  <p>按 <kbd>Alt+3</kbd> 打开 3D 视图：铜箔走线、阻焊与元件会自动随柔性曲面正交跟随弯折；可开启 60fps 弯折动画查看机构干涉，或直接导出 MP4/AVI 视频与 STEP 装配体。</p>
+                </div>
+              </div>
+            </div>
+            <div class="warn-box">
+              <strong>工艺避坑提示：</strong>① 弯折区内尽量<strong>不打过孔、不放贴片器件</strong>，焊盘距弯折边至少留 1.5–2.0 mm；② 走线应尽量<strong>垂直穿过弯折线</strong>且避免直角拐弯；③ 双面软板上下层走线尽量错开分布（防止“工字梁”刚性叠加导致断铜）。
+            </div>
+          </div>
+
+          <!-- Rigid-Flex Parameter Dictionary -->
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">软硬结合板全参数含义表（含 6 种补强选型）</h2><span class="tag tag-teal">参数词典</span></div>
+            <div class="data-table-wrap">
+              <table class="data-table">
+                <thead><tr><th style="width:175px;">参数 / 材料</th><th style="width:145px;">典型范围</th><th>工程含义与选型建议</th></tr></thead>
+                <tbody>
+                  <tr><td><strong>弯折角度 (Bend Angle)</strong></td><td><code>-180° ~ +180°</code></td><td>软板最终弯折的角度；正值朝顶面 (F.Cu) 方向折起，负值朝底面 (B.Cu) 方向折下</td></tr>
+                  <tr><td><strong>弯折半径 (Bend Radius R)</strong></td><td>静态 <code>≥10t</code> · 动态 <code>≥20t</code></td><td>弯折中性层圆弧半径（<code>t</code> 为软板总厚，2 层 FPC 约 0.12mm，故静态建议 <code>R ≥ 1.2mm</code>）；软件内置软板 DRC 会自动预警过小半径</td></tr>
+                  <tr><td><strong>中性层弧长 (L_flex)</strong></td><td>由弯折区宽度决定</td><td>弯折时软板中心轴长度守恒（<code>L_flex = R × θ(rad)</code>），确保 3D 弯折后的相邻硬板空间位置精确可信</td></tr>
+                  <tr><td><strong>曲率细分度 (Subdivision)</strong></td><td><code>12 ~ 48</code> 段</td><td>控制 3D 曲面弯折网格的分段数，数值越大圆弧越圆滑（日常选 24，出视频/渲染选 36–48）</td></tr>
+                  <tr><td><strong>PI 聚酰亚胺补强</strong></td><td><code>0.075–0.25 mm</code></td><td>插接型金手指（ZIF 连接器）标配补强，耐高温且把插头总厚凑到 <code>0.30 mm</code> 标准值</td></tr>
+                  <tr><td><strong>FR4 玻纤板补强</strong></td><td><code>0.20–1.60 mm</code></td><td>芯片/BGA/板对板连接器背面防折弯支撑，成本低、刚性好</td></tr>
+                  <tr><td><strong>SUS304 不锈钢 / 铝片</strong></td><td><code>0.10–0.50 mm</code></td><td>超薄空间需要极高刚性时选不锈钢片；有大功耗 IC 需局部辅助散热时选铝合金片</td></tr>
+                  <tr><td><strong>3M PSA 背胶 / EMI 屏蔽膜</strong></td><td><code>0.02–0.15 mm</code></td><td>PSA 双面背胶用于把软板贴在金属中框/电池表面；EMI 膜贴于高速/射频 FPC 表面防辐射干扰</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- 3D Model Binding & Viewer Usage -->
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">3D 模型如何绑定、校准与高效出图</h2><span class="tag tag-blue">Alt+3 打开 3D</span></div>
+            <div class="grid-3" style="margin-bottom:0;">
+              <div class="mini-card">
+                <h4>如何给封装绑定 3D 模型</h4>
+                <p>在封装属性或器件库中心打开「3D 模型」页签，添加 <code>.step</code> / <code>.wrl</code> 文件；若模型偏位或躺倒，调节 <strong>偏移 (X/Y/Z mm)</strong> 对齐焊盘中心与板面，调 <strong>旋转 (X/Y/Z °)</strong> 对齐 1 脚，<strong>缩放</strong> 通常保持 <code>1.0</code>。</p>
+              </div>
+              <div class="mini-card">
+                <h4>3D 操控与 DNP 自动隐藏</h4>
+                <p>左键直接 360° 自由旋转，<code>Shift+左键</code> 平移，滚轮缩放，<code>Home</code> 复位；在原理图或 PCB 标记为 <strong>不贴装 (DNP/NC)</strong> 的器件，3D 视图会自动隐藏实体模型，直观核对实际贴片效果。</p>
+              </div>
+              <div class="mini-card">
+                <h4>9 种油墨、框选截图与导出</h4>
+                <p>顶部配色条一键切换绿油、哑光黑、沉金蓝、陶瓷白、嘉立创红等 9 种工艺外观；支持微信式交互框选截图、多视角高清组图导出，以及防崩整板 STEP / GLB 导出。</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 6. SCHEMATIC STEP-BY-STEP ==================== -->
+        <section class="section-page" data-section="schematic">
+          <div class="hero-banner">
+            <div>
+              <span class="hero-badge">原理图完整实操</span>
+              <h1 class="hero-h1">原理图：放器件、连线、标签、差分对与标号</h1>
+              <p class="hero-desc">从放第 1 颗器件到整理编号、建差分对与画图框，把原理图高频操作一步步讲透。</p>
+            </div>
+            <div class="hero-actions">
+              <button class="btn btn-tinted" onclick="selectSection('hotkeys', 'schematic')">查看原理图快捷键</button>
+            </div>
+          </div>
+
+          <!-- Interactive Demo: Auto-Cut & 90° Net Label -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">交互演示 5：二端磁吸切入导线 & 90° 全局标号正交跟随</h2>
+                <p class="card-subtitle">放阻容感到导线上会自动断线防短路，Shift+Del 删件自动愈合；拖动滑块查看标号带线跟随</p>
+              </div>
+              <span class="tag tag-green" id="schDemoStatus">直连导线状态</span>
+            </div>
+            <div class="demo-stage">
+              <div class="demo-controls">
+                <button class="filter-pill active" data-sch-step="0">① 初始直连导线</button>
+                <button class="filter-pill" data-sch-step="1">② 拖近 R1 (&lt;75 mil 磁吸)</button>
+                <button class="filter-pill" data-sch-step="2">③ 松手自动切入断线</button>
+                <button class="filter-pill" data-sch-step="3">④ Shift+Del 删除并愈合</button>
+                <span style="width:1px;height:18px;background:var(--hairline);margin:0 4px;"></span>
+                <label class="control-group">拖移标号 <code>I2C_SDA</code>: <input id="schLabelOffset" type="range" min="0" max="90" value="0" /></label>
+              </div>
+              <svg id="schDemoSvg" viewBox="0 0 760 210" width="100%" style="display:block; max-height:215px;"></svg>
+              <div class="demo-readout">
+                <span id="schDemoText">初始状态：左侧 MCU 引脚直接连向右侧芯片，普通网络标号默认跨页全局直连。</span>
+                <span class="tag tag-blue">按住 Ctrl 拖标号可分离不带线</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 5 Step-by-Step How-To Cards -->
+          <div class="grid-2">
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header"><h3 class="card-title">1. 如何放置器件与改参数</h3><span class="tag tag-blue">快捷条 / A / Tab</span></div>
+              <ul class="clean-list">
+                <li><strong>3 种放件方式</strong>：点顶部快捷器件条（电阻/电容/电感/二极管/MOS/电源/地）直接出件；按 <kbd>A</kbd> 搜符号库；或打开右侧器件库双击物料放置。</li>
+                <li><strong>放件中顺手调整</strong>：按 <kbd>Space</kbd> 逆时针旋转 90°、<kbd>X</kbd>/<kbd>Y</kbd> 镜像；按 <kbd>Tab</kbd> 弹出浮条，直接点选常用阻容值（如 <code>10k</code>、<code>100nF</code>）无需弹窗。</li>
+                <li><strong>串联自动切线与克隆</strong>：二端器件拖近导线 <code>≤75 mil</code> 自动吸附，松手自动切断内部导线防止短路；按住 <kbd>Shift+左键拖拽</kbd> 可原地克隆一份；<kbd>Shift+Del</kbd> 删除串联件并自动接回导线。</li>
+                <li><strong>快速调值与属性</strong>：选中阻容感按 <kbd>Ctrl+↑/↓</kbd> 按 E24 序列步进；<kbd>Shift+C</kbd> 格式刷复制封装与数值；<kbd>Shift+D</kbd> 一键标记不贴装 (DNP/NC)。</li>
+              </ul>
+            </div>
+
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header"><h3 class="card-title">2. 如何连线与批量自动接线</h3><span class="tag tag-green">W / Ctrl+Alt+W</span></div>
+              <ul class="clean-list">
+                <li><strong>普通正交连线 (<kbd>W</kbd>)</strong>：按 <kbd>W</kbd> 进入画线模式，点引脚起点再点终点自动走 90° 折线；T 字交汇自动补节点，非连接十字交叉自动绘制跨线桥接弧。</li>
+                <li><strong>裸引脚一键引线</strong>：直接对着芯片未连线的裸引脚放置网络标号，软件会自动向外拉出一段规范短引线并挂上标号，省去先画短线再贴标号。</li>
+                <li><strong>多引脚零交叉连线 (<kbd>Ctrl+Alt+W</kbd>)</strong>：框选两个相对摆放的芯片与连接器（或电阻排），按 <kbd>Ctrl+Alt+W</kbd> 一键按顺序生成整齐无交叉的阶梯连线。</li>
+                <li><strong>批量打未连接叉 (NC)</strong>：选中未连接工具按住鼠标沿芯片闲置引脚一划，自动批量打上不连接标记。</li>
+              </ul>
+            </div>
+
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header"><h3 class="card-title">3. 如何放置标签（网络标号 / 电源 / 端口）</h3><span class="tag tag-teal">N / Ctrl+Shift+V</span></div>
+              <ul class="clean-list">
+                <li><strong>普通网络标号 (<kbd>N</kbd>)</strong>：在本软件中普通网络标号<strong>默认跨页全局连通</strong>（与其他主流工具直觉一致），只需在不同子页写相同名字（如 <code>UART1_TX</code>）即自动连通。</li>
+                <li><strong>拖动带线与分离</strong>：左键拖动已挂在线上的网络标号，导线会自动 <code>90°</code> 正交拉长跟随；如果想只挪标号本身，按住 <kbd>Ctrl+拖拽</kbd> 即可分离。</li>
+                <li><strong>智能粘贴标号阵列 (<kbd>Ctrl+Shift+V</kbd>)</strong>：复制 Excel 引脚表或直接输入范围语法 <code>SPI_D[0..7]</code>，按 <kbd>Ctrl+Shift+V</kbd> 一键展开为等距排布的网络标号与引线阵列。</li>
+                <li><strong>跨页同步改网名 (<kbd>Alt+N</kbd>)</strong>：选中任意标号按 <kbd>Alt+N</kbd>，可一次性重命名当前页或整个工程的同名网络，支持单步撤销。</li>
+              </ul>
+            </div>
+
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header"><h3 class="card-title">4. 如何放置差分对 & 5. 如何标号整理</h3><span class="tag tag-amber">差分对 / Alt+A / Alt+T</span></div>
+              <ul class="clean-list">
+                <li><strong>放置与识别差分对</strong>：给两条网络成对命名，支持 <code>_P/_N</code>、<code>_P/_M</code>、<code>+/-</code> 或 <code>DP/DN</code>（如 <code>USB_DP</code> / <code>USB_DN</code>、<code>MIPI_CLK_P</code> / <code>MIPI_CLK_N</code>）；点击顶部工具栏「差分」放置差分对符号指令并指定目标阻抗（如 <code>90Ω</code> / <code>100Ω</code>），<kbd>F8</kbd> 同步时自动传给 PCB。</li>
+                <li><strong>静默自动编号 (<kbd>Alt+A</kbd>)</strong>：画完电路按 <kbd>Alt+A</kbd> 免弹窗直接补全全部未编号 <code>?</code> 位号；点顶部「编号 ▾」可切换按页码×100（如第 2 页从 <code>R201</code> 起编）或全工程重排。</li>
+                <li><strong>智能避让整理位号 (<kbd>Alt+T</kbd>)</strong>：自动评估 8 个候选位置避开符号本体、引脚与导线，把杂乱的位号和参数整齐摆正。</li>
+                <li><strong>工程标题栏与图纸</strong>：在右侧图纸属性面板可一键切换 A4/A3 纸张与 3 种工程标题栏风格，自动同步工程名、版本号与总页码。</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 7. PCB STEP-BY-STEP + FULL PARAMS ==================== -->
+        <section class="section-page" data-section="pcb">
+          <div class="hero-banner">
+            <div>
+              <span class="hero-badge">PCB 实战与参数词典</span>
+              <h1 class="hero-h1">PCB：层叠、布线、过孔、铺铜、等长与拼板</h1>
+              <p class="hero-desc">完整覆盖从建叠构、推挤布线、放过孔与缝合孔、动态/静态铺铜到蛇形等长调谐的操作步骤，并逐条讲清每个关键工艺参数的含义。</p>
+            </div>
+            <div class="hero-actions">
+              <button class="btn btn-tinted" onclick="selectSection('hotkeys', 'pcb')">查看 PCB 快捷键</button>
+              <button class="btn" onclick="selectSection('rules')">查看 DRC 规则设置</button>
+            </div>
+          </div>
+
+          <!-- Interactive Demo: Tab Select + Meander Tuner -->
+          <div class="grid-2">
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header">
+                <div><h3 class="card-title">交互演示 6A：智能 Tab 逐级选网</h3><p class="card-subtitle">连续点击「按 Tab 键」体验三层递进选网（含同网覆铜）</p></div>
+                <span class="tag tag-blue" id="tabStageTag">第 0 次 · 单段</span>
+              </div>
+              <div class="demo-stage">
+                <div class="demo-controls">
+                  <button class="btn btn-primary" id="tabCycleBtn">按 Tab 键 (推进选网)</button>
+                  <button class="btn" id="tabResetBtn">重置</button>
+                </div>
+                <svg id="tabDemoSvg" viewBox="0 0 380 175" width="100%" style="display:block;"></svg>
+                <div class="demo-readout" id="tabDemoNote">选中单段走线：再按 1 次 Tab 沿同层连通扩展至过孔/焊盘。</div>
+              </div>
+            </div>
+
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header">
+                <div><h3 class="card-title">交互演示 6B：蛇形等长波型与幅距调谐</h3><p class="card-subtitle">Space 切圆弧/45° 锯齿波、S 切单双侧、R 拾取参考走线长</p></div>
+                <span class="tag tag-green" id="meanderLenTag">ΔL = +7.84 mm</span>
+              </div>
+              <div class="demo-stage">
+                <div class="demo-controls">
+                  <div class="segmented"><button class="seg-btn active" data-wave="arc">圆弧波</button><button class="seg-btn" data-wave="saw">45° 锯齿波</button></div>
+                  <div class="segmented"><button class="seg-btn active" data-side="dual">双侧</button><button class="seg-btn" data-side="single">单侧</button></div>
+                  <label class="control-group">振幅: <input id="meanderAmp" type="range" min="10" max="34" value="22" style="width:74px;" /></label>
+                </div>
+                <svg id="meanderSvg" viewBox="0 0 380 135" width="100%" style="display:block;"></svg>
+                <div class="demo-readout" id="meanderReadout">总长度: 47.84 mm · 估算延时: 315.7 ps (含片内线长补偿)</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 1. Stackup & Impedance -->
+          <div class="card">
+            <div class="card-header">
+              <div><h2 class="card-title">1. 如何设置层叠与阻抗（2–32 层）</h2><p class="card-subtitle">入口：顶部「层叠设置」或「板级设置 → 层叠设置」，支持一键套用板厂 4/6/8 层及 HDI 标准叠构</p></div>
+              <span class="tag tag-blue">先定叠构再布线</span>
+            </div>
+            <p style="margin:0 0 10px; font-size:13px; color:var(--text-secondary);"><strong>操作步骤：</strong>选择铜层数（如 4 层板）与目标总板厚（常见 1.6mm / 1.0mm）→ 在上方叠构向导一键套用板厂常用层压结构（如 JLC04161H-3313）→ 勾选「需要受控阻抗制造」→ 输入目标阻抗（如单端 <code>50Ω</code>、USB <code>90Ω</code>、HDMI/以太网 <code>100Ω</code>），系统自动反算所需线宽与差分间距并回填到规则。</p>
+            <div class="data-table-wrap">
+              <table class="data-table">
+                <thead><tr><th style="width:165px;">层叠参数</th><th style="width:145px;">常见参考值</th><th>参数含义与影响</th></tr></thead>
+                <tbody>
+                  <tr><td><strong>铜厚 (Copper Weight)</strong></td><td>外层 <code>1oz</code> / 内层 <code>0.5oz</code></td><td><code>1oz ≈ 0.035mm</code>（35μm），<code>0.5oz ≈ 0.0175mm</code>；电源大电流选 1oz/2oz，高速细线优先 0.5oz 便于蚀刻</td></tr>
+                  <tr><td><strong>PP 半固化片 / Core 芯板</strong></td><td>PP <code>0.1–0.2mm</code> · Core <code>1.0mm</code></td><td>4 层板通常由 1 块厚 Core（夹在 In1/In2 之间）加两侧薄 PP（压合外层）组成；信号层离参考平面（PP 越薄）越近，串扰越小且 50Ω 线宽更细</td></tr>
+                  <tr><td><strong>介电常数 εr (Dk)</strong></td><td>FR4 约 <code>4.1 ~ 4.6</code></td><td>介质绝缘材料的相对介电常数；Dk 越大，信号传播速度越慢，相同介质厚度下达到 50Ω 所需线宽越窄</td></tr>
+                  <tr><td><strong>介质损耗 tan δ (Df)</strong></td><td>常规 <code>0.02</code> · 高速 <code>&lt;0.008</code></td><td>高频信号（如 5GHz+ PCIe/射频）在板材中的衰减系数，数值越小高速插损越低</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- 2. Routing & 3. Vias -->
+          <div class="grid-2">
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header"><h3 class="card-title">2. 如何高速布线 (<kbd>X</kbd>) 与精准移动 (<kbd>M</kbd>)</h3><span class="tag tag-green">推挤 + 阻抗 HUD</span></div>
+              <ul class="clean-list">
+                <li><strong>单端与差分走线</strong>：按 <kbd>X</kbd> 开始交互布线，走线旁实时悬浮阻抗 HUD（显示当前 <code>Z0 / Zdiff</code> 与走线长度）；遇到障碍物默认自动推挤绕行。</li>
+                <li><strong>布线途中顺手按键</strong>：<kbd>Shift+Space</kbd> 循环切换 5 种拐角（45° / 圆弧 45° / 90° / 圆弧 90° / 任意角）；<kbd>Shift+W</kbd> 在光标处直接切线宽或差分规格；按 <kbd>1~9</kbd> 或小键盘 <kbd>*</kbd> 自动打孔换层。</li>
+                <li><strong>差分换层自动回流孔</strong>：高速差分对打孔换层时支持双侧自动补打 GND 回流过孔，保持返回路径连续。</li>
+                <li><strong>左下角 M 坐标命令行</strong>：选中元件或过孔按 <kbd>M</kbd>，直接键入 <code>ix 2.5</code>（右移 2.5mm）、<code>iy -1.2</code>、<code>xy 10 20</code>、<code>r 90</code>（旋转）、<code>flip</code>（翻面），精准布局极快。</li>
+              </ul>
+            </div>
+
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header"><h3 class="card-title">3. 如何放过孔 (<kbd>V</kbd>)、缝合孔与屏蔽孔</h3><span class="tag tag-teal">孔径 / 孔环 / 盖油</span></div>
+              <ul class="clean-list">
+                <li><strong>独立过孔 (<kbd>V</kbd>)</strong>：画布空闲时按 <kbd>V</kbd> 免弹窗直接放置独立过孔，右侧抽屉提供 6 档过孔预设并支持锁定网络（如连续打 <code>GND</code> 散热孔）。</li>
+                <li><strong>区域缝合孔与屏蔽地孔</strong>：顶部「过孔 ▾」可按矩阵或交错网格在覆铜区一键铺设 GND 缝合孔（自动避让走线与焊盘），也可沿高速/射频走线两侧生成双排屏蔽地孔。</li>
+                <li><strong>钻孔径 (Drill)</strong>：常规信号孔 <code>0.20–0.30 mm</code>，BGA 扇出用 <code>0.15–0.20 mm</code>，大电流电源孔 <code>0.30–0.50 mm</code>。</li>
+                <li><strong>外径 (Diameter) 与孔环</strong>：外径一般取 <code>钻孔 + 0.20~0.30 mm</code>（例如 <code>0.3/0.6 mm</code> 或 <code>0.2/0.45 mm</code>），保证单边孔环 <code>Annular Ring ≥ 0.10 mm</code> 防钻偏断孔；推荐勾选<strong>过孔盖油 (Tenting)</strong> 防误连锡。</li>
+              </ul>
+            </div>
+          </div>
+
+          <!-- 4. Copper Pour & Full Parameters -->
+          <div class="card">
+            <div class="card-header">
+              <div><h2 class="card-title">4. 如何铺铜（动态/静态铜皮、修边切分与参数含义）</h2><p class="card-subtitle">点击顶部「覆铜」右侧预设抽屉免弹窗直画，支持动态实时重铺、边界修边、一刀切分与单块冻结</p></div>
+              <span class="tag tag-amber">B 全铺 / Shift+B 局铺</span>
+            </div>
+            <p style="margin:0 0 10px; font-size:13px; color:var(--text-secondary);"><strong>常用操作：</strong>选「动态铜皮」自动拾取起点网络画闭合框（闭合瞬间自动局部填充）；画好后选中铜皮可在右侧极简卡一键改铜层、勾选「冻结」防止被 <kbd>B</kbd> 重铺覆盖；需要改形状时直接用「自由修边」或画线「一刀切分」把整块铜皮拆成两块分别赋网（如拆出 <code>AGND</code> / <code>DGND</code>）。</p>
+            <div class="data-table-wrap">
+              <table class="data-table">
+                <thead><tr><th style="width:170px;">铺铜参数</th><th style="width:140px;">常用推荐值</th><th>参数含义与工程注意点</th></tr></thead>
+                <tbody>
+                  <tr><td><strong>焊盘连接方式</strong></td><td>器件 <code>热风焊盘</code><br>过孔 <code>实心全连</code></td><td><strong>热风焊盘 (Thermal Relief)</strong> 用十字细桥连接焊盘，防止大铜皮散热太快导致贴片焊盘虚焊/立碑；<strong>过孔与大电流电源焊盘</strong>建议实心全连接降低寄生电感与压降</td></tr>
+                  <tr><td><strong>热风桥宽 / 隔离间隙</strong></td><td>桥宽 <code>0.25mm</code><br>间隙 <code>0.25mm</code></td><td>十字连接桥的宽度（决定载流能力）和桥周围掏空隔离槽的宽度（决定隔热效果）</td></tr>
+                  <tr><td><strong>最小铜宽 (Min Width)</strong></td><td><code>0.20 mm</code></td><td>填充后如果某处狭窄缝隙里的铜丝细于此值，软件会自动裁掉，避免板厂蚀刻出翘起的毛刺碎铜</td></tr>
+                  <tr><td><strong>安全间距 (Clearance)</strong></td><td><code>0.25–0.30 mm</code></td><td>铜皮与异网走线/焊盘之间的最小避让距离（一般略大于常规线间距，降低回流连锡与干扰）</td></tr>
+                  <tr><td><strong>优先级 (Priority)</strong></td><td><code>0 ~ 10</code></td><td>两块铜皮在同一层重叠时，<strong>数字越大优先级越高</strong>（例如优先给局部 <code>+3V3</code> 设优先级 2，大面积 <code>GND</code> 设 0，GND 会自动让开 3V3）</td></tr>
+                  <tr><td><strong>死铜孤岛清理</strong></td><td><code>总是移除</code> 或 <code>&lt;10mm²</code></td><td>移除未连接到任何焊盘/过孔的孤立悬空铜块，消除高频辐射天线效应与偶发短路隐患</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- 5. Length Tuning & Panelization -->
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">5. 如何做高速等长调谐与生产拼板</h2><span class="tag tag-blue">蛇形调谐 / 智能拼板</span></div>
+            <div class="grid-2" style="margin-bottom:0;">
+              <div class="mini-card">
+                <h4>高速等长调谐步骤与参数</h4>
+                <p>点顶部 <strong>「蛇形 ▾」</strong> 选单端等长、差分等长或差分对内偏斜 (Skew)：<br>
+                ① 悬停参考基准走线按 <kbd>R</kbd> 锁定目标长度（或在右侧属性栏手填 <code>目标长度 mm</code> / <code>容差 ±mm</code>）；<br>
+                ② 沿待绕线拖动，按 <kbd>Space</kbd> 切圆弧/45° 锯齿波，<kbd>S</kbd> 切单/双侧，<kbd>1~4</kbd> 调振幅与间距；<br>
+                ③ <strong>关键参数</strong>：波距 (Spacing) 建议 <code>≥3×线宽</code> 防止相邻折返段自耦合；软件自动计入 <code>xSignals</code> 跨阻容端到端总长与芯片 <code>Pin-to-Die</code> 片内线长。</p>
+              </div>
+              <div class="mini-card">
+                <h4>智能生产拼板工作台</h4>
+                <p>菜单打开「智能拼板」即可无损生成 <code>_panel.kicad_pcb</code>：<br>
+                • 支持 <strong>M×N 阵列</strong> 与 <strong>180° 阴阳交替</strong> 拼板，自动节省异形板板材；<br>
+                • 支持 <strong>V-Cut 槽线</strong>（直线分板）、<strong>邮票孔 (Mouse Bites)</strong>（异形/圆弧板）或混合模式；<br>
+                • 自动添加 <code>5 mm</code> 上下工艺边、<code>Φ2.0 mm</code> 定位孔与 <code>Φ1.0 mm</code> 光学 Mark 点。</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 8. FOOTPRINT & SYMBOL STUDIO ==================== -->
+        <section class="section-page" data-section="library">
+          <div class="hero-banner">
+            <div>
+              <span class="hero-badge">特色封装与器件库</span>
+              <h1 class="hero-h1">封装工作室、符号工作室与器件库中心</h1>
+              <p class="hero-desc">从 1 颗焊盘一步做出标准 SOP/QFN/BGA，到焊盘栈阻焊桥参数校核、Excel 差量改引脚、导入原厂芯片片内线长与立创商城批量入库。</p>
+            </div>
+            <div class="hero-actions">
+              <button class="btn btn-primary" onclick="sendHostAction('open_parts_db')">打开器件库中心</button>
+              <button class="btn btn-tinted" onclick="sendHostAction('open_lcsc_import')">立创商城导入</button>
+            </div>
+          </div>
+
+          <!-- Interactive Demo: One-Pad Array + Solder Mask Bridge -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">交互演示 7：一焊盘多边阵列生成器 & 阻焊桥安全验算</h2>
+                <p class="card-subtitle">封装编辑器选中 1 颗母焊盘按 A 即可调出；试调间距、焊盘宽与开窗，观察阻焊桥净宽结论</p>
+              </div>
+              <span class="tag tag-green" id="fpBridgeBadge">阻焊桥 0.23 mm · 绿油桥安全 ✓</span>
+            </div>
+            <div class="demo-stage">
+              <div class="demo-controls">
+                <div class="segmented" id="fpPkgSeg">
+                  <button class="seg-btn active" data-pkg="sop">SOP-16</button>
+                  <button class="seg-btn" data-pkg="qfn">QFN-24 + EP 钢网分窗</button>
+                  <button class="seg-btn" data-pkg="bga">JEDEC BGA 6×6</button>
+                </div>
+                <label class="control-group">间距 Pitch <strong id="fpPitchVal">0.65</strong>mm: <input id="fpPitch" type="range" min="40" max="127" value="65" style="width:88px;" /></label>
+                <label class="control-group">焊盘宽 W <strong id="fpWidthVal">0.32</strong>mm: <input id="fpWidth" type="range" min="18" max="65" value="32" style="width:88px;" /></label>
+                <label class="control-group">阻焊开窗 <strong id="fpMaskVal">0.05</strong>mm: <input id="fpMask" type="range" min="2" max="10" value="5" style="width:68px;" /></label>
+              </div>
+              <svg id="fpSvg" viewBox="0 0 740 205" width="100%" style="display:block; max-height:210px;"></svg>
+              <div class="demo-readout" id="fpReadout">公式验算：Pitch(0.65) - 焊盘宽 W(0.32) - 2×开窗(0.05) = 0.23 mm</div>
+            </div>
+          </div>
+
+          <!-- Footprint Parameter Dictionary -->
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">封装工艺关键参数含义（照表做封装不踩坑）</h2><span class="tag tag-teal">参数词典</span></div>
+            <div class="data-table-wrap">
+              <table class="data-table">
+                <thead><tr><th style="width:170px;">封装参数</th><th style="width:140px;">常用推荐值</th><th>参数含义与制造影响</th></tr></thead>
+                <tbody>
+                  <tr><td><strong>焊盘间距 (Pitch)</strong></td><td>0.40 / 0.50 / 0.65 / 1.27mm</td><td>相邻两颗焊盘中心到中心的距离，直接决定焊盘最大允许宽度与阻焊桥余量</td></tr>
+                  <tr><td><strong>阻焊开窗 (Mask Expansion)</strong></td><td><code>0.04 ~ 0.05 mm</code></td><td>绿油开窗比铜焊盘每边外扩的尺寸；防止阻焊对位偏差盖住焊盘导致虚焊</td></tr>
+                  <tr><td><strong>阻焊桥净宽</strong></td><td>常规 <code>≥ 0.08 mm</code></td><td>计算公式 <code>Pitch − 焊盘宽 W − 2×开窗</code>；低于 0.075mm 板厂可能无法保留绿油坝，细间距 QFN/SOP 极易回流连锡</td></tr>
+                  <tr><td><strong>EP 钢网开口率 (Paste)</strong></td><td><code>50% ~ 70%</code>（推荐 62%）</td><td>QFN 底部大散热焊盘不能 100% 满开钢网，须网格分窗（如 2×2 / 3×3），防止锡膏过多顶起芯片导致周围引脚虚焊</td></tr>
+                  <tr><td><strong>丝印避让裁切</strong></td><td>线宽 <code>≥0.15mm</code> · 距盘 <code>≥0.15mm</code></td><td>丝印不能压在铜焊盘上，封装工作室支持一键自动裁切压盘丝印并补全 1 脚圆点与斜角</td></tr>
+                  <tr><td><strong>Courtyard 占地框</strong></td><td>外扩 <code>0.25 mm</code>（高密 <code>0.15mm</code>）</td><td>元件包含焊盘和本体的最小边界框，供 PCB 阶段 DRC 自动检测两颗器件是否相互干涉碰撞</td></tr>
+                  <tr><td><strong>密度等级 (N / _HD / M)</strong></td><td>常规 <code>N</code> / 手焊 <code>M</code> / 紧凑 <code>_HD</code></td><td>依据 IPC-7351 标准：<code>M</code> 焊盘略长好手工焊接，<code>N</code> 通用贴片标准，<code>_HD</code> 用于极高密度小板</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="grid-3">
+            <div class="mini-card">
+              <h4>原生 Excel 差量编辑引脚</h4>
+              <p>百脚主控/FPGA 改引脚不用手敲：符号工作室直接导入 <code>.xlsx</code> 或 CSV 引脚表，以绿(增)/黄(改)/红(删)三色预览差量，确认后单步无损落盘。</p>
+            </div>
+            <div class="mini-card">
+              <h4>芯片片内线长 (<kbd>Alt+D</kbd>)</h4>
+              <p>导入原厂封装打线线长/延时表（支持 <code>mm/um/mil/ps/ns</code> 与 IBIS <code>.pkg</code>）写入 <code>LX_PinDieMap</code>，按 <kbd>F8</kbd> 同步 PCB 时自动灌入原生等长引擎。</p>
+            </div>
+            <div class="mini-card">
+              <h4>内置标准库与立创批量入库</h4>
+              <p>开箱自带 <code>LX_SYM_* / LX_FP_* / LX_3D_*</code> 规范化常用库；内嵌立创商城浏览器支持跨页勾选多颗器件后一键批量入库（含符号、封装与 3D 模型）。</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 9. DRC / ERC RULES ==================== -->
+        <section class="section-page" data-section="rules">
+          <div class="hero-banner">
+            <div>
+              <span class="hero-badge">规则中心与自动体检</span>
+              <h1 class="hero-h1">DRC / ERC 规则中心与检查体检</h1>
+              <p class="hero-desc">用可视化规则树、实时冲突试算器、类间爬电矩阵与 2×3 芯片卡检查中心管理电气与工艺底线，出厂前把隐患查清。</p>
+            </div>
+            <div class="hero-actions">
+              <button class="btn btn-primary" onclick="sendHostAction('open_checks')">运行检查中心 (F7)</button>
+            </div>
+          </div>
+
+          <!-- Interactive Demo: Rule Conflict Evaluator -->
+          <div class="card">
+            <div class="card-header">
+              <div><h2 class="card-title">交互演示 8：DRC 规则优先级冲突试算器</h2><p class="card-subtitle">任选两条网络与所在板区，立即查看最终生效规则、安全间距与命中优先级</p></div>
+              <span class="tag tag-blue" id="ruleWinTag">命中优先级 #1</span>
+            </div>
+            <div class="demo-stage">
+              <div class="demo-controls">
+                <label class="control-group">网络 A:
+                  <select id="ruleNetA">
+                    <option value="hv">HV_AC_220V (高压类)</option>
+                    <option value="ddr">DDR4_DQ0 (高速类)</option>
+                    <option value="usb">USB3_TX_P (90Ω 差分)</option>
+                    <option value="gnd">GND (电源地)</option>
+                  </select>
+                </label>
+                <label class="control-group">网络 B:
+                  <select id="ruleNetB">
+                    <option value="gnd">GND (电源地)</option>
+                    <option value="ddr">DDR4_DQ1 (高速类)</option>
+                    <option value="usb">USB3_TX_N (90Ω 差分)</option>
+                    <option value="hv">HV_AC_N (高压类)</option>
+                  </select>
+                </label>
+                <label class="control-group">所在板区:
+                  <select id="ruleRoom">
+                    <option value="global">全板默认区</option>
+                    <option value="bga">BGA_FANOUT 局部密集区</option>
+                  </select>
+                </label>
+              </div>
+              <div id="ruleEvalResult" style="display:grid; grid-template-columns:1.2fr 1fr; gap:12px;"></div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header"><h3 class="card-title">如何配置与运行 PCB DRC</h3><span class="tag tag-amber">F7 芯片卡跑查</span></div>
+              <ol class="clean-list">
+                <li><strong>设置基础工艺底线</strong>：在「板级设置 → 设计规则」填入板厂支持的最小线宽/线距、最小过孔孔径/孔环（常规 4mil/4mil 或 5mil/5mil）。</li>
+                <li><strong>建网络类与局部区规则</strong>：给高压、大电流、高速差分划分网络类，用「类间间隙矩阵」配高压安规爬电距离，用「局部区域向导」给 BGA 扇出区单独放宽局部间隙。</li>
+                <li><strong>按需跑查与双击定位</strong>：按 <kbd>F7</kbd> 打开 2×3 芯片卡检查中心，勾选本次要查的类别（连接性/间距/制造良率/丝印/高速/结构）点击运行，左侧栏双击违规项直接缩放到出错点。</li>
+              </ol>
+            </div>
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header"><h3 class="card-title">原理图智能 ERC 检查特性</h3><span class="tag tag-green">少误报更实用</span></div>
+              <ul class="clean-list">
+                <li><strong>智能电源穿透</strong>：电源轨经过磁珠、电感、保险丝或 0Ω 电阻后，ERC 自动识别其仍然由上游电源驱动，不再满屏误报“未驱动引脚”，无需到处乱插 <code>PWR_FLAG</code>。</li>
+                <li><strong>IC 间串口反接检测</strong>：专门检查两颗芯片之间的 <code>TX↔TX</code> 或 <code>RX↔RX</code> 直连误接，同时自动排除对外排针接口，避免无意义告警。</li>
+                <li><strong>同类一键忽略与按页过滤</strong>：支持只检查当前子页，确认合理的特例可右键单独豁免。</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 10. EXPORT & FAB ==================== -->
+        <section class="section-page" data-section="export">
+          <div class="hero-banner">
+            <div>
+              <span class="hero-badge">制板与交付</span>
+              <h1 class="hero-h1">PDF 导出中心与生产制板文件包</h1>
+              <p class="hero-desc">解决跨电脑打开 PDF 中文变方框问题，一站式整理打样与 SMT 贴片所需全套文件。</p>
+            </div>
+            <div class="hero-actions">
+              <button class="btn btn-primary" onclick="sendHostAction('open_pdf_export')">打开 PDF 导出中心</button>
+              <button class="btn btn-tinted" onclick="sendHostAction('open_fab_export')">导出制板包 (Ctrl+Shift+M)</button>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header"><h3 class="card-title">双页签工程 PDF 导出中心</h3><span class="tag tag-blue">中文轮廓不乱码</span></div>
+              <ul class="clean-list">
+                <li><strong>原理图逐页勾选</strong>：用 <code>Shift / Ctrl</code> 自由勾选需要导出的子页，可合并输出为单份完整工程 PDF。</li>
+                <li><strong>PCB 自由组合图层</strong>：像做装配图一样自由组合丝印、焊盘、边框、阻焊和尺寸标注层（如「顶层装配图」「底层位号图」），右侧色点实时核对层色。</li>
+                <li><strong>内置圆润中文字体轮廓回退</strong>：即使图纸中使用了西文字体混排中文，导出 PDF 时会自动按字形回退嵌入圆润中文轮廓，换任意电脑或手机打开零乱码。</li>
+              </ul>
+            </div>
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header"><h3 class="card-title">制板与贴片文件包清单</h3><span class="tag tag-green">直通打样厂</span></div>
+              <ul class="clean-list">
+                <li><strong>Gerber & Excellon 钻孔 ZIP</strong>：导出前可勾选自动重铺覆铜，直接上传板厂下单。</li>
+                <li><strong>智能 BOM 表</strong>：自动合并同规格位号、带厂商型号与立创编号，勾选「排除 DNP/NC」自动滤掉不贴装器件。</li>
+                <li><strong>SMT 贴片坐标 (CPL) / STEP / DXF / Altium</strong>：同步输出贴片坐标、结构 STEP、机械外形 DXF，也支持导出兼容 Altium 格式工程。</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 11. OPTIONAL MODEL ASSIST ==================== -->
+        <section class="section-page" data-section="ai">
+          <div class="hero-banner">
+            <div>
+              <span class="hero-badge">可选辅助工具</span>
+              <h1 class="hero-h1">可选模型辅助、安全审批与审查清单工作台</h1>
+              <p class="hero-desc">核心画板与导出功能全部离线可用；如需借助外部模型复核规则、查数据手册建库或辅助改图，可按需开启，所有画布改动均可按 Ctrl+Z 撤回。</p>
+            </div>
+            <div class="hero-actions">
+              <button class="btn btn-primary" onclick="sendHostAction('open_ai_settings')">模型与凭据设置</button>
+            </div>
+          </div>
+
+          <div class="grid-3">
+            <div class="mini-card">
+              <h4>密钥加密存储</h4>
+              <p>支持填入 OpenAI、Claude、Gemini、DeepSeek 及兼容接口，或直接复用本机已登录的 Codex / Antigravity 客户端；密钥仅加密保存在 Windows 凭据管理器中，绝不写入工程文件。</p>
+            </div>
+            <div class="mini-card">
+              <h4>读档审批与单步撤销</h4>
+              <p>读取当前工程目录以外的本地资料默认弹窗确认，可配置受信任目录白名单；任何画布修改都打包为单个原子事务，按 <kbd>Ctrl+Z</kbd> 一步恢复原状。</p>
+            </div>
+            <div class="mini-card">
+              <h4>Markdown 审查清单与 MCP</h4>
+              <p>内置 Markdown 审查清单编辑器，可把团队自己的硬件规范写进去，软件升级通过 <code>.base/</code> 三方合并保留个人修改；也可通过本地 MCP 协议对接外部开发工具。</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 12. LIVE SHORTCUTS ==================== -->
+        <section class="section-page" data-section="hotkeys">
+          <div class="hero-banner">
+            <div>
+              <span class="hero-badge">本机实时同步</span>
+              <h1 class="hero-h1">全模块快捷键速查中心</h1>
+              <p class="hero-desc">自动读取您软件里当前生效的全部按键（用户自定义修改过的按键自动标出徽标），支持按编辑域筛选和中英文关键词搜索。</p>
+            </div>
+            <div class="hero-actions">
+              <button class="btn btn-primary" onclick="sendHostAction('open_hotkeys')">打开自定义快捷键中心</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="demo-controls" style="border-bottom:none; margin-bottom:8px; padding-bottom:0;">
+              <div class="search-box" style="flex:1; min-width:220px;">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                <input id="scSearchInput" class="search-input" type="text" placeholder="搜索快捷键，如：布线、铺铜、过孔、Tab、F4、等长、3D..." autocomplete="off" />
+              </div>
+              <label class="control-group" style="cursor:pointer;"><input id="scOnlyCustom" type="checkbox" /> 仅看已自定义</label>
+              <span class="tag tag-blue" id="scCountBadge">共 0 条</span>
+            </div>
+
+            <div class="pill-bar" id="scScopeBar">
+              <button class="filter-pill active" data-scope="all">全部模块</button>
+              <button class="filter-pill" data-scope="global">全局与工作台</button>
+              <button class="filter-pill" data-scope="schematic">原理图</button>
+              <button class="filter-pill" data-scope="pcb">PCB 版图</button>
+              <button class="filter-pill" data-scope="viewer3d">3D 视图</button>
+              <button class="filter-pill" data-scope="footprint">封装工作室</button>
+              <button class="filter-pill" data-scope="symbol">符号工作室</button>
+            </div>
+
+            <div class="data-table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:120px;">编辑域</th>
+                    <th style="width:155px;">功能分类</th>
+                    <th>操作名称与说明</th>
+                    <th style="width:170px;">当前生效按键</th>
+                  </tr>
+                </thead>
+                <tbody id="scTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+      </div>
+    </div>
+  </main>
+</div>
+
+<div class="toast" id="toastBox"></div>
+
+<script>
+// =========================================================================
+// 1. 12-Module Navigation Metadata + Standalone Fallback Shortcuts
+// =========================================================================
+const NAV_SECTIONS = [
+  { id: 'quickstart', group: '快速入门', title: '3 分钟快速上手', demo: '5 步导览 + 鼠标演练', icon: '<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>' },
+  { id: 'workspace',  group: '快速入门', title: '多工程、分屏与云同步', demo: '多格式无损导入', icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>' },
+  { id: 'crossprobe', group: '特色核心专题', title: '联动查找、搜网与标注', demo: '三端自动切层 + 标注参数', icon: '<circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>' },
+  { id: 'modular',    group: '特色核心专题', title: '模块化设计与多通道', demo: '多通道自动对齐复用', icon: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>' },
+  { id: 'viewer3d',   group: '特色核心专题', title: '3D 模型与软硬结合板', demo: 'FPC 弯折 + 6 种补强参数', icon: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>' },
+  { id: 'schematic',  group: '原理图与 PCB 实战', title: '原理图：放件连线标号', demo: '磁吸切线 + 90° 标号跟随', icon: '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M8.5 12h2l1-3 2 6 1-3h1"/>' },
+  { id: 'pcb',        group: '原理图与 PCB 实战', title: 'PCB：层叠布线铺铜等长', demo: 'Tab 选网 + 蛇形调谐 + 参数', icon: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7 17V9l5 5h5"/><circle cx="17" cy="14" r="1.5"/>' },
+  { id: 'library',    group: '原理图与 PCB 实战', title: '封装/符号工作室与库', demo: '单焊盘阵列 + 阻焊桥验算', icon: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>' },
+  { id: 'rules',      group: '原理图与 PCB 实战', title: 'DRC/ERC 规则中心', demo: '规则优先级冲突试算', icon: '<path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/>' },
+  { id: 'export',     group: '交付与扩展', title: 'PDF 导出与制板包', demo: '中文零乱码交付清单', icon: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 15h6M12 12v6"/>' },
+  { id: 'ai',         group: '交付与扩展', title: '可选模型辅助与清单', demo: '凭据加密与读档确认', icon: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/>' },
+  { id: 'hotkeys',    group: '快捷速查', title: '全模块快捷键速查', demo: '本机实时键位同步', icon: '<rect x="2" y="6" width="20" height="12" rx="2.5"/><path d="M6 10h2M10 10h2M14 10h4M7 14h10"/>' }
+];
+
+const FALLBACK_SHORTCUTS = [
+  { id:'lixteen.open_help_center', scope:'global', scope_label:'全局与工作台', category:'帮助与入门', title:'打开帮助与文档中心', description:'打开离线全模块实操文档、交互演示与实时快捷键速查', shortcut:'F1', default_shortcut:'F1', customized:false, keywords:'help guide tutorial 帮助 教程 文档' },
+  { id:'lixteen.command_palette', scope:'global', scope_label:'全局与工作台', category:'查找与联动', title:'全局快速查找与命令面板', description:'一站式搜索器件位号、网络名、引脚、子页、菜单命令及移动指令', shortcut:'Ctrl+K', default_shortcut:'Ctrl+K', customized:false, keywords:'command palette search 查找 命令' },
+  { id:'lixteen.toggle_global_net_pane', scope:'global', scope_label:'全局与工作台', category:'查找与联动', title:'打开 / 收起全局网络查找侧边栏', description:'多页跨图去重检索全工程网络并双击精准定位', shortcut:'Ctrl+Alt+N', default_shortcut:'Ctrl+Alt+N', customized:false, keywords:'net search 全局 网络 查找' },
+  { id:'lixteen.cross_probe_shuttle', scope:'global', scope_label:'全局与工作台', category:'查找与联动', title:'原理图 ⇄ PCB 跨图穿梭高亮定位', description:'自动切至对应铜层置顶并同步高亮 3D 模型', shortcut:'F4', default_shortcut:'F4', customized:false, keywords:'cross probe shuttle 联动 跳转 自动切层' },
+  { id:'lixteen.toggle_split_view', scope:'global', scope_label:'全局与工作台', category:'视图与面板', title:'开启 / 退出原理图 ⇄ PCB 左右分屏', description:'并排对照原理图与实时 PCB 画布', shortcut:'Ctrl+\\', default_shortcut:'Ctrl+\\', customized:false, keywords:'split 分屏' },
+  { id:'lixteen.switch_sch', scope:'global', scope_label:'全局与工作台', category:'视图与面板', title:'切到原理图 / PCB / 3D 视图', description:'Alt+1 切原理图，Alt+2 切 PCB，Alt+3 打开 3D 预览', shortcut:'Alt+1 / 2 / 3', default_shortcut:'Alt+1 / 2 / 3', customized:false, keywords:'switch sch pcb 3d 切换' },
+  { id:'lixteen.sync_sch_to_pcb', scope:'global', scope_label:'全局与工作台', category:'同步与检查', title:'ECO 审查并同步原理图到 PCB', description:'查看器件与网络变更清单并同步至 PCB（含片内线长）', shortcut:'F8', default_shortcut:'F8', customized:false, keywords:'eco sync update pcb 同步' },
+  { id:'lixteen.run_erc_drc', scope:'global', scope_label:'全局与工作台', category:'同步与检查', title:'打开当前文档 ERC / DRC 检查中心', description:'拉起 2×3 芯片卡检查中心并展示违规清单', shortcut:'F7', default_shortcut:'F7', customized:false, keywords:'erc drc check 检查' },
+  { id:'lixteen.open_hotkeys_dialog', scope:'global', scope_label:'全局与工作台', category:'全局与设置', title:'打开自定义快捷键中心', description:'搜索并录制修改全部快捷键', shortcut:'Ctrl+Alt+K', default_shortcut:'Ctrl+Alt+K', customized:false, keywords:'hotkeys shortcuts 快捷键 自定义' },
+  { id:'lixteen.export_fab_package', scope:'global', scope_label:'全局与工作台', category:'制板交付', title:'一键导出制板与贴片包', description:'导出 Gerber、钻孔、BOM、CPL 生产文件包', shortcut:'Ctrl+Shift+M', default_shortcut:'Ctrl+Shift+M', customized:false, keywords:'fab gerber bom 制板' },
+  { id:'help.global.settings', scope:'global', scope_label:'全局与工作台', category:'全局与设置', title:'打开统一设置中心', description:'统一管理外观主题、字体、自动保存、快捷键与云账号', shortcut:'Ctrl+,', default_shortcut:'Ctrl+,', customized:false, keywords:'settings 设置' },
+  { id:'help.mouse.zoom', scope:'global', scope_label:'全局与工作台', category:'鼠标与视口导航', title:'画布缩放与平移', description:'滚轮上下移、Ctrl+滚轮缩放、Shift+滚轮左右移、右键拖拽平移', shortcut:'Ctrl+滚轮', default_shortcut:'Ctrl+滚轮', customized:false, keywords:'zoom 缩放 滚轮 平移' },
+
+  { id:'sch.place', scope:'schematic', scope_label:'原理图', category:'原理图 · 核心编辑', title:'放置符号 / 器件', description:'打开符号选择并放置器件（放置中按 Tab 可快选阻容值）', shortcut:'A', default_shortcut:'A', customized:false, keywords:'place symbol part 放置 器件' },
+  { id:'sch.wire', scope:'schematic', scope_label:'原理图', category:'原理图 · 核心编辑', title:'绘制导线', description:'绘制正交原理图导线（支持自动节点与跨线桥接弧）', shortcut:'W', default_shortcut:'W', customized:false, keywords:'wire 导线 连线' },
+  { id:'sch.label', scope:'schematic', scope_label:'原理图', category:'原理图 · 核心编辑', title:'放置全局网络标号', description:'默认跨页全局直连，左键拖拽 90° 正交带线跟随', shortcut:'N', default_shortcut:'N', customized:false, keywords:'net label 标号 标签' },
+  { id:'sch.rotate', scope:'schematic', scope_label:'原理图', category:'原理图 · 核心编辑', title:'逆时针旋转 90° / 镜像', description:'Space 旋转 90°，X / Y 水平或垂直镜像', shortcut:'Space / X / Y', default_shortcut:'Space / X / Y', customized:false, keywords:'rotate mirror 旋转 镜像' },
+  { id:'help.sch.smart_paste', scope:'schematic', scope_label:'原理图', category:'原理图 · 效率工具', title:'智能粘贴网络标号阵列', description:'将多行信号表或 DATA[0..7] 展开为等距标号与引线阵列', shortcut:'Ctrl+Shift+V', default_shortcut:'Ctrl+Shift+V', customized:false, keywords:'smart paste 智能粘贴 阵列' },
+  { id:'help.sch.auto_connect', scope:'schematic', scope_label:'原理图', category:'原理图 · 效率工具', title:'多引脚零交叉自动连线', description:'框选相对器件自动生成零交叉正交阶梯导线', shortcut:'Ctrl+Alt+W', default_shortcut:'Ctrl+Alt+W', customized:false, keywords:'auto connect 自动连线' },
+  { id:'help.sch.delete_heal', scope:'schematic', scope_label:'原理图', category:'原理图 · 效率工具', title:'删除串联器件并愈合导线', description:'删除二端器件的同时自动桥接两侧共线导线', shortcut:'Shift+Del', default_shortcut:'Shift+Del', customized:false, keywords:'delete heal 愈合 导线' },
+  { id:'help.sch.quiet_annotate', scope:'schematic', scope_label:'原理图', category:'原理图 · 效率工具', title:'静默补全未编号器件 (?)', description:'免弹窗自动补全未编号位号', shortcut:'Alt+A', default_shortcut:'Alt+A', customized:false, keywords:'annotate 编号 标号 位号' },
+  { id:'help.sch.auto_tidy', scope:'schematic', scope_label:'原理图', category:'原理图 · 效率工具', title:'一键避让整理位号与数值', description:'自动避开符号引脚与导线整齐排布文本', shortcut:'Alt+T', default_shortcut:'Alt+T', customized:false, keywords:'tidy 避让 整理' },
+  { id:'help.sch.global_rename', scope:'schematic', scope_label:'原理图', category:'原理图 · 效率工具', title:'跨页同步重命名网络标号', description:'单步可撤销地修改当前页或全工程同名网络', shortcut:'Alt+N', default_shortcut:'Alt+N', customized:false, keywords:'rename net 改网名' },
+  { id:'help.sch.step_e24', scope:'schematic', scope_label:'原理图', category:'原理图 · 效率工具', title:'E24 标准阻容感值步进', description:'选中阻容感按标准 E24 序列上下调值', shortcut:'Ctrl+Up / Down', default_shortcut:'Ctrl+Up / Down', customized:false, keywords:'e24 步进 阻值' },
+  { id:'help.sch.format_brush', scope:'schematic', scope_label:'原理图', category:'原理图 · 效率工具', title:'器件属性格式刷 / 切不贴装 DNP', description:'Shift+C 刷写数值与封装，Shift+D 切换不贴装 DNP/NC', shortcut:'Shift+C / Shift+D', default_shortcut:'Shift+C / Shift+D', customized:false, keywords:'format brush dnp 格式刷 不贴装' },
+
+  { id:'pcb.route', scope:'pcb', scope_label:'PCB 版图', category:'PCB · 布线与选网', title:'交互式高速布线', description:'支持推挤/绕行/实时阻抗 HUD 与自动打孔换层', shortcut:'X', default_shortcut:'X', customized:false, keywords:'route track 布线 走线' },
+  { id:'pcb.via', scope:'pcb', scope_label:'PCB 版图', category:'PCB · 布线与选网', title:'免弹窗放置独立过孔', description:'空闲按 V 配合右侧 6 档过孔预设直接打孔（支持锁网）', shortcut:'V', default_shortcut:'V', customized:false, keywords:'via 过孔 打孔' },
+  { id:'help.pcb.tab_net_select', scope:'pcb', scope_label:'PCB 版图', category:'PCB · 布线与选网', title:'智能 Tab 逐级选网（含同网覆铜）', description:'走线第 1 次选同层至过孔，第 2 次跨层连同网覆铜全选', shortcut:'Tab', default_shortcut:'Tab', customized:false, keywords:'tab select net 选网 铜皮' },
+  { id:'help.pcb.corner_cycle', scope:'pcb', scope_label:'PCB 版图', category:'PCB · 布线与选网', title:'布线中切换 5 态拐角样式', description:'45° / 圆弧 45° / 90° / 圆弧 90° / 任意角循环', shortcut:'Shift+Space', default_shortcut:'Shift+Space', customized:false, keywords:'corner 拐角 圆弧' },
+  { id:'help.pcb.width_popup', scope:'pcb', scope_label:'PCB 版图', category:'PCB · 布线与选网', title:'布线中光标处线宽 / 差分浮单', description:'走线期间即时切换线宽或差分阻抗规格', shortcut:'Shift+W', default_shortcut:'Shift+W', customized:false, keywords:'width 线宽 差分' },
+  { id:'help.pcb.layer_direct', scope:'pcb', scope_label:'PCB 版图', category:'PCB · 布线与选网', title:'数字键直切铜层并自动打孔', description:'按 1~9 直切第 N 层铜皮并插入过孔（小键盘 * 切下一层）', shortcut:'1 ~ 9 / Num *', default_shortcut:'1 ~ 9 / Num *', customized:false, keywords:'layer via 换层 打孔' },
+  { id:'help.pcb.meander_wave', scope:'pcb', scope_label:'PCB 版图', category:'PCB · 高速等长', title:'蛇形等长切波型 / 拾取参考长', description:'Space 切圆弧/45° 锯齿波，S 切单双侧，R 拾取悬停网长', shortcut:'Space / S / R', default_shortcut:'Space / S / R', customized:false, keywords:'meander 等长 蛇形' },
+  { id:'pcb.fill', scope:'pcb', scope_label:'PCB 版图', category:'PCB · 铺铜与布局', title:'全板重铺铜皮 / 局部区域重铺', description:'B 重铺全板铜皮，Shift+B 仅重铺框选区域铜皮', shortcut:'B / Shift+B', default_shortcut:'B / Shift+B', customized:false, keywords:'zone copper fill 铜皮 铺铜' },
+  { id:'pcb.move_cmd', scope:'pcb', scope_label:'PCB 版图', category:'PCB · 铺铜与布局', title:'打开左下角 M 精准坐标命令行', description:'输入 ix / iy / xy / r / flip 精准移动、旋转与翻转', shortcut:'M', default_shortcut:'M', customized:false, keywords:'move ix iy 命令行 坐标' },
+  { id:'pcb.grid', scope:'pcb', scope_label:'PCB 版图', category:'PCB · 铺铜与布局', title:'快速切换栅格 / 自定义栅格', description:'G 键循环切常用栅格，Shift+G 打开自定义栅格设置', shortcut:'G / Shift+G', default_shortcut:'G / Shift+G', customized:false, keywords:'grid 栅格' },
+
+  { id:'help.3d.orbit', scope:'viewer3d', scope_label:'3D 视图', category:'3D 视图 · 交互与弯折', title:'左键 360° 自由旋转轨道视角', description:'在 3D 视口直接按住左键旋转观察，轻点元件反向定位原理图/PCB', shortcut:'左键拖拽', default_shortcut:'左键拖拽', customized:false, keywords:'3d orbit 旋转' },
+  { id:'help.3d.pan', scope:'viewer3d', scope_label:'3D 视图', category:'3D 视图 · 交互与弯折', title:'3D 视口平移、缩放与复位', description:'Shift+左键拖拽平移，滚轮缩放，Home 复位视角', shortcut:'Shift+左键 / Home', default_shortcut:'Shift+左键 / Home', customized:false, keywords:'3d pan 平移' },
+
+  { id:'fp.array', scope:'footprint', scope_label:'封装工作室', category:'封装工作室', title:'单焊盘生成多边阵列 (SOP/QFN/BGA)', description:'选中 1 颗母焊盘按 A 一步生成完整多边封装与 EP 钢网分窗', shortcut:'A', default_shortcut:'A', customized:false, keywords:'footprint array sop qfn bga 阵列 封装' },
+  { id:'sym.die', scope:'symbol', scope_label:'符号工作室', category:'符号工作室', title:'导入原厂芯片片内线长 (Pin-to-Die)', description:'导入芯片封装内打线长度/延时映射表，F8 自动同步 PCB 等长引擎', shortcut:'Alt+D', default_shortcut:'Alt+D', customized:false, keywords:'symbol pin die excel 符号 片内线长' }
+];
+
+// =========================================================================
+// 2. Runtime State & Host Bridge
+// =========================================================================
+const state = {
+  version: '1.0.19',
+  theme: 'light',
+  fontSizePx: 14,
+  activeSection: 'quickstart',
+  shortcuts: FALLBACK_SHORTCUTS.slice(),
+  scScope: 'all',
+  scQuery: '',
+  scOnlyCustom: false,
+  qsStep: 0,
+  mouseMode: 'wheel',
+  cpTarget: 'u1_bot',
+  modStep: 0,
+  schStep: 0,
+  schLabelOffset: 0,
+  tabStage: 0,
+  meanderWave: 'arc',
+  meanderSide: 'dual',
+  meanderAmp: 22,
+  flexAngle: 90,
+  flexType: 'arc',
+  flexStiff: 'pi',
+  fpPkg: 'sop',
+  fpPitch: 0.65,
+  fpWidth: 0.32,
+  fpMask: 0.05
+};
+
+function showToast(msg) {
+  const el = document.getElementById('toastBox');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+function sendHostAction(action, payload) {
+  const msg = Object.assign({ action }, payload || {});
+  try {
+    if (window.lixteenHelp && typeof window.lixteenHelp.postMessage === 'function') {
+      window.lixteenHelp.postMessage(JSON.stringify(msg));
+      return;
+    }
+    if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
+      window.chrome.webview.postMessage(JSON.stringify(msg));
+      return;
+    }
+  } catch (e) {}
+  showToast('当前为浏览器独立预览模式；在 Lixteen EDA 软件内点击将直接呼出原生功能窗口');
+}
+
+function applyTheme(mode) {
+  const norm = (mode === 'dark' || mode === 'eyecare') ? mode : 'light';
+  state.theme = norm;
+  document.documentElement.setAttribute('data-theme', norm);
+  document.querySelectorAll('[data-theme-btn]').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-theme-btn') === norm);
+  });
+  redrawAllDemos();
+}
+
+function setFontSize(px) {
+  state.fontSizePx = Math.max(12, Math.min(18, px));
+  document.documentElement.style.setProperty('--base-font-size', state.fontSizePx + 'px');
+}
+
+window.__LIXTEEN_SET_THEME__ = function(mode) { applyTheme(mode); };
+window.__LIXTEEN_OPEN_SECTION__ = function(secId, scopeOpt) { selectSection(secId, scopeOpt); };
+window.__LIXTEEN_HELP_INIT__ = function(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  if (payload.version) {
+    state.version = String(payload.version);
+    const vp = document.getElementById('verPill');
+    if (vp) vp.textContent = 'v' + state.version;
+  }
+  if (payload.theme) applyTheme(payload.theme);
+  if (typeof payload.font_size_pt === 'number' && payload.font_size_pt >= 9 && payload.font_size_pt <= 16) {
+    setFontSize(Math.round(payload.font_size_pt * 1.24));
+  }
+  if (Array.isArray(payload.shortcuts) && payload.shortcuts.length > 0) {
+    state.shortcuts = payload.shortcuts;
+    renderNav();
+    renderShortcutsTable();
+  }
+  if (payload.initial_section) selectSection(payload.initial_section);
+};
+
+// =========================================================================
+// 3. Navigation & Global Search
+// =========================================================================
+function renderNav() {
+  const nav = document.getElementById('navList');
+  let html = '';
+  let lastGroup = '';
+  for (const s of NAV_SECTIONS) {
+    if (s.group !== lastGroup) {
+      html += `<div class="nav-group-label">${s.group}</div>`;
+      lastGroup = s.group;
+    }
+    const badge = s.id === 'hotkeys' ? `<span class="nav-badge">${state.shortcuts.length}</span>` : '';
+    const active = s.id === state.activeSection ? ' active' : '';
+    html += `<button class="nav-item${active}" data-nav="${s.id}" onclick="selectSection('${s.id}')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${s.icon}</svg>
+      <span>${s.title}</span>${badge}
+    </button>`;
+  }
+  nav.innerHTML = html;
+}
+
+function selectSection(secId, shortcutScope) {
+  const valid = NAV_SECTIONS.find(s => s.id === secId) || NAV_SECTIONS[0];
+  state.activeSection = valid.id;
+
+  document.getElementById('searchResultsView').classList.remove('active');
+  document.getElementById('globalSearch').value = '';
+  document.getElementById('searchClearBtn').classList.remove('visible');
+
+  document.querySelectorAll('.section-page').forEach(p => {
+    p.classList.toggle('active', p.getAttribute('data-section') === valid.id);
+  });
+  document.querySelectorAll('.nav-item').forEach(b => {
+    b.classList.toggle('active', b.getAttribute('data-nav') === valid.id);
+  });
+
+  document.getElementById('crumbTitle').textContent = valid.title;
+  document.getElementById('demoChip').textContent = valid.demo;
+  document.getElementById('sidebar').classList.remove('open');
+  document.getElementById('contentScroll').scrollTop = 0;
+
+  if (valid.id === 'hotkeys' && shortcutScope) {
+    state.scScope = shortcutScope;
+    document.querySelectorAll('#scScopeBar .filter-pill').forEach(p => {
+      p.classList.toggle('active', p.getAttribute('data-scope') === shortcutScope);
+    });
+    renderShortcutsTable();
+  }
+}
+
+function clearGlobalSearch() {
+  document.getElementById('globalSearch').value = '';
+  document.getElementById('searchClearBtn').classList.remove('visible');
+  document.getElementById('searchResultsView').classList.remove('active');
+  document.querySelectorAll('.section-page').forEach(p => {
+    p.classList.toggle('active', p.getAttribute('data-section') === state.activeSection);
+  });
+}
+
+function escapeHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function runGlobalSearch(q) {
+  const trimmed = (q || '').trim();
+  document.getElementById('searchClearBtn').classList.toggle('visible', trimmed.length > 0);
+  if (!trimmed) { clearGlobalSearch(); return; }
+
+  const tokens = trimmed.toLowerCase().split(/\s+/).filter(Boolean);
+  const matchAll = (str) => {
+    const low = (str || '').toLowerCase();
+    return tokens.every(t => low.includes(t));
+  };
+
+  const modHits = [];
+  for (const s of NAV_SECTIONS) {
+    const pageEl = document.querySelector(`.section-page[data-section="${s.id}"]`);
+    const hay = `${s.title} ${s.demo} ${s.group} ${pageEl ? pageEl.textContent : ''}`;
+    if (matchAll(hay)) modHits.push(s);
+  }
+  const scHits = state.shortcuts.filter(sc =>
+    matchAll(`${sc.title} ${sc.description} ${sc.shortcut} ${sc.category} ${sc.scope_label} ${sc.keywords || ''}`)
+  );
+
+  document.querySelectorAll('.section-page').forEach(p => p.classList.remove('active'));
+  document.getElementById('searchResultsView').classList.add('active');
+  document.getElementById('searchHeadline').textContent = `“${trimmed}” 的检索结果`;
+  document.getElementById('searchSummary').textContent = `命中 ${modHits.length} 个文档专题、${scHits.length} 条本机生效快捷键`;
+
+  const modBox = document.getElementById('searchModHits');
+  modBox.innerHTML = modHits.length
+    ? `<div class="card"><div class="card-header"><h3 class="card-title">匹配的文档与实操专题 (${modHits.length})</h3></div>` +
+      modHits.map(m => `<div class="hit-item" onclick="selectSection('${m.id}')">
+        <div><strong>${escapeHtml(m.title)}</strong><div style="font-size:12.5px;color:var(--text-secondary);">${escapeHtml(m.group)} · ${escapeHtml(m.demo)}</div></div>
+        <span class="tag tag-blue">进入查看 →</span>
+      </div>`).join('') + `</div>`
+    : '';
+
+  const scBox = document.getElementById('searchScHits');
+  if (scHits.length) {
+    scBox.innerHTML = `<div class="card"><div class="card-header"><h3 class="card-title">匹配的快捷键 (${scHits.length})</h3>
+      <button class="btn btn-tinted" onclick="selectSection('hotkeys')">去快捷键中心</button></div>
+      <div class="data-table-wrap"><table class="data-table"><thead><tr><th>编辑域</th><th>操作说明</th><th>生效按键</th></tr></thead><tbody>` +
+      scHits.slice(0, 30).map(sc => `<tr>
+        <td><span class="tag">${escapeHtml(sc.scope_label)}</span></td>
+        <td><strong>${escapeHtml(sc.title)}</strong><div style="font-size:12px;color:var(--text-secondary);">${escapeHtml(sc.description)}</div></td>
+        <td><kbd>${escapeHtml(sc.shortcut)}</kbd>${sc.customized ? ' <span class="tag tag-amber">已改</span>' : ''}</td>
+      </tr>`).join('') + `</tbody></table></div></div>`;
+  } else if (!modHits.length) {
+    scBox.innerHTML = `<div class="card" style="text-align:center;color:var(--text-secondary);padding:26px;">未找到与“${escapeHtml(trimmed)}”匹配的文档或快捷键，可尝试搜索：尺寸标注、模块化、软硬结合板、层叠、铺铜、过孔、差分对、阻焊桥。</div>`;
+  } else {
+    scBox.innerHTML = '';
+  }
+}
+
+// =========================================================================
+// 4. Interactive Demo 1: Quick Start Stepper + Mouse Ergonomics
+// =========================================================================
+const QS_STEPS = [
+  {
+    title: '步骤 1：新建空白工程，或拖入第三方工程只读导入',
+    bullets: [
+      '<strong>兼容主流格式</strong>：把 Altium / 嘉立创 / OrCAD+Allegro / PADS / Eagle 文件或文件夹直接拖到欢迎页即可识别，导入全程不修改源文件。',
+      '<strong>同窗多工程</strong>：可同时打开多个工程，双击树目录直达目标原理图子页。'
+    ],
+    keys: ['Ctrl+N 新建', 'Ctrl+O 打开', 'Ctrl+Alt+P 切工程'],
+    ctaLabel: '立即新建工程', ctaAction: 'open_new_project',
+    svg: `<svg viewBox="0 0 320 120" width="100%" style="max-width:340px;">
+      <rect x="8" y="10" width="88" height="100" rx="8" fill="var(--card-bg)" stroke="var(--hairline)" stroke-width="1.5"/>
+      <rect x="18" y="22" width="68" height="10" rx="4" fill="var(--accent-soft-bg)"/>
+      <rect x="18" y="40" width="52" height="8" rx="3" fill="var(--pill-slot)"/>
+      <rect x="18" y="55" width="60" height="8" rx="3" fill="var(--accent)"/>
+      <rect x="18" y="70" width="46" height="8" rx="3" fill="var(--pill-slot)"/>
+      <path d="M104 60h30" stroke="var(--accent)" stroke-width="2.5" stroke-dasharray="4 3"/>
+      <polygon points="134,55 144,60 134,65" fill="var(--accent)"/>
+      <rect x="148" y="14" width="166" height="92" rx="10" fill="var(--card-bg)" stroke="var(--accent)" stroke-width="1.8"/>
+      <text x="231" y="45" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">拖拽无损识别导入</text>
+      <text x="231" y="65" text-anchor="middle" font-size="10" fill="var(--text-secondary)">AD · 嘉立创 · OrCAD · PADS</text>
+      <rect x="184" y="77" width="94" height="19" rx="9.5" fill="var(--green-soft-bg)"/>
+      <text x="231" y="90" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--green-soft-fg)">源工程 100% 只读</text>
+    </svg>`
+  },
+  {
+    title: '步骤 2：画原理图（放件、切线、标签、差分对与编号）',
+    bullets: [
+      '<strong>顺手放件连线</strong>：快捷条/A 键放件，阻容感靠近导线 ≤75 mil 自动吸附切入断线；N 放全局标号，拖动时导线 90° 跟随。',
+      '<strong>编号与体检</strong>：<kbd>Alt+A</kbd> 静默补全 ? 位号，<kbd>Alt+T</kbd> 避让整理，<kbd>F7</kbd> 跑智能 ERC（自动穿透磁珠与保险丝）。'
+    ],
+    keys: ['A 放件', 'W 连线', 'N 标号', 'Alt+A 编号'],
+    ctaLabel: '查看原理图实战教程 →', ctaNav: 'schematic',
+    svg: `<svg viewBox="0 0 320 120" width="100%" style="max-width:340px;">
+      <line x1="20" y1="60" x2="112" y2="60" stroke="#28A74E" stroke-width="3" stroke-linecap="round"/>
+      <line x1="188" y1="60" x2="300" y2="60" stroke="#28A74E" stroke-width="3" stroke-linecap="round"/>
+      <rect x="112" y="44" width="76" height="32" rx="6" fill="var(--card-bg)" stroke="var(--accent)" stroke-width="2.2"/>
+      <text x="150" y="64" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">R1 10k</text>
+      <circle cx="112" cy="60" r="4" fill="var(--accent)"/><circle cx="188" cy="60" r="4" fill="var(--accent)"/>
+      <rect x="210" y="22" width="74" height="22" rx="6" fill="var(--accent-soft-bg)" stroke="var(--accent)"/>
+      <text x="247" y="37" text-anchor="middle" font-size="11" font-weight="700" fill="var(--accent-soft-fg)">I2C_SCL</text>
+      <path d="M247 44v16" stroke="#28A74E" stroke-width="2"/>
+    </svg>`
+  },
+  {
+    title: '步骤 3：F8 同步 PCB、设层叠、布线过孔、铺铜与等长',
+    bullets: [
+      '<strong>ECO 审查同步</strong>：按 <kbd>F8</kbd> 核对清单同步到 PCB；先设好 2–32 层叠构与规则，再用 <kbd>Ctrl+\\</kbd> 分屏和模块化聚类快速布局。',
+      '<strong>布线与铺铜</strong>：<kbd>X</kbd> 推挤走线、<kbd>V</kbd> 放过孔、<kbd>Tab</kbd> 逐级选网、右侧抽屉直画动态铜皮并支持修边切分与蛇形等长。'
+    ],
+    keys: ['F8 同步', 'X 布线', 'V 过孔', 'Tab 选网'],
+    ctaLabel: '查看 PCB 参数与实操 →', ctaNav: 'pcb',
+    svg: `<svg viewBox="0 0 320 120" width="100%" style="max-width:340px;">
+      <rect x="16" y="14" width="288" height="92" rx="9" fill="#18221D" stroke="#2E5440" stroke-width="1.5"/>
+      <path d="M40 36h60l20 20h34c8-16 18-16 26 0s18 16 26 0h72" fill="none" stroke="#FF5E57" stroke-width="3.2" stroke-linecap="round"/>
+      <path d="M40 48h54l20 20h164" fill="none" stroke="#FF9F43" stroke-width="2.4" stroke-linecap="round" opacity="0.85"/>
+      <circle cx="100" cy="36" r="5" fill="#FECA57" stroke="#18221D" stroke-width="2"/>
+      <circle cx="278" cy="56" r="6" fill="#0ABDE3" stroke="#18221D" stroke-width="2"/>
+      <text x="160" y="96" text-anchor="middle" font-size="11" font-weight="700" fill="#A8E6CF">层叠阻抗 · 推挤布线 · 蛇形等长</text>
+    </svg>`
+  },
+  {
+    title: '步骤 4：3D 装配核对与软硬结合板弯折',
+    bullets: [
+      '<strong>三端联动</strong>：按 <kbd>Alt+3</kbd> 看 3D 外观，左键直接 360° 旋转，轻点 3D 元件同步定位原理图与 PCB。',
+      '<strong>软硬结合板</strong>：设置柔性区、弯折角/半径与 6 种补强，预览 0°–180° 曲面弯折并导出 MP4/STEP 给结构同事。'
+    ],
+    keys: ['Alt+3 3D 视图', '左键旋转', '框选截图'],
+    ctaLabel: '查看 3D 与软硬板教程 →', ctaNav: 'viewer3d',
+    svg: `<svg viewBox="0 0 320 120" width="100%" style="max-width:340px;">
+      <rect x="26" y="68" width="94" height="20" rx="4" fill="#1E7E48"/>
+      <path d="M120 78 C 165 78, 175 26, 210 26" fill="none" stroke="#E08B2B" stroke-width="10" stroke-linecap="round"/>
+      <rect x="206" y="16" width="84" height="20" rx="4" fill="#1E7E48"/>
+      <rect x="44" y="54" width="28" height="14" rx="2" fill="#3B4252"/>
+      <rect x="82" y="58" width="18" height="10" rx="2" fill="#D4AF37"/>
+      <text x="160" y="108" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-secondary)">硬板 + FPC 中性层弧长守恒弯折</text>
+    </svg>`
+  },
+  {
+    title: '步骤 5：导出零乱码 PDF 与板厂制板文件包',
+    bullets: [
+      '<strong>双页签 PDF 中心</strong>：原理图逐页勾选、PCB 自由组合图层（含尺寸标注装配图），自动嵌入圆润中文轮廓零乱码。',
+      '<strong>一键制板包</strong>：<kbd>Ctrl+Shift+M</kbd> 打包输出 Gerber、钻孔、过滤不贴装器件的 BOM、贴片坐标 CPL 与 STEP。'
+    ],
+    keys: ['Ctrl+Shift+M 制板包', 'PDF 导出', 'STEP / DXF'],
+    ctaLabel: '打开 PDF 导出中心', ctaAction: 'open_pdf_export',
+    svg: `<svg viewBox="0 0 320 120" width="100%" style="max-width:340px;">
+      <rect x="24" y="18" width="76" height="84" rx="9" fill="var(--card-bg)" stroke="var(--accent)" stroke-width="1.8"/>
+      <text x="62" y="56" text-anchor="middle" font-size="12" font-weight="700" fill="var(--accent)">PDF</text>
+      <text x="62" y="76" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">中文轮廓</text>
+      <rect x="122" y="18" width="76" height="84" rx="9" fill="var(--card-bg)" stroke="var(--green)" stroke-width="1.8"/>
+      <text x="160" y="56" text-anchor="middle" font-size="12" font-weight="700" fill="var(--green)">Gerber</text>
+      <text x="160" y="76" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">钻孔 ZIP</text>
+      <rect x="220" y="18" width="76" height="84" rx="9" fill="var(--card-bg)" stroke="var(--amber)" stroke-width="1.8"/>
+      <text x="258" y="56" text-anchor="middle" font-size="12" font-weight="700" fill="var(--amber)">BOM+CPL</text>
+      <text x="258" y="76" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">自动滤 NC</text>
+    </svg>`
+  }
+];
+
+function renderQsStep() {
+  const s = QS_STEPS[state.qsStep];
+  document.getElementById('qsStepBadge').textContent = `步骤 ${state.qsStep + 1} / 5`;
+  document.querySelectorAll('#qsStepperTabs .step-tab').forEach((t, idx) => t.classList.toggle('active', idx === state.qsStep));
+  const ctaHtml = s.ctaAction
+    ? `<button class="btn btn-primary" onclick="sendHostAction('${s.ctaAction}')">${s.ctaLabel}</button>`
+    : `<button class="btn btn-tinted" onclick="selectSection('${s.ctaNav}')">${s.ctaLabel}</button>`;
+  document.getElementById('qsStepStage').innerHTML = `
+    <div style="display:grid; grid-template-columns:1.35fr 1fr; gap:16px; align-items:center;">
+      <div>
+        <div style="font-size:15px; font-weight:700; margin-bottom:8px;">${s.title}</div>
+        <ul class="clean-list">${s.bullets.map(b => `<li>${b}</li>`).join('')}</ul>
+        <div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; align-items:center;">
+          ${s.keys.map(k => `<kbd>${k}</kbd>`).join('')}
+          <span style="margin-left:auto;">${ctaHtml}</span>
+        </div>
+      </div>
+      <div style="display:flex; justify-content:center;">${s.svg}</div>
+    </div>`;
+}
+
+function renderMouseDemo() {
+  const m = state.mouseMode;
+  const hiLeft  = m === 'orbit3d';
+  const hiRight = m === 'rmb';
+  const hiWheel = m === 'wheel' || m === 'ctrl_wheel' || m === 'shift_wheel';
+  const modText = m === 'ctrl_wheel' ? 'Ctrl' : (m === 'shift_wheel' ? 'Shift' : '');
+  const arrowHtml = m === 'wheel'
+    ? `<path d="M235 45v66M228 53l7-8 7 8M228 103l7 8 7-8" stroke="var(--accent)" stroke-width="2.5" fill="none" stroke-linecap="round"/>`
+    : m === 'shift_wheel'
+    ? `<path d="M198 78h74M206 71l-8 7 8 7M264 71l8 7-8 7" stroke="var(--accent)" stroke-width="2.5" fill="none" stroke-linecap="round"/>`
+    : m === 'ctrl_wheel'
+    ? `<circle cx="235" cy="78" r="24" fill="none" stroke="var(--accent)" stroke-width="2.4"/><path d="M225 78h20M235 68v20" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round"/>`
+    : m === 'rmb'
+    ? `<path d="M235 50v56M207 78h56" stroke="var(--green)" stroke-width="2.4" stroke-linecap="round"/><circle cx="235" cy="78" r="10" fill="var(--green-soft-bg)" stroke="var(--green)" stroke-width="2"/>`
+    : `<ellipse cx="235" cy="78" rx="34" ry="15" fill="none" stroke="var(--amber)" stroke-width="2.3"/><ellipse cx="235" cy="78" rx="16" ry="30" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-dasharray="4 3"/>`;
+  document.getElementById('mouseSvg').innerHTML = `
+    <rect x="46" y="18" width="76" height="118" rx="36" fill="var(--card-bg)" stroke="var(--btn-border)" stroke-width="2"/>
+    <path d="M46 68h76M84 18v50" stroke="var(--hairline)" stroke-width="1.5"/>
+    <path d="M47 67V52C47 33 63 19 83 19v48z" fill="${hiLeft ? 'var(--accent)' : 'transparent'}" opacity="0.82"/>
+    <path d="M85 19c20 0 36 14 36 33v15H85z" fill="${hiRight ? 'var(--green)' : 'transparent'}" opacity="0.82"/>
+    <rect x="78" y="32" width="12" height="24" rx="6" fill="${hiWheel ? 'var(--accent)' : 'var(--pill-slot)'}" stroke="var(--btn-border)"/>
+    ${modText ? `<rect x="6" y="54" width="34" height="24" rx="6" fill="var(--accent-soft-bg)" stroke="var(--accent)"/><text x="23" y="70" text-anchor="middle" font-size="11" font-weight="700" fill="var(--accent-soft-fg)">${modText}</text>` : ''}
+    <rect x="166" y="24" width="142" height="106" rx="10" fill="var(--card-bg)" stroke="var(--hairline)" stroke-width="1.5"/>
+    ${arrowHtml}`;
+  const descMap = {
+    wheel: '<strong>直接滚动滚轮</strong>：在原理图与 PCB 中自然上下平移画布，避免误操作画面乱跳。',
+    ctrl_wheel: '<strong>Ctrl + 滚轮</strong>：以当前鼠标光标为中心无级精细缩放，快速放大到单颗焊盘或引脚。',
+    shift_wheel: '<strong>Shift + 滚轮</strong>：横向左右平滑移动视口，宽幅原理图和长条板卡浏览非常顺手。',
+    rmb: '<strong>按住右键拖拽</strong>：无需切换工具即可自由抓手拖拽平移（轻点右键仍正常弹出菜单；可在设置中开关）。',
+    orbit3d: '<strong>3D 视图左键直接拖拽</strong>：360° 自由轨道旋转观察板卡，Shift+左键平移，轻点器件反向定位原理图与 PCB。'
+  };
+  document.getElementById('mouseExplain').innerHTML = descMap[m];
+}
+
+// =========================================================================
+// 5. Interactive Demo 2: 3-Way Cross-Probe & Auto-Layer Switch
+// =========================================================================
+function renderCrossProbeDemo() {
+  const t = state.cpTarget;
+  const cfg = {
+    u1_bot: {
+      layerBadge: '当前自动置顶层：B.Cu (底层)',
+      layerCol: '#339AF0',
+      schItem: 'U2',
+      pcbLayer: 'B.Cu',
+      note: '原理图点选 U2 按 F4：PCB 自动把活动铜层切换到 B.Cu（底层置顶），琥珀金高亮 U2，3D 视图同时锁定背面 U2 模型。'
+    },
+    r1_top: {
+      layerBadge: '当前自动置顶层：F.Cu (顶层)',
+      layerCol: '#FA5252',
+      schItem: 'R1',
+      pcbLayer: 'F.Cu',
+      note: '原理图点选 R1 按 F4：PCB 自动置顶 F.Cu 顶层并居中放大 R1，3D 视图同步高亮顶面贴片电阻。'
+    },
+    net_in1: {
+      layerBadge: '当前自动置顶层：In1.Cu (内层信号)',
+      layerCol: '#40C057',
+      schItem: 'USB_DP',
+      pcbLayer: 'In1.Cu',
+      note: '全局网络查找 (Ctrl+Alt+N) 双击 USB_DP：跨页定位原理图差分引脚，PCB 自动切至 In1.Cu 置顶并高亮整条内层走线与换层过孔。'
+    },
+    from_3d: {
+      layerBadge: '3D 反向触发 → 原理图 & F.Cu 同步定位',
+      layerCol: '#FCC419',
+      schItem: 'J1',
+      pcbLayer: 'F.Cu',
+      note: '在 3D 视图轻点 USB-C 接口 J1（不拖拽）：2D PCB 自动居中框选 J1，原理图自动切到接口所在子页并高亮 J1 符号。'
+    }
+  }[t];
+
+  document.getElementById('cpLayerBadge').textContent = cfg.layerBadge;
+  document.getElementById('cpDemoText').textContent = cfg.note;
+
+  const hiGold = '#FFB703';
+  document.getElementById('cpDemoSvg').innerHTML = `
+    <!-- Panel 1: Schematic -->
+    <rect x="8" y="10" width="228" height="184" rx="10" fill="var(--card-bg)" stroke="var(--hairline)" stroke-width="1.5"/>
+    <text x="22" y="32" font-size="12" font-weight="700" fill="var(--text-primary)">① 原理图 (Schematic)</text>
+    <rect x="28" y="52" width="54" height="36" rx="5" fill="var(--subbar-bg)" stroke="${cfg.schItem==='J1'?hiGold:'#D64545'}" stroke-width="${cfg.schItem==='J1'?3:1.5}"/>
+    <text x="55" y="74" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-primary)">J1</text>
+    <line x1="82" y1="70" x2="128" y2="70" stroke="${cfg.schItem==='USB_DP'?hiGold:'#28A74E'}" stroke-width="${cfg.schItem==='USB_DP'?3.6:2.2}"/>
+    <rect x="128" y="58" width="44" height="24" rx="4" fill="var(--subbar-bg)" stroke="${cfg.schItem==='R1'?hiGold:'#D64545'}" stroke-width="${cfg.schItem==='R1'?3:1.5}"/>
+    <text x="150" y="74" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-primary)">R1</text>
+    <rect x="92" y="116" width="84" height="52" rx="6" fill="var(--subbar-bg)" stroke="${cfg.schItem==='U2'?hiGold:'#D64545'}" stroke-width="${cfg.schItem==='U2'?3.2:1.5}"/>
+    <text x="134" y="146" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--text-primary)">U2 (MCU)</text>
+    ${cfg.schItem==='USB_DP' ? `<text x="105" y="60" text-anchor="middle" font-size="10" font-weight="700" fill="${hiGold}">USB_DP</text>` : ''}
+
+    <!-- Bidirectional arrow 1 -->
+    <path d="M241 102h24" stroke="var(--accent)" stroke-width="2.4" stroke-dasharray="4 2"/>
+    <polygon points="262,97 270,102 262,107" fill="var(--accent)"/>
+    <polygon points="244,97 236,102 244,107" fill="var(--accent)"/>
+
+    <!-- Panel 2: PCB with Auto Layer Switch -->
+    <rect x="272" y="10" width="232" height="184" rx="10" fill="#17201B" stroke="${cfg.layerCol}" stroke-width="2"/>
+    <text x="286" y="32" font-size="12" font-weight="700" fill="#E9ECEF">② 2D PCB (自动切层)</text>
+    <rect x="424" y="17" width="68" height="20" rx="10" fill="${cfg.layerCol}"/>
+    <text x="458" y="31" text-anchor="middle" font-size="10.5" font-weight="700" fill="#111">${cfg.pcbLayer}</text>
+    <rect x="292" y="54" width="38" height="44" rx="4" fill="#343A40" stroke="${cfg.schItem==='J1'?hiGold:'#ADB5BD'}" stroke-width="${cfg.schItem==='J1'?3.2:1.2}"/>
+    <text x="311" y="80" text-anchor="middle" font-size="10.5" fill="#fff">J1</text>
+    <polyline points="330,76 376,76 394,94 434,94" fill="none" stroke="${cfg.schItem==='USB_DP'?hiGold:'#40C057'}" stroke-width="${cfg.schItem==='USB_DP'?4.5:2.2}" stroke-linecap="round"/>
+    <rect x="358" y="52" width="34" height="16" rx="3" fill="#E03131" stroke="${cfg.schItem==='R1'?hiGold:'#FFA8A8'}" stroke-width="${cfg.schItem==='R1'?3:1}"/>
+    <text x="375" y="64" text-anchor="middle" font-size="9.5" fill="#fff">R1</text>
+    <rect x="412" y="106" width="66" height="58" rx="6" fill="#1C7ED6" opacity="0.88" stroke="${cfg.schItem==='U2'?hiGold:'#74C0FC'}" stroke-width="${cfg.schItem==='U2'?3.4:1.4}"/>
+    <text x="445" y="139" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">U2 (B.Cu)</text>
+
+    <!-- Bidirectional arrow 2 -->
+    <path d="M509 102h24" stroke="var(--accent)" stroke-width="2.4" stroke-dasharray="4 2"/>
+    <polygon points="530,97 538,102 530,107" fill="var(--accent)"/>
+    <polygon points="512,97 504,102 512,107" fill="var(--accent)"/>
+
+    <!-- Panel 3: 3D Viewer -->
+    <rect x="540" y="10" width="212" height="184" rx="10" fill="var(--card-bg)" stroke="var(--hairline)" stroke-width="1.5"/>
+    <text x="554" y="32" font-size="12" font-weight="700" fill="var(--text-primary)">③ 3D 装配视图</text>
+    <polygon points="562,146 650,168 734,116 646,94" fill="#1E6B3C" stroke="#144D2A" stroke-width="1.5"/>
+    <polygon points="580,126 604,132 618,122 594,116" fill="#CED4DA" stroke="${cfg.schItem==='J1'?hiGold:'#495057'}" stroke-width="${cfg.schItem==='J1'?3:1.2}"/>
+    <polygon points="622,124 636,128 644,122 630,118" fill="#868E96" stroke="${cfg.schItem==='R1'?hiGold:'#343A40'}" stroke-width="${cfg.schItem==='R1'?3:1}"/>
+    <polygon points="654,138 690,148 708,134 672,124" fill="#2B303A" stroke="${cfg.schItem==='U2'?hiGold:'#868E96'}" stroke-width="${cfg.schItem==='U2'?3.2:1.2}"/>
+    <text x="646" y="74" text-anchor="middle" font-size="11" font-weight="700" fill="${hiGold}">琥珀金 3D 联动锁定：${cfg.schItem}</text>
+  `;
+}
+
+// =========================================================================
+// 6. Interactive Demo 3: Modular Multi-Channel Layout Reuse
+// =========================================================================
+function renderModularDemo() {
+  const st = state.modStep;
+  const tags = ['步骤 1 · 母通道 CH1 就绪', '步骤 2 · 拓扑自动配对 3 通道', '步骤 3 · 相对坐标/角度/走线同步完成 ✓'];
+  const notes = [
+    '先专注把第 1 路通道 CH1 的芯片、电感和滤波电容摆好并走完短线，CH2 / CH3 仍散乱堆在一旁。',
+    '点「模块化 → 多通道布局复用」，双引擎自动把 U2/L2/C2 映射到 CH1 的 U1/L1/C1，无需手写对照表。',
+    '一键执行：CH2 与 CH3 瞬间按母通道精确的 (ΔX, ΔY, 角度) 自动落位并同步走线，整体自动成组且支持 Ctrl+Z 单步撤回！'
+  ];
+  document.getElementById('modStageTag').textContent = tags[st];
+  document.getElementById('modDemoText').textContent = notes[st];
+
+  function drawAlignedChannel(ox, label, color) {
+    return `<g transform="translate(${ox}, 28)">
+      <rect x="0" y="0" width="184" height="136" rx="9" fill="rgba(40,167,78,0.10)" stroke="${color}" stroke-width="1.8" stroke-dasharray="5 3"/>
+      <text x="12" y="20" font-size="11" font-weight="700" fill="${color}">${label}</text>
+      <polyline points="56,64 96,64 118,52 152,52" fill="none" stroke="#FF6B6B" stroke-width="3" stroke-linecap="round"/>
+      <polyline points="56,82 96,82 118,98 152,98" fill="none" stroke="#FF9F43" stroke-width="2.5" stroke-linecap="round"/>
+      <rect x="16" y="48" width="44" height="46" rx="5" fill="#2B303A" stroke="#ADB5BD" stroke-width="1.3"/>
+      <text x="38" y="75" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">IC</text>
+      <rect x="94" y="34" width="32" height="32" rx="4" fill="#495057" stroke="#DEE2E6" stroke-width="1.2"/>
+      <text x="110" y="54" text-anchor="middle" font-size="10" fill="#fff">L</text>
+      <rect x="144" y="42" width="22" height="22" rx="3" fill="#D97706"/>
+      <rect x="144" y="84" width="22" height="22" rx="3" fill="#D97706"/>
+    </g>`;
+  }
+
+  let rightPart = '';
+  if (st < 2) {
+    const linkCol = st === 1 ? '#38BDF8' : 'transparent';
+    rightPart = `
+      <!-- Scattered CH2 & CH3 -->
+      <rect x="262" y="28" width="474" height="136" rx="9" fill="rgba(255,255,255,0.03)" stroke="#495057" stroke-dasharray="4 4"/>
+      <text x="278" y="48" font-size="11" fill="#ADB5BD">${st === 1 ? '拓扑引擎已自动配对 CH2 / CH3 全部器件 ✓' : '待布局的 CH2 / CH3 散乱器件'}</text>
+      <rect x="308" y="68" width="44" height="46" rx="5" fill="#2B303A" stroke="${st===1?'#38BDF8':'#868E96'}" stroke-width="2" transform="rotate(15 330 91)"/>
+      <text x="330" y="95" text-anchor="middle" font-size="10" fill="#fff">IC2</text>
+      <rect x="392" y="106" width="32" height="32" rx="4" fill="#495057" stroke="${st===1?'#38BDF8':'#868E96'}" stroke-width="1.6"/>
+      <rect x="446" y="64" width="22" height="22" rx="3" fill="#D97706"/>
+      <rect x="528" y="88" width="44" height="46" rx="5" fill="#2B303A" stroke="${st===1?'#A78BFA':'#868E96'}" stroke-width="2" transform="rotate(-22 550 111)"/>
+      <text x="550" y="115" text-anchor="middle" font-size="10" fill="#fff">IC3</text>
+      <rect x="614" y="58" width="32" height="32" rx="4" fill="#495057" stroke="${st===1?'#A78BFA':'#868E96'}" stroke-width="1.6"/>
+      <rect x="676" y="106" width="22" height="22" rx="3" fill="#D97706"/>
+      ${st === 1 ? `<path d="M84 96 C 180 24, 240 24, 326 76" fill="none" stroke="${linkCol}" stroke-width="2" stroke-dasharray="4 3"/>
+        <path d="M84 96 C 240 16, 420 16, 548 92" fill="none" stroke="#A78BFA" stroke-width="2" stroke-dasharray="4 3"/>` : ''}
+    `;
+  } else {
+    rightPart = drawAlignedChannel(284, 'CH2 · 自动对齐完成 ✓', '#38BDF8') +
+                drawAlignedChannel(534, 'CH3 · 自动对齐完成 ✓', '#A78BFA');
+  }
+
+  document.getElementById('modDemoSvg').innerHTML = `
+    <rect x="8" y="8" width="744" height="179" rx="10" fill="#171E1A" stroke="#2D4236" stroke-width="1.5"/>
+    ${drawAlignedChannel(34, 'CH1 · 母通道参考', '#40C057')}
+    ${rightPart}
+  `;
+}
+
+// =========================================================================
+// 7. Interactive Demo 4: Rigid-Flex FPC Bend Simulator
+// =========================================================================
+function renderFlexDemo() {
+  const angle = state.flexAngle;
+  const type  = state.flexType;
+  const stiff = state.flexStiff;
+  const stiffInfo = {
+    pi:  { name:'PI 聚酰亚胺补强', color:'#D97706', thk:'0.15 mm' },
+    fr4: { name:'FR4 玻纤补强',   color:'#2F9E44', thk:'0.40 mm' },
+    sus: { name:'SUS304 不锈钢',  color:'#868E96', thk:'0.20 mm' },
+    al:  { name:'铝合金散热补强', color:'#ADB5BD', thk:'0.50 mm' },
+    psa: { name:'3M PSA 背胶',    color:'#F59F00', thk:'0.10 mm' },
+    emi: { name:'EMI 电磁屏蔽膜', color:'#495057', thk:'0.02 mm' }
+  }[stiff];
+
+  const rad = angle * Math.PI / 180;
+  const flexArcLen = 16.0;
+  const radiusMm = angle <= 5 ? 99.0 : (flexArcLen / rad);
+  document.getElementById('flexAngleVal').textContent = angle + '°';
+  const badge = document.getElementById('flexRStatus');
+  if (angle <= 5) { badge.className = 'tag tag-blue'; badge.textContent = '平展状态 0° · 无弯折应力'; }
+  else if (radiusMm >= 1.20) { badge.className = 'tag tag-green'; badge.textContent = `R = ${radiusMm.toFixed(2)} mm · 合规 (≥1.20mm)`; }
+  else { badge.className = 'tag tag-amber'; badge.textContent = `R = ${radiusMm.toFixed(2)} mm · 建议加长弯折区`; }
+
+  document.getElementById('flexReadout').textContent =
+    `中性层弧长守恒 L_flex = ${flexArcLen.toFixed(2)} mm · 弯折角 ${angle}° · 补强层：${stiffInfo.name} (${stiffInfo.thk}) · IPC-2223 推荐静态最小半径 ≥ 1.20 mm`;
+
+  const x0 = 135, y0 = 178, r1Len = 156, r2Len = 94;
+  const fx0 = x0 + r1Len;
+  let flexPath = '', r2Group = '';
+  if (type === 's') {
+    const lift = Math.sin(rad * 0.5) * 76, dx = 124 - Math.sin(rad * 0.5) * 20;
+    flexPath = `M ${fx0} ${y0} C ${fx0 + dx*0.55} ${y0}, ${fx0 + dx*0.45} ${y0 - lift}, ${fx0 + dx} ${y0 - lift}`;
+    r2Group = `<g transform="translate(${fx0 + dx}, ${y0 - lift})"><rect x="0" y="-11" width="${r2Len}" height="22" rx="4" fill="#1E7E48" stroke="#145A32" stroke-width="1.6"/><rect x="12" y="11" width="72" height="7" rx="2" fill="${stiffInfo.color}"/><text x="${r2Len/2}" y="4" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">硬板区 B</text></g>`;
+  } else if (type === 'u') {
+    const bendR = Math.max(24, 42 - (angle / 180) * 14), sweepDeg = Math.min(180, Math.max(15, angle)), sw = sweepDeg * Math.PI / 180;
+    const cx = fx0, cy = y0 - bendR, ex = cx + Math.sin(sw) * bendR, ey = cy + Math.cos(sw) * bendR;
+    flexPath = `M ${fx0} ${y0} A ${bendR} ${bendR} 0 0 0 ${ex.toFixed(1)} ${ey.toFixed(1)}`;
+    r2Group = `<g transform="translate(${ex.toFixed(1)}, ${ey.toFixed(1)}) rotate(${(-sweepDeg).toFixed(1)})"><rect x="0" y="-11" width="${r2Len}" height="22" rx="4" fill="#1E7E48" stroke="#145A32" stroke-width="1.6"/><rect x="12" y="11" width="72" height="7" rx="2" fill="${stiffInfo.color}"/><text x="${r2Len/2}" y="4" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">硬板区 B</text></g>`;
+  } else {
+    const Lpx = 84;
+    if (angle < 2) {
+      flexPath = `M ${fx0} ${y0} L ${fx0 + Lpx} ${y0}`;
+      r2Group = `<g transform="translate(${fx0 + Lpx}, ${y0})"><rect x="0" y="-11" width="${r2Len}" height="22" rx="4" fill="#1E7E48" stroke="#145A32" stroke-width="1.6"/><rect x="12" y="11" width="72" height="7" rx="2" fill="${stiffInfo.color}"/><text x="${r2Len/2}" y="4" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">硬板区 B</text></g>`;
+    } else {
+      const rPx = Lpx / rad, cx = fx0, cy = y0 - rPx, ex = cx + Math.sin(rad) * rPx, ey = cy + Math.cos(rad) * rPx;
+      flexPath = `M ${fx0} ${y0} A ${rPx.toFixed(1)} ${rPx.toFixed(1)} 0 0 0 ${ex.toFixed(1)} ${ey.toFixed(1)}`;
+      r2Group = `<g transform="translate(${ex.toFixed(1)}, ${ey.toFixed(1)}) rotate(${(-angle).toFixed(1)})"><rect x="0" y="-11" width="${r2Len}" height="22" rx="4" fill="#1E7E48" stroke="#145A32" stroke-width="1.6"/><rect x="12" y="11" width="72" height="7" rx="2" fill="${stiffInfo.color}"/><text x="${r2Len/2}" y="4" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">硬板区 B</text></g>`;
+    }
+  }
+  document.getElementById('flexSvg').innerHTML = `
+    <rect x="10" y="10" width="720" height="225" rx="10" fill="var(--card-bg)" stroke="var(--hairline)"/>
+    <rect x="${x0}" y="${y0 - 11}" width="${r1Len}" height="22" rx="4" fill="#1E7E48" stroke="#145A32" stroke-width="1.6"/>
+    <rect x="${x0 + 22}" y="${y0 - 25}" width="44" height="14" rx="2" fill="#343A40"/>
+    <rect x="${x0 + 84}" y="${y0 - 20}" width="26" height="9" rx="2" fill="#D4AF37"/>
+    <rect x="${x0 + 18}" y="${y0 + 11}" width="110" height="7" rx="2" fill="${stiffInfo.color}"/>
+    <text x="${x0 + r1Len/2}" y="${y0 + 4}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#fff">硬板区 A (Rigid-1)</text>
+    <path d="${flexPath}" fill="none" stroke="#E67E22" stroke-width="9" stroke-linecap="round"/>
+    <path d="${flexPath}" fill="none" stroke="#FFD166" stroke-width="2" stroke-dasharray="5 3"/>
+    ${r2Group}
+    <text x="26" y="222" font-size="11.5" font-weight="600" fill="var(--text-secondary)">● 橙色：FPC 柔性弯折区（虚线为中性层）   ● 底部条：${stiffInfo.name}</text>`;
+}
+
+// =========================================================================
+// 8. Interactive Demo 5: Schematic Auto-Cut & 90° Ortho Net Label
+// =========================================================================
+function renderSchDemo() {
+  const step = state.schStep, off = state.schLabelOffset;
+  const wireCol = '#28A74E', pinCol = '#D64545', acc = 'var(--accent)';
+  const statusLabels = ['直连导线状态', '磁吸吸附预览 (<75 mil)', '已切入导线（自动断线防短路）', 'Shift+Del 删除并自动愈合导线'];
+  const detailTexts = [
+    '初始状态：左侧芯片引脚通过连续导线连到右侧器件，右侧带一个跨页全局网络标号 I2C_SDA。',
+    '将二端电阻 R1 拖近导线（距导线 ≤ 75 mil）时，自动磁吸对齐导线中心轴并提示可切入。',
+    '松手放置：软件自动将原连续导线从两引脚间切断并接入 R1 两端，绝不产生直通短路。',
+    '选中 R1 按 Shift+Del：删除串联器件的同时，两侧共线导线自动桥接愈合为一条完整导线。'
+  ];
+  document.getElementById('schDemoStatus').textContent = statusLabels[step];
+  document.getElementById('schDemoText').textContent = detailTexts[step];
+  const resY = step === 0 ? 34 : (step === 1 ? 82 : 108);
+  const showRes = step !== 3, wireCut = step === 2;
+  const lblX = 560 + Math.round(off * 0.9), lblY = 108 - Math.round(off * 0.58);
+
+  document.getElementById('schDemoSvg').innerHTML = `
+    <defs><pattern id="schGrid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="0.9" fill="var(--canvas-grid)"/></pattern></defs>
+    <rect width="760" height="210" rx="8" fill="url(#schGrid)"/>
+    <rect x="28" y="64" width="88" height="88" rx="6" fill="var(--card-bg)" stroke="${pinCol}" stroke-width="2"/>
+    <text x="72" y="102" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text-primary)">U1</text>
+    <text x="72" y="120" text-anchor="middle" font-size="11" fill="var(--text-secondary)">MCU_CORE</text>
+    <line x1="116" y1="108" x2="146" y2="108" stroke="${pinCol}" stroke-width="2.4"/>
+    ${wireCut
+      ? `<line x1="146" y1="108" x2="270" y2="108" stroke="${wireCol}" stroke-width="3" stroke-linecap="round"/>
+         <line x1="366" y1="108" x2="500" y2="108" stroke="${wireCol}" stroke-width="3" stroke-linecap="round"/>
+         <circle cx="270" cy="108" r="4.5" fill="${wireCol}"/><circle cx="366" cy="108" r="4.5" fill="${wireCol}"/>`
+      : `<line x1="146" y1="108" x2="500" y2="108" stroke="${wireCol}" stroke-width="3" stroke-linecap="round"/>`}
+    ${step === 3 ? `<rect x="262" y="96" width="112" height="24" rx="12" fill="var(--green-soft-bg)" stroke="var(--green)" stroke-dasharray="4 2"/><text x="318" y="112" text-anchor="middle" font-size="11" font-weight="700" fill="var(--green-soft-fg)">导线已自动愈合 ✓</text>` : ''}
+    ${step === 1 ? `<line x1="252" y1="108" x2="384" y2="108" stroke="${acc}" stroke-width="7" opacity="0.28" stroke-linecap="round"/><text x="318" y="136" text-anchor="middle" font-size="11.5" font-weight="700" fill="${acc}">↕ 磁吸吸附中 (≤75 mil) · 松手自动切入导线</text>` : ''}
+    ${showRes ? `<g transform="translate(270, ${resY})"><line x1="0" y1="0" x2="20" y2="0" stroke="${pinCol}" stroke-width="2.4"/><line x1="76" y1="0" x2="96" y2="0" stroke="${pinCol}" stroke-width="2.4"/><rect x="20" y="-14" width="56" height="28" rx="4" fill="var(--card-bg)" stroke="${step===2 ? 'var(--green)' : acc}" stroke-width="2.2"/><text x="48" y="4" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--text-primary)">R1 22Ω</text><circle cx="0" cy="0" r="3" fill="${pinCol}"/><circle cx="96" cy="0" r="3" fill="${pinCol}"/></g>` : ''}
+    <line x1="500" y1="108" x2="560" y2="108" stroke="${wireCol}" stroke-width="3"/>
+    <circle cx="560" cy="108" r="4" fill="${wireCol}"/>
+    ${off > 0 ? `<polyline points="560,108 ${lblX},108 ${lblX},${lblY}" fill="none" stroke="${wireCol}" stroke-width="2.6" stroke-linejoin="round"/>` : ''}
+    <g transform="translate(${lblX}, ${lblY})"><rect x="-4" y="-15" width="84" height="26" rx="6" fill="var(--accent-soft-bg)" stroke="${acc}" stroke-width="1.8"/><text x="38" y="2" text-anchor="middle" font-size="12" font-weight="700" fill="var(--accent-soft-fg)">I2C_SDA</text></g>
+    <text x="618" y="168" text-anchor="middle" font-size="11" fill="var(--text-secondary)">${off > 0 ? '正交 90° 导线实时跟随 ✓' : '拖动上方滑块测试标号跟随'}</text>`;
+}
+
+// =========================================================================
+// 9. Interactive Demo 6: PCB Tab Select + Meander Tuner
+// =========================================================================
+function renderTabDemo() {
+  const st = state.tabStage;
+  const tags = ['第 0 次 · 单段走线', '第 1 次 Tab · 同层连通', '第 2 次 Tab · 跨层+覆铜全网'];
+  const notes = [
+    '当前仅选中单段 F.Cu 走线。点击「按 Tab 键」沿同层连通扩展至过孔与焊盘。',
+    '第 1 次按 Tab：自动选中该同层所有相连走线（止步于过孔），适合快速删改单层局部走线。',
+    '第 2 次按 Tab：跨过孔延伸至底层走线并同步选中同网络覆铜区，一键实现整网选择。'
+  ];
+  document.getElementById('tabStageTag').textContent = tags[st];
+  document.getElementById('tabDemoNote').textContent = notes[st];
+  const hiSeg2 = st >= 1, hiBot = st >= 2, hiZone = st >= 2;
+  document.getElementById('tabDemoSvg').innerHTML = `
+    <rect x="6" y="6" width="368" height="163" rx="9" fill="#171E1A" stroke="#2D4236" stroke-width="1.5"/>
+    <rect x="242" y="24" width="114" height="126" rx="8" fill="${hiZone ? 'rgba(56, 217, 169, 0.34)' : 'rgba(40, 167, 78, 0.16)'}" stroke="${hiZone ? '#63E6BE' : '#2F9E44'}" stroke-width="${hiZone ? '2.8' : '1.5'}" stroke-dasharray="5 3"/>
+    <text x="299" y="138" text-anchor="middle" font-size="10.5" font-weight="700" fill="${hiZone ? '#96F2D7' : '#69DB7C'}">GND 同网覆铜</text>
+    <polyline points="205,72 252,72 284,104 316,104" fill="none" stroke="${hiBot ? '#74C0FC' : '#339AF0'}" stroke-width="${hiBot ? '6.5' : '4'}" stroke-linecap="round" stroke-linejoin="round"/>
+    <polyline points="118,54 166,54 205,72" fill="none" stroke="${hiSeg2 ? '#FFE066' : '#E03131'}" stroke-width="${hiSeg2 ? '6.5' : '4.2'}" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="42" y1="54" x2="118" y2="54" stroke="#FFE066" stroke-width="6.5" stroke-linecap="round"/>
+    <rect x="26" y="42" width="22" height="24" rx="4" fill="#FCC419" stroke="#171E1A" stroke-width="1.5"/>
+    <circle cx="205" cy="72" r="9" fill="${hiBot ? '#74C0FC' : '#CED4DA'}" stroke="#171E1A" stroke-width="2"/>
+    <circle cx="205" cy="72" r="4" fill="#171E1A"/>
+    <circle cx="316" cy="104" r="7" fill="#FCC419" stroke="#171E1A" stroke-width="1.5"/>
+    <text x="80" y="38" text-anchor="middle" font-size="10.5" fill="#FFE066">F.Cu 第1段</text>
+    <text x="162" y="38" text-anchor="middle" font-size="10.5" fill="${hiSeg2 ? '#FFE066' : '#FFA8A8'}">同层段2</text>
+    <text x="205" y="96" text-anchor="middle" font-size="10.5" fill="#DEE2E6">过孔</text>
+    <text x="275" y="60" text-anchor="middle" font-size="10.5" fill="${hiBot ? '#A5D8FF' : '#74C0FC'}">B.Cu 底层</text>`;
+}
+
+function renderMeanderDemo() {
+  const amp = state.meanderAmp, isSaw = state.meanderWave === 'saw', isDual = state.meanderSide === 'dual';
+  const baseY = 72; let d = `M 22 ${baseY} L 68 ${baseY}`, x = 68;
+  for (let i = 0; i < 4; i++) {
+    const dir = isDual ? (i % 2 === 0 ? -1 : 1) : -1, peakY = baseY + dir * amp * 1.45;
+    d += isSaw ? ` L ${x + 12} ${peakY} L ${x + 44} ${peakY} L ${x + 56} ${baseY}` : ` C ${x + 8} ${peakY}, ${x + 48} ${peakY}, ${x + 56} ${baseY}`;
+    x += 56;
+  }
+  d += ` L 358 ${baseY}`;
+  const deltaLen = ((amp - 8) * (isDual ? 0.56 : 0.42) * (isSaw ? 0.94 : 1.0)).toFixed(2);
+  const totalLen = (40.0 + parseFloat(deltaLen)).toFixed(2);
+  const delayPs  = (parseFloat(totalLen) * 6.6).toFixed(1);
+  document.getElementById('meanderLenTag').textContent = `ΔL = +${deltaLen} mm`;
+  document.getElementById('meanderReadout').textContent = `总长度: ${totalLen} mm · 估算延时: ${delayPs} ps · 波型: ${isSaw ? '45° 锯齿波' : '圆弧蛇形波'} (${isDual ? '双侧' : '单侧'})`;
+  document.getElementById('meanderSvg').innerHTML = `
+    <rect x="6" y="6" width="368" height="123" rx="9" fill="#171E1A" stroke="#2D4236" stroke-width="1.5"/>
+    <line x1="22" y1="${baseY}" x2="358" y2="${baseY}" stroke="#495057" stroke-width="1.2" stroke-dasharray="4 4"/>
+    <path d="${d}" fill="none" stroke="#FF6B6B" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="22" cy="${baseY}" r="5" fill="#FCC419"/><circle cx="358" cy="${baseY}" r="5" fill="#FCC419"/>
+    <text x="190" y="118" text-anchor="middle" font-size="10.5" fill="#A8E6CF">目标参考长 48.50 mm · 误差在 ±0.20 mm 绿区</text>`;
+}
+
+// =========================================================================
+// 10. Interactive Demo 7: One-Pad Footprint Array + Solder Mask Bridge
+// =========================================================================
+function renderFpDemo() {
+  const pkg = state.fpPkg, pitch = state.fpPitch, padW = state.fpWidth, mask = state.fpMask;
+  const bridge = pitch - padW - 2 * mask;
+  document.getElementById('fpPitchVal').textContent = pitch.toFixed(2);
+  document.getElementById('fpWidthVal').textContent = padW.toFixed(2);
+  document.getElementById('fpMaskVal').textContent  = mask.toFixed(2);
+  const badge = document.getElementById('fpBridgeBadge');
+  if (bridge >= 0.08) { badge.className = 'tag tag-green'; badge.textContent = `阻焊桥 ${bridge.toFixed(2)} mm · 绿油桥安全 ✓`; }
+  else if (bridge >= 0.04) { badge.className = 'tag tag-amber'; badge.textContent = `阻焊桥 ${bridge.toFixed(2)} mm · 需精细阻焊工艺`; }
+  else { badge.className = 'tag tag-red'; badge.textContent = `阻焊桥 ${bridge.toFixed(2)} mm · 桥断裂风险（易连锡）`; }
+  document.getElementById('fpReadout').textContent =
+    `公式验算：Pitch(${pitch.toFixed(2)}) - 焊盘宽 W(${padW.toFixed(2)}) - 2×开窗(${mask.toFixed(2)}) = ${bridge.toFixed(2)} mm` +
+    (pkg === 'qfn' ? ' · 中心 EP 焊盘已自动 2×2 钢网分窗（开口率 62% 防连锡气泡）' : '');
+
+  const scale = 34, pPx = Math.max(12, Math.min(28, pitch * scale)), wPx = Math.max(6, Math.min(pPx - 2, padW * scale)), mPx = mask * scale;
+  const cx = 370, cy = 102; let shapes = '';
+  if (pkg === 'sop') {
+    const n = 8, span = (n - 1) * pPx, xStart = cx - span / 2;
+    shapes += `<rect x="${xStart - 16}" y="${cy - 34}" width="${span + 32}" height="68" rx="6" fill="none" stroke="#DEE2E6" stroke-width="1.6"/><circle cx="${xStart}" cy="${cy + 20}" r="3.5" fill="#FFD43B"/>`;
+    for (let i = 0; i < n; i++) {
+      const px = xStart + i * pPx;
+      shapes += `<rect x="${px - wPx/2 - mPx}" y="${cy - 68 - mPx}" width="${wPx + 2*mPx}" height="${30 + 2*mPx}" rx="3" fill="rgba(55,178,77,0.28)" stroke="#40C057" stroke-dasharray="2 2"/><rect x="${px - wPx/2}" y="${cy - 68}" width="${wPx}" height="30" rx="2" fill="#E64980" stroke="#FCC2D7" stroke-width="0.8"/>`;
+      shapes += `<rect x="${px - wPx/2 - mPx}" y="${cy + 38 - mPx}" width="${wPx + 2*mPx}" height="${30 + 2*mPx}" rx="3" fill="rgba(55,178,77,0.28)" stroke="#40C057" stroke-dasharray="2 2"/><rect x="${px - wPx/2}" y="${cy + 38}" width="${wPx}" height="30" rx="2" fill="#E64980" stroke="#FCC2D7" stroke-width="0.8"/>`;
+    }
+  } else if (pkg === 'qfn') {
+    const n = 6, half = (n - 1) * pPx / 2 + 28, ep = half * 0.92, win = ep * 0.37;
+    shapes += `<rect x="${cx - half}" y="${cy - half}" width="${half*2}" height="${half*2}" rx="5" fill="none" stroke="#DEE2E6" stroke-width="1.5"/><rect x="${cx - ep/2}" y="${cy - ep/2}" width="${ep}" height="${ep}" rx="3" fill="#C2255C" opacity="0.85"/>`;
+    for (const dx of [-1, 1]) for (const dy of [-1, 1]) shapes += `<rect x="${cx + dx*ep*0.23 - win/2}" y="${cy + dy*ep*0.23 - win/2}" width="${win}" height="${win}" rx="2" fill="rgba(255,224,102,0.55)" stroke="#FFE066" stroke-dasharray="3 2"/>`;
+    for (let i = 0; i < n; i++) {
+      const off = (i - (n - 1) / 2) * pPx;
+      shapes += `<rect x="${cx + off - wPx/2}" y="${cy - half - 14}" width="${wPx}" height="18" rx="2" fill="#E64980"/><rect x="${cx + off - wPx/2}" y="${cy + half - 4}" width="${wPx}" height="18" rx="2" fill="#E64980"/><rect x="${cx - half - 14}" y="${cy + off - wPx/2}" width="18" height="${wPx}" rx="2" fill="#E64980"/><rect x="${cx + half - 4}" y="${cy + off - wPx/2}" width="18" height="${wPx}" rx="2" fill="#E64980"/>`;
+    }
+  } else {
+    const rows = ['A','B','C','D','E','F'], rBall = Math.max(4, wPx * 0.48), span = 5 * pPx;
+    shapes += `<rect x="${cx - span/2 - 22}" y="${cy - span/2 - 22}" width="${span + 44}" height="${span + 44}" rx="6" fill="none" stroke="#DEE2E6" stroke-width="1.5"/>`;
+    for (let r = 0; r < 6; r++) {
+      const py = cy - span/2 + r * pPx;
+      shapes += `<text x="${cx - span/2 - 30}" y="${py + 4}" text-anchor="end" font-size="10" fill="#ADB5BD">${rows[r]}</text>`;
+      for (let c = 0; c < 6; c++) {
+        const px = cx - span/2 + c * pPx;
+        if (r === 0) shapes += `<text x="${px}" y="${cy - span/2 - 27}" text-anchor="middle" font-size="10" fill="#ADB5BD">${c+1}</text>`;
+        shapes += `<circle cx="${px}" cy="${py}" r="${rBall + mPx*0.7}" fill="rgba(55,178,77,0.28)"/><circle cx="${px}" cy="${py}" r="${rBall}" fill="#E64980" stroke="#FCC2D7" stroke-width="0.7"/>`;
+      }
+    }
+  }
+  document.getElementById('fpSvg').innerHTML = `<rect x="10" y="8" width="720" height="189" rx="10" fill="#181C22" stroke="var(--hairline)"/>${shapes}<text x="26" y="30" font-size="11.5" font-weight="700" fill="#E9ECEF">封装预览 (${pkg.toUpperCase()})</text><text x="26" y="48" font-size="11" fill="#8CE99A">■ 虚线绿框：阻焊开窗范围</text><text x="26" y="65" font-size="11" fill="#FAA2C1">■ 粉红铜皮：SMD 焊盘</text>`;
+}
+
+// =========================================================================
+// 11. Interactive Demo 8: DRC Rule Conflict Evaluator
+// =========================================================================
+function renderRuleEval() {
+  const a = document.getElementById('ruleNetA').value, b = document.getElementById('ruleNetB').value, room = document.getElementById('ruleRoom').value;
+  let ruleName = '全局默认电气间隙规则', prio = '优先级 #4 (Default)', clearance = '0.20 mm (8 mil)', reason = '两条网络未命中专用安规或高速规则，回退至全局默认约束。', tone = 'tag-blue';
+  if (a === 'hv' || b === 'hv') {
+    ruleName = 'IEC 62368 高压类间安全间距 / 爬电规则'; prio = '优先级 #1 (最高安规锁)';
+    clearance = (a === 'hv' && b === 'hv') ? '2.50 mm (同高压火零线)' : '4.00 mm (初级高压对次级地)';
+    reason = '高压安规矩阵优先级高于任何局部密集区，严禁因进入 BGA 区域而缩减安规距离。'; tone = 'tag-red';
+  } else if (a === 'usb' && b === 'usb') {
+    ruleName = 'USB3 90Ω 差分对内耦合规则'; prio = '优先级 #2 (差分对规则)'; clearance = '0.15 mm 耦合距 / 邻线 ≥3W (0.45 mm)';
+    reason = '同属一对高速差分网络，优先按目标阻抗叠层计算出的耦合间距约束。'; tone = 'tag-teal';
+  } else if (room === 'bga') {
+    ruleName = 'BGA_FANOUT 局部区域缩紧规则'; prio = '优先级 #2 (区域 Room 规则)'; clearance = '0.10 mm (4 mil)';
+    reason = '位于 BGA 局部密集区，自动放宽最小间隙以便高密度扇出，离开该区自动恢复 0.20 mm。'; tone = 'tag-amber';
+  } else if (a === 'ddr' || b === 'ddr') {
+    ruleName = 'DDR4 高速信号防串扰 3W 间距规则'; prio = '优先级 #3 (网络类规则)'; clearance = '0.30 mm (3W 间距)';
+    reason = '高速信号类对邻近走线保持 3W 安全间距，降低并行总线串扰。'; tone = 'tag-green';
+  }
+  document.getElementById('ruleWinTag').className = 'tag ' + tone;
+  document.getElementById('ruleWinTag').textContent = prio;
+  document.getElementById('ruleEvalResult').innerHTML = `
+    <div class="mini-card"><h4>生效规则：${ruleName}</h4><p style="margin-top:6px;">${reason}</p></div>
+    <div class="mini-card" style="display:flex; flex-direction:column; justify-content:center;">
+      <div style="font-size:12px; color:var(--text-muted);">最终生效安全间距</div>
+      <div style="font-size:20px; font-weight:700; color:var(--accent); margin:4px 0;">${clearance}</div>
+      <div style="font-size:12px; color:var(--text-secondary);">所在板区：${room === 'bga' ? 'BGA_FANOUT 局部密集区' : '全板默认区'}</div>
+    </div>`;
+}
+
+// =========================================================================
+// 12. Shortcuts Reference Table Renderer
+// =========================================================================
+function renderShortcutsTable() {
+  const tbody = document.getElementById('scTableBody');
+  const tokens = (state.scQuery || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const filtered = state.shortcuts.filter(sc => {
+    if (state.scScope !== 'all' && sc.scope !== state.scScope) return false;
+    if (state.scOnlyCustom && !sc.customized) return false;
+    if (tokens.length) {
+      const hay = `${sc.title} ${sc.description} ${sc.shortcut} ${sc.category} ${sc.scope_label} ${sc.keywords || ''}`.toLowerCase();
+      if (!tokens.every(t => hay.includes(t))) return false;
+    }
+    return true;
+  });
+  document.getElementById('scCountBadge').textContent = `显示 ${filtered.length} / ${state.shortcuts.length} 条`;
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; padding:24px; color:var(--text-secondary);">没有符合当前筛选条件的快捷键。</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = filtered.map(sc => {
+    const customTag = sc.customized ? `<div style="margin-top:3px;"><span class="tag tag-amber">已自定义 (默认 ${escapeHtml(sc.default_shortcut || '无')})</span></div>` : '';
+    return `<tr>
+      <td><span class="tag tag-blue">${escapeHtml(sc.scope_label)}</span></td>
+      <td style="color:var(--text-secondary); font-size:12.5px;">${escapeHtml(sc.category)}</td>
+      <td><strong>${escapeHtml(sc.title)}</strong><div style="font-size:12px; color:var(--text-secondary);">${escapeHtml(sc.description)}</div></td>
+      <td><kbd>${escapeHtml(sc.shortcut)}</kbd>${customTag}</td>
+    </tr>`;
+  }).join('');
+}
+
+function redrawAllDemos() {
+  renderQsStep();
+  renderMouseDemo();
+  renderCrossProbeDemo();
+  renderModularDemo();
+  renderFlexDemo();
+  renderSchDemo();
+  renderTabDemo();
+  renderMeanderDemo();
+  renderFpDemo();
+  renderRuleEval();
+}
+
+// =========================================================================
+// 13. Event Wiring & Init
+// =========================================================================
+document.addEventListener('DOMContentLoaded', () => {
+  renderNav();
+  redrawAllDemos();
+  renderShortcutsTable();
+
+  try {
+    const qp = new URLSearchParams(window.location.search || '');
+    const t = qp.get('theme');
+    if (t === 'dark' || t === 'eyecare' || t === 'light') applyTheme(t);
+    const s = qp.get('section');
+    if (s) selectSection(s, qp.get('scope') || undefined);
+  } catch (e) {}
+
+  document.querySelectorAll('[data-theme-btn]').forEach(btn => btn.addEventListener('click', () => applyTheme(btn.getAttribute('data-theme-btn'))));
+  document.getElementById('fontDecBtn').addEventListener('click', () => setFontSize(state.fontSizePx - 1));
+  document.getElementById('fontIncBtn').addEventListener('click', () => setFontSize(state.fontSizePx + 1));
+  document.getElementById('menuToggleBtn').addEventListener('click', () => document.getElementById('sidebar').classList.toggle('open'));
+
+  const gs = document.getElementById('globalSearch');
+  gs.addEventListener('input', () => runGlobalSearch(gs.value));
+  document.getElementById('searchClearBtn').addEventListener('click', clearGlobalSearch);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === '/' && document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'SELECT') { e.preventDefault(); gs.focus(); }
+    else if (e.key === 'Escape' && gs.value) clearGlobalSearch();
+  });
+
+  document.querySelectorAll('#qsStepperTabs .step-tab').forEach(tab => tab.addEventListener('click', () => { state.qsStep = parseInt(tab.getAttribute('data-step'), 10) || 0; renderQsStep(); }));
+  document.querySelectorAll('#mouseBtns .filter-pill').forEach(btn => btn.addEventListener('click', () => { state.mouseMode = btn.getAttribute('data-mouse'); document.querySelectorAll('#mouseBtns .filter-pill').forEach(b => b.classList.toggle('active', b === btn)); renderMouseDemo(); }));
+  document.querySelectorAll('#cpTargetBtns .filter-pill').forEach(btn => btn.addEventListener('click', () => { state.cpTarget = btn.getAttribute('data-cp'); document.querySelectorAll('#cpTargetBtns .filter-pill').forEach(b => b.classList.toggle('active', b === btn)); renderCrossProbeDemo(); }));
+  document.querySelectorAll('#modStepBtns .filter-pill').forEach(btn => btn.addEventListener('click', () => { state.modStep = parseInt(btn.getAttribute('data-mod'), 10) || 0; document.querySelectorAll('#modStepBtns .filter-pill').forEach(b => b.classList.toggle('active', b === btn)); renderModularDemo(); }));
+  document.querySelectorAll('[data-sch-step]').forEach(btn => btn.addEventListener('click', () => { state.schStep = parseInt(btn.getAttribute('data-sch-step'), 10) || 0; document.querySelectorAll('[data-sch-step]').forEach(b => b.classList.toggle('active', b === btn)); renderSchDemo(); }));
+  document.getElementById('schLabelOffset').addEventListener('input', (e) => { state.schLabelOffset = parseInt(e.target.value, 10) || 0; renderSchDemo(); });
+  document.getElementById('tabCycleBtn').addEventListener('click', () => { state.tabStage = (state.tabStage + 1) % 3; renderTabDemo(); });
+  document.getElementById('tabResetBtn').addEventListener('click', () => { state.tabStage = 0; renderTabDemo(); });
+  document.querySelectorAll('[data-wave]').forEach(btn => btn.addEventListener('click', () => { state.meanderWave = btn.getAttribute('data-wave'); document.querySelectorAll('[data-wave]').forEach(b => b.classList.toggle('active', b === btn)); renderMeanderDemo(); }));
+  document.querySelectorAll('[data-side]').forEach(btn => btn.addEventListener('click', () => { state.meanderSide = btn.getAttribute('data-side'); document.querySelectorAll('[data-side]').forEach(b => b.classList.toggle('active', b === btn)); renderMeanderDemo(); }));
+  document.getElementById('meanderAmp').addEventListener('input', (e) => { state.meanderAmp = parseInt(e.target.value, 10) || 22; renderMeanderDemo(); });
+  document.getElementById('flexAngle').addEventListener('input', (e) => { state.flexAngle = parseInt(e.target.value, 10) || 0; renderFlexDemo(); });
+  document.querySelectorAll('#flexTypeSeg .seg-btn').forEach(btn => btn.addEventListener('click', () => { state.flexType = btn.getAttribute('data-flex'); document.querySelectorAll('#flexTypeSeg .seg-btn').forEach(b => b.classList.toggle('active', b === btn)); renderFlexDemo(); }));
+  document.getElementById('flexStiffener').addEventListener('change', (e) => { state.flexStiff = e.target.value; renderFlexDemo(); });
+  document.querySelectorAll('#fpPkgSeg .seg-btn').forEach(btn => btn.addEventListener('click', () => { state.fpPkg = btn.getAttribute('data-pkg'); document.querySelectorAll('#fpPkgSeg .seg-btn').forEach(b => b.classList.toggle('active', b === btn)); renderFpDemo(); }));
+  document.getElementById('fpPitch').addEventListener('input', (e) => { state.fpPitch = (parseInt(e.target.value, 10) || 65) / 100; renderFpDemo(); });
+  document.getElementById('fpWidth').addEventListener('input', (e) => { state.fpWidth = (parseInt(e.target.value, 10) || 32) / 100; renderFpDemo(); });
+  document.getElementById('fpMask').addEventListener('input', (e) => { state.fpMask = (parseInt(e.target.value, 10) || 5) / 100; renderFpDemo(); });
+  ['ruleNetA', 'ruleNetB', 'ruleRoom'].forEach(id => document.getElementById(id).addEventListener('change', renderRuleEval));
+  document.getElementById('scSearchInput').addEventListener('input', (e) => { state.scQuery = e.target.value; renderShortcutsTable(); });
+  document.getElementById('scOnlyCustom').addEventListener('change', (e) => { state.scOnlyCustom = !!e.target.checked; renderShortcutsTable(); });
+  document.querySelectorAll('#scScopeBar .filter-pill').forEach(btn => btn.addEventListener('click', () => { state.scScope = btn.getAttribute('data-scope'); document.querySelectorAll('#scScopeBar .filter-pill').forEach(b => b.classList.toggle('active', b === btn)); renderShortcutsTable(); }));
+});
+</script>
+</body>
+</html>

@@ -1023,6 +1023,8 @@ bool DS_DATA_MODEL::LoadDrawingSheet( const wxString& aFullFileName, wxString* a
         try
         {
             parser.Parse( this );
+            if( !aAppend )
+                m_loadedWksPath = aFullFileName;
         }
         catch( const IO_ERROR& ioe )
         {

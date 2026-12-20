@@ -334,8 +334,9 @@ LIXTEEN_AGENT_PANE::LIXTEEN_AGENT_PANE(wxWindow* aParent, LIXTEEN_WORKBENCH_HOST
         choiceOuter->Add(m_choiceScroll, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(6));
 
         m_choiceNoteCtrl = new wxTextCtrl(
-            m_choiceCard, wxID_ANY, wxEmptyString, wxDefaultPosition, FromDIP(wxSize(-1, 24)),
-            wxBORDER_SIMPLE | wxTE_PROCESS_ENTER);
+            m_choiceCard, wxID_ANY, wxEmptyString, wxDefaultPosition, FromDIP(wxSize(-1, 26)),
+            wxBORDER_THEME | wxTE_PROCESS_ENTER);
+        LixteenSetWindowFontRole(m_choiceNoteCtrl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
         m_choiceNoteCtrl->SetHint(wxString::FromUTF8("可选补充说明（留空则直接按所选发送）"));
         m_choiceNoteCtrl->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&)
         {
@@ -383,10 +384,7 @@ LIXTEEN_AGENT_PANE::LIXTEEN_AGENT_PANE(wxWindow* aParent, LIXTEEN_WORKBENCH_HOST
         auto* qHdr = new wxBoxSizer(wxHORIZONTAL);
         m_queueTitleLabel = new wxStaticText(
             m_queueCard, wxID_ANY, wxString::FromUTF8("待执行队列 (0)"));
-        wxFont qf = m_queueTitleLabel->GetFont();
-        qf.SetPointSize(std::max(8, qf.GetPointSize() - 1));
-        qf.SetWeight(wxFONTWEIGHT_BOLD);
-        m_queueTitleLabel->SetFont(qf);
+        LixteenSetWindowFontRole(m_queueTitleLabel, LIXTEEN_FONT_ROLE::BODY_SECONDARY, wxFONTWEIGHT_BOLD);
         qHdr->Add(m_queueTitleLabel, 1, wxALIGN_CENTER_VERTICAL);
 
         m_queueActionBtn = new lixteen::wb::MacToolbarButton(
@@ -486,9 +484,7 @@ LIXTEEN_AGENT_PANE::LIXTEEN_AGENT_PANE(wxWindow* aParent, LIXTEEN_WORKBENCH_HOST
     m_inputHintLabel = new wxStaticText(
         m_composerCard, wxID_ANY, wxString::FromUTF8("在此输入需求 (Ctrl+Enter)"),
         wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-    wxFont hintFont  = m_inputHintLabel->GetFont();
-    hintFont.SetPointSize(std::max(8, hintFont.GetPointSize() - 1));
-    m_inputHintLabel->SetFont(hintFont);
+    LixteenSetWindowFontRole(m_inputHintLabel, LIXTEEN_FONT_ROLE::CAPTION);
     m_inputHintLabel->SetMinSize(wxSize(0, -1));
     compHdrRow->Add(m_inputHintLabel, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
 
@@ -538,7 +534,8 @@ LIXTEEN_AGENT_PANE::LIXTEEN_AGENT_PANE(wxWindow* aParent, LIXTEEN_WORKBENCH_HOST
     compSizer->Add(compHdrRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(7));
 
     m_input = new wxTextCtrl(m_composerCard, wxID_ANY, wxEmptyString, wxDefaultPosition,
-                             FromDIP(wxSize(-1, 108)), wxTE_MULTILINE | wxTE_WORDWRAP | wxBORDER_NONE);
+                             FromDIP(wxSize(-1, 108)), wxTE_MULTILINE | wxTE_WORDWRAP | wxTE_RICH2 | wxBORDER_NONE);
+    LixteenSetWindowFontRole(m_input, LIXTEEN_FONT_ROLE::BODY_PRIMARY);
     m_input->SetToolTip(wxString::FromUTF8("输入设计需求：空闲时 Ctrl+Enter 发送；解析中 Ctrl+Enter 加入队列，Ctrl+Shift+Enter 立即整合发送"));
     m_input->Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& aEvt)
     {
@@ -586,9 +583,7 @@ LIXTEEN_AGENT_PANE::LIXTEEN_AGENT_PANE(wxWindow* aParent, LIXTEEN_WORKBENCH_HOST
     m_footerHint      = new wxStaticText(m_composerCard, wxID_ANY,
                                          wxString::FromUTF8("支持引用资料与联网查芯片手册"),
                                          wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-    wxFont footFont   = m_footerHint->GetFont();
-    footFont.SetPointSize(std::max(8, footFont.GetPointSize() - 1));
-    m_footerHint->SetFont(footFont);
+    LixteenSetWindowFontRole(m_footerHint, LIXTEEN_FONT_ROLE::CAPTION);
     m_footerHint->SetMinSize(wxSize(0, -1));
     compFootRow->Add(m_footerHint, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
 
@@ -638,7 +633,7 @@ LIXTEEN_AGENT_PANE::LIXTEEN_AGENT_PANE(wxWindow* aParent, LIXTEEN_WORKBENCH_HOST
     compSizer->Add(compFootRow, 0, wxEXPAND | wxALL, FromDIP(6));
 
     m_composerCard->SetSizer(compSizer);
-    root->Add(m_composerCard, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(6));
+    root->Add(m_composerCard, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(8));
 
     SetSizer(root);
     SetMinSize(FromDIP(wxSize(240, 280)));
@@ -2112,7 +2107,7 @@ void LIXTEEN_AGENT_PANE::updateComposerBorder()
     }
     const lixteen::wb::MacThemePalette pal    = lixteen::wb::GetMacPalette(m_darkTheme);
     const wxColour                     editBg = editBgColour();
-    m_composerCard->SetCardColours(editBg, m_inputFocused ? pal.accent : pal.textSecondary);
+    m_composerCard->SetCardColours(editBg, m_inputFocused ? pal.accent : pal.btnCapsuleBorder);
 }
 
 void LIXTEEN_AGENT_PANE::showReferenceMenu()

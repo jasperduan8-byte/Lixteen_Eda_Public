@@ -317,6 +317,11 @@ void SCH_EDIT_FRAME::doReCreateMenuBar()
     toolsMenu->AppendSeparator();
     toolsMenu->Add( SCH_ACTIONS::assignFootprints );
     toolsMenu->Add( SCH_ACTIONS::generateBOM );
+    toolsMenu->AppendSeparator();
+    toolsMenu->Add( SCH_ACTIONS::lixteenPackRepeatModule );
+    toolsMenu->Add( SCH_ACTIONS::lixteenConfigRepeatModule );
+    toolsMenu->Add( SCH_ACTIONS::lixteenFanoutModuleToPins );
+    toolsMenu->Add( SCH_ACTIONS::lixteenAuditRepeatModules );
     toolsMenu->Add( SCH_ACTIONS::generateBOMLegacy );
 
     toolsMenu->AppendSeparator();

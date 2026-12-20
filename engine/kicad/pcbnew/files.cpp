@@ -1643,6 +1643,19 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
 
     if( managedImport && converted )
     {
+        // Auto-expand page frame when an imported board exceeds/collides with the default sheet
+        // (preserves existing board coordinates whenever possible).
+        double minX = 0.0, minY = 0.0, maxX = 0.0, maxY = 0.0;
+        if( LixteenGetBoardContentBoxMm( minX, minY, maxX, maxY ) )
+        {
+            const PAGE_INFO& pi   = GetBoard()->GetPageSettings();
+            const auto       defs = lixteen::sch::GetActiveTitleBlockDefaults();
+            const auto       col  = lixteen::sch::EvaluateBoardFrameCollision(
+                    pi.GetWidthMM(), pi.GetHeightMM(), defs.config, true, minX, minY, maxX, maxY, true );
+            if( col.hitsTitleBlock || col.outsideFrame )
+                LixteenApplyQuickPageSize( "", false, 0.0, 0.0, "standard", true, nullptr );
+        }
+
         Prj().SetReadOnly( false );
         GetBoard()->SynchronizeNetsAndNetClasses( true );
         GetSettingsManager()->SaveProject();

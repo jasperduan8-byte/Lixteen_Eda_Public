@@ -29,6 +29,8 @@
 #include <tools/pcb_selection_tool.h>
 #include <board_design_settings.h>
 #include <drawing_sheet/ds_data_model.h>
+#include <drawing_sheet/ds_proxy_view_item.h>
+#include <pcb_draw_panel_gal.h>
 #include <filename_resolver.h>
 #include <pcbplot.h>
 #include <pcb_painter.h>
@@ -190,8 +192,10 @@ void PCB_EDIT_FRAME::SaveProjectLocalSettings()
     // save some local settings like appearance control settings
     saveProjectSettings();
 
-    // TODO: Can this be pulled out of BASE_SCREEN?
-    project.m_BoardDrawingSheetFile = BASE_SCREEN::m_DrawingSheetFileName;
+    // Keep project.m_BoardDrawingSheetFile authoritative for PCB (do not overwrite it with
+    // process-wide static BASE_SCREEN::m_DrawingSheetFileName which may belong to Schematic).
+    if( GetCanvas() && GetCanvas()->GetDrawingSheet() )
+        GetCanvas()->GetDrawingSheet()->SetDrawingSheetFile( project.m_BoardDrawingSheetFile );
 
     project.m_LayerPresets = m_appearancePanel->GetUserLayerPresets();
     project.m_Viewports = m_appearancePanel->GetUserViewports();

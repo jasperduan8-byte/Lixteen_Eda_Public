@@ -1,4 +1,6 @@
 #include "kicad_wb/lixteen_workbench_host_internal.h"
+#include "kicad_wb/lixteen_drc_config_dialog.h"
+#include "kicad_wb/lixteen_check_launcher_dialog.h"
 
 using namespace lixteen::wb::host_detail;
 
@@ -38,7 +40,7 @@ void LIXTEEN_WORKBENCH_HOST::RunLiveChecks(bool aRunErc, bool aRunDrc, bool aSho
 
     if (aRunDrc && openOrEnsurePlayer(FRAME_PCB_EDITOR, false))
     {
-        std::string payload;
+        std::string payload = "LIXTEEN_RUN_PCB_DRC:" + lixteen::pcb::SerializeDrcRunProfileJson(m_pcbDrcProfile);
         m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK,
                                              payload, m_managerFrame);
         auto drcEntries = lixteen::workbench::DeserializeEntriesPayload(payload);
@@ -92,6 +94,152 @@ void LIXTEEN_WORKBENCH_HOST::RunLiveChecks(bool aRunErc, bool aRunDrc, bool aSho
         std::string("检查完成 — 错误: ") + std::to_string(counts.errors) +
         " | 警告: " + std::to_string(counts.warnings) +
         " | 未连接: " + std::to_string(counts.unconnected));
+    m_managerFrame->SetStatusText(summary, 0);
+}
+
+void LIXTEEN_WORKBENCH_HOST::OpenPcbDrcConfigDialog()
+{
+    if (!m_managerFrame)
+    {
+        return;
+    }
+    if (!m_managerFrame->IsProjectActive())
+    {
+        RunLiveChecks(false, true, true);
+        return;
+    }
+
+    lixteen::wb::LixteenDrcConfigDialog dlg(m_managerFrame, m_pcbDrcProfile, IsDarkWorkbenchTheme());
+    if (dlg.ShowModal() != wxID_OK)
+    {
+        return;
+    }
+
+    const auto action = dlg.GetResultAction();
+    if (action == lixteen::wb::LixteenDrcConfigDialog::ResultAction::RunDrc)
+    {
+        m_pcbDrcProfile = dlg.GetProfile();
+        RunPcbDrcWithProfile(m_pcbDrcProfile, true);
+    }
+    else if (action == lixteen::wb::LixteenDrcConfigDialog::ResultAction::OpenBoardRules)
+    {
+        RunEditorAction(FRAME_PCB_EDITOR, "pcbnew.Control.boardSetup", true);
+    }
+    else if (action == lixteen::wb::LixteenDrcConfigDialog::ResultAction::ClearMarkers)
+    {
+        ClearPcbOnlineDrc();
+    }
+}
+
+void LIXTEEN_WORKBENCH_HOST::RunPcbDrcWithProfile(const lixteen::pcb::DrcRunProfile& aProfile,
+                                                  bool                               aShowInspectorPane)
+{
+    m_pcbDrcProfile = aProfile;
+    RunLiveChecks(false, true, aShowInspectorPane);
+}
+
+void LIXTEEN_WORKBENCH_HOST::SyncExistingPcbDrcToSidebar(bool aShowInspectorPane)
+{
+    if (!m_managerFrame || !m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+    {
+        return;
+    }
+    std::string payload = "LIXTEEN_COLLECT_EXISTING_PCB_DRC";
+    m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK,
+                                         payload, m_managerFrame);
+    auto drcEntries = lixteen::workbench::DeserializeEntriesPayload(payload);
+    m_messagesBoard.ReplaceSource(lixteen::workbench::DiagnosticSource::Drc,
+                                  std::move(drcEntries));
+    if (m_checkInspectorPane)
+    {
+        m_checkInspectorPane->MarkChecksExecuted();
+    }
+    if (aShowInspectorPane)
+    {
+        ShowCheckInspectorPane(-1);
+    }
+    RefreshDiagnosticViews();
+}
+
+void LIXTEEN_WORKBENCH_HOST::OpenInteractiveDrcDialog()
+{
+    OpenPcbDrcConfigDialog();
+}
+
+void LIXTEEN_WORKBENCH_HOST::OpenInteractiveErcDialog()
+{
+    if (!m_managerFrame)
+    {
+        return;
+    }
+    if (!m_managerFrame->IsProjectActive())
+    {
+        LixteenShowMessageBox(
+            wxString::FromUTF8("请先打开或新建一个工程，再运行原理图电气规则检查 (ERC)。"),
+            wxString::FromUTF8("原理图电气规则检查 (ERC)"),
+            wxOK | wxICON_INFORMATION,
+            m_managerFrame);
+        return;
+    }
+
+    lixteen::wb::LIXTEEN_CHECK_LAUNCHER_DIALOG dlg(
+        m_managerFrame, this, lixteen::wb::CheckLauncherMode::SchematicErc);
+    if (dlg.ShowModal() != wxID_OK)
+    {
+        return;
+    }
+
+    const auto req = dlg.BuildErcRequest();
+    const int  previousTabSelection = m_notebook ? m_notebook->GetSelection() : wxNOT_FOUND;
+
+    if (openOrEnsurePlayer(FRAME_SCH, false))
+    {
+        nlohmann::json j = {
+            {"enabled_groups", req.enabled_groups},
+            {"current_sheet_only", req.current_sheet_only},
+        };
+        std::string payload = "LIXTEEN_RUN_ERC_SELECTIVE:" + j.dump();
+        m_managerFrame->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK,
+                                             payload, m_managerFrame);
+        auto ercEntries = lixteen::workbench::DeserializeEntriesPayload(payload);
+        m_messagesBoard.ReplaceSource(lixteen::workbench::DiagnosticSource::Erc,
+                                      std::move(ercEntries));
+    }
+
+    if (m_notebook && previousTabSelection != wxNOT_FOUND &&
+        previousTabSelection < static_cast<int>(m_notebook->GetPageCount()) &&
+        m_notebook->GetSelection() != previousTabSelection)
+    {
+        m_notebook->ChangeSelection(static_cast<size_t>(previousTabSelection));
+        OnNotebookPageChanged();
+    }
+
+    if (m_checkInspectorPane)
+    {
+        m_checkInspectorPane->MarkChecksExecuted();
+    }
+
+    const auto   counts    = m_messagesBoard.Counts(lixteen::workbench::DiagnosticSource::Erc);
+    const size_t warnTotal = counts.warnings + counts.unconnected;
+    const std::string checkDetail =
+        "错误: " + std::to_string(counts.errors) +
+        " · 警告: " + std::to_string(counts.warnings);
+    const auto sumSev =
+        counts.errors > 0 ? lixteen::workbench::DiagnosticSeverity::Error
+                          : (warnTotal > 0 ? lixteen::workbench::DiagnosticSeverity::Warning
+                                           : lixteen::workbench::DiagnosticSeverity::Info);
+    AppendSystemConsoleMessage(
+        sumSev,
+        (counts.errors == 0 && warnTotal == 0) ? "check_summary_clean" : "check_summary",
+        "原理图 ERC 检查完成（已选 " + std::to_string(dlg.SelectedItemCount()) + " 项）",
+        checkDetail);
+
+    ShowCheckInspectorPane(-1);
+    RefreshDiagnosticViews();
+
+    const wxString summary = wxString::FromUTF8(
+        std::string("ERC 检查完成 — 错误: ") + std::to_string(counts.errors) +
+        " | 警告: " + std::to_string(counts.warnings));
     m_managerFrame->SetStatusText(summary, 0);
 }
 

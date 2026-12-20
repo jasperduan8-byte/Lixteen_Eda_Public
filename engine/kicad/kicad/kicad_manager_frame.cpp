@@ -96,6 +96,10 @@
 #include <ApplicationServices/ApplicationServices.h>
 #endif
 
+#ifdef __WXMSW__
+#include <wx/msw/wrapwin.h>
+#endif
+
 #include "kicad_manager_frame.h"
 #include "settings/kicad_settings.h"
 
@@ -268,6 +272,14 @@ KICAD_MANAGER_FRAME::KICAD_MANAGER_FRAME( wxWindow* parent, const wxString& titl
     Pgm().RegisterLibraryLoadStatusBar( (KISTATUSBAR*) GetStatusBar() );
     GetStatusBar()->SetFont( KIUI::GetStatusFont( this ) );
 
+    // Detach the unused outer KiCad status bar from wxFrame client-area sizing so wxMSW never
+    // reserves an empty ~28px blank strip along the bottom edge of the workbench. All live
+    // coordinates, sheet tabs, and grid controls live in LIXTEEN_EDITOR_BOTTOM_STRIP.
+    m_detachedStatusBar = GetStatusBar();
+    SetStatusBar( nullptr );
+    if( m_detachedStatusBar )
+        m_detachedStatusBar->Hide();
+
     // Set custom Lixteen EDA squircle icon bundle (16..256 px)
     LixteenApplyAppWindowIcon( this );
 
@@ -424,6 +436,15 @@ KICAD_MANAGER_FRAME::KICAD_MANAGER_FRAME( wxWindow* parent, const wxString& titl
     Bind( wxEVT_AUI_PANE_CLOSE,
           [this]( wxAuiManagerEvent& aEvent )
           {
+              if( m_lixteenLeftDockHost && m_lixteenHost &&
+                  aEvent.GetPane() && aEvent.GetPane()->window == m_lixteenLeftDockHost )
+              {
+                  if( m_lixteenHost->CloseActiveLeftDockTab() )
+                  {
+                      aEvent.Veto();
+                      return;
+                  }
+              }
               aEvent.Skip();
               CallAfter(
                   [this]()
@@ -612,9 +633,12 @@ KICAD_MANAGER_FRAME::~KICAD_MANAGER_FRAME()
     m_lixteenHost.reset();
     clearCachedDocMenus();
 
-    Pgm().GetBackgroundJobMonitor().UnregisterStatusBar( (KISTATUSBAR*) GetStatusBar() );
-    Pgm().GetNotificationsManager().UnregisterStatusBar( (KISTATUSBAR*) GetStatusBar() );
-    Pgm().UnregisterLibraryLoadStatusBar( (KISTATUSBAR*) GetStatusBar() );
+    if( KISTATUSBAR* sb = static_cast<KISTATUSBAR*>( GetStatusBar() ? GetStatusBar() : m_detachedStatusBar ) )
+    {
+        Pgm().GetBackgroundJobMonitor().UnregisterStatusBar( sb );
+        Pgm().GetNotificationsManager().UnregisterStatusBar( sb );
+        Pgm().UnregisterLibraryLoadStatusBar( sb );
+    }
 
     // Shutdown all running tools
     if( m_toolManager )
@@ -1056,6 +1080,7 @@ bool KICAD_MANAGER_FRAME::canCloseWindow( wxCloseEvent& aEvent )
 {
     if( m_lixteenHost && m_lixteenHost->IsPendingUpdateRestart() )
     {
+        m_lixteenHost->SetAppClosing( true );
         m_lixteenHost->SaveResumeSessionSnapshot( false, true );
         Kiway().PlayersClose( true );
         aEvent.StopPropagation();
@@ -1092,6 +1117,34 @@ bool KICAD_MANAGER_FRAME::canCloseWindow( wxCloseEvent& aEvent )
         }
     }
 
+    // Mark app closing while CloseProject runs so CloseProject neither re-stages already-confirmed
+    // dirty docs nor queues SwitchToWorkspaceProject() for a second open workspace project.
+    bool hidEarlyForExit = false;
+    if( m_lixteenHost )
+    {
+        m_lixteenHost->SetAppClosing( true );
+
+        // All embedded schematic/PCB edits were already confirmed in ConfirmSaveModifiedDocumentsBeforeClose().
+        // When no standalone non-embedded sub-editor is open to show its own prompt, hide the main window
+        // and clear its taskbar button BEFORE tearing down large 14-layer boards / local history so closing
+        // feels instantaneous (< 50 ms) instead of freezing the UI during teardown.
+        const bool hasStandaloneSubEditor =
+                Kiway().Player( FRAME_FOOTPRINT_EDITOR, false ) != nullptr
+                || Kiway().Player( FRAME_SCH_SYMBOL_EDITOR, false ) != nullptr
+                || Kiway().Player( FRAME_PL_EDITOR, false ) != nullptr
+                || Kiway().Player( FRAME_GERBER, false ) != nullptr;
+
+        if( !hasStandaloneSubEditor )
+        {
+            hidEarlyForExit = true;
+            Show( false );
+#ifdef __WXMSW__
+            if( HWND hwnd = static_cast<HWND>( GetHWND() ) )
+                ::ShowWindow( hwnd, SW_HIDE );
+#endif
+        }
+    }
+
     // CloseProject will close any open editors without re-prompting (already confirmed above).
     if( CloseProject( m_lixteenHost == nullptr ) )
     {
@@ -1105,6 +1158,18 @@ bool KICAD_MANAGER_FRAME::canCloseWindow( wxCloseEvent& aEvent )
     }
     else
     {
+        if( m_lixteenHost )
+            m_lixteenHost->SetAppClosing( false );
+
+        if( hidEarlyForExit )
+        {
+            Show( true );
+#ifdef __WXMSW__
+            if( HWND hwnd = static_cast<HWND>( GetHWND() ) )
+                ::ShowWindow( hwnd, SW_SHOW );
+#endif
+        }
+
         if( aEvent.CanVeto() )
             aEvent.Veto();
 
@@ -1131,10 +1196,37 @@ void KICAD_MANAGER_FRAME::doCloseWindow()
     }
 #endif
 
-    m_projectTreePane->Show( false );
     Pgm().m_Quitting = true;
 
+    // Prepare workbench host before Destroy(): unbind wxTheApp hooks (avoiding WM_ACTIVATEAPP
+    // use-after-free during ::DestroyWindow), stop timers, dismiss floating overlays, and
+    // force-destroy any hidden/modeless top-level windows (Parts Studio, Help Center, tooltip
+    // frames) so wxTopLevelWindowBase::IsLastBeforeExit() never vetoes main-loop exit.
+    if( m_lixteenHost )
+        m_lixteenHost->PrepareForWindowDestroy();
+
+    if( m_projectTreePane )
+        m_projectTreePane->Show( false );
+
+    // Synchronously hide the main frame & dismiss its Windows taskbar entry right away.
+    // wxTopLevelWindowBase::Destroy() intentionally skips Hide() when this is the last visible
+    // top-level window, which otherwise keeps the window & taskbar icon alive during teardown.
+    Show( false );
+#ifdef __WXMSW__
+    if( HWND hwnd = static_cast<HWND>( GetHWND() ) )
+    {
+        ::ShowWindow( hwnd, SW_HIDE );
+    }
+#endif
+
     Destroy();
+
+    // Explicitly wake the event loop so wxAppBase::ProcessIdle() -> DeletePendingObjects()
+    // runs immediately without waiting for another mouse/taskbar message.
+    wxWakeUpIdle();
+#ifdef __WXMSW__
+    ::PostThreadMessageW( ::GetCurrentThreadId(), WM_NULL, 0, 0 );
+#endif
 
 #ifdef _WINDOWS_
     lock_close_event = 0;   // Reenable event management
@@ -1177,11 +1269,13 @@ bool KICAD_MANAGER_FRAME::CloseProject( bool aSave )
     m_lixteenAutoOpenNewProject = false;
 
     const bool isSwitching = ( m_lixteenHost && m_lixteenHost->IsProjectSwitchInProgress() );
+    const bool appClosing  = m_isClosing || Pgm().m_Quitting
+                             || ( m_lixteenHost && m_lixteenHost->IsAppClosing() );
 
     // Under Lixteen workbench, never show save prompts during project switch or single-project close;
     // silently stage dirty editors into private session storage so the user can switch seamlessly
     // and decide save/discard once in the unified exit dialog when closing the software.
-    if( m_lixteenHost && m_active_project && !m_isClosing && !Pgm().m_Quitting )
+    if( m_lixteenHost && m_active_project && !appClosing )
     {
         m_lixteenHost->StageActiveProjectModifiedDocuments();
     }
@@ -1191,12 +1285,14 @@ bool KICAD_MANAGER_FRAME::CloseProject( bool aSave )
 
     const wxString closedProjectFile = m_active_project ? Prj().GetProjectFullName() : wxString();
 
-    // Abort any in-progress background load, since the threads depend on the project not changing
-    KIFACE *schface = Kiway().KiFACE( KIWAY::FACE_SCH );
-    schface->CancelPreload();
+    // Abort any in-progress background load, since the threads depend on the project not changing.
+    // Pass doLoad=false so closing never cold-loads an unused KIFACE DLL just to cancel preload,
+    // and guard against null if the KIFACE was never loaded.
+    if( KIFACE* schface = Kiway().KiFACE( KIWAY::FACE_SCH, false ) )
+        schface->CancelPreload();
 
-    KIFACE *pcbface = Kiway().KiFACE( KIWAY::FACE_PCB );
-    pcbface->CancelPreload();
+    if( KIFACE* pcbface = Kiway().KiFACE( KIWAY::FACE_PCB, false ) )
+        pcbface->CancelPreload();
 
     // Save the project file for the currently loaded project.
     if( m_active_project )
@@ -1244,8 +1340,16 @@ bool KICAD_MANAGER_FRAME::CloseProject( bool aSave )
 
             if( limit > 0 )
             {
-                WX_PROGRESS_REPORTER reporter( this, _( "Local History" ), 3, PR_NO_ABORT );
-                Kiway().LocalHistory().EnforceSizeLimit( Prj().GetProjectPath(), (size_t) limit, &reporter );
+                if( appClosing )
+                {
+                    // Never flash a stray modal progress dialog over an already-hidden exiting frame.
+                    Kiway().LocalHistory().EnforceSizeLimit( Prj().GetProjectPath(), (size_t) limit, nullptr );
+                }
+                else
+                {
+                    WX_PROGRESS_REPORTER reporter( this, _( "Local History" ), 3, PR_NO_ABORT );
+                    Kiway().LocalHistory().EnforceSizeLimit( Prj().GetProjectPath(), (size_t) limit, &reporter );
+                }
             }
         }
 
@@ -1280,7 +1384,7 @@ bool KICAD_MANAGER_FRAME::CloseProject( bool aSave )
 
         if( !m_lixteenHost->IsProjectSwitchInProgress() && !closedProjectFile.IsEmpty() )
         {
-            const bool autoActivateNext = ( !m_isClosing && !Pgm().m_Quitting );
+            const bool autoActivateNext = !appClosing;
             m_lixteenHost->OnActiveProjectClosed(
                     std::filesystem::path( closedProjectFile.wc_str() ), autoActivateNext );
         }
@@ -1479,6 +1583,9 @@ bool KICAD_MANAGER_FRAME::LoadProject( const wxFileName& aProjectFileName )
     // Always start with the apps page (skip during outer Lixteen project switch to avoid Welcome flash)
     if( !wasOuterProjectSwitch )
         m_notebook->SetSelection( 0 );
+
+    if( m_lixteenHost )
+        m_lixteenHost->FlushUiBeforeBlockingLoad();
 
     // Rebuild the list of watched paths.
     // however this is possible only when the main loop event handler is running,
@@ -2000,6 +2107,12 @@ void KICAD_MANAGER_FRAME::onToolbarSizeChanged()
 
 void KICAD_MANAGER_FRAME::ToggleMessagesPane()
 {
+    if( m_lixteenHost )
+    {
+        m_lixteenHost->ToggleMessagesPane();
+        return;
+    }
+
     if( !m_lixteenMessagesPane )
         return;
 
@@ -2008,14 +2121,15 @@ void KICAD_MANAGER_FRAME::ToggleMessagesPane()
     {
         pane.Show( !pane.IsShown() );
         m_auimgr.Update();
-        if( m_lixteenHost )
-            m_lixteenHost->SyncToolbarChromeState();
     }
 }
 
 
 bool KICAD_MANAGER_FRAME::MessagesPaneShown() const
 {
+    if( m_lixteenHost )
+        return m_lixteenHost->IsMessagesPaneShown();
+
     if( !m_lixteenMessagesPane )
         return false;
 
@@ -2125,6 +2239,12 @@ void KICAD_MANAGER_FRAME::OnUpdateProjectTreePaneMenu( wxUpdateUIEvent& aEvent )
 
 void KICAD_MANAGER_FRAME::SetAgentPaneShown( bool aShow )
 {
+    if( m_lixteenHost )
+    {
+        m_lixteenHost->SetAgentPaneShown( aShow );
+        return;
+    }
+
     if( !m_lixteenAgentPane )
         return;
 
@@ -2132,17 +2252,11 @@ void KICAD_MANAGER_FRAME::SetAgentPaneShown( bool aShow )
     if( pane.IsOk() )
     {
         if( aShow )
-        {
-            if( m_lixteenHost )
-                lixteen::wb::SyncWindowSubtreeExplorerTheme( m_lixteenAgentPane, m_lixteenHost->IsDarkWorkbenchTheme() );
             m_lixteenAgentPane->RefreshPaneState();
-        }
 
         // Right Dock is dedicated exclusively to AI Design Assistant; never auto-hide left dock tabs.
         pane.Show( aShow );
         m_auimgr.Update();
-        if( m_lixteenHost )
-            m_lixteenHost->SyncToolbarChromeState();
     }
 }
 
@@ -2155,6 +2269,9 @@ void KICAD_MANAGER_FRAME::ToggleAgentPane()
 
 bool KICAD_MANAGER_FRAME::AgentPaneShown() const
 {
+    if( m_lixteenHost )
+        return m_lixteenHost->IsAgentPaneShown();
+
     if( !m_lixteenAgentPane )
         return false;
 
@@ -2392,6 +2509,15 @@ void KICAD_MANAGER_FRAME::OnUpdateMcpServerMenu( wxUpdateUIEvent& aEvent )
 
 void KICAD_MANAGER_FRAME::ToggleLocalHistory()
 {
+    if( m_lixteenHost )
+    {
+        const bool show = !m_lixteenHost->IsLocalHistoryPaneShown();
+        if( show && m_historyPane )
+            m_historyPane->RefreshHistory( Prj().GetProjectPath() );
+        m_lixteenHost->SetLocalHistoryPaneShown( show );
+        return;
+    }
+
     wxAuiPaneInfo& pane = m_auimgr.GetPane( m_historyPane );
     bool show = !pane.IsShown();
     pane.Show( show );
@@ -2421,6 +2547,9 @@ void KICAD_MANAGER_FRAME::RestoreCommitFromHistory( const wxString& aHash )
 
 bool KICAD_MANAGER_FRAME::HistoryPanelShown()
 {
+    if( m_lixteenHost )
+        return m_lixteenHost->IsLocalHistoryPaneShown();
+
     return m_historyPane && m_auimgr.GetPane( m_historyPane ).IsShown();
 }
 
@@ -2953,8 +3082,15 @@ void KICAD_MANAGER_FRAME::OnLixteenMenuCommand( wxCommandEvent& aEvent )
     case ID_LIXTEEN_PCB_STEP:
         m_lixteenHost->RunEditorAction( FRAME_PCB_EDITOR, "pcbnew.EditorControl.exportSTEP", true );
         break;
+    case ID_LIXTEEN_EXPORT_PROJECT_PDF_CENTER:
+    {
+        const bool isPcbActive =
+                ( m_lixteenHost->ActiveDocumentKind() == lixteen::workbench::DocumentKind::Pcb );
+        m_lixteenHost->OpenProjectPdfExportDialog( true, true, isPcbActive ? 1 : 0 );
+        break;
+    }
     case ID_LIXTEEN_EXPORT_SCH_PDF:
-        m_lixteenHost->PromptExportSchematicPdf();
+        m_lixteenHost->PromptQuickExportAllSchematicPdf();
         break;
     case ID_LIXTEEN_EXPORT_PCB_REFDES_PDF:
         m_lixteenHost->PromptExportPcbAssemblyRefDesPdf();
@@ -3313,9 +3449,10 @@ void KICAD_MANAGER_FRAME::FinalizeInitialWorkbenchLayout()
             if( m_lixteenHost )
                 m_lixteenHost->SyncActiveTabLayout( true );
             Layout();
-            Refresh();
+            Refresh( true );
             if( m_lixteenHost )
             {
+                m_lixteenHost->FlushUiBeforeBlockingLoad();
                 m_lixteenHost->MaybeRestoreResumeSessionOnStartup();
                 m_lixteenHost->StartStartupUpdateCheck();
             }
