@@ -1,0 +1,26 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "lixteen-core-msvc",
+      "displayName": "Lixteen C++20 Core (Standalone MSVC)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/.local/build/lixteen-standalone",
+      "sourceDir": "${sourceDir}/src/lixteen",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "lixteen-core-msvc",
+      "configurePreset": "lixteen-core-msvc"
+    }
+  ]
+}

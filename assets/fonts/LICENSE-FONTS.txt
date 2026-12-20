@@ -1,0 +1,20 @@
+Lixteen EDA 2.0 Bundled Open-Source Fonts License Notice
+=======================================================
+
+1. Sarasa UI SC (Sarasa Gothic / 更纱黑体)
+   Files: SarasaUiSC-Regular.ttf, SarasaUiSC-Bold.ttf
+   Upstream: https://github.com/be5invis/Sarasa-Gothic (v1.0.44)
+   License: SIL Open Font License 1.1 (OFL-1.1)
+
+2. Inter
+   Files: Inter-Regular.ttf, Inter-Bold.ttf
+   Upstream: https://github.com/rsms/inter (v4.1)
+   License: SIL Open Font License 1.1 (OFL-1.1)
+
+3. osifont (ISO 3098 CAD / Technical Drawing Font)
+   File: osifont.ttf
+   Upstream: https://github.com/hikikomori82/osifont
+   License: GNU GPLv3 (with font exception) / LGPLv2.1+
+
+These fonts are registered strictly per-process as private application fonts
+at runtime and bundled under `share/kicad/fonts/`.

@@ -1,0 +1,4 @@
+#define RC_VER_FILE_DESCRIPTION "Lixteen EDA Schematic Editor"
+#define RC_VER_INTERNALNAME "_eeschema"
+#define RC_VER_ORIGINALFILENAME "_eeschema.dll"
+#include "kiwin32-dll.rc"

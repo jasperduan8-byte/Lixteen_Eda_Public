@@ -1,0 +1,10 @@
+#include "resource.h"
+
+IDI_APP_PCBNEW_ICON ICON "../../../assets/icons/lixteen_app.ico"
+IDI_FILE_FOOTPRINT_ICON ICON "../resources/bitmaps_png/icons/fileicon_footprint.ico"
+IDI_FILE_PCB_ICON ICON "../resources/bitmaps_png/icons/fileicon_pcb.ico"
+
+#define RC_VER_FILE_DESCRIPTION "Lixteen EDA PCB Editor"
+#define RC_VER_INTERNALNAME "pcbnew"
+#define RC_VER_ORIGINALFILENAME "pcbnew.exe"
+#include "kiwin32.rc"

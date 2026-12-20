@@ -1,0 +1,4 @@
+#define RC_VER_FILE_DESCRIPTION "Lixteen EDA Gerber Viewer"
+#define RC_VER_INTERNALNAME "_gerbview"
+#define RC_VER_ORIGINALFILENAME "_gerbview.dll"
+#include "kiwin32-dll.rc"

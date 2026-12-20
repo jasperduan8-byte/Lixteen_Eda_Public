@@ -1,0 +1,8 @@
+#include "resource.h"
+
+IDI_APP_GERBVIEW_ICON ICON "../../../assets/icons/lixteen_app.ico"
+
+#define RC_VER_FILE_DESCRIPTION "Lixteen EDA Gerber Viewer"
+#define RC_VER_INTERNALNAME "gerbview"
+#define RC_VER_ORIGINALFILENAME "gerbview.exe"
+#include "kiwin32.rc"

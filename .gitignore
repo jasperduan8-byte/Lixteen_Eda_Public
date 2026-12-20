@@ -1,0 +1,34 @@
+# Local toolchains, build trees, and caches
+/.local/
+/.venv/
+/build/
+/out/
+/install/
+/dist/
+/dist-installer/
+/vcpkg_installed/
+/engine/kicad/build/
+/engine/kicad/vcpkg_installed/
+/src/lixteen/build/
+
+# IDE and compiler artifacts
+.vs/
+.vscode/
+CMakeUserPresets.json
+*.obj
+*.pdb
+*.pch
+*.ilk
+*.exp
+*.log
+__pycache__/
+*.py[cod]
+
+# Local secrets and shortcuts
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.lnk

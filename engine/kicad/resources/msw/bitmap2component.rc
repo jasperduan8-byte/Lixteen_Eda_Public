@@ -1,0 +1,8 @@
+#include "resource.h"
+
+IDI_APP_BITMAP2COMPONENT_ICON ICON "../../../assets/icons/lixteen_app.ico"
+
+#define RC_VER_FILE_DESCRIPTION "Lixteen EDA Image Converter"
+#define RC_VER_INTERNALNAME "bitmap2component"
+#define RC_VER_ORIGINALFILENAME "bitmap2component.exe"
+#include "kiwin32.rc"
