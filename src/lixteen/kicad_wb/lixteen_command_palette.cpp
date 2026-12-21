@@ -640,7 +640,7 @@ protected:
 
     wxCoord OnMeasureItem(size_t) const override
     {
-        return FromDIP(44);
+        return FromDIP(LixteenScaleUiDip(52));
     }
 
 private:

@@ -42,6 +42,7 @@
 
 #include <wx/choicdlg.h>
 #include <wx/msgdlg.h>
+#include <wx/wupdlock.h>
 #include <eda_list_dialog.h>
 
 #include <list>
@@ -569,6 +570,7 @@ wxChoice* PANEL_SETUP_LAYERS::getChoice( PCB_LAYER_ID aLayer )
 
 bool PANEL_SETUP_LAYERS::TransferDataToWindow()
 {
+    wxWindowUpdateLocker lock( this );
     m_enabledLayers = m_pcb->GetEnabledLayers();
 
     // Rescue may be enabled, but should not be shown in this dialog
@@ -592,6 +594,7 @@ bool PANEL_SETUP_LAYERS::TransferDataToWindow()
 
 void PANEL_SETUP_LAYERS::SyncCopperLayers( int aNumCopperLayers )
 {
+    wxWindowUpdateLocker lock( this );
     BOARD* savedBoard = m_pcb;
     BOARD  temp;
 

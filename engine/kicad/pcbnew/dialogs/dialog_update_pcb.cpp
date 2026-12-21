@@ -549,13 +549,13 @@ protected:
     wxCoord OnMeasureItem( size_t aRow ) const override
     {
         if( aRow >= m_rows.size() )
-            return FromDIP( 36 );
+            return FromDIP( LixteenScaleUiDip( 38 ) );
 
         const DisplayRow& row = m_rows[ aRow ];
         if( row.kind == RowKind::EmptyState )
             return FromDIP( 180 );
         if( row.kind == RowKind::GroupHeader )
-            return FromDIP( 32 );
+            return FromDIP( LixteenScaleUiDip( 34 ) );
 
         if( m_owner && row.entryIndex < m_owner->m_entries.size() )
         {
@@ -565,10 +565,10 @@ protected:
                   e.executeState == EcoExecuteState::Failed ) &&
                 !e.runtimeDetail.IsEmpty() )
             {
-                return FromDIP( 54 );
+                return FromDIP( LixteenScaleUiDip( 60 ) );
             }
         }
-        return FromDIP( 38 );
+        return FromDIP( LixteenScaleUiDip( 40 ) );
     }
 
     void OnDrawBackground( wxDC& aDc, const wxRect& aRect, size_t aRow ) const override
@@ -728,7 +728,8 @@ private:
                                    aEntry.executeState == EcoExecuteState::Failed ) &&
                                  !aEntry.runtimeDetail.IsEmpty();
 
-        const int primaryMidY = showSubLine ? ( aRect.y + FromDIP( 17 ) ) : ( aRect.y + aRect.height / 2 );
+        const int primaryMidY = showSubLine ? ( aRect.y + FromDIP( LixteenScaleUiDip( 18 ) ) )
+                                            : ( aRect.y + aRect.height / 2 );
 
         // 1) Checkbox
         const int cbSize = FromDIP( 15 );
@@ -782,7 +783,8 @@ private:
             aDc.SetTextForeground( isFail ? aPal.accentRedSoftFg : aPal.accentAmberSoftFg );
             const wxString reasonStr = wxControl::Ellipsize( aEntry.runtimeDetail, aDc, wxELLIPSIZE_END,
                                                              aCols.wDesc + aCols.wVal - FromDIP( 16 ) );
-            aDc.DrawText( reasonStr, aRect.x + aCols.xDesc, aRect.y + FromDIP( 31 ) );
+            const int subY = std::max( aRect.y + FromDIP( 30 ), primaryMidY + dh / 2 + FromDIP( 4 ) );
+            aDc.DrawText( reasonStr, aRect.x + aCols.xDesc, subY );
         }
 
         // 5) Validate Status Column (🟢 green pass / 🔴 red fail / 🟡 warning / ⚪ pending or skipped)

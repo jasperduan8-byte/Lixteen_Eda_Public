@@ -147,6 +147,11 @@ LixteenUpdateDialog::LixteenUpdateDialog(wxWindow* aParent, Options aOptions)
     {
         m_options.current_version = std::string(lixteen::kVersion);
     }
+    if (m_options.current_hotfix_rev < 0)
+    {
+        m_options.current_hotfix_rev =
+            lixteen::update::DetectCurrentProcessHotfixRev(m_options.current_version);
+    }
 
     SetClientSize(wxSize(FromDIP(520), FromDIP(390)));
     SetEscapeId(wxID_CANCEL);
@@ -170,9 +175,14 @@ LixteenUpdateDialog::LixteenUpdateDialog(wxWindow* aParent, Options aOptions)
     topLine->Add(m_statusBadge, 0, wxALIGN_CENTER_VERTICAL);
     titleCol->Add(topLine, 0, wxBOTTOM, FromDIP(4));
 
+    const std::string curVerDisp =
+        m_options.current_hotfix_rev > 0
+            ? ("v" + m_options.current_version + " (热补丁 #" +
+               std::to_string(m_options.current_hotfix_rev) + ")")
+            : ("v" + m_options.current_version);
     m_subtitleLbl = new wxStaticText(
         this, wxID_ANY,
-        wxString::FromUTF8("当前版本 v" + m_options.current_version + " · 正式稳定版通道"));
+        wxString::FromUTF8("当前版本 " + curVerDisp + " · 正式稳定版通道"));
     titleCol->Add(m_subtitleLbl, 0);
     headerRow->Add(titleCol, 1, wxALIGN_CENTER_VERTICAL);
     root->Add(headerRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(18));
@@ -224,7 +234,8 @@ LixteenUpdateDialog::LixteenUpdateDialog(wxWindow* aParent, Options aOptions)
     m_skipBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
         if (m_options.on_skip_version && !m_checkResult.manifest.version.empty())
         {
-            m_options.on_skip_version(m_checkResult.manifest.version);
+            m_options.on_skip_version(lixteen::update::FormatUpdateReleaseKey(
+                m_checkResult.manifest.version, m_checkResult.manifest.hotfix_rev));
         }
         requestCancelWorker();
         EndModal(wxID_IGNORE);
@@ -359,9 +370,11 @@ void LixteenUpdateDialog::setState(State aState)
     }
     else if (avail)
     {
+        m_skipBtn->SetLabel(wxString::FromUTF8(m_checkResult.is_hotfix ? "跳过此补丁" : "跳过此版本"));
         m_primaryBtn->Show();
         m_primaryBtn->Enable(true);
-        m_primaryBtn->SetLabel(wxString::FromUTF8("立即更新并重启"));
+        m_primaryBtn->SetLabel(
+            wxString::FromUTF8(m_checkResult.is_hotfix ? "立即安装补丁并重启" : "立即更新并重启"));
         m_progressBar->Hide();
     }
     else if (busy)
@@ -408,15 +421,26 @@ void LixteenUpdateDialog::applyCheckResult(const lixteen::update::UpdateCheckRes
         const std::string verInfo = aResult.manifest.version.empty()
                                         ? m_options.current_version
                                         : aResult.manifest.version;
+        const std::string curVerDisp =
+            m_options.current_hotfix_rev > 0
+                ? ("v" + m_options.current_version + " (热补丁 #" +
+                   std::to_string(m_options.current_hotfix_rev) + ")")
+                : ("v" + m_options.current_version);
         m_statusBadge->SetBadge(wxString::FromUTF8("已是最新"), MacBadgeTone::Success, true);
-        std::string text = "当前已安装 Lixteen EDA v" + m_options.current_version + "，已是最新正式版本。";
+        std::string text = "当前已安装 Lixteen EDA " + curVerDisp + "，已是最新正式版本。";
+        const auto curSemVer    = lixteen::update::ParseSemVer(m_options.current_version);
+        const auto remoteSemVer = lixteen::update::ParseSemVer(aResult.manifest.version);
+        const bool sameInstalledRelease =
+            curSemVer.valid && remoteSemVer.valid &&
+            lixteen::update::CompareSemVer(curSemVer, remoteSemVer) == 0 &&
+            aResult.manifest.hotfix_rev <= m_options.current_hotfix_rev;
         const std::string notesText =
-            !aResult.manifest.notes.empty()
+            (sameInstalledRelease && !aResult.manifest.notes.empty())
                 ? aResult.manifest.notes
                 : (verInfo == std::string(lixteen::kVersion) ? std::string(lixteen::kReleaseNotes) : std::string{});
         if (!notesText.empty())
         {
-            text += "\n\n当前版本 (v" + verInfo + ") 说明：\n" + notesText;
+            text += "\n\n当前版本 (" + curVerDisp + ") 说明：\n" + notesText;
         }
         m_notesCtrl->SetValue(wxString::FromUTF8(text));
         m_progressLbl->SetLabel(wxString::FromUTF8("已核对正式稳定版更新清单"));
@@ -424,18 +448,40 @@ void LixteenUpdateDialog::applyCheckResult(const lixteen::update::UpdateCheckRes
         return;
     }
 
-    const auto& m = aResult.manifest;
-    m_statusBadge->SetBadge(wxString::FromUTF8("v" + m.version), MacBadgeTone::Accent, true);
-    m_subtitleLbl->SetLabel(wxString::FromUTF8(
-        "当前版本 v" + m_options.current_version + " → 新版本 v" + m.version +
-        " · 安装包 " + FormatMegabytes(m.size)));
-    std::string noteBody = "发现可用新版本 Lixteen EDA v" + m.version;
+    const auto&       m = aResult.manifest;
+    const std::string curVerDisp =
+        m_options.current_hotfix_rev > 0
+            ? ("v" + m_options.current_version + " (热补丁 #" +
+               std::to_string(m_options.current_hotfix_rev) + ")")
+            : ("v" + m_options.current_version);
+    const std::string targetVerDisp =
+        m.hotfix_rev > 0
+            ? ("v" + m.version + " 热补丁 #" + std::to_string(m.hotfix_rev))
+            : ("v" + m.version);
+    m_statusBadge->SetBadge(wxString::FromUTF8(targetVerDisp), MacBadgeTone::Accent, true);
+    if (aResult.is_hotfix)
+    {
+        m_subtitleLbl->SetLabel(wxString::FromUTF8(
+            "当前版本 " + curVerDisp + " → 热补丁 #" + std::to_string(m.hotfix_rev) +
+            " · 安装包 " + FormatMegabytes(m.size)));
+    }
+    else
+    {
+        m_subtitleLbl->SetLabel(wxString::FromUTF8(
+            "当前版本 " + curVerDisp + " → 新版本 " + targetVerDisp +
+            " · 安装包 " + FormatMegabytes(m.size)));
+    }
+    std::string noteBody = aResult.is_hotfix
+                               ? ("发现同版本热补丁更新 Lixteen EDA " + targetVerDisp)
+                               : ("发现可用新版本 Lixteen EDA " + targetVerDisp);
     if (!m.published_at.empty())
     {
         noteBody += " (" + m.published_at + ")";
     }
-    noteBody += "\n\n更新内容：\n";
-    noteBody += m.notes.empty() ? "包含界面优化、稳定性提升与问题修复。" : m.notes;
+    noteBody += aResult.is_hotfix ? "\n\n热补丁修复内容：\n" : "\n\n更新内容：\n";
+    const std::string& displayNotes =
+        (aResult.is_hotfix && !m.hotfix_notes.empty()) ? m.hotfix_notes : m.notes;
+    noteBody += displayNotes.empty() ? "包含界面优化、稳定性提升与问题修复。" : displayNotes;
     m_notesCtrl->SetValue(wxString::FromUTF8(noteBody));
     std::error_code cachedEc;
     const auto      cachedPath =
@@ -444,10 +490,20 @@ void LixteenUpdateDialog::applyCheckResult(const lixteen::update::UpdateCheckRes
         !m_options.cache_dir.empty() &&
         std::filesystem::exists(cachedPath, cachedEc) &&
         std::filesystem::file_size(cachedPath, cachedEc) == m.size;
-    m_progressLbl->SetLabel(wxString::FromUTF8(
-        hasCachedInstaller
-            ? "安装包已下载就绪，点击“立即更新并重启”立即安装升级"
-            : "点击“立即更新并重启”将自动下载校验并无缝升级"));
+    if (aResult.is_hotfix)
+    {
+        m_progressLbl->SetLabel(wxString::FromUTF8(
+            hasCachedInstaller
+                ? "热补丁安装包已下载就绪，点击“立即安装补丁并重启”立即应用"
+                : "点击“立即安装补丁并重启”将自动下载校验并无缝应用热补丁"));
+    }
+    else
+    {
+        m_progressLbl->SetLabel(wxString::FromUTF8(
+            hasCachedInstaller
+                ? "安装包已下载就绪，点击“立即更新并重启”立即安装升级"
+                : "点击“立即更新并重启”将自动下载校验并无缝升级"));
+    }
     setState(State::UpdateAvailable);
 }
 
@@ -473,11 +529,12 @@ void LixteenUpdateDialog::startCheckAsync()
     setState(State::Checking);
 
     wxWeakRef<LixteenUpdateDialog> weakSelf(this);
-    const std::string curVer      = m_options.current_version;
-    const std::string overrideUrl = m_options.manifest_url_override;
+    const std::string curVer       = m_options.current_version;
+    const int         curHotfixRev = m_options.current_hotfix_rev;
+    const std::string overrideUrl  = m_options.manifest_url_override;
 
-    m_workerThread = std::thread([weakSelf, curVer, overrideUrl]() {
-        const auto res = lixteen::update::CheckForUpdates(curVer, overrideUrl, 8000);
+    m_workerThread = std::thread([weakSelf, curVer, curHotfixRev, overrideUrl]() {
+        const auto res = lixteen::update::CheckForUpdates(curVer, overrideUrl, 8000, curHotfixRev);
         wxTheApp->CallAfter([weakSelf, res]() {
             LixteenUpdateDialog* dlg = weakSelf.get();
             if (!dlg)
@@ -512,25 +569,27 @@ void LixteenUpdateDialog::startDownloadAsync()
     setState(State::Downloading);
 
     wxWeakRef<LixteenUpdateDialog> weakSelf(this);
-    const auto        manifest    = m_checkResult.manifest;
-    const auto        cacheDir    = m_options.cache_dir;
-    const auto        cancelToken = m_cancelToken;
-    const std::string curVer      = m_options.current_version;
-    const std::string overrideUrl = m_options.manifest_url_override;
+    const auto        manifest     = m_checkResult.manifest;
+    const auto        cacheDir     = m_options.cache_dir;
+    const auto        cancelToken  = m_cancelToken;
+    const std::string curVer       = m_options.current_version;
+    const int         curHotfixRev = m_options.current_hotfix_rev;
+    const std::string overrideUrl  = m_options.manifest_url_override;
 
-    m_workerThread = std::thread([weakSelf, manifest, cacheDir, cancelToken, curVer, overrideUrl]() {
+    m_workerThread = std::thread([weakSelf, manifest, cacheDir, cancelToken, curVer, curHotfixRev, overrideUrl]() {
         // Re-check live manifest right before download so a stale/deferred dialog always
-        // jumps straight to the newest published release instead of installing an older step.
+        // jumps straight to the newest published release or hotfix instead of installing an older step.
         auto targetManifest = manifest;
         if (!cancelToken || !cancelToken->load(std::memory_order_relaxed))
         {
-            const auto freshCheck = lixteen::update::CheckForUpdates(curVer, overrideUrl, 5000);
+            const auto freshCheck =
+                lixteen::update::CheckForUpdates(curVer, overrideUrl, 5000, curHotfixRev);
             if (freshCheck.ok && freshCheck.update_available)
             {
-                const auto freshVer = lixteen::update::ParseSemVer(freshCheck.manifest.version);
-                const auto oldVer   = lixteen::update::ParseSemVer(targetManifest.version);
-                if (freshVer.valid &&
-                    (!oldVer.valid || lixteen::update::CompareSemVer(freshVer, oldVer) > 0))
+                if (lixteen::update::IsRemoteUpdateNewer(targetManifest.version,
+                                                         targetManifest.hotfix_rev,
+                                                         freshCheck.manifest.version,
+                                                         freshCheck.manifest.hotfix_rev))
                 {
                     targetManifest = freshCheck.manifest;
                     wxTheApp->CallAfter([weakSelf, freshCheck, cancelToken]() {
@@ -540,22 +599,30 @@ void LixteenUpdateDialog::startDownloadAsync()
                             return;
                         }
                         dlg->m_checkResult = freshCheck;
-                        const auto& fm     = freshCheck.manifest;
+                        const auto&       fm = freshCheck.manifest;
+                        const std::string fmDisp =
+                            fm.hotfix_rev > 0
+                                ? ("v" + fm.version + " 热补丁 #" + std::to_string(fm.hotfix_rev))
+                                : ("v" + fm.version);
                         dlg->m_statusBadge->SetBadge(
-                            wxString::FromUTF8("v" + fm.version), MacBadgeTone::Accent, true);
+                            wxString::FromUTF8(fmDisp), MacBadgeTone::Accent, true);
                         dlg->m_subtitleLbl->SetLabel(wxString::FromUTF8(
-                            "当前版本 v" + dlg->m_options.current_version + " → 最新版 v" +
-                            fm.version + " · 安装包 " + FormatMegabytes(fm.size)));
-                        std::string noteBody = "发现更新的正式版本 Lixteen EDA v" + fm.version;
+                            "当前版本 v" + dlg->m_options.current_version + " → 最新版 " +
+                            fmDisp + " · 安装包 " + FormatMegabytes(fm.size)));
+                        std::string noteBody = freshCheck.is_hotfix
+                                                   ? ("发现更新的热补丁 Lixteen EDA " + fmDisp)
+                                                   : ("发现更新的正式版本 Lixteen EDA " + fmDisp);
                         if (!fm.published_at.empty())
                         {
                             noteBody += " (" + fm.published_at + ")";
                         }
-                        noteBody += "\n\n更新内容：\n";
-                        noteBody += fm.notes.empty() ? "包含界面优化、稳定性提升与问题修复。" : fm.notes;
+                        noteBody += freshCheck.is_hotfix ? "\n\n热补丁修复内容：\n" : "\n\n更新内容：\n";
+                        const std::string& fmNotes =
+                            (freshCheck.is_hotfix && !fm.hotfix_notes.empty()) ? fm.hotfix_notes : fm.notes;
+                        noteBody += fmNotes.empty() ? "包含界面优化、稳定性提升与问题修复。" : fmNotes;
                         dlg->m_notesCtrl->SetValue(wxString::FromUTF8(noteBody));
                         dlg->m_progressLbl->SetLabel(wxString::FromUTF8(
-                            "已自动切换至最新版本 v" + fm.version + "，正在下载 0%..."));
+                            "已自动切换至最新版本 " + fmDisp + "，正在下载 0%..."));
                         dlg->Layout();
                     });
                 }
@@ -576,15 +643,17 @@ void LixteenUpdateDialog::startDownloadAsync()
             return;
         }
 
-        wxTheApp->CallAfter([weakSelf, cancelToken, ver = targetManifest.version]() {
+        wxTheApp->CallAfter([weakSelf, cancelToken, ver = targetManifest.version, rev = targetManifest.hotfix_rev]() {
             LixteenUpdateDialog* dlg = weakSelf.get();
             if (!dlg || (cancelToken && cancelToken->load(std::memory_order_relaxed)))
             {
                 return;
             }
+            const std::string verDisp =
+                rev > 0 ? ("v" + ver + " 热补丁 #" + std::to_string(rev)) : ("v" + ver);
             dlg->m_statusBadge->SetBadge(wxString::FromUTF8("下载中"), MacBadgeTone::Accent, true);
             dlg->m_progressLbl->SetLabel(
-                wxString::FromUTF8("正在下载 v" + ver + " 安装包 0%..."));
+                wxString::FromUTF8("正在下载 " + verDisp + " 安装包 0%..."));
         });
 
         const auto res = lixteen::update::DownloadAndVerifyInstaller(

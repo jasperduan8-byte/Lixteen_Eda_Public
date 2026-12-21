@@ -1,5 +1,6 @@
 #include "kicad_wb/cloud/lixteen_cloud_account_panel.h"
 
+#include "kicad_wb/lixteen_sequoia_confirm.h"
 #include "kicad_wb/lixteen_settings_widgets.h"
 #include "kicad_wb/lixteen_workbench_host.h"
 #include "kicad_wb/lixteen_wx_util.h"
@@ -16,8 +17,12 @@
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
 #include <wx/timer.h>
+#ifdef __WXMSW__
+#include <wx/msw/wrapwin.h>
+#endif
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 
 namespace lixteen::wb
@@ -230,6 +235,27 @@ struct ScopedBoolFlag
     }
 };
 
+/// Process-local in-memory non-secret draft for guest login/register/OTP flows.
+/// Never written to disk and never stores plaintext passwords; cleared immediately
+/// once sign-in succeeds or the user signs out.
+struct GuestAuthDraftState
+{
+    bool                                  valid = false;
+    int                                   mode  = 0;
+    std::string                           origin;
+    std::string                           reg_name;
+    std::string                           email;
+    std::string                           otp;
+    std::string                           two_factor_cookie;
+    std::chrono::steady_clock::time_point otp_cooldown_until{};
+};
+
+GuestAuthDraftState& GetGuestAuthDraft()
+{
+    static GuestAuthDraftState s_draft;
+    return s_draft;
+}
+
 }  // namespace
 
 LixteenCloudAccountPanel::LixteenCloudAccountPanel(wxWindow*               aParent,
@@ -239,7 +265,8 @@ LixteenCloudAccountPanel::LixteenCloudAccountPanel(wxWindow*               aPare
                                                    std::function<void()>   aOnOpenFullSettings,
                                                    std::function<void()>   aOnRequestClose,
                                                    bool*                   aSuppressBlurFlag,
-                                                   std::function<void()>   aOnAccountStateChanged)
+                                                   std::function<void()>   aOnAccountStateChanged,
+                                                   std::function<void()>   aOnCloudPulled)
     : wxScrolledWindow(aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxNO_BORDER)
     , m_host(aHost)
     , m_onToast(std::move(aOnToast))
@@ -248,6 +275,7 @@ LixteenCloudAccountPanel::LixteenCloudAccountPanel(wxWindow*               aPare
     , m_onRequestClose(std::move(aOnRequestClose))
     , m_suppressBlurFlag(aSuppressBlurFlag)
     , m_onAccountStateChanged(std::move(aOnAccountStateChanged))
+    , m_onCloudPulled(std::move(aOnCloudPulled))
     , m_alive(std::make_shared<std::atomic<bool>>(true))
 {
     const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
@@ -280,13 +308,106 @@ LixteenCloudAccountPanel::LixteenCloudAccountPanel(wxWindow*               aPare
 
     buildUi();
     RefreshFromHost();
+    restoreGuestDraftIfNeeded();
 }
 
 LixteenCloudAccountPanel::~LixteenCloudAccountPanel()
 {
+    saveGuestDraft();
     if (m_alive) m_alive->store(false);
     if (m_cooldownTimer) m_cooldownTimer->Stop();
     joinRpcThread();
+}
+
+bool LixteenCloudAccountPanel::ShouldDismissOnBlur() const
+{
+    // Unauthenticated login / OTP / register / forgot / 2FA screen MUST NEVER close
+    // on blur or Esc — only clicking the explicit '×' button or completing sign-in closes it.
+    if (!m_host || !m_host->IsCloudAccountSignedIn())
+        return false;
+    if (m_busy)
+        return false;
+    if (m_chgPwdPanel && m_chgPwdPanel->IsShown())
+        return false;
+    if (m_profileEditorPanel && m_profileEditorPanel->IsShown())
+        return false;
+    if (m_serverRowPanel && m_serverRowPanel->IsShown())
+        return false;
+    return true;
+}
+
+void LixteenCloudAccountPanel::saveGuestDraft() const
+{
+    if (m_host && m_host->IsCloudAccountSignedIn())
+        return;
+
+    GuestAuthDraftState& d = GetGuestAuthDraft();
+    d.origin               = m_originInput ? SafeWxToUtf8(m_originInput->GetValue()) : "";
+    d.reg_name             = m_regNameInput ? SafeWxToUtf8(m_regNameInput->GetValue()) : "";
+    d.email                = m_emailInput ? SafeWxToUtf8(m_emailInput->GetValue()) : "";
+    d.otp                  = m_otpInput ? SafeWxToUtf8(m_otpInput->GetValue()) : "";
+    d.two_factor_cookie    = m_twoFactorCookie;
+    d.mode                 = static_cast<int>(m_guestMode);
+    if (m_otpCooldownSec > 0)
+    {
+        d.otp_cooldown_until =
+            std::chrono::steady_clock::now() + std::chrono::seconds(m_otpCooldownSec);
+    }
+    else
+    {
+        d.otp_cooldown_until = {};
+    }
+    d.valid = !d.reg_name.empty() || !d.email.empty() || !d.otp.empty() ||
+              !d.two_factor_cookie.empty() || d.mode != 0 || m_otpCooldownSec > 0;
+}
+
+void LixteenCloudAccountPanel::restoreGuestDraftIfNeeded()
+{
+    if (m_host && m_host->IsCloudAccountSignedIn())
+        return;
+
+    const GuestAuthDraftState& d = GetGuestAuthDraft();
+    if (!d.valid)
+        return;
+
+    if (m_originInput && !d.origin.empty())
+        m_originInput->ChangeValue(wxString::FromUTF8(d.origin));
+    if (m_regNameInput && !d.reg_name.empty())
+        m_regNameInput->ChangeValue(wxString::FromUTF8(d.reg_name));
+    if (m_emailInput && !d.email.empty())
+        m_emailInput->ChangeValue(wxString::FromUTF8(d.email));
+    if (m_otpInput && !d.otp.empty())
+        m_otpInput->ChangeValue(wxString::FromUTF8(d.otp));
+    m_twoFactorCookie = d.two_factor_cookie;
+
+    const int clampedMode = std::clamp(d.mode, 0, static_cast<int>(GuestMode::TwoFactor));
+    m_guestMode           = static_cast<GuestMode>(clampedMode);
+    if (m_guestModeSeg && clampedMode >= 0 && clampedMode <= 3)
+    {
+        m_guestModeSeg->SetSelectedIndex(clampedMode);
+    }
+
+    if (d.otp_cooldown_until != std::chrono::steady_clock::time_point{})
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (d.otp_cooldown_until > now)
+        {
+            const auto rem = std::chrono::duration_cast<std::chrono::seconds>(
+                                 d.otp_cooldown_until - now)
+                                 .count();
+            if (rem > 0)
+            {
+                startOtpCooldown(static_cast<int>(rem));
+            }
+        }
+    }
+
+    updateGuestFormVisibility();
+}
+
+void LixteenCloudAccountPanel::clearGuestDraft()
+{
+    GetGuestAuthDraft() = GuestAuthDraftState{};
 }
 
 void LixteenCloudAccountPanel::joinRpcThread()
@@ -861,6 +982,7 @@ void LixteenCloudAccountPanel::buildUi()
                                                   MacIconId::None, MacButtonVariant::QuickChip);
             closeBtn->SetUseParentBg(true);
             closeBtn->SetMinHeightDip(24);
+            closeBtn->SetToolTip(wxString::FromUTF8("关闭窗口"));
             closeBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
             {
                 if (m_onRequestClose) m_onRequestClose();
@@ -951,13 +1073,13 @@ void LixteenCloudAccountPanel::buildUi()
         m_compactSyncLbl->Wrap(FromDIP(330));
         csbSz->Add(m_compactSyncLbl, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(10));
 
-        auto* csbSub = new wxStaticText(
+        m_compactSyncSubLbl = new wxStaticText(
             m_compactSyncBox, wxID_ANY,
-            wxString::FromUTF8("头像与 Lixteen Browser 互通 · EDA 偏好与快捷键同步至 /api/eda-sync"));
-        csbSub->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.6));
-        csbSub->SetForegroundColour(pal.textSecondary);
-        csbSub->Wrap(FromDIP(330));
-        csbSz->Add(csbSub, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(4));
+            wxString::FromUTF8("定时自动上云：每 1 小时 · 拉取到本地仅支持手动触发"));
+        m_compactSyncSubLbl->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.6));
+        m_compactSyncSubLbl->SetForegroundColour(pal.textSecondary);
+        m_compactSyncSubLbl->Wrap(FromDIP(330));
+        csbSz->Add(m_compactSyncSubLbl, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(4));
 
         auto* csbBtns = new wxBoxSizer(wxHORIZONTAL);
         m_pushBtn     = new MacToolbarButton(m_compactSyncBox, wxID_ANY, wxString::FromUTF8("立即上传"),
@@ -966,7 +1088,7 @@ void LixteenCloudAccountPanel::buildUi()
         m_pushBtn->SetMinHeightDip(26);
         m_pushBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { onPushCloudClicked(); });
 
-        m_pullBtn = new MacToolbarButton(m_compactSyncBox, wxID_ANY, wxString::FromUTF8("拉取热应用"),
+        m_pullBtn = new MacToolbarButton(m_compactSyncBox, wxID_ANY, wxString::FromUTF8("从云端拉取到本地"),
                                          MacIconId::Refresh, MacButtonVariant::Capsule);
         m_pullBtn->SetUseParentBg(true);
         m_pullBtn->SetMinHeightDip(26);
@@ -1063,6 +1185,11 @@ void LixteenCloudAccountPanel::buildUi()
         m_deviceLabelInput = MakeSequoiaTextInput(
             syncCard, wxString::FromUTF8(DefaultCloudDeviceLabel()),
             wxString::FromUTF8("例如：Win11-办公室电脑"), 200);
+        m_deviceLabelInput->Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& e)
+        {
+            SaveSyncSettingsFromControls();
+            e.Skip();
+        });
         AddToggleRow(syncCard, syncSz,
                      wxString::FromUTF8("本机设备名称"),
                      wxString::FromUTF8("用于在多台电脑间识别最近同步配置的设备来源"),
@@ -1099,25 +1226,27 @@ void LixteenCloudAccountPanel::buildUi()
                      wxString::FromUTF8("AI 快捷按钮、默认模型与审查 .md 规范（严格排除所有 API Key）"),
                      m_swScopeAi);
 
-        m_swAutoSync    = new SequoiaToggleSwitch(syncCard, true);
-        m_swStartupPull = new SequoiaToggleSwitch(syncCard, true);
-        m_swAutoPush    = new SequoiaToggleSwitch(syncCard, true);
+        m_swAutoSync = new SequoiaToggleSwitch(syncCard, true);
         bindAutoPersist(m_swAutoSync);
-        bindAutoPersist(m_swStartupPull);
-        bindAutoPersist(m_swAutoPush);
 
         AddToggleRow(syncCard, syncSz,
-                     wxString::FromUTF8("自动云同步"),
-                     wxString::FromUTF8("登录后在后台保持多台电脑设置、快捷键与浏览器头像一致"),
+                     wxString::FromUTF8("定时自动同步当前设置上云"),
+                     wxString::FromUTF8("仅在本地设置发生变更后按下方周期静默备份到云端；绝不自动拉取覆盖本机设置"),
                      m_swAutoSync);
+
+        m_autoPushIntervalSeg = new MacSegmentedControl(
+            syncCard, wxID_ANY,
+            {{MacIconId::None, wxString::FromUTF8("30 分钟"), wxEmptyString},
+             {MacIconId::None, wxString::FromUTF8("1 小时"), wxEmptyString},
+             {MacIconId::None, wxString::FromUTF8("3 小时"), wxEmptyString},
+             {MacIconId::None, wxString::FromUTF8("6 小时"), wxEmptyString}});
+        m_autoPushIntervalSeg->SetSegmentMetricsDip(64, 27);
+        m_autoPushIntervalSeg->SetAccentHighlight(true);
+        m_autoPushIntervalSeg->SetOnChanged([this](int) { SaveSyncSettingsFromControls(); });
         AddToggleRow(syncCard, syncSz,
-                     wxString::FromUTF8("启动时自动拉取云端更新"),
-                     wxString::FromUTF8("启动自动刷新 Lixteen Browser 同步头像/昵称并比对最新 EDA 配置"),
-                     m_swStartupPull);
-        AddToggleRow(syncCard, syncSz,
-                     wxString::FromUTF8("修改偏好或快捷键后自动上传"),
-                     wxString::FromUTF8("保存后 3 秒防抖静默上传，遇版本冲突不打断绘图"),
-                     m_swAutoPush);
+                     wxString::FromUTF8("自动上云周期（推荐 1 小时）"),
+                     wxString::FromUTF8("低频定时增量上传，本机保存设置即时生效且不触发即时同步；如需拉取云端到本地请点击下方手动按钮"),
+                     m_autoPushIntervalSeg);
 
         m_encModeSeg = new MacSegmentedControl(
             syncCard, wxID_ANY,
@@ -1179,13 +1308,13 @@ void LixteenCloudAccountPanel::buildUi()
         syncSz->Add(actSep, 0, wxEXPAND | wxTOP | wxBOTTOM, FromDIP(10));
 
         auto* actRow = new wxBoxSizer(wxHORIZONTAL);
-        m_pushBtn    = new MacToolbarButton(syncCard, wxID_ANY, wxString::FromUTF8("上传到云端"),
+        m_pushBtn    = new MacToolbarButton(syncCard, wxID_ANY, wxString::FromUTF8("立即上传到云端"),
                                             MacIconId::CloudSync, MacButtonVariant::PrimaryAccent);
         m_pushBtn->SetUseParentBg(true);
         m_pushBtn->SetMinHeightDip(30);
         m_pushBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { onPushCloudClicked(); });
 
-        m_pullBtn = new MacToolbarButton(syncCard, wxID_ANY, wxString::FromUTF8("拉取并热应用"),
+        m_pullBtn = new MacToolbarButton(syncCard, wxID_ANY, wxString::FromUTF8("从云端拉取到本地"),
                                          MacIconId::Refresh, MacButtonVariant::Capsule);
         m_pullBtn->SetUseParentBg(true);
         m_pullBtn->SetMinHeightDip(30);
@@ -1273,8 +1402,16 @@ void LixteenCloudAccountPanel::RefreshFromHost()
     if (m_swScopeEditors) m_swScopeEditors->SetValue(cfg.scopes.editor_prefs, false);
     if (m_swScopeAi) m_swScopeAi->SetValue(cfg.scopes.ai_prompts, false);
     if (m_swAutoSync) m_swAutoSync->SetValue(cfg.auto_sync_enabled, false);
-    if (m_swStartupPull) m_swStartupPull->SetValue(cfg.sync_on_startup, false);
-    if (m_swAutoPush) m_swAutoPush->SetValue(cfg.auto_push_on_change, false);
+    if (m_autoPushIntervalSeg)
+    {
+        int ivIdx = 1;  // 1 hour default
+        if (cfg.auto_push_interval_min <= 30) ivIdx = 0;
+        else if (cfg.auto_push_interval_min <= 60) ivIdx = 1;
+        else if (cfg.auto_push_interval_min <= 180) ivIdx = 2;
+        else ivIdx = 3;
+        m_autoPushIntervalSeg->SetSelectedIndex(ivIdx);
+        m_autoPushIntervalSeg->Enable(cfg.auto_sync_enabled);
+    }
     if (m_swRememberPass) m_swRememberPass->SetValue(cfg.remember_passphrase_in_vault, false);
     if (m_encModeSeg)
     {
@@ -1298,8 +1435,15 @@ void LixteenCloudAccountPanel::SaveSyncSettingsFromControls()
     if (m_swScopeEditors) cfg.scopes.editor_prefs = m_swScopeEditors->GetValue();
     if (m_swScopeAi) cfg.scopes.ai_prompts = m_swScopeAi->GetValue();
     if (m_swAutoSync) cfg.auto_sync_enabled = m_swAutoSync->GetValue();
-    if (m_swStartupPull) cfg.sync_on_startup = m_swStartupPull->GetValue();
-    if (m_swAutoPush) cfg.auto_push_on_change = m_swAutoPush->GetValue();
+    if (m_autoPushIntervalSeg)
+    {
+        static constexpr int kIntervals[4] = {30, 60, 180, 360};
+        const int idx = std::clamp(m_autoPushIntervalSeg->GetSelectedIndex(), 0, 3);
+        cfg.auto_push_interval_min = kIntervals[idx];
+        m_autoPushIntervalSeg->Enable(cfg.auto_sync_enabled);
+    }
+    cfg.sync_on_startup     = false;
+    cfg.auto_push_on_change = false;
     if (m_swRememberPass) cfg.remember_passphrase_in_vault = m_swRememberPass->GetValue();
     if (m_encModeSeg)
     {
@@ -1501,6 +1645,25 @@ void LixteenCloudAccountPanel::updateSyncStatusHeader()
     if (m_compactSyncLbl)
     {
         m_compactSyncLbl->SetLabel(wxString::FromUTF8(m_host->GetCloudSyncStatusSummary()));
+    }
+    if (m_compactSyncSubLbl)
+    {
+        std::string ivText;
+        if (!cfg.auto_sync_enabled)
+        {
+            ivText = "自动上云已关闭 · 上传与拉取均为手动操作";
+        }
+        else if (cfg.auto_push_interval_min >= 60 && (cfg.auto_push_interval_min % 60) == 0)
+        {
+            ivText = "自动上云：每 " + std::to_string(cfg.auto_push_interval_min / 60) +
+                     " 小时 · 从云端拉取到本地仅手动";
+        }
+        else
+        {
+            ivText = "自动上云：每 " + std::to_string(cfg.auto_push_interval_min) +
+                     " 分钟 · 从云端拉取到本地仅手动";
+        }
+        m_compactSyncSubLbl->SetLabel(wxString::FromUTF8(ivText));
     }
     if (m_syncEndpointLbl)
     {
@@ -1809,9 +1972,19 @@ void LixteenCloudAccountPanel::onPrimaryAuthSubmit()
             if (m_confirmPwdInput) m_confirmPwdInput->Clear();
             if (m_otpInput) m_otpInput->Clear();
             m_twoFactorCookie.clear();
+            clearGuestDraft();
             RefreshFromHost();
             setInlineNotice(std::string(okHint) + "：" + sess.user.name + "（已同步浏览器头像）", false);
             if (m_onToast) m_onToast("已登录 Lixteen 账号", MacBadgeTone::Success);
+            if (m_compactPopover && m_onRequestClose)
+            {
+                auto alive   = m_alive;
+                auto closeCb = m_onRequestClose;
+                CallAfter([alive, closeCb]()
+                {
+                    if (alive && alive->load() && closeCb) closeCb();
+                });
+            }
         }
         else
         {
@@ -2026,6 +2199,7 @@ void LixteenCloudAccountPanel::onSignOutClicked()
     }
     m_guestMode = GuestMode::LoginPassword;
     if (m_guestModeSeg) m_guestModeSeg->SetSelectedIndex(0);
+    clearGuestDraft();
     RefreshFromHost();
     setInlineNotice("已退出 Lixteen 账号。", false);
     if (m_onToast) m_onToast("已退出账号", MacBadgeTone::Neutral);
@@ -2057,7 +2231,22 @@ void LixteenCloudAccountPanel::onPullCloudClicked()
 {
     if (!m_host) return;
     SaveSyncSettingsFromControls();
-    setBusy(true, "正在拉取云端配置与头像...");
+    {
+        ScopedBoolFlag          blurGuard(m_suppressBlurFlag);
+        SequoiaActionDialogSpec spec;
+        spec.title            = "从云端拉取到本地";
+        spec.message          = "此操作将从云端账号拉取已备份的通用偏好、快捷键、编辑器设置与自定义提示词，并覆盖当前本机配置。\n\n平时本机保存设置不会自动拉取云端，仅在你主动确认时才会执行。是否继续？";
+        spec.icon             = SequoiaDialogIcon::Info;
+        spec.primary_label    = "确认拉取并覆盖本机";
+        spec.primary_variant  = MacButtonVariant::PrimaryAccent;
+        spec.cancel_label     = "取消";
+        spec.default_to_cancel = false;
+        if (ShowSequoiaActionDialog(this, spec).action != SequoiaDialogAction::Primary)
+        {
+            return;
+        }
+    }
+    setBusy(true, "正在从云端拉取配置到本地...");
     auto alive = m_alive;
     m_host->TriggerCloudPullAsync(
         !m_compactPopover,
@@ -2067,9 +2256,13 @@ void LixteenCloudAccountPanel::onPullCloudClicked()
             setBusy(false, nullptr);
             RefreshFromHost();
             setInlineNotice(res.message, !res.ok);
+            if (res.ok && m_onCloudPulled)
+            {
+                m_onCloudPulled();
+            }
             if (m_onToast)
             {
-                m_onToast(res.ok ? "已拉取并热应用" : "云端拉取未完成",
+                m_onToast(res.ok ? "已从云端拉取并应用到本地" : "云端拉取未完成",
                           res.ok ? MacBadgeTone::Success : MacBadgeTone::Warning);
             }
         });
@@ -2119,6 +2312,7 @@ void ShowLixteenCloudAccountPopover(wxWindow* aAnchor, LIXTEEN_WORKBENCH_HOST* a
     wxDialog dlg(top ? top : aAnchor, wxID_ANY, wxString::FromUTF8("Lixteen 账号"),
                  wxDefaultPosition, wxDefaultSize,
                  wxBORDER_NONE | wxFRAME_FLOAT_ON_PARENT | wxFRAME_NO_TASKBAR);
+    dlg.SetEscapeId(wxID_NONE);
     dlg.SetBackgroundColour(pal.chromeBg);
     dlg.SetForegroundColour(pal.textPrimary);
     ApplyMacWindowTitlebarTheme(&dlg, pal.dark);
@@ -2129,9 +2323,12 @@ void ShowLixteenCloudAccountPopover(wxWindow* aAnchor, LIXTEEN_WORKBENCH_HOST* a
         [&]()
         {
             openFullAfter = true;
-            dlg.EndModal(wxID_OK);
+            if (dlg.IsModal()) dlg.EndModal(wxID_OK);
         },
-        [&]() { dlg.EndModal(wxID_CANCEL); },
+        [&]()
+        {
+            if (dlg.IsModal()) dlg.EndModal(wxID_CANCEL);
+        },
         &suppressBlur);
 
     // Silently check for updated Browser/Web avatar & nickname whenever user opens popover while signed in
@@ -2176,7 +2373,11 @@ void ShowLixteenCloudAccountPopover(wxWindow* aAnchor, LIXTEEN_WORKBENCH_HOST* a
     {
         if (aEvt.GetKeyCode() == WXK_ESCAPE)
         {
-            dlg.EndModal(wxID_CANCEL);
+            // 未登录的登录/注册/验证码页与编辑态禁止 Esc 误关，仅点击 × 或登录成功后关闭
+            if (panel && panel->ShouldDismissOnBlur() && dlg.IsModal())
+            {
+                dlg.EndModal(wxID_CANCEL);
+            }
             return;
         }
         aEvt.Skip();
@@ -2185,10 +2386,28 @@ void ShowLixteenCloudAccountPopover(wxWindow* aAnchor, LIXTEEN_WORKBENCH_HOST* a
     {
         if (!aEvt.GetActive() && !suppressBlur && dlg.IsModal())
         {
-            dlg.CallAfter([&dlg]()
+            // 未登录态（登录/注册/邮箱验证码/找回密码/2FA）严禁失焦关闭：
+            // 仅点击右上角 × 或登录成功后关闭；
+            // 已登录态切往外部应用（邮箱/浏览器等）同样不关闭，仅同进程内失焦且非编辑态允许收起。
+            if (panel && panel->ShouldDismissOnBlur())
             {
-                if (dlg.IsModal()) dlg.EndModal(wxID_CANCEL);
-            });
+                dlg.CallAfter([&dlg, panel, &suppressBlur]()
+                {
+                    if (suppressBlur || !dlg.IsModal() || !panel || !panel->ShouldDismissOnBlur())
+                        return;
+#ifdef __WXMSW__
+                    HWND  fg    = ::GetForegroundWindow();
+                    DWORD fgPid = 0;
+                    if (fg) ::GetWindowThreadProcessId(fg, &fgPid);
+                    if (!fg || fgPid != ::GetCurrentProcessId() ||
+                        fg == reinterpret_cast<HWND>(dlg.GetHWND()))
+                    {
+                        return;
+                    }
+#endif
+                    dlg.EndModal(wxID_CANCEL);
+                });
+            }
         }
         aEvt.Skip();
     });

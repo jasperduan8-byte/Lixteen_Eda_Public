@@ -566,9 +566,16 @@ bool OPENGL_GAL::updatedGalDisplayOptions( const GAL_DISPLAY_OPTIONS& aOptions )
 
     bool refresh = false;
 
-    if( m_options.antialiasing_mode != m_compositor->GetAntialiasingMode() )
+    GAL_ANTIALIASING_MODE desiredAa = m_options.antialiasing_mode;
+    if( LixteenGetGraphicsPerfMode() == LIXTEEN_GRAPHICS_PERF_MODE::AUTO )
     {
-        m_compositor->SetAntialiasingMode( m_options.antialiasing_mode );
+        desiredAa                   = resolveEffectiveAutoAaMode();
+        m_options.antialiasing_mode = desiredAa;
+    }
+
+    if( desiredAa != m_compositor->GetAntialiasingMode() )
+    {
+        m_compositor->SetAntialiasingMode( desiredAa );
         m_isFramebufferInitialized = false;
         refresh = true;
     }
@@ -2967,15 +2974,24 @@ GAL_ANTIALIASING_MODE OPENGL_GAL::resolveEffectiveAutoAaMode() const
 
     if( targetAa == GAL_ANTIALIASING_MODE::AA_HIGHQUALITY )
     {
-        // On 4K / HiDPI canvases, 4x SSAA doubles both framebuffer axes (e.g. 7680x4320 = 33M px,
-        // >630 MB VRAM for 5 FBO attachments) and stalls zoom/pan even on flagship discrete GPUs.
-        // Native HiDPI pixels already render crisp geometry; 1x SMAA preserves smooth edges at 1/4 fillrate.
+        // Note: on Windows, m_screenSize (GetNativePixelSize) is already physical pixels;
+        // on macOS Retina, GetScaleFactor() is 2.0.
         const double  sf    = std::max( 1.0, static_cast<double>( GetScaleFactor() ) );
         const int64_t physW = static_cast<int64_t>( std::llround( m_screenSize.x * sf ) );
         const int64_t physH = static_cast<int64_t>( std::llround( m_screenSize.y * sf ) );
 
-        if( physW >= 2400 || physH >= 1400 || ( physW * physH ) >= 3500000 )
+        // 1x SMAA (AA_FAST) point-samples thin zoomed-out TrueType schematic strokes (E/F/H/2/0)
+        // causing horizontal bars to drop out completely. On discrete GPUs (RTX/GTX/RX/Arc),
+        // preserve crisp 4x SSAA across 2K & 4K viewports up to the 8K FBO safety bound.
+        if( gfxProfile.detectedTier == LIXTEEN_GPU_TIER::DISCRETE )
+        {
+            if( physW > 4096 || physH > 2400 )
+                targetAa = GAL_ANTIALIASING_MODE::AA_FAST;
+        }
+        else if( physW >= 2600 || physH >= 1600 || ( physW * physH ) >= 4200000 )
+        {
             targetAa = GAL_ANTIALIASING_MODE::AA_FAST;
+        }
     }
 
     return targetAa;

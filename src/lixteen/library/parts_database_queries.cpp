@@ -810,12 +810,26 @@ const PartRecord* PartsDatabase::findPartByLcscOrMpnLocked(std::string_view lcsc
         {
             if (ToLowerAscii(TrimAscii(p.lcsc_part)) == l) return &p;
         }
+        for (const auto& a : m_alternates)
+        {
+            if (ToLowerAscii(TrimAscii(a.lcsc_part)) == l)
+            {
+                if (const PartRecord* p = findPartLocked(a.part_id)) return p;
+            }
+        }
     }
     if (!m.empty())
     {
         for (const auto& p : m_parts)
         {
             if (ToLowerAscii(TrimAscii(p.mpn)) == m) return &p;
+        }
+        for (const auto& a : m_alternates)
+        {
+            if (ToLowerAscii(TrimAscii(a.mpn)) == m)
+            {
+                if (const PartRecord* p = findPartLocked(a.part_id)) return p;
+            }
         }
     }
     return nullptr;
@@ -866,29 +880,6 @@ const PartRecord* PartsDatabase::matchBestPartLocked(std::string_view ref_or_lib
                                                      std::string_view lcsc,
                                                      std::string_view mpn) const
 {
-    const std::string lcscLow = ToLowerAscii(TrimAscii(lcsc));
-    const std::string mpnLow  = ToLowerAscii(TrimAscii(mpn));
-    if (!lcscLow.empty())
-    {
-        for (const auto& p : m_parts)
-        {
-            if (ToLowerAscii(p.lcsc_part) == lcscLow)
-            {
-                return &p;
-            }
-        }
-    }
-    if (!mpnLow.empty())
-    {
-        for (const auto& p : m_parts)
-        {
-            if (ToLowerAscii(p.mpn) == mpnLow)
-            {
-                return &p;
-            }
-        }
-    }
-
     const ParsedComponentSpec parsed   = ParseComponentValueAndSpecs(ref_or_lib, value, footprint, "");
     const std::string         valNorm  = !parsed.primary_value_norm.empty()
                                              ? parsed.primary_value_norm
@@ -898,6 +889,46 @@ const PartRecord* PartsDatabase::matchBestPartLocked(std::string_view ref_or_lib
                                              : NormalizePackageToken(StripFootprintDensitySuffix(footprint));
     const std::string         pfx      = ExtractRefPrefix(ref_or_lib);
     const std::string         itemLow  = ToLowerAscii(StripLibPrefix(ref_or_lib));
+
+    const std::string lcscLow = ToLowerAscii(TrimAscii(lcsc));
+    const std::string mpnLow  = ToLowerAscii(TrimAscii(mpn));
+    if (!lcscLow.empty() || !mpnLow.empty())
+    {
+        // When multiple logical parts share the same physical 0R SKU (e.g. RES_0603_0R vs RES_JMP_0603_0R),
+        // prefer the candidate whose normalized package matches the requested footprint/package.
+        if (!pkgNorm.empty())
+        {
+            auto matchesPkgAndSku = [&](const PartRecord& p) -> bool
+            {
+                const std::string pPkg = NormalizePackageToken(StripFootprintDensitySuffix(
+                    p.package_code.empty() ? p.footprint_id : p.package_code));
+                if (pPkg != pkgNorm) return false;
+                if (!lcscLow.empty() && ToLowerAscii(TrimAscii(p.lcsc_part)) == lcscLow) return true;
+                if (!mpnLow.empty() && ToLowerAscii(TrimAscii(p.mpn)) == mpnLow) return true;
+                return false;
+            };
+            for (const auto& p : m_parts)
+            {
+                if (matchesPkgAndSku(p)) return &p;
+            }
+            for (const auto& a : m_alternates)
+            {
+                const bool skuHit = (!lcscLow.empty() && ToLowerAscii(TrimAscii(a.lcsc_part)) == lcscLow) ||
+                                    (!mpnLow.empty() && ToLowerAscii(TrimAscii(a.mpn)) == mpnLow);
+                if (!skuHit) continue;
+                if (const PartRecord* p = findPartLocked(a.part_id))
+                {
+                    const std::string pPkg = NormalizePackageToken(StripFootprintDensitySuffix(
+                        p->package_code.empty() ? p->footprint_id : p->package_code));
+                    if (pPkg == pkgNorm) return p;
+                }
+            }
+        }
+        if (const PartRecord* byAlt = findPartByLcscOrMpnLocked(lcsc, mpn))
+        {
+            return byAlt;
+        }
+    }
 
     const PartRecord* best      = nullptr;
     int               bestScore = 0;
@@ -943,11 +974,22 @@ const PartRecord* PartsDatabase::matchBestPartLocked(std::string_view ref_or_lib
         {
             score += 25;
         }
+        else if (pkgNorm.empty())
+        {
+            // When no package was specified, prefer general-purpose 0603 (then 0402) over ultra-tiny 0201
+            if (pPkgNorm == "0603") score += 2;
+            else if (pPkgNorm == "0402") score += 1;
+        }
         if (parsed.voltage_v > 0.0 && p.voltage_rating_v > 0.0)
         {
             const double tolV = std::max(0.2, parsed.voltage_v * 0.05);
             if (std::abs(p.voltage_rating_v - parsed.voltage_v) <= tolV) score += 20;
             else if (p.voltage_rating_v < parsed.voltage_v) score -= 15;
+        }
+        else if (parsed.voltage_v <= 0.0 && p.category == "capacitor" && p.voltage_rating_v >= 50.0)
+        {
+            // Conservative general-purpose default when voltage rating is unspecified
+            score += 1;
         }
         if (ToLowerAscii(p.jlcpcb_class) == "basic")
         {
@@ -1020,7 +1062,46 @@ ValueFootprintRematchResult PartsDatabase::matchByValueAndFootprintLocked(
     if (!TrimAscii(current_part_id).empty()) existingById = findPartLocked(current_part_id);
     if (!existingById && (!TrimAscii(current_lcsc).empty() || !TrimAscii(current_mpn).empty()))
     {
-        existingById = findPartByLcscOrMpnLocked(current_lcsc, current_mpn);
+        const std::string l = ToLowerAscii(TrimAscii(current_lcsc));
+        const std::string m = ToLowerAscii(TrimAscii(current_mpn));
+        if (!pkgNorm.empty())
+        {
+            for (const auto& p : m_parts)
+            {
+                const std::string pPkg = NormalizePackageToken(StripFootprintDensitySuffix(
+                    p.package_code.empty() ? p.footprint_id : p.package_code));
+                if (pPkg != pkgNorm) continue;
+                if ((!l.empty() && ToLowerAscii(TrimAscii(p.lcsc_part)) == l) ||
+                    (!m.empty() && ToLowerAscii(TrimAscii(p.mpn)) == m))
+                {
+                    existingById = &p;
+                    break;
+                }
+            }
+            if (!existingById)
+            {
+                for (const auto& a : m_alternates)
+                {
+                    const bool skuHit = (!l.empty() && ToLowerAscii(TrimAscii(a.lcsc_part)) == l) ||
+                                        (!m.empty() && ToLowerAscii(TrimAscii(a.mpn)) == m);
+                    if (!skuHit) continue;
+                    if (const PartRecord* p = findPartLocked(a.part_id))
+                    {
+                        const std::string pPkg = NormalizePackageToken(StripFootprintDensitySuffix(
+                            p->package_code.empty() ? p->footprint_id : p->package_code));
+                        if (pPkg == pkgNorm)
+                        {
+                            existingById = p;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (!existingById)
+        {
+            existingById = findPartByLcscOrMpnLocked(current_lcsc, current_mpn);
+        }
     }
     if (existingById)
     {

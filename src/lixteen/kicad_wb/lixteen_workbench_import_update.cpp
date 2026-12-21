@@ -248,8 +248,12 @@ void LIXTEEN_WORKBENCH_HOST::ShowAboutLixteenDialog()
     nameRow->Add(badge, 0, wxALIGN_CENTER_VERTICAL);
     titleCol->Add(nameRow, 0, wxBOTTOM, dlg.FromDIP(4));
 
+    const int         installedHotfixRev = lixteen::update::DetectCurrentProcessHotfixRev(lixteen::kVersion);
     const std::string verStr =
-        "版本 " + std::string(lixteen::kVersion) + "  ·  Windows x64";
+        installedHotfixRev > 0
+            ? ("版本 " + std::string(lixteen::kVersion) + " (热补丁 #" +
+               std::to_string(installedHotfixRev) + ")  ·  Windows x64")
+            : ("版本 " + std::string(lixteen::kVersion) + "  ·  Windows x64");
     auto* verLbl = new wxStaticText(&dlg, wxID_ANY, wxString::FromUTF8(verStr));
     verLbl->SetForegroundColour(pal.textSecondary);
     verLbl->SetBackgroundColour(pal.chromeBg);
@@ -329,8 +333,9 @@ void LIXTEEN_WORKBENCH_HOST::showUpdateDialogWithCheck(
         std::filesystem::path(PATHS::GetUserSettingsPath().wc_str()) / "updates_cache";
 
     lixteen::wb::LixteenUpdateDialog::Options opts;
-    opts.current_version = std::string(lixteen::kVersion);
-    opts.cache_dir       = cacheDir;
+    opts.current_version    = std::string(lixteen::kVersion);
+    opts.current_hotfix_rev = lixteen::update::DetectCurrentProcessHotfixRev(opts.current_version);
+    opts.cache_dir          = cacheDir;
     if (aPreloaded != nullptr)
     {
         opts.initial_check = *aPreloaded;
@@ -375,6 +380,7 @@ void LIXTEEN_WORKBENCH_HOST::showUpdateDialogWithCheck(
         plan.log_path          = cacheDir / "lixteen_update_install.log";
         plan.expected_sha256   = aManifest.sha256;
         plan.target_version    = aManifest.version;
+        plan.target_hotfix_rev = aManifest.hotfix_rev;
         plan.is_installed_mode = std::filesystem::exists(appDir / "unins000.exe", ec);
 #ifdef __WXMSW__
         plan.wait_pid = static_cast<std::uint32_t>(::GetCurrentProcessId());
@@ -475,13 +481,14 @@ void LIXTEEN_WORKBENCH_HOST::StartStartupUpdateCheck()
         }
     }
 
-    auto              guard  = std::make_shared<StartupUpdateGuard>();
-    m_startupUpdateGuard     = guard;
-    const auto        alive  = m_aliveFlag;
-    const std::string curVer = std::string(lixteen::kVersion);
+    auto              guard        = std::make_shared<StartupUpdateGuard>();
+    m_startupUpdateGuard           = guard;
+    const auto        alive        = m_aliveFlag;
+    const std::string curVer       = std::string(lixteen::kVersion);
+    const int         curHotfixRev = lixteen::update::DetectCurrentProcessHotfixRev(curVer);
 
-    m_startupUpdateThread = std::thread([this, alive, guard, curVer]() {
-        const auto res = lixteen::update::CheckForUpdates(curVer, {}, 6000);
+    m_startupUpdateThread = std::thread([this, alive, guard, curVer, curHotfixRev]() {
+        const auto res = lixteen::update::CheckForUpdates(curVer, {}, 6000, curHotfixRev);
         guard->done.store(true);
         if (!res.ok || !res.update_available)
         {
@@ -500,8 +507,11 @@ void LIXTEEN_WORKBENCH_HOST::StartStartupUpdateCheck()
                 {
                     return;
                 }
+                const std::string releaseKey = lixteen::update::FormatUpdateReleaseKey(
+                    res.manifest.version, res.manifest.hotfix_rev);
                 if (!m_uiPrefs.skipped_update_version.empty() &&
-                    m_uiPrefs.skipped_update_version == res.manifest.version)
+                    (m_uiPrefs.skipped_update_version == releaseKey ||
+                     (!res.is_hotfix && m_uiPrefs.skipped_update_version == res.manifest.version)))
                 {
                     return;
                 }

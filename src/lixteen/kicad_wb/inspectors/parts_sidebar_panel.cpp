@@ -52,7 +52,7 @@ public:
         topRow->Add(m_searchCard, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
 
         m_detachBtn = new MacToolbarButton(this, wxID_ANY, wxString::FromUTF8("分离窗口"),
-                                           MacIconId::PcbBoard, MacButtonVariant::TintedAccent);
+                                           MacIconId::PcbBoard, MacButtonVariant::Capsule);
         m_detachBtn->SetMinHeightDip(26);
         m_detachBtn->SetToolTip(wxString::FromUTF8("打开独立元件库管理窗口"));
         m_detachBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -255,7 +255,7 @@ private:
         }
 
     protected:
-        wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(50)); }
+        wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(56)); }
 
         void OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aN) const override
         {

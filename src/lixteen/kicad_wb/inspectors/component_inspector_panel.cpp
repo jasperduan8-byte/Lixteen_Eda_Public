@@ -218,7 +218,7 @@ public:
         m_returnBar = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
         auto* retSz = new wxBoxSizer(wxHORIZONTAL);
         m_returnBtn = new MacToolbarButton(m_returnBar, wxID_ANY, wxString::FromUTF8("← 返回精简属性"),
-                                           MacIconId::None, MacButtonVariant::TintedAccent);
+                                           MacIconId::None, MacButtonVariant::Capsule);
         m_returnBtn->SetMinHeightDip(24);
         m_returnBtn->SetFlexibleWidth(true, 88);
         m_returnBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { setSubView(0); });

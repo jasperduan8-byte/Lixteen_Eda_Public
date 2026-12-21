@@ -498,6 +498,7 @@ set( PCBNEW_CLASS_SRCS
 
     widgets/appearance_controls.cpp
     widgets/appearance_controls_base.cpp
+    widgets/appearance_nets_widgets.cpp
     widgets/panel_footprint_chooser.cpp
     widgets/panel_selection_filter.cpp
     widgets/panel_selection_filter_base.cpp

@@ -766,7 +766,8 @@ public:
         const std::string cls = r.value("net_class", std::string());
         const std::string dp  = r.value("diff_pair", std::string());
         SetStaticTextIfChanged(m_netNameLbl, wxString::FromUTF8(!dp.empty() ? dp : (net.empty() ? "待选取网络" : net)));
-        SetStaticTextIfChanged(m_netClassLbl, wxString::FromUTF8(cls.empty() ? "Default" : cls));
+        const std::string dispCls = (cls.empty() || cls == "Default") ? std::string("默认网络类") : cls;
+        SetStaticTextIfChanged(m_netClassLbl, wxString::FromUTF8(dispCls));
 
         const double lenMm = r.value("length_mm", 0.0);
         const double delPs = r.value("delay_ps", 0.0);

@@ -239,11 +239,13 @@ const std::vector<FootprintRecord>& BuiltinFootprintCatalog()
     static const std::vector<FootprintRecord> kFootprints = []()
     {
         std::vector<FootprintRecord> fps = {
-            // Chip Passives / LED (15)
+            // Chip Passives / LED
             {"R_0201", "0201", "贴片电阻 0201 (0603 Metric)", "chip", "SMD", 2, 0.56, 0.60, 0.30, "N", "0201 resistor r smd chip 超小 贴片电阻", "超微型 0201 贴片电阻封装", "LX_FP_Chip:R_0201", "builtin", {}},
             {"C_0201", "0201", "贴片电容 0201 (0603 Metric)", "chip", "SMD", 2, 0.56, 0.60, 0.30, "N", "0201 cap c smd chip 超小 贴片电容", "超微型 0201 贴片电容封装", "LX_FP_Chip:C_0201", "builtin", {}},
+            {"L_0201", "0201", "贴片电感 / 磁珠 0201 (0603 Metric)", "chip", "SMD", 2, 0.56, 0.60, 0.30, "N", "0201 inductor ferrite bead fb 电感 磁珠 高频", "超微型高频射频电感与磁珠 0201 封装", "LX_FP_Chip:L_0201", "builtin", {}},
             {"R_0402", "0402", "贴片电阻 0402 (1005 Metric)", "chip", "SMD", 2, 1.00, 1.00, 0.50, "N", "0402 resistor r smd chip 贴片电阻", "高密度消费电子常用 0402 电阻焊盘", "LX_FP_Chip:R_0402", "builtin", {}},
             {"C_0402", "0402", "贴片电容 0402 (1005 Metric)", "chip", "SMD", 2, 1.00, 1.00, 0.50, "N", "0402 cap capacitor c smd chip 去耦电容", "高频去耦常用 0402 陶瓷电容焊盘", "LX_FP_Chip:C_0402", "builtin", {}},
+            {"L_0402", "0402", "贴片电感 / 磁珠 0402 (1005 Metric)", "chip", "SMD", 2, 1.00, 1.00, 0.50, "N", "0402 inductor ferrite bead fb 电感 磁珠 高频 滤波", "高密射频匹配与电源滤波磁珠 0402 封装", "LX_FP_Chip:L_0402", "builtin", {}},
             {"LED_0402", "0402", "贴片发光二极管 LED 0402", "chip", "SMD", 2, 1.00, 1.00, 0.50, "N", "0402 led diode 发光二极管 指示灯", "微型 0402 LED 指示灯封装 (1=K, 2=A)", "LX_FP_Discrete:LED_0402", "builtin", {}},
             {"R_0603", "0603", "贴片电阻 0603 (1608 Metric)", "chip", "SMD", 2, 1.65, 1.60, 0.80, "N", "0603 resistor r smd chip 贴片电阻", "工程通用主力 0603 电阻封装，兼顾手工与 SMT", "LX_FP_Chip:R_0603", "builtin", {}},
             {"C_0603", "0603", "贴片电容 0603 (1608 Metric)", "chip", "SMD", 2, 1.65, 1.60, 0.80, "N", "0603 cap capacitor c smd chip 贴片电容", "工程通用主力 0603 多层陶瓷电容封装", "LX_FP_Chip:C_0603", "builtin", {}},
@@ -251,17 +253,42 @@ const std::vector<FootprintRecord>& BuiltinFootprintCatalog()
             {"LED_0603", "0603", "贴片发光二极管 LED 0603", "chip", "SMD", 2, 1.65, 1.60, 0.80, "N", "0603 led diode 指示灯 发光二极管", "最常用 0603 SMD 状态指示灯 (1=K, 2=A)", "LX_FP_Discrete:LED_0603", "builtin", {}},
             {"R_0805", "0805", "贴片电阻 0805 (2012 Metric)", "chip", "SMD", 2, 2.00, 2.00, 1.25, "N", "0805 resistor r smd chip 功率电阻", "1/8W ~ 1/4W 中等功率 0805 贴片电阻", "LX_FP_Chip:R_0805", "builtin", {}},
             {"C_0805", "0805", "贴片电容 0805 (2012 Metric)", "chip", "SMD", 2, 2.00, 2.00, 1.25, "N", "0805 cap capacitor c smd chip 储能电容 10uF 22uF", "大容量 10uF / 22uF 电源储能滤波 0805 电容", "LX_FP_Chip:C_0805", "builtin", {}},
-            {"L_0805", "0805", "功率叠层电感 0805 (2012 Metric)", "chip", "SMD", 2, 2.00, 2.00, 1.25, "N", "0805 inductor power l 电感 功率电感", "DC-DC 与滤波常用 0805 贴片电感", "LX_FP_Chip:L_0805", "builtin", {}},
+            {"L_0805", "0805", "贴片电感 / 磁珠 0805 (2012 Metric)", "chip", "SMD", 2, 2.00, 2.00, 1.25, "N", "0805 inductor ferrite bead power l fb 电感 磁珠 功率电感", "大电流滤波磁珠与贴片电感 0805 封装", "LX_FP_Chip:L_0805", "builtin", {}},
             {"LED_0805", "0805", "高亮贴片 LED 0805 (2012 Metric)", "chip", "SMD", 2, 2.00, 2.00, 1.25, "N", "0805 led diode 发光二极管 指示灯", "易焊接大尺寸 0805 贴片 LED", "LX_FP_Discrete:LED_0805", "builtin", {}},
             {"C_1206", "1206", "大容量/高压贴片电容 1206 (3216)", "chip", "SMD", 2, 2.95, 3.20, 1.60, "N", "1206 cap c 高压 电容 大容量", "高压或 22uF~47uF 低直流偏压 1206 MLCC", "LX_FP_Chip:C_1206", "builtin", {}},
             {"R_1206", "1206", "大功率/检流电阻 1206 (3216)", "chip", "SMD", 2, 2.95, 3.20, 1.60, "N", "1206 resistor 电流采样 功率电阻", "0.25W~0.5W 大功率或毫欧采样 1206 电阻", "LX_FP_Chip:R_1206", "builtin", {}},
+            {"L_1206", "1206", "贴片电感 / 磁珠 1206 (3216)", "chip", "SMD", 2, 2.95, 3.20, 1.60, "N", "1206 inductor ferrite bead fb 电感 磁珠 功率电感", "大电流电源磁珠与贴片电感 1206 封装", "LX_FP_Chip:L_1206", "builtin", {}},
+            {"L_1210", "1210", "贴片屏蔽/绕线电感 1210 (3225)", "chip", "SMD", 2, 2.95, 3.20, 2.50, "N", "1210 3225 inductor power shielded 电感 功率电感 绕线", "3.2×2.5mm 1210 中功率贴片电感与绕线屏蔽电感封装", "LX_FP_Chip:L_1210", "builtin", {}},
+            // Close-gap 0R / Solder-Bridge Jumper Footprints (5 single-size + 3 multi-package combo, inner gap 0.14-0.24mm)
+            {"R_Jumper_0201", "JMP-0201", "跳线跨接 0201 (近距 0.14mm · 兼容 0R/焊锡直连)", "chip", "SMD", 2, 0.50, 0.60, 0.30, "N", "0201 jumper 0r bridge 跳线 跨接 短接 焊锡", "内距收紧至 0.14mm 的 0201 跳线跨接焊盘，支持贴装 0R 电阻或烙铁焊锡直连", "LX_FP_Chip:R_Jumper_0201", "builtin", {}},
+            {"R_Jumper_0402", "JMP-0402", "跳线跨接 0402 (近距 0.18mm · 兼容 0R/焊锡直连)", "chip", "SMD", 2, 0.86, 1.00, 0.50, "N", "0402 jumper 0r bridge 跳线 跨接 短接 焊锡", "内距收紧至 0.18mm 的 0402 跳线跨接焊盘，支持贴装 0R 电阻或烙铁焊锡直连", "LX_FP_Chip:R_Jumper_0402", "builtin", {}},
+            {"R_Jumper_0603", "JMP-0603", "跳线跨接 0603 (近距 0.20mm · 兼容 0R/焊锡直连)", "chip", "SMD", 2, 1.24, 1.60, 0.80, "N", "0603 jumper 0r bridge 跳线 跨接 短接 焊锡", "内距收紧至 0.20mm 的 0603 跳线跨接焊盘，支持贴装 0R 电阻或烙铁焊锡直连", "LX_FP_Chip:R_Jumper_0603", "builtin", {}},
+            {"R_Jumper_0805", "JMP-0805", "跳线跨接 0805 (近距 0.22mm · 兼容 0R/焊锡直连)", "chip", "SMD", 2, 1.56, 2.00, 1.25, "N", "0805 jumper 0r bridge 跳线 跨接 短接 焊锡", "内距收紧至 0.22mm 的 0805 大电流跳线跨接焊盘，支持贴装 0R 或焊锡直连", "LX_FP_Chip:R_Jumper_0805", "builtin", {}},
+            {"R_Jumper_1206", "JMP-1206", "跳线跨接 1206 (近距 0.24mm · 兼容 0R/焊锡直连)", "chip", "SMD", 2, 2.16, 3.20, 1.60, "N", "1206 jumper 0r bridge 跳线 跨接 短接 焊锡", "内距收紧至 0.24mm 的 1206 功率跳线跨接焊盘，支持贴装 0R 或焊锡直连", "LX_FP_Chip:R_Jumper_1206", "builtin", {}},
+            {"R_Jumper_0402_0603", "JMP-0402/0603", "多封装跳线跨接 0402/0603 (近距 0.18mm 通用)", "chip", "SMD", 2, 1.24, 1.60, 0.80, "N", "0402 0603 jumper combo 0r bridge 多封装 兼容 跳线 跨接 短接", "单焊盘同时兼容 0402 与 0603 贴片 0R 电阻，内距 0.18mm 亦可一触焊锡直连", "LX_FP_Chip:R_Jumper_0402_0603", "builtin", {}},
+            {"R_Jumper_0603_0805", "JMP-0603/0805", "多封装跳线跨接 0603/0805 (近距 0.20mm 通用)", "chip", "SMD", 2, 1.54, 2.00, 1.25, "N", "0603 0805 jumper combo 0r bridge 多封装 兼容 跳线 跨接 短接", "单焊盘同时兼容 0603 与 0805 贴片 0R 电阻，内距 0.20mm 亦可一触焊锡直连", "LX_FP_Chip:R_Jumper_0603_0805", "builtin", {}},
+            {"R_Jumper_0805_1206", "JMP-0805/1206", "多封装跳线跨接 0805/1206 (近距 0.22mm 通用)", "chip", "SMD", 2, 2.16, 3.20, 1.60, "N", "0805 1206 jumper combo 0r bridge 多封装 兼容 跳线 跨接 短接", "单焊盘同时兼容 0805 与 1206 贴片 0R 电阻，内距 0.22mm 亦可一触焊锡直连", "LX_FP_Chip:R_Jumper_0805_1206", "builtin", {}},
+            // Polarized SMD Aluminum Electrolytic Capacitors (6 standard JEDEC cans)
+            {"CP_Elec_4x5.4", "4x5.4", "贴片铝电解电容 Ø4×5.4mm (有极性)", "chip", "SMD", 2, 3.40, 4.30, 4.30, "N", "electrolytic cap cp 4x5.4 d4 电解电容 铝电解 有极性 正负极", "微型贴片 Ø4×5.4mm 有极性铝电解电容封装 (1=正极+, 2=负极-)", "LX_FP_Chip:CP_Elec_4x5.4", "builtin", {}},
+            {"CP_Elec_5x5.4", "5x5.4", "贴片铝电解电容 Ø5×5.4mm (有极性)", "chip", "SMD", 2, 3.80, 5.30, 5.30, "N", "electrolytic cap cp 5x5.4 d5 电解电容 铝电解 有极性 正负极", "常用贴片 Ø5×5.4mm 有极性铝电解电容封装 (1=正极+, 2=负极-)", "LX_FP_Chip:CP_Elec_5x5.4", "builtin", {}},
             {"CP_Elec_6.3x5.4", "6.3x5.4", "贴片铝电解电容 Ø6.3×5.4mm (有极性)", "chip", "SMD", 2, 5.00, 6.60, 6.60, "N", "electrolytic cap cp 6.3x5.4 电解电容 铝电解 有极性 正负极", "标准贴片 Ø6.3×5.4mm 有极性铝电解电容封装 (1=正极+, 2=负极-)", "LX_FP_Chip:CP_Elec_6.3x5.4", "builtin", {}},
+            {"CP_Elec_6.3x7.7", "6.3x7.7", "贴片铝电解电容 Ø6.3×7.7mm (有极性)", "chip", "SMD", 2, 5.00, 6.60, 6.60, "N", "electrolytic cap cp 6.3x7.7 d6.3 电解电容 铝电解 有极性 正负极", "高容加高贴片 Ø6.3×7.7mm 有极性铝电解电容封装 (1=正极+, 2=负极-)", "LX_FP_Chip:CP_Elec_6.3x7.7", "builtin", {}},
+            {"CP_Elec_8x10.5", "8x10.5", "贴片铝电解电容 Ø8×10.5mm (有极性)", "chip", "SMD", 2, 6.60, 8.30, 8.30, "N", "electrolytic cap cp 8x10.5 d8 电解电容 铝电解 有极性 正负极", "大容量贴片 Ø8×10.5mm 有极性铝电解电容封装 (1=正极+, 2=负极-)", "LX_FP_Chip:CP_Elec_8x10.5", "builtin", {}},
+            {"CP_Elec_10x10.5", "10x10.5", "贴片铝电解电容 Ø10×10.5mm (有极性)", "chip", "SMD", 2, 8.40, 10.30, 10.30, "N", "electrolytic cap cp 10x10.5 d10 电解电容 铝电解 有极性 正负极", "大容值电源滤波 Ø10×10.5mm 有极性铝电解电容封装 (1=正极+, 2=负极-)", "LX_FP_Chip:CP_Elec_10x10.5", "builtin", {}},
+            // Polarized SMD Tantalum Capacitors (4 standard EIA Case A/B/C/D)
             {"CP_Tant_CaseA_3216", "CASE-A(3216)", "贴片钽电容 CASE-A 3216-18 (有极性)", "chip", "SMD", 2, 2.90, 3.20, 1.60, "N", "tantalum cap cp case-a 3216 钽电容 有极性 正负极", "EIA-3216-18 A 型壳体贴片有极性钽电容封装 (1=正极+, 2=负极-)", "LX_FP_Chip:CP_Tant_CaseA_3216", "builtin", {}},
+            {"CP_Tant_CaseB_3528", "CASE-B(3528)", "贴片钽电容 CASE-B 3528-21 (有极性)", "chip", "SMD", 2, 3.00, 3.50, 2.80, "N", "tantalum cap cp case-b 3528 钽电容 有极性 正负极", "EIA-3528-21 B 型壳体贴片有极性钽电容封装 (1=正极+, 2=负极-)", "LX_FP_Chip:CP_Tant_CaseB_3528", "builtin", {}},
+            {"CP_Tant_CaseC_6032", "CASE-C(6032)", "贴片钽电容 CASE-C 6032-28 (有极性)", "chip", "SMD", 2, 5.00, 6.00, 3.20, "N", "tantalum cap cp case-c 6032 钽电容 有极性 正负极", "EIA-6032-28 C 型壳体贴片有极性钽电容封装 (1=正极+, 2=负极-)", "LX_FP_Chip:CP_Tant_CaseC_6032", "builtin", {}},
+            {"CP_Tant_CaseD_7343", "CASE-D(7343)", "贴片钽电容 CASE-D 7343-31 (有极性)", "chip", "SMD", 2, 6.20, 7.30, 4.30, "N", "tantalum cap cp case-d 7343 钽电容 有极性 正负极", "EIA-7343-31 D 型大容值贴片有极性钽电容封装 (1=正极+, 2=负极-)", "LX_FP_Chip:CP_Tant_CaseD_7343", "builtin", {}},
 
-            // Power Inductors (3)
-            {"L_PWR_4x4x2.0", "L_PWR_4x4", "一体成型功率电感 4×4×2.0mm", "power_ind", "SMD", 2, 3.20, 4.00, 4.00, "N", "4020 power inductor 功率电感 一体成型 buck 饱和电流", "常用 3A~5A 同步 Buck 一体成型屏蔽功率电感 4×4", "LX_FP_Power_Ind:L_PWR_4x4x2.0", "builtin", {}},
-            {"L_PWR_6.5x6.5x3.0", "L_PWR_6.5x6.5", "一体成型功率电感 6.5×6.5×3.0mm", "power_ind", "SMD", 2, 5.20, 6.50, 6.50, "N", "6045 6530 power inductor 功率电感 大电流", "常用 5A~10A DC-DC 大电流屏蔽功率电感 6.5×6.5", "LX_FP_Power_Ind:L_PWR_6.5x6.5x3.0", "builtin", {}},
-            {"L_PWR_10x10x4.0", "L_PWR_10x10", "大功率屏蔽电感 10×10×4.0mm", "power_ind", "SMD", 2, 8.20, 10.00, 10.00, "N", "1040 power inductor 大功率电感 10x10", "10A+ 高功率电源滤波一体成型电感", "LX_FP_Power_Ind:L_PWR_10x10x4.0", "builtin", {}},
+            // Shielded Power Inductors (7 standard sizes)
+            {"L_PWR_2016", "2016", "一体成型屏蔽功率电感 2016 (2.0×1.6mm)", "power_ind", "SMD", 2, 1.50, 2.00, 1.60, "N", "2016 0806 power inductor shielded 功率电感 一体成型 屏蔽 buck", "紧凑型 2.0×1.6mm (0806) 1A~5A 全屏蔽一体成型功率电感", "LX_FP_Power_Ind:L_PWR_2016", "builtin", {}},
+            {"L_PWR_2520", "2520", "一体成型屏蔽功率电感 2520 (2.5×2.0mm)", "power_ind", "SMD", 2, 1.90, 2.50, 2.00, "N", "2520 1008 power inductor shielded 功率电感 一体成型 屏蔽 buck", "主流 2.5×2.0mm (1008) 2A~6A 全屏蔽一体成型功率电感", "LX_FP_Power_Ind:L_PWR_2520", "builtin", {}},
+            {"L_PWR_3015", "3015", "屏蔽绕线/一体功率电感 3015 (3.0×3.0mm)", "power_ind", "SMD", 2, 2.30, 3.00, 3.00, "N", "3015 3x3 power inductor shielded 功率电感 屏蔽 buck", "紧凑 3×3×1.5mm 1.5A~4A 全屏蔽功率电感", "LX_FP_Power_Ind:L_PWR_3015", "builtin", {}},
+            {"L_PWR_4x4x2.0", "4020", "一体成型屏蔽功率电感 4020 (4×4×2.0mm)", "power_ind", "SMD", 2, 3.20, 4.00, 4.00, "N", "4020 4x4 power inductor shielded 功率电感 一体成型 buck 饱和电流", "常用 3A~5A 同步 Buck 一体成型屏蔽功率电感 4×4", "LX_FP_Power_Ind:L_PWR_4x4x2.0", "builtin", {}},
+            {"L_PWR_5040", "5040", "屏蔽绕线/一体功率电感 5040 (5×5×4.0mm)", "power_ind", "SMD", 2, 3.80, 5.00, 5.00, "N", "5040 5x5 power inductor shielded 功率电感 屏蔽 大电流", "中大功率 5×5mm 3A~8A 全屏蔽功率电感", "LX_FP_Power_Ind:L_PWR_5040", "builtin", {}},
+            {"L_PWR_6.5x6.5x3.0", "6045", "一体成型屏蔽功率电感 6045 (6.5×6.5×3.0mm)", "power_ind", "SMD", 2, 5.20, 6.50, 6.50, "N", "6045 6530 power inductor shielded 功率电感 大电流", "常用 5A~10A DC-DC 大电流屏蔽功率电感 6.5×6.5", "LX_FP_Power_Ind:L_PWR_6.5x6.5x3.0", "builtin", {}},
+            {"L_PWR_10x10x4.0", "1040", "大功率屏蔽电感 1040 (10×10×4.0mm)", "power_ind", "SMD", 2, 8.20, 10.00, 10.00, "N", "1040 power inductor shielded 大功率电感 10x10", "10A+ 高功率电源滤波一体成型电感", "LX_FP_Power_Ind:L_PWR_10x10x4.0", "builtin", {}},
 
             // SOT / Diodes / Regulators (8)
             {"D_SOD123", "SOD-123", "贴片二极管 SOD-123", "sot_sod", "SMD", 2, 3.30, 2.70, 1.60, "N", "sod123 sod-123 diode tvs 1n4148 二极管", "常用 1N4148WS / 肖特基 / TVS SOD-123 封装", "LX_FP_Discrete:SOD-123", "builtin", {}},
@@ -332,8 +359,10 @@ const std::vector<FootprintRecord>& BuiltinFootprintCatalog()
 
         // Enrich standard footprints with v3 metadata & synthesize companion _HD high-density variants
         static const std::set<std::string> kHdEnabledIds = {
-            "R_0201", "C_0201", "R_0402", "C_0402", "LED_0402", "R_0603", "C_0603", "L_0603", "LED_0603",
-            "R_0805", "C_0805", "L_0805", "C_1206", "R_1206",
+            "R_0201", "C_0201", "L_0201", "R_0402", "C_0402", "L_0402", "LED_0402",
+            "R_0603", "C_0603", "L_0603", "LED_0603",
+            "R_0805", "C_0805", "L_0805", "C_1206", "R_1206", "L_1206", "L_1210",
+            "L_PWR_2016", "L_PWR_2520", "L_PWR_3015",
             "D_SOD123", "SOD-323", "SOT-23-3", "SOT-23-5", "SOT-23-6",
             "SOIC-8", "SOIC-16", "MSOP-8", "DFN-8", "TSSOP-16", "TSSOP-20",
             "QFN-16", "QFN-24", "QFN-32", "QFN-56", "LQFP-48", "LQFP-64", "LQFP-100",
@@ -348,9 +377,18 @@ const std::vector<FootprintRecord>& BuiltinFootprintCatalog()
             fp.silk_width_mm     = 0.10;
             if (fp.body_z_mm <= 0.0)
             {
-                if (fp.footprint_id == "CP_Elec_6.3x5.4") fp.body_z_mm = 5.40;
-                else if (fp.footprint_id == "CP_Tant_CaseA_3216") fp.body_z_mm = 1.80;
-                else if (fp.package_family == "chip") fp.body_z_mm = (fp.body_w_mm <= 1.1) ? 0.45 : 0.65;
+                if (fp.footprint_id == "CP_Elec_4x5.4" || fp.footprint_id == "CP_Elec_5x5.4" || fp.footprint_id == "CP_Elec_6.3x5.4") fp.body_z_mm = 5.40;
+                else if (fp.footprint_id == "CP_Elec_6.3x7.7") fp.body_z_mm = 7.70;
+                else if (fp.footprint_id == "CP_Elec_8x10.5" || fp.footprint_id == "CP_Elec_10x10.5") fp.body_z_mm = 10.50;
+                else if (fp.footprint_id == "CP_Tant_CaseA_3216") fp.body_z_mm = 1.60;
+                else if (fp.footprint_id == "CP_Tant_CaseB_3528") fp.body_z_mm = 1.90;
+                else if (fp.footprint_id == "CP_Tant_CaseC_6032") fp.body_z_mm = 2.50;
+                else if (fp.footprint_id == "CP_Tant_CaseD_7343") fp.body_z_mm = 2.90;
+                else if (fp.footprint_id == "L_PWR_2016") fp.body_z_mm = 1.00;
+                else if (fp.footprint_id == "L_PWR_2520") fp.body_z_mm = 1.20;
+                else if (fp.footprint_id == "L_PWR_3015") fp.body_z_mm = 1.50;
+                else if (fp.footprint_id == "L_PWR_5040") fp.body_z_mm = 4.00;
+                else if (fp.package_family == "chip") fp.body_z_mm = (fp.body_w_mm <= 0.7) ? 0.30 : ((fp.body_w_mm <= 1.1) ? 0.45 : ((fp.body_w_mm <= 2.1) ? 0.65 : 1.20));
                 else if (fp.package_family == "power_ind") fp.body_z_mm = (fp.body_w_mm <= 4.5) ? 2.0 : ((fp.body_w_mm <= 7.0) ? 3.0 : 4.0);
                 else if (fp.package_family == "qfn_qfp") fp.body_z_mm = (fp.footprint_id.find("QFN") != std::string::npos) ? 0.85 : 1.40;
                 else if (fp.package_family == "soic_tssop") fp.body_z_mm = 1.35;
@@ -390,58 +428,18 @@ const std::vector<PartRecord>& BuiltinPartsCatalog()
     static const std::vector<PartRecord> kParts = []()
     {
         // ALL entries below are 100% live-verified against official LCSC / JLCPCB SMT API
-        // (`wmsc.lcsc.com/ftps/wm/product/detail` + JLCPCB catalog) with verified MPN, Brand,
-        // Package, exact 1:1 Symbol<->Footprint pinout, and direct verified PDF datasheet URLs.
-        // ZERO fabricated item.szlcsc.com URLs or unverified C-codes!
-        std::vector<PartRecord> list = {
-            // 1. Resistors (16 — 100% live-verified UNI-ROYAL 0603 & 0402 Basic)
-            {"RES_0603_0R", "resistor", "贴片电阻 0R (0603 · 跳线跨接)", "LX_SYM_Passive:R", "0R", "R_0603", "0603", "0603WAF0000T5E", "UNI-ROYAL(厚声)", "C21189", "Basic", "0Ω ±1% 1/10W 跳线/配置选择", "https://datasheet.lcsc.com/datasheet/pdf/f42da6c80a0747bae77c2f98f4e46d1d.pdf?productCode=C21189", "0r 0ohm jumper resistor 0603 电阻 零欧", false, false},
-            {"RES_0603_100R", "resistor", "贴片电阻 100R (0603 · 1%)", "LX_SYM_Passive:R", "100R", "R_0603", "0603", "0603WAF1000T5E", "UNI-ROYAL(厚声)", "C22775", "Basic", "100Ω ±1% 1/10W 阻尼/限流", "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C22775", "100r 100ohm resistor 0603 电阻", false, false},
-            {"RES_0603_330R", "resistor", "贴片电阻 330R (0603 · 1%)", "LX_SYM_Passive:R", "330R", "R_0603", "0603", "0603WAF3300T5E", "UNI-ROYAL(厚声)", "C23138", "Basic", "330Ω ±1% 1/10W LED 限流", "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C23138", "330r 330ohm resistor 0603 电阻 led 限流", false, false},
-            {"RES_0603_1K", "resistor", "贴片电阻 1k (0603 · 1%)", "LX_SYM_Passive:R", "1k", "R_0603", "0603", "0603WAF1001T5E", "UNI-ROYAL(厚声)", "C21190", "Basic", "1kΩ ±1% 1/10W", "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C21190", "1k 1kohm resistor 0603 电阻", false, false},
-            {"RES_0603_2K2", "resistor", "贴片电阻 2.2k (0603 · I2C上拉)", "LX_SYM_Passive:R", "2.2k", "R_0603", "0603", "0603WAF2201T5E", "UNI-ROYAL(厚声)", "C4190", "Basic", "2.2kΩ ±1% 1/10W I2C 高速上拉", "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C4190", "2.2k 2k2 i2c pullup resistor 0603 电阻", false, false},
-            {"RES_0603_4K7", "resistor", "贴片电阻 4.7k (0603 · 通用上拉)", "LX_SYM_Passive:R", "4.7k", "R_0603", "0603", "0603WAF4701T5E", "UNI-ROYAL(厚声)", "C23162", "Basic", "4.7kΩ ±1% 1/10W I2C/数字上拉", "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C23162", "4.7k 4k7 i2c pullup resistor 0603 电阻", false, false},
-            {"RES_0603_5K1", "resistor", "贴片电阻 5.1k (0603 · USB-C CC)", "LX_SYM_Passive:R", "5.1k", "R_0603", "0603", "0603WAF5101T5E", "UNI-ROYAL(厚声)", "C23186", "Basic", "5.1kΩ ±1% 1/10W Type-C CC 下拉", "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C23186", "5.1k 5k1 cc usb-c resistor 0603 电阻", false, false},
-            {"RES_0603_10K", "resistor", "贴片电阻 10k (0603 · 1% 最常用)", "LX_SYM_Passive:R", "10k", "R_0603", "0603", "0603WAF1002T5E", "UNI-ROYAL(厚声)", "C25804", "Basic", "10kΩ ±1% 1/10W 上拉/分压通用", "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C25804", "10k 10kohm resistor 0603 电阻 上拉", false, false},
-            {"RES_0603_22K", "resistor", "贴片电阻 22k (0603 · 1%)", "LX_SYM_Passive:R", "22k", "R_0603", "0603", "0603WAF2202T5E", "UNI-ROYAL(厚声)", "C31850", "Basic", "22kΩ ±1% 1/10W", "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C31850", "22k resistor 0603 电阻", false, false},
-            {"RES_0603_47K", "resistor", "贴片电阻 47k (0603 · 1%)", "LX_SYM_Passive:R", "47k", "R_0603", "0603", "0603WAF4702T5E", "UNI-ROYAL(厚声)", "C25819", "Basic", "47kΩ ±1% 1/10W 弱上拉/分压", "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C25819", "47k resistor 0603 电阻", false, false},
-            {"RES_0603_100K", "resistor", "贴片电阻 100k (0603 · 1%)", "LX_SYM_Passive:R", "100k", "R_0603", "0603", "0603WAF1003T5E", "UNI-ROYAL(厚声)", "C25803", "Basic", "100kΩ ±1% 1/10W 高阻分压/泄放", "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C25803", "100k resistor 0603 电阻", false, false},
-            {"RES_0603_1M", "resistor", "贴片电阻 1M (0603 · 1%)", "LX_SYM_Passive:R", "1M", "R_0603", "0603", "0603WAF1004T5E", "UNI-ROYAL(厚声)", "C22935", "Basic", "1MΩ ±1% 1/10W 晶振并联反馈", "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C22935", "1m 1mohm xtal resistor 0603 电阻", false, false},
-            {"RES_0402_0R", "resistor", "高密贴片电阻 0R (0402 · 跳线)", "LX_SYM_Passive:R", "0R", "R_0402", "0402", "0402WGF0000TCE", "UNI-ROYAL(厚声)", "C17168", "Basic", "0Ω ±1% 1/16W 高密跳线", "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C17168", "0r 0402 resistor 电阻", false, false},
-            {"RES_0402_1K", "resistor", "高密贴片电阻 1k (0402 · 1%)", "LX_SYM_Passive:R", "1k", "R_0402", "0402", "0402WGF1001TCE", "UNI-ROYAL(厚声)", "C11702", "Basic", "1kΩ ±1% 1/16W", "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C11702", "1k 0402 resistor 电阻", false, false},
-            {"RES_0402_4K7", "resistor", "高密贴片电阻 4.7k (0402 · 1%)", "LX_SYM_Passive:R", "4.7k", "R_0402", "0402", "0402WGF4701TCE", "UNI-ROYAL(厚声)", "C25900", "Basic", "4.7kΩ ±1% 1/16W", "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C25900", "4.7k 4k7 0402 resistor 电阻", false, false},
-            {"RES_0402_10K", "resistor", "高密贴片电阻 10k (0402 · 1%)", "LX_SYM_Passive:R", "10k", "R_0402", "0402", "0402WGF1002TCE", "UNI-ROYAL(厚声)", "C25744", "Basic", "10kΩ ±1% 1/16W", "https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf?productCode=C25744", "10k 0402 resistor 电阻", false, false},
+        // with verified MPN, Brand, Package, exact 1:1 Symbol<->Footprint pinout, and direct
+        // verified PDF datasheet URLs. ZERO fabricated item.szlcsc.com URLs or unverified C-codes!
+        //
+        // 1-3. Rich Live-Verified Multi-Brand Passive Catalog (R / MLCC / Electrolytic / Tantalum /
+        //      Shielded Power Inductors / Chip Inductors / Ferrite Beads) from builtin_passive_catalog.cpp
+        const auto& passiveParts = BuiltinPassivePartsCatalog();
+        std::vector<PartRecord> list;
+        list.reserve(passiveParts.size() + 64);
+        list.insert(list.end(), passiveParts.begin(), passiveParts.end());
 
-            // 2. Capacitors (15 — 100% live-verified Samsung / FH / YAGEO MLCC)
-            {"CAP_0603_22PF", "capacitor", "贴片电容 22pF (0603 · 50V C0G)", "LX_SYM_Passive:C", "22pF", "C_0603", "0603", "CL10C220JB8NNNC", "Samsung(三星)", "C1653", "Basic", "22pF ±5% 50V C0G(NP0)", "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C1653", "22pf c0g np0 xtal cap 0603 电容 晶振", false, false},
-            {"CAP_0603_100PF", "capacitor", "贴片电容 100pF (0603 · 50V C0G)", "LX_SYM_Passive:C", "100pF", "C_0603", "0603", "CL10C101JB8NNNC", "Samsung(三星)", "C14858", "Basic", "100pF ±5% 50V C0G(NP0)", "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C14858", "100pf c0g cap 0603 电容", false, false},
-            {"CAP_0603_1NF", "capacitor", "贴片电容 1nF (0603 · 50V X7R)", "LX_SYM_Passive:C", "1nF", "C_0603", "0603", "CL10B102KB8NNNC", "Samsung(三星)", "C1588", "Basic", "1nF ±10% 50V X7R", "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C1588", "1nf 102 x7r cap 0603 电容", false, false},
-            {"CAP_0603_10NF", "capacitor", "贴片电容 10nF (0603 · 50V X7R)", "LX_SYM_Passive:C", "10nF", "C_0603", "0603", "0603B103K500NT", "FH(风华)", "C57112", "Basic", "10nF ±10% 50V X7R", "https://datasheet.lcsc.com/datasheet/pdf/09fe2daf22580a99fa7fea93ccb20fb7.pdf?productCode=C57112", "10nf 103 x7r cap 0603 电容", false, false},
-            {"CAP_0603_100NF", "capacitor", "去耦贴片电容 100nF (0603 · 50V X7R 主力)", "LX_SYM_Passive:C", "100nF", "C_0603", "0603", "CC0603KRX7R9BB104", "YAGEO(国巨)", "C14663", "Basic", "100nF(0.1uF) ±10% 50V X7R", "https://datasheet.lcsc.com/datasheet/pdf/23ccee80ee542e7cf156a772bb589942.pdf?productCode=C14663", "100nf 0.1uf 104 decoupling x7r cap 0603 电容 去耦", false, false},
-            {"CAP_0402_100NF", "capacitor", "高密去耦电容 100nF (0402 · 16V X7R)", "LX_SYM_Passive:C", "100nF", "C_0402", "0402", "CL05B104KO5NNNC", "Samsung(三星)", "C1525", "Basic", "100nF(0.1uF) ±10% 16V X7R", "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C1525", "100nf 0.1uf 104 0402 16v x7r cap 去耦电容", false, false},
-            {"CAP_0402_100NF_50V", "capacitor", "高压高密去耦电容 100nF (0402 · 50V X7R)", "LX_SYM_Passive:C", "100nF", "C_0402", "0402", "CL05B104KB54PNC", "Samsung(三星)", "C307331", "Extended", "100nF(0.1uF) ±10% 50V X7R", "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C307331", "100nf 0.1uf 104 0402 50v x7r cap 高压去耦", false, false},
-            {"CAP_0402_1UF_16V", "capacitor", "高密贴片电容 1uF (0402 · 25V X5R)", "LX_SYM_Passive:C", "1uF", "C_0402", "0402", "CL05A105KA5NQNC", "Samsung(三星)", "C52923", "Basic", "1uF ±10% 25V X5R", "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C52923", "1uf 105 0402 25v x5r cap 电容", false, false},
-            {"CAP_0603_1UF", "capacitor", "贴片电容 1uF (0603 · 50V X5R)", "LX_SYM_Passive:C", "1uF", "C_0603", "0603", "CL10A105KB8NNNC", "Samsung(三星)", "C15849", "Basic", "1uF ±10% 50V X5R", "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C15849", "1uf 105 x5r 50v cap 0603 电容", false, false},
-            {"CAP_0603_4U7", "capacitor", "贴片电容 4.7uF (0603 · 16V X5R)", "LX_SYM_Passive:C", "4.7uF", "C_0603", "0603", "CL10A475KO8NNNC", "Samsung(三星)", "C19666", "Basic", "4.7uF ±10% 16V X5R", "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C19666", "4.7uf 4u7 475 x5r 16v cap 0603 电容", false, false},
-            {"CAP_0603_10UF_10V", "capacitor", "贴片电容 10uF (0603 · 10V X5R)", "LX_SYM_Passive:C", "10uF", "C_0603", "0603", "CL10A106KP8NNNC", "Samsung(三星)", "C19702", "Basic", "10uF ±10% 10V X5R 3.3V/5V 滤波", "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C19702", "10uf 106 0603 10v x5r cap 电容", false, false},
-            {"CAP_0603_10UF_25V", "capacitor", "高压贴片电容 10uF (0603 · 25V X5R)", "LX_SYM_Passive:C", "10uF", "C_0603", "0603", "CL10A106MA8NRNC", "Samsung(三星)", "C96446", "Basic", "10uF ±20% 25V X5R 12V 输入滤波", "https://datasheet.lcsc.com/datasheet/pdf/24d8eb2e4bec5cc4dad0f294a4a8fd8e.pdf?productCode=C96446", "10uf 106 0603 25v x5r cap 电容", false, false},
-            {"CAP_0603_22UF_10V", "capacitor", "高密大容值电容 22uF (0603 · 10V X5R)", "LX_SYM_Passive:C", "22uF", "C_0603", "0603", "CL10A226MP8NUNE", "Samsung(三星)", "C86295", "Extended", "22uF ±20% 10V X5R 3.3V/5V 滤波", "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C86295", "22uf 226 0603 10v x5r cap 电容 滤波", false, false},
-            {"CAP_0805_10UF_10V", "capacitor", "电源滤波电容 10uF (0805 · 10V X5R)", "LX_SYM_Passive:C", "10uF", "C_0805", "0805", "CL21A106KPFNNNE", "Samsung(三星)", "C17024", "Extended", "10uF ±10% 10V X5R 5V 电源滤波", "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C17024", "10uf 106 0805 10v x5r cap 储能电容 滤波", false, false},
-            {"CAP_0805_10UF_16V", "capacitor", "电源滤波电容 10uF (0805 · 16V X5R)", "LX_SYM_Passive:C", "10uF", "C_0805", "0805", "CL21A106KOQNNNE", "Samsung(三星)", "C1713", "Extended", "10uF ±10% 16V X5R 电源滤波", "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C1713", "10uf 106 0805 16v x5r cap 储能电容 滤波", false, false},
-            {"CAP_0805_10UF", "capacitor", "电源滤波电容 10uF (0805 · 25V X5R)", "LX_SYM_Passive:C", "10uF", "C_0805", "0805", "CL21A106KAYNNNE", "Samsung(三星)", "C15850", "Basic", "10uF ±10% 25V X5R 电源储能", "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C15850", "10uf 106 0805 25v bulk cap 储能电容 滤波", false, false},
-            {"CAP_0805_22UF_10V", "capacitor", "大容值滤波电容 22uF (0805 · 10V X5R)", "LX_SYM_Passive:C", "22uF", "C_0805", "0805", "CL21A226MPQNNNG", "Samsung(三星)", "C2762601", "Extended", "22uF ±20% 10V X5R 3.3V/5V DC-DC 输出", "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C2762601", "22uf 226 0805 10v x5r dcdc cap 电容 滤波", false, false},
-            {"CAP_0805_22UF_16V", "capacitor", "大容值滤波电容 22uF (0805 · 16V X5R)", "LX_SYM_Passive:C", "22uF", "C_0805", "0805", "CL21A226MOQNNNE", "Samsung(三星)", "C98190", "Extended", "22uF ±20% 16V X5R 5V/12V DC-DC 滤波", "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C98190", "22uf 226 0805 16v x5r dcdc cap 电容 滤波", false, false},
-            {"CAP_0805_22UF", "capacitor", "大容值滤波电容 22uF (0805 · 25V X5R)", "LX_SYM_Passive:C", "22uF", "C_0805", "0805", "CL21A226MAQNNNE", "Samsung(三星)", "C45783", "Basic", "22uF ±20% 25V X5R DC-DC 输出", "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C45783", "22uf 226 0805 25v dcdc cap 电容 滤波", false, false},
-            {"CAP_1206_22UF", "capacitor", "高压大容值电容 22uF (1206 · 25V X5R)", "LX_SYM_Passive:C", "22uF", "C_1206", "1206", "CL31A226KAHNNNE", "Samsung(三星)", "C12891", "Basic", "22uF ±10% 25V X5R 低降额", "https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf?productCode=C12891", "22uf 1206 25v cap 电容", false, false},
-            {"CAP_ELEC_63X54_100UF", "capacitor", "贴片铝电解电容 100uF (6.3×5.4 · 16V 有极性)", "LX_SYM_Passive:C_Electrolytic", "100uF", "CP_Elec_6.3x5.4", "6.3x5.4", "FVH016ADA101M0654", "FOSAN", "C7469977", "Extended", "100uF ±20% 16V SMD 铝电解电容 6.3x5.4mm 高度5.4mm -55~105°C", "https://wmsc.lcsc.com/wmsc/upload/file/pdf/v2/lcsc/2307251056_FOSAN-FVH016ADA101M0654_C7469977.pdf", "100uf 16v 6.3x5.4 electrolytic aluminum cap 铝电解电容 电解电容 有极性", false, false},
-            {"CAP_TANT_A_10UF", "capacitor", "贴片钽电容 10uF (CASE-A 3216 · 16V 有极性)", "LX_SYM_Passive:C_Tantalum", "10uF", "CP_Tant_CaseA_3216", "CASE-A(3216)", "TAJA106K016RNJ", "Kyocera AVX", "C7171", "Basic", "10uF ±10% 16V 贴片钽电容 3Ω@100kHz CASE-A(3216) 高度1.8mm -55~125°C", "https://www.lcsc.com/datasheet/lcsc_datasheet_2304140030_Kyocera-AVX-TAJA106K016RNJ_C7171.pdf", "10uf 16v case-a 3216 tantalum cap 钽电容 有极性 avx", false, false},
-
-            // 3. Inductors & Ferrite Beads (5 — 100% live-verified TDK / Murata / Sunlord / APV)
-            {"IND_0805_10UH", "inductor", "叠层贴片电感 10uH (0805 · TDK)", "LX_SYM_Passive:L", "10uH", "L_0805", "0805", "MLF2012E100JT000", "TDK", "C76742", "Extended", "10uH ±5% Isat=0.03A DCR=800mΩ 叠层滤波", "https://datasheet.lcsc.com/datasheet/pdf/51ce339d0e4cdfb8a842e5b471324d13.pdf?productCode=C76742", "10uh inductor 0805 tdk 电感", false, false},
-            {"FB_0603_600R", "inductor", "电源滤波磁珠 600Ω@100MHz (0603 · Murata)", "LX_SYM_Passive:FB", "600R@100M", "L_0603", "0603", "BLM18AG601SN1D", "muRata(村田)", "C19330", "Extended", "600Ω@100MHz Isat=0.5A DCR=380mΩ", "https://datasheet.lcsc.com/datasheet/pdf/2d503a4b167da9bb5d0eb4a3fa711314.pdf?productCode=C19330", "600r ferrite bead fb 0603 murata 磁珠 电源隔离", false, false},
-            {"IND_PWR_4X4_2U2", "inductor", "绕线屏蔽功率电感 2.2uH (4×4 · Sunlord)", "LX_SYM_Passive:L", "2.2uH", "L_PWR_4x4x2.0", "L_PWR_4x4", "SWPA4020S2R2NT", "Sunlord(顺络)", "C305171", "Extended", "2.2uH ±30% Isat=2.9A Irms=2.1A DCR=52mΩ 全屏蔽", "https://www.lcsc.com/datasheet/lcsc_datasheet_2310251551_Sunlord-SWPA4020S2R2NT_C305171.pdf", "2.2uh 2u2 4x4 4020 功率电感 buck isat", false, false},
-            {"IND_PWR_4X4_4U7", "inductor", "绕线屏蔽功率电感 4.7uH (4×4 · 4020)", "LX_SYM_Passive:L", "4.7uH", "L_PWR_4x4x2.0", "L_PWR_4x4", "APSWPA4020S4R7NTF", "APV", "C5363827", "Extended", "4.7uH ±30% Isat=2.0A Irms=1.5A DCR=98mΩ 全屏蔽", "https://wmsc.lcsc.com/wmsc/upload/file/pdf/v2/lcsc/2305301712_APV-APSWPA4020S4R7NTF_C5363827.pdf", "4.7uh 4u7 4x4 4020 功率电感 buck isat", false, false},
-            {"IND_PWR_6X6_10UH", "inductor", "绕线屏蔽功率电感 10uH (6×6 · Sunlord)", "LX_SYM_Passive:L", "10uH", "L_PWR_6.5x6.5x3.0", "L_PWR_6.5x6.5", "SWPA6045S100MT", "Sunlord(顺络)", "C79272", "Extended", "10uH ±20% Isat=3.2A Irms=2.45A DCR=62mΩ 全屏蔽", "https://www.lcsc.com/datasheet/lcsc_datasheet_2310251551_Sunlord-SWPA6045S100MT_C79272.pdf", "10uh 6x6 6045 功率电感 大电流 isat", false, false},
+        // 4-8. Discrete Semiconductors, Power ICs, MCUs, Analog/Memory, Crystals/Switches/Connectors
+        const std::vector<PartRecord> activeParts = {
 
             // 4. Discrete Semiconductors: Diodes, LEDs, TVS, MOSFETs, BJTs (16 — 100% live-verified)
             {"DIO_SOD123_1N4148", "discrete", "高速开关二极管 1N4148W (SOD-123)", "LX_SYM_Discrete:D", "1N4148W", "D_SOD123", "SOD-123", "1N4148W", "JSCJ(长晶)", "C2099", "Basic", "Vr=100V If=0.15A 4ns 开关二极管", "https://datasheet.lcsc.com/datasheet/pdf/a039f08bad6041678a289b80dd5d701f.pdf?productCode=C2099", "1n4148 1n4148w diode sod123 二极管", false, false},
@@ -501,6 +499,7 @@ const std::vector<PartRecord>& BuiltinPartsCatalog()
             {"SW_SMD_RESET", "switch_relay", "贴片轻触复位按键 4P (5.1×5.1mm)", "LX_SYM_Conn_Mech:SW_Push_4Pin", "TS-1187A", "SW_TACT_SMD_4P_5.1x5.1", "SW-SMD-4P", "TS-1187A-B-A-B", "XKB(中国星坤)", "C318884", "Basic", "50mA 12VDC 贴片 4 脚轻触复位按键 (5.1×5.1mm)", "https://www.lcsc.com/datasheet/lcsc_datasheet_2304140030_XKB-Connection-TS-1187A-B-A-B_C318884.pdf", "switch reset push 4pin 按键 开关 轻触", false, false},
             {"TP_D15MM", "connector_mech", "单焊盘测试点 TP (Ø1.5mm · 无需BOM物料)", "LX_SYM_Conn_Mech:TestPoint", "TP", "TestPoint_Pad_D1.5mm", "TP-D1.5", "", "", "", "Basic", "PCB 裸露圆形测试焊盘", "", "tp testpoint pad 测试点", false, false},
         };
+        list.insert(list.end(), activeParts.begin(), activeParts.end());
 
         for (auto& p : list)
         {
@@ -1054,6 +1053,7 @@ void PopulatePartIndexedParameters(PartRecord& rec)
         {
             if (has({"磁珠", "ferrite", "bead", ":fb", "fb_"})) rec.subcategory = "inductor/bead";
             else if (has({"共模", "common mode", "cm_choke", "cmf"})) rec.subcategory = "inductor/cm_choke";
+            else if (has({"ind_chip", "贴片电感", "高频电感", "叠层电感", "chip inductor"})) rec.subcategory = "inductor/chip";
             else rec.subcategory = "inductor/power";
         }
         else if (topCat == "discrete")
@@ -1298,11 +1298,40 @@ std::string NormalizePackageToken(std::string_view raw)
     {
         return {};
     }
+    if (low.find("jumper") != std::string::npos || low.rfind("jmp-", 0) == 0)
+    {
+        if (low.find("0402_0603") != std::string::npos || low.find("0402/0603") != std::string::npos) return "jmp-0402/0603";
+        if (low.find("0603_0805") != std::string::npos || low.find("0603/0805") != std::string::npos) return "jmp-0603/0805";
+        if (low.find("0805_1206") != std::string::npos || low.find("0805/1206") != std::string::npos) return "jmp-0805/1206";
+        if (low.find("0201") != std::string::npos) return "jmp-0201";
+        if (low.find("0402") != std::string::npos) return "jmp-0402";
+        if (low.find("0805") != std::string::npos) return "jmp-0805";
+        if (low.find("1206") != std::string::npos) return "jmp-1206";
+        return "jmp-0603";
+    }
     if (low.find("0201") != std::string::npos) return "0201";
     if (low.find("0402") != std::string::npos) return "0402";
     if (low.find("0603") != std::string::npos) return "0603";
     if (low.find("0805") != std::string::npos) return "0805";
     if (low.find("1206") != std::string::npos) return "1206";
+    if (low.find("1210") != std::string::npos) return "1210";
+    if (low.find("2016") != std::string::npos) return "2016";
+    if (low.find("2520") != std::string::npos) return "2520";
+    if (low.find("3015") != std::string::npos) return "3015";
+    if (low.find("4020") != std::string::npos || low.find("4x4") != std::string::npos) return "4020";
+    if (low.find("5040") != std::string::npos) return "5040";
+    if (low.find("6045") != std::string::npos || low.find("6.5x6.5") != std::string::npos) return "6045";
+    if (low.find("10x10.5") != std::string::npos) return "10x10.5";
+    if (low.find("1040") != std::string::npos || low.find("10x10") != std::string::npos) return "1040";
+    if (low.find("8x10.5") != std::string::npos) return "8x10.5";
+    if (low.find("6.3x7.7") != std::string::npos) return "6.3x7.7";
+    if (low.find("6.3x5.4") != std::string::npos) return "6.3x5.4";
+    if (low.find("5x5.4") != std::string::npos) return "5x5.4";
+    if (low.find("4x5.4") != std::string::npos) return "4x5.4";
+    if (low.find("case-a") != std::string::npos || low.find("casea") != std::string::npos) return "case-a(3216)";
+    if (low.find("case-b") != std::string::npos || low.find("caseb") != std::string::npos) return "case-b(3528)";
+    if (low.find("case-c") != std::string::npos || low.find("casec") != std::string::npos) return "case-c(6032)";
+    if (low.find("case-d") != std::string::npos || low.find("cased") != std::string::npos) return "case-d(7343)";
     if (low.find("sod-123") != std::string::npos || low.find("sod123") != std::string::npos) return "sod-123";
     if (low == "d_sma" || low == "sma" || low.find("do-214ac") != std::string::npos) return "sma";
     if (low.find("sot-223") != std::string::npos || low.find("sot223") != std::string::npos) return "sot-223";
@@ -2089,8 +2118,9 @@ void PartsDatabase::seedCategoriesIntoMemoryAndDb()
 
         {"inductor", "", "电感 / 磁珠", 30, true, kLxSymPassive, R"(["package","current_a","dcr_mohm","height_mm"])"},
         {"inductor/power", "inductor", "功率电感", 31, true, kLxSymPassive, ""},
-        {"inductor/bead", "inductor", "磁珠", 32, true, kLxSymPassive, ""},
-        {"inductor/cm_choke", "inductor", "共模电感", 33, true, kLxSymPassive, ""},
+        {"inductor/chip", "inductor", "贴片电感", 32, true, kLxSymPassive, ""},
+        {"inductor/bead", "inductor", "磁珠", 33, true, kLxSymPassive, ""},
+        {"inductor/cm_choke", "inductor", "共模电感", 34, true, kLxSymPassive, ""},
 
         {"discrete", "", "二极管 / MOS / 保护", 40, true, kLxSymDiscrete, R"(["spec_tag","package","voltage_v","current_a","height_mm"])"},
         {"discrete/diode", "discrete", "二极管 / 肖特基", 41, true, kLxSymDiscrete, ""},
@@ -2266,13 +2296,46 @@ void PartsDatabase::seedPrimaryAlternatesIfEmpty()
         }
     }
 #endif
-    // Ensure every part with a manufacturer/MPN/LCSC has at least its primary AVL row
-    std::set<std::string> partsWithAlts;
-    for (const auto& a : m_alternates) partsWithAlts.insert(ToLowerAscii(a.part_id));
+    // Track active parts, existing (part_id, lcsc_part) alternate pairs, and parts that already have a primary AVL row
+    std::set<std::string>                         activePartIds;
+    for (const auto& p : m_parts) activePartIds.insert(ToLowerAscii(p.part_id));
+
+    std::set<std::string>                         partsWithAlts;
+    std::set<std::string>                         partsWithPrimary;
+    std::set<std::pair<std::string, std::string>> existingAltKeys;
+    for (const auto& a : m_alternates)
+    {
+        const std::string pidLow = ToLowerAscii(a.part_id);
+        partsWithAlts.insert(pidLow);
+        if (a.is_primary) partsWithPrimary.insert(pidLow);
+        existingAltKeys.emplace(pidLow, ToLowerAscii(TrimAscii(a.lcsc_part)));
+    }
+
+    // Batch-insert missing multi-brand passive alternates + single primary fallback in one SQLite transaction
+    std::vector<PartAlternateRecord> toInsert;
+    toInsert.reserve(BuiltinPassiveAlternatesCatalog().size());
+    for (const auto& ba : BuiltinPassiveAlternatesCatalog())
+    {
+        const std::string pidLow = ToLowerAscii(ba.part_id);
+        if (activePartIds.count(pidLow) == 0) continue;
+        const std::pair<std::string, std::string> key{pidLow, ToLowerAscii(TrimAscii(ba.lcsc_part))};
+        if (!existingAltKeys.insert(key).second) continue;
+
+        PartAlternateRecord copy = ba;
+        // Never overwrite an existing user-selected primary brand on upgrade!
+        if (copy.is_primary && partsWithPrimary.count(pidLow) != 0)
+        {
+            copy.is_primary = false;
+        }
+        if (copy.is_primary) partsWithPrimary.insert(pidLow);
+        partsWithAlts.insert(pidLow);
+        toInsert.push_back(std::move(copy));
+    }
 
     for (const auto& p : m_parts)
     {
-        if (partsWithAlts.count(ToLowerAscii(p.part_id)) != 0) continue;
+        const std::string pidLow = ToLowerAscii(p.part_id);
+        if (partsWithAlts.count(pidLow) != 0) continue;
         if (p.mpn.empty() && p.lcsc_part.empty()) continue;
         PartAlternateRecord prim;
         prim.part_id          = p.part_id;
@@ -2287,10 +2350,107 @@ void PartsDatabase::seedPrimaryAlternatesIfEmpty()
         prim.purchase_url     = p.purchase_url;
         prim.is_primary       = true;
         prim.updated_at_epoch = p.updated_at_epoch;
-        if (persistAlternateRow(prim, nullptr))
+        partsWithAlts.insert(pidLow);
+        toInsert.push_back(std::move(prim));
+    }
+
+    if (!toInsert.empty())
+    {
+        std::vector<PartAlternateRecord> staged;
+        staged.reserve(toInsert.size());
+#if defined(LIXTEEN_HAS_SQLITE3)
+        sqlite3* dbTxn = static_cast<sqlite3*>(m_sqlite);
+        struct TxnRollbackGuard
         {
-            m_alternates.push_back(std::move(prim));
+            sqlite3* db     = nullptr;
+            bool     active = false;
+            ~TxnRollbackGuard()
+            {
+                if (active && db)
+                {
+                    sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
+                }
+            }
+        } txnGuard;
+        if (dbTxn && sqlite3_exec(dbTxn, "BEGIN IMMEDIATE;", nullptr, nullptr, nullptr) == SQLITE_OK)
+        {
+            txnGuard.db     = dbTxn;
+            txnGuard.active = true;
         }
+        bool txnOk = true;
+#endif
+        for (auto& rec : toInsert)
+        {
+            if (persistAlternateRow(rec, nullptr))
+            {
+                staged.push_back(std::move(rec));
+            }
+#if defined(LIXTEEN_HAS_SQLITE3)
+            else
+            {
+                txnOk = false;
+            }
+#endif
+        }
+#if defined(LIXTEEN_HAS_SQLITE3)
+        if (txnGuard.active)
+        {
+            if (txnOk && sqlite3_exec(dbTxn, "COMMIT;", nullptr, nullptr, nullptr) == SQLITE_OK)
+            {
+                txnGuard.active = false;
+                for (auto& rec : staged)
+                {
+                    m_alternates.push_back(std::move(rec));
+                }
+            }
+            // else: ~TxnRollbackGuard() issues ROLLBACK and staged rows are discarded cleanly
+        }
+        else
+        {
+            for (auto& rec : staged)
+            {
+                m_alternates.push_back(std::move(rec));
+            }
+        }
+#else
+        for (auto& rec : staged)
+        {
+            m_alternates.push_back(std::move(rec));
+        }
+#endif
+    }
+
+    // Reconcile non-custom m_parts primary vendor columns with any persisted user-selected
+    // primary alternate so reopening or upgrading never splits parts vs part_alternates.
+    std::map<std::string, const PartAlternateRecord*> primaryByPart;
+    for (const auto& a : m_alternates)
+    {
+        if (a.is_primary)
+        {
+            primaryByPart[ToLowerAscii(a.part_id)] = &a;
+        }
+    }
+    for (auto& p : m_parts)
+    {
+        if (p.is_user_custom) continue;
+        auto it = primaryByPart.find(ToLowerAscii(p.part_id));
+        if (it == primaryByPart.end() || !it->second) continue;
+        const PartAlternateRecord& prim = *it->second;
+        if (ToLowerAscii(TrimAscii(p.lcsc_part)) == ToLowerAscii(TrimAscii(prim.lcsc_part)) &&
+            p.mpn == prim.mpn && p.manufacturer == prim.manufacturer)
+        {
+            continue;
+        }
+        p.manufacturer = prim.manufacturer;
+        p.mpn          = prim.mpn;
+        p.lcsc_part    = prim.lcsc_part;
+        if (!prim.jlcpcb_class.empty()) p.jlcpcb_class = prim.jlcpcb_class;
+        if (prim.stock > 0) p.lcsc_stock = prim.stock;
+        if (prim.unit_price_cny > 0.0) p.lcsc_price_cny = prim.unit_price_cny;
+        if (!prim.price_tiers_json.empty()) p.price_tiers_json = prim.price_tiers_json;
+        if (!prim.datasheet_url.empty()) p.datasheet_url = prim.datasheet_url;
+        if (!prim.purchase_url.empty()) p.purchase_url = prim.purchase_url;
+        persistPartRow(p, nullptr);
     }
 }
 

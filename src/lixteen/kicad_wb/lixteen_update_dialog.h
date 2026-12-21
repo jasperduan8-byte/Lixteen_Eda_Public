@@ -33,6 +33,7 @@ public:
     struct Options
     {
         std::string current_version;
+        int         current_hotfix_rev = -1;  ///< <0 auto-detects from BUILD_MANIFEST.json
         std::string manifest_url_override;
         std::filesystem::path cache_dir;
         std::optional<lixteen::update::UpdateCheckResult> initial_check;

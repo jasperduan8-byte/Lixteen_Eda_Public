@@ -26,6 +26,7 @@
 #include <symbol_edit_frame.h>
 #include <dialogs/panel_base_display_options.h>
 #include <filename_resolver.h>
+#include <font/font.h>
 #include <pgm_base.h>
 #include <project/project_file.h>
 #include <project/project_local_settings.h>
@@ -288,6 +289,11 @@ void SCH_EDIT_FRAME::LoadSettings( APP_SETTINGS_BASE* aCfg )
     GetRenderSettings()->m_ShowPinsElectricalType = false;
     GetRenderSettings()->m_ShowPinNumbers = false;
     GetRenderSettings()->m_ShowPinAltIcons = cfg->m_Appearance.show_pin_alt_icons;
+    {
+        const wxString prefFont = KIFONT::FONT::GetPreferredDefaultFontName();
+        if( !prefFont.IsEmpty() )
+            cfg->m_Appearance.default_font = prefFont;
+    }
     GetRenderSettings()->SetDefaultFont( cfg->m_Appearance.default_font );
 }
 

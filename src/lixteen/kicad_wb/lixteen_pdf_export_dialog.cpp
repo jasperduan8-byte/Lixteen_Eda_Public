@@ -148,7 +148,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(34); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(38)); }
 
     void OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aRow) const override
     {
@@ -330,7 +330,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(48); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(56)); }
 
     void OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aRow) const override
     {
@@ -368,7 +368,10 @@ protected:
         const wxString title = wxControl::Ellipsize(
             wxString::Format(wxS("%zu. %s"), aRow + 1, wxString::FromUTF8(pg.title)),
             aDc, wxELLIPSIZE_END, wText);
-        aDc.DrawText(title, xText, aRect.y + FromDIP(7));
+        wxCoord tw1 = 0, th1 = 0;
+        aDc.GetTextExtent(title, &tw1, &th1);
+        const int y1 = aRect.y + FromDIP(7);
+        aDc.DrawText(title, xText, y1);
 
         std::string layerSummary;
         for (size_t i = 0; i < pg.layers.size(); ++i)
@@ -384,7 +387,7 @@ protected:
         aDc.SetFont(LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.2));
         aDc.SetTextForeground(pal.textSecondary);
         const wxString sub = wxControl::Ellipsize(wxString::FromUTF8(layerSummary), aDc, wxELLIPSIZE_END, wText);
-        aDc.DrawText(sub, xText, aRect.y + FromDIP(27));
+        aDc.DrawText(sub, xText, y1 + th1 + FromDIP(4));
 
         aDc.SetPen(wxPen(pal.hairline, 1));
         aDc.DrawLine(aRect.x, aRect.GetBottom(), aRect.GetRight(), aRect.GetBottom());

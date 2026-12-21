@@ -1111,6 +1111,15 @@ void MacSegmentedControl::SetSelectedIndex(int aIndex)
     }
 }
 
+void MacSegmentedControl::ClearSelection()
+{
+    if (m_selectedIndex != -1)
+    {
+        m_selectedIndex = -1;
+        Refresh(false);
+    }
+}
+
 void MacSegmentedControl::SetUseParentBg(bool aUse)
 {
     if (m_useParentBg != aUse)

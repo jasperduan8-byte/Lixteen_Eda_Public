@@ -271,7 +271,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(46)); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(56)); }
 
     void OnDrawBackground(wxDC& dc, const wxRect& r, size_t n) const override
     {
@@ -298,14 +298,19 @@ protected:
 
         const wxFont nameF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_PRIMARY, wxFONTWEIGHT_BOLD);
         gc->SetFont(nameF, pal.textPrimary);
-        gc->Clip(r.x + FromDIP(74), r.y + FromDIP(4), (std::max)(40, r.width - FromDIP(84)), FromDIP(18));
-        gc->DrawText(Wx(e.nickname), r.x + FromDIP(74), r.y + FromDIP(4));
+        double nw = 0.0, nh = 0.0;
+        gc->GetTextExtent(Wx(e.nickname), &nw, &nh);
+        const double y1 = r.y + FromDIP(6);
+        gc->Clip(r.x + FromDIP(74), r.y + FromDIP(2), (std::max)(40, r.width - FromDIP(84)), nh + FromDIP(8));
+        gc->DrawText(Wx(e.nickname), r.x + FromDIP(74), y1);
         gc->ResetClip();
 
         const wxFont uriF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
         gc->SetFont(uriF, pal.textSecondary);
-        gc->Clip(r.x + FromDIP(8), r.y + FromDIP(22), (std::max)(40, r.width - FromDIP(18)), FromDIP(16));
-        gc->DrawText(Wx(e.uri), r.x + FromDIP(8), r.y + FromDIP(23));
+        const double y2 = y1 + nh + FromDIP(4);
+        gc->Clip(r.x + FromDIP(8), y2 - FromDIP(2), (std::max)(40, r.width - FromDIP(18)),
+                 (std::max)(16.0, r.GetBottom() - y2 + FromDIP(2)));
+        gc->DrawText(Wx(e.uri), r.x + FromDIP(8), y2);
         gc->ResetClip();
     }
 

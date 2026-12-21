@@ -2919,7 +2919,7 @@ void PANEL_SETUP_NETCLASSES::switchMembershipViewMode( bool aShowAllNets )
         m_btnViewPatternRules->Refresh( false );
     }
 
-    if( aShowAllNets )
+    if( aShowAllNets && m_netclassGrid && m_netclassGrid->GetNumberRows() > 0 )
         refreshAllegroAllNetsGrid();
 
     if( m_membershipPane )
@@ -2970,7 +2970,60 @@ void PANEL_SETUP_NETCLASSES::refreshAllegroAllNetsGrid()
                            : wxString();
     const int filterMode = m_allNetsFilterChoice ? m_allNetsFilterChoice->GetSelection() : 0;
 
-    int shown = 0;
+    // Pre-cache effective display values per netclass (avoids 15,000+ grid lookups on 2,600-net boards!)
+    struct CachedNcDisplay
+    {
+        wxString impTag;
+        wxString trackSize;
+        wxString clearance;
+        wxString diffPairStr;
+        wxString viaStr;
+        bool     impIsRegular = false;
+        bool     impIsDiff    = false;
+        wxString ncLower;
+        wxString impLower;
+    };
+    std::unordered_map<wxString, CachedNcDisplay> ncCache;
+    ncCache.reserve( static_cast<size_t>( m_netclassGrid->GetNumberRows() ) + 2u );
+
+    auto getNcDisplay = [&]( const wxString& aNcName ) -> const CachedNcDisplay&
+    {
+        auto it = ncCache.find( aNcName );
+        if( it != ncCache.end() )
+            return it->second;
+
+        CachedNcDisplay d;
+        d.impTag       = resolveNetclassImpedanceTag( aNcName );
+        d.trackSize    = resolveEffectiveCellForNetclass( aNcName, GRID_TRACKSIZE );
+        d.clearance    = resolveEffectiveCellForNetclass( aNcName, GRID_CLEARANCE );
+        d.diffPairStr  = resolveEffectiveCellForNetclass( aNcName, GRID_DIFF_PAIR_WIDTH ) + wxS( " / " )
+                       + resolveEffectiveCellForNetclass( aNcName, GRID_DIFF_PAIR_GAP );
+        d.viaStr       = resolveEffectiveCellForNetclass( aNcName, GRID_VIASIZE ) + wxS( " / " )
+                       + resolveEffectiveCellForNetclass( aNcName, GRID_VIADRILL );
+        d.impIsRegular = d.impTag.StartsWith( _( "常规" ) );
+        d.impIsDiff    = d.impTag.Contains( _( "差分" ) );
+        d.ncLower      = aNcName.Lower();
+        d.impLower     = d.impTag.Lower();
+        return ncCache.emplace( aNcName, std::move( d ) ).first->second;
+    };
+
+    // Column-level read-only attributes (replaces 15,000+ per-cell SetReadOnly heap allocations!)
+    for( int c : { 0, 2, 3, 4, 5, 6 } )
+    {
+        wxGridCellAttr* roAttr = new wxGridCellAttr;
+        roAttr->SetReadOnly( true );
+        m_allNetsGrid->SetColAttr( c, roAttr );
+    }
+
+    struct PendingNetRow
+    {
+        const wxString*        net;
+        wxString               assignedNc;
+        const CachedNcDisplay* disp;
+    };
+    std::vector<PendingNetRow> pendingRows;
+    pendingRows.reserve( m_netNames.size() );
+
     const wxString defaultNc = NETCLASS::Default;
     for( const wxString& net : m_netNames )
     {
@@ -2987,11 +3040,11 @@ void PANEL_SETUP_NETCLASSES::refreshAllegroAllNetsGrid()
             }
         }
 
-        const wxString impTag = resolveNetclassImpedanceTag( assignedNc );
+        const CachedNcDisplay& disp = getNcDisplay( assignedNc );
 
         if( filterMode == 1 )
         {
-            if( assignedNc.IsSameAs( defaultNc, false ) && impTag.StartsWith( _( "常规" ) ) )
+            if( assignedNc.IsSameAs( defaultNc, false ) && disp.impIsRegular )
                 continue;
         }
         else if( filterMode == 2 )
@@ -3000,7 +3053,7 @@ void PANEL_SETUP_NETCLASSES::refreshAllegroAllNetsGrid()
             const bool looksDiff = up.EndsWith( wxS( "_P" ) ) || up.EndsWith( wxS( "_N" ) )
                                 || up.EndsWith( wxS( "+" ) )  || up.EndsWith( wxS( "-" ) )
                                 || up.EndsWith( wxS( "_DP" ) ) || up.EndsWith( wxS( "_DN" ) )
-                                || impTag.Contains( _( "差分" ) );
+                                || disp.impIsDiff;
             if( !looksDiff )
                 continue;
         }
@@ -3008,29 +3061,29 @@ void PANEL_SETUP_NETCLASSES::refreshAllegroAllNetsGrid()
         if( !query.IsEmpty() )
         {
             if( !net.Lower().Contains( query )
-                && !assignedNc.Lower().Contains( query )
-                && !impTag.Lower().Contains( query ) )
+                && !disp.ncLower.Contains( query )
+                && !disp.impLower.Contains( query ) )
                 continue;
         }
 
-        const int row = m_allNetsGrid->GetNumberRows();
-        m_allNetsGrid->AppendRows( 1 );
-        m_allNetsGrid->SetCellValue( row, 0, net );
-        m_allNetsGrid->SetCellValue( row, 1, assignedNc );
-        m_allNetsGrid->SetCellValue( row, 2, impTag );
-        m_allNetsGrid->SetCellValue( row, 3, resolveEffectiveCellForNetclass( assignedNc, GRID_TRACKSIZE ) );
-        m_allNetsGrid->SetCellValue( row, 4, resolveEffectiveCellForNetclass( assignedNc, GRID_CLEARANCE ) );
-        m_allNetsGrid->SetCellValue( row, 5,
-                resolveEffectiveCellForNetclass( assignedNc, GRID_DIFF_PAIR_WIDTH ) + wxS( " / " )
-                + resolveEffectiveCellForNetclass( assignedNc, GRID_DIFF_PAIR_GAP ) );
-        m_allNetsGrid->SetCellValue( row, 6,
-                resolveEffectiveCellForNetclass( assignedNc, GRID_VIASIZE ) + wxS( " / " )
-                + resolveEffectiveCellForNetclass( assignedNc, GRID_VIADRILL ) );
+        pendingRows.push_back( PendingNetRow{ &net, std::move( assignedNc ), &disp } );
+    }
 
-        for( int c : { 0, 2, 3, 4, 5, 6 } )
-            m_allNetsGrid->SetReadOnly( row, c, true );
-
-        ++shown;
+    const int shown = static_cast<int>( pendingRows.size() );
+    if( shown > 0 )
+    {
+        m_allNetsGrid->AppendRows( shown );
+        for( int row = 0; row < shown; ++row )
+        {
+            const PendingNetRow& pr = pendingRows[static_cast<size_t>( row )];
+            m_allNetsGrid->SetCellValue( row, 0, *pr.net );
+            m_allNetsGrid->SetCellValue( row, 1, pr.assignedNc );
+            m_allNetsGrid->SetCellValue( row, 2, pr.disp->impTag );
+            m_allNetsGrid->SetCellValue( row, 3, pr.disp->trackSize );
+            m_allNetsGrid->SetCellValue( row, 4, pr.disp->clearance );
+            m_allNetsGrid->SetCellValue( row, 5, pr.disp->diffPairStr );
+            m_allNetsGrid->SetCellValue( row, 6, pr.disp->viaStr );
+        }
     }
 
     m_allNetsGrid->EndBatch();

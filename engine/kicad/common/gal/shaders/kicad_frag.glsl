@@ -133,9 +133,13 @@ void main()
     {
         vec2 tex           = v_shaderParams.yz;
 
-        // Unless we're stretching chars it is okay to consider
-        // one derivative for filtering
-        float derivative   = length( dFdx( tex ) ) * u_fontTextureWidth / 4;
+        // Isotropic screen-space derivative so 90-degree vertical/angled PCB track netnames
+        // and vertical schematic pins filter identically to horizontal text. Clamp the MSDF
+        // transition half-width to <= 0.42 so dist=0 stays 0 (no muddy halo) and dist=1 stays
+        // solid 1.0 (crisp contrast) even on small zoomed-out pad numbers and track netnames.
+        float texPx        = max( length( dFdx( tex ) ), length( dFdy( tex ) ) )
+                             * float( u_fontTextureWidth );
+        float derivative   = clamp( texPx * 0.25, 0.01, 0.42 );
 
 #ifdef USE_MSDF
         float dist         = median( texture2D( u_fontTexture, tex ).rgb );

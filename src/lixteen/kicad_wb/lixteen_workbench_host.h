@@ -184,8 +184,8 @@ struct LixteenAiQuickCommand
 
 struct LixteenUiPreferences
 {
-    std::string canvas_font           = "Resource Han Rounded CN";
-    std::string cjk_fallback_font     = "Resource Han Rounded CN";
+    std::string canvas_font           = "Times New Roman";
+    std::string cjk_fallback_font     = "Sarasa UI SC";
     std::string color_theme           = "_lixteen_ad_light";
     std::string theme_mode            = "light";
     bool        dark_ui               = false;
@@ -658,6 +658,7 @@ public:
                                                             const lixteen::cloud::CloudSyncSettings& aSettings,
                                                             bool aPersist = true);
     void                                                ScheduleDebouncedCloudPush(const char* aReason = nullptr);
+    void                                                ConfigureCloudPeriodicPushTimer();
     lixteen::cloud::EdaSyncPayload                      CollectLocalCloudSyncPayload() const;
     bool                                                ApplyCloudSyncPayload(
                                                             const lixteen::cloud::EdaSyncPayload& aPayload,
@@ -1127,6 +1128,7 @@ private:
     LIXTEEN_THEME_MODE                             m_lastAppliedThemeMode = LIXTEEN_THEME_MODE::LIGHT;
     bool                                           m_lastAppliedCompactToolbars = true;
     std::string                                    m_lastAppliedCanvasFont;
+    std::string                                    m_lastAppliedCjkFallbackFont;
     bool                                           m_lastAppliedBadge = true;
     LIXTEEN_GRAPHICS_PERF_MODE                     m_lastAppliedGfxPerfMode = LIXTEEN_GRAPHICS_PERF_MODE::AUTO;
     std::unordered_map<KIWAY_PLAYER*, LIXTEEN_THEME_MODE> m_playerSyncedTheme;
@@ -1239,6 +1241,7 @@ private:
     std::optional<lixteen::cloud::CloudAccountSession> m_cloudSession;
     lixteen::cloud::CloudSyncSettings                  m_cloudSyncSettings;
     wxTimer*                                           m_cloudAutoPushTimer  = nullptr;
+    std::atomic<bool>                                  m_cloudLocalSettingsDirty{false};
     std::atomic<bool>                                  m_cloudSyncBusy{false};
     std::atomic<bool>                                  m_cloudHostClosing{false};
     std::thread                                        m_cloudBgThread;

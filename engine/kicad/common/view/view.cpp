@@ -296,9 +296,13 @@ void VIEW::Add( VIEW_ITEM* aItem, int aDrawPriority )
         aItem->m_viewPrivData = new VIEW_ITEM_DATA;
 
     // One view pointer and one index per item, so re-registering strands the first entry to
-    // dangle at free time
+    // dangle at free time. Also clear any stale cached GAL group IDs left over from a prior
+    // VIEW::Clear() / GAL::ClearCache() before this item is re-added; otherwise the recycled
+    // group IDs can collide with freshly allocated groups of other items and delete them!
     if( VIEW* previous = aItem->m_viewPrivData->m_view )
         previous->unlinkItem( aItem );
+    else
+        aItem->m_viewPrivData->deleteGroups();
 
     aItem->m_viewPrivData->m_view = this;
     aItem->m_viewPrivData->m_drawPriority = aDrawPriority;
@@ -1153,12 +1157,17 @@ void VIEW::Clear()
     r.SetMaximum();
 
     // Invalidate viewPrivData for all items before clearing. This ensures that items
-    // which persist outside the view (like selection groups) won't have stale references
-    // to this view, which could cause issues if they're later removed and re-added.
+    // which persist outside the view (like selection groups or schematic items kept across
+    // DisplaySheet/HardRedraw) won't retain stale view pointers or stale GAL group IDs
+    // after m_gal->ClearCache() resets group numbering.
     for( VIEW_ITEM* item : *m_allItems )
     {
         if( item && item->m_viewPrivData )
+        {
+            item->m_viewPrivData->deleteGroups();
+            item->m_viewPrivData->clearUpdateFlags();
             item->m_viewPrivData->m_view = nullptr;
+        }
     }
 
     m_allItems->clear();

@@ -1164,7 +1164,7 @@ EDA_3D_VIEWER_FRAME::EDA_3D_VIEWER_FRAME( KIWAY* aKiway, PCB_BASE_FRAME* aParent
     m_auimgr.AddPane( m_appearancePanel, EDA_PANE().Name( "LayersManager" )
                       .Right().Layer( 3 )
                       .Caption( wxString::FromUTF8( "3D 外观与层管理" ) ).PaneBorder( false )
-                      .MinSize( FromDIP( 218 ), -1 ).BestSize( FromDIP( 232 ), -1 ) );
+                      .MinSize( FromDIP( 232 ), -1 ).BestSize( FromDIP( 256 ), -1 ) );
     m_auimgr.AddPane( m_canvas, EDA_PANE().Canvas().Name( wxS( "DrawFrame" ) )
                       .Center() );
 

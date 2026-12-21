@@ -755,10 +755,12 @@ void populateMenuBarColumns( const std::function<void( ACTION_MENU* )>& aAddLang
     for( size_t i = 0; i < fonts.size() && i < 16; ++i )
     {
         std::string lbl = fonts[i];
-        if( fonts[i] == "Resource Han Rounded CN" )
-            lbl += " (资源圆体 · 默认)";
+        if( fonts[i] == "Times New Roman" )
+            lbl += " (默认)";
         else if( fonts[i] == "Sarasa UI SC" )
-            lbl += " (更纱黑体)";
+            lbl += " (更纱黑体 · 中文回退)";
+        else if( fonts[i] == "Resource Han Rounded CN" )
+            lbl += " (资源圆体)";
         else if( fonts[i] == "Microsoft YaHei" )
             lbl += " (微软雅黑)";
 

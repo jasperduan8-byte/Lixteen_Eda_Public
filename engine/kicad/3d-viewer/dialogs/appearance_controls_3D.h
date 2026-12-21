@@ -166,6 +166,7 @@ private:
     void applyBackgroundPreset( int aPresetIndex );
     void applyLayerColorUpdates( const std::map<int, COLOR4D>& aUpdates, bool aDisableStackupOverride );
     void refreshQuickPresetStrips();
+    void layoutScrolledLayers();
 
     void updateLayerPresetWidget( const wxString& aName );
 
@@ -219,5 +220,7 @@ private:
     wxCheckBox*                    m_cbFlexPsa        = nullptr;
     wxCheckBox*                    m_cbFlexGuide      = nullptr;
     wxStaticText*                  m_txtFlexRmin      = nullptr;
+    wxString                       m_flexRminRaw;
     bool                           m_syncingFlexUi    = false;
+    bool                           m_inScrollLayout   = false;
 };

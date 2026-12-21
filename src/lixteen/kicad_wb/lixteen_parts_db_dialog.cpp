@@ -639,7 +639,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
         fpActRow2->Add(m_fpVariantSeg, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
 
         m_fpIpcWizardBtn = new MacToolbarButton(m_fpInspCard, wxID_ANY, Wx("IPC 向导"),
-                                                MacIconId::DesignRules, MacButtonVariant::TintedAccent);
+                                                MacIconId::DesignRules, MacButtonVariant::Capsule);
         m_fpIpcWizardBtn->SetMinHeightDip(26);
         m_fpIpcWizardBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
             if (!m_host) return;
@@ -784,7 +784,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
         searchRow->Add(m_partSortBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
 
         m_partNewQuickBtn = new MacToolbarButton(m_partsPage, wxID_ANY, Wx("+ 新建器件"),
-                                                 MacIconId::PlaceComponent, MacButtonVariant::TintedAccent);
+                                                 MacIconId::PlaceComponent, MacButtonVariant::Capsule);
         m_partNewQuickBtn->SetMinHeightDip(28);
         m_partNewQuickBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
             m_selectedPartId.clear();

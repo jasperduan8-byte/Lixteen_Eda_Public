@@ -266,7 +266,7 @@ public:
 protected:
     wxCoord OnMeasureItem(size_t) const override
     {
-        return FromDIP(54);
+        return FromDIP(LixteenScaleUiDip(60));
     }
 
     void OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aItem) const override
@@ -322,14 +322,17 @@ protected:
         aDc.SetFont(titleF);
         aDc.SetTextForeground(selected ? pal.accentBlue : pal.textPrimary);
         const wxString titleClip = wxControl::Ellipsize(projName, aDc, wxELLIPSIZE_END, availW);
-        aDc.DrawText(titleClip, leftPad, card.y + FromDIP(7));
+        int tw1 = 0, th1 = 0;
+        aDc.GetTextExtent(titleClip, &tw1, &th1);
+        const int y1 = card.y + FromDIP(6);
+        aDc.DrawText(titleClip, leftPad, y1);
 
         const wxFont pathF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
         aDc.SetFont(pathF);
         aDc.SetTextForeground(pal.textSecondary);
         const wxString pathClip = wxControl::Ellipsize(dirText, aDc, wxELLIPSIZE_MIDDLE,
                                                        std::max(FromDIP(60), rightPad - leftPad));
-        aDc.DrawText(pathClip, leftPad, card.y + FromDIP(28));
+        aDc.DrawText(pathClip, leftPad, y1 + th1 + FromDIP(4));
 
         if (selected || hovered)
         {
@@ -443,7 +446,7 @@ LIXTEEN_WELCOME_PANEL::LIXTEEN_WELCOME_PANEL(wxWindow* aParent, LIXTEEN_WORKBENC
 
     m_helpCenterBtn = new lixteen::wb::MacToolbarButton(
         m_scroll, wxID_ANY, wxString::FromUTF8("帮助中心 (F1)"),
-        lixteen::wb::MacIconId::CommandKey, lixteen::wb::MacButtonVariant::TintedAccent);
+        lixteen::wb::MacIconId::CommandKey, lixteen::wb::MacButtonVariant::Capsule);
     m_helpCenterBtn->SetUseParentBg(true);
     m_helpCenterBtn->SetMinHeightDip(32);
     m_helpCenterBtn->SetToolTip(wxString::FromUTF8("打开全模块功能介绍、交互演示与实时快捷键速查中心 (F1)"));

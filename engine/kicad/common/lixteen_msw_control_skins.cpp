@@ -4,6 +4,7 @@
 
 #ifdef __WXMSW__
 #include <wx/anybutton.h>
+#include <wx/app.h>
 #include <wx/bitmap.h>
 #include <wx/bmpbuttn.h>
 #include <wx/bmpcbox.h>
@@ -11,20 +12,28 @@
 #include <wx/checkbox.h>
 #include <wx/choice.h>
 #include <wx/combobox.h>
+#include <wx/dcbuffer.h>
 #include <wx/dcmemory.h>
+#include <wx/display.h>
+#include <wx/eventfilter.h>
 #include <wx/graphics.h>
 #include <wx/grid.h>
 #include <wx/msw/private.h>
 #include <wx/notebook.h>
+#include <wx/popupwin.h>
 #include <wx/propgrid/propgrid.h>
 #include <wx/radiobut.h>
 #include <wx/textctrl.h>
+#include <wx/toplevel.h>
+#include <wx/weakref.h>
 #include <wx/window.h>
 
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <uxtheme.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cwchar>
 #include <memory>
@@ -37,6 +46,43 @@ namespace lixteen::theme_detail
 static inline COLORREF ToColorRef( const wxColour& aCol )
 {
     return RGB( aCol.Red(), aCol.Green(), aCol.Blue() );
+}
+
+static inline UINT GetHwndDpi( HWND aHwnd )
+{
+    if( aHwnd )
+    {
+        const UINT d = ::GetDpiForWindow( aHwnd );
+        if( d >= 72u && d <= 480u )
+        {
+            return d;
+        }
+    }
+    return 96u;
+}
+
+static inline int ScaleDpi( int aDip, UINT aDpi )
+{
+    return ::MulDiv( aDip, static_cast<int>( aDpi ), 96 );
+}
+
+static inline double ScaleDpiF( double aDip, UINT aDpi )
+{
+    return aDip * ( static_cast<double>( aDpi ) / 96.0 );
+}
+
+static bool IsInsideCompactGrid( HWND aHwnd )
+{
+    wxWindow* cur = wxFindWinFromHandle( aHwnd );
+    cur = cur ? cur->GetParent() : nullptr;
+    for( int depth = 0; cur && depth < 5; ++depth, cur = cur->GetParent() )
+    {
+        if( wxDynamicCast( cur, wxGrid ) || wxDynamicCast( cur, wxPropertyGrid ) )
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 wxColour ShiftRgb( const wxColour& aCol, int aDelta )
@@ -149,6 +195,7 @@ struct AppleCtrlState
     bool hovered       = false;
     bool pressed       = false;
     bool trackingMouse = false;
+    bool popupOpen     = false;
 };
 
 void EnsureTrackMouseLeave( HWND aHwnd, AppleCtrlState* aState )
@@ -756,19 +803,25 @@ void PaintAppleButton( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aState )
     wxWindow*    wxWin    = wxFindWinFromHandle( aHwnd );
     wxButton*    wxBtn    = wxDynamicCast( wxWin, wxButton );
     wxAnyButton* wxAnyBtn = wxDynamicCast( wxWin, wxAnyButton );
+    const wxString winName = wxWin ? wxWin->GetName() : wxString();
 
-    bool     isAccent   = false;
-    wxColour accentBase = pal.accentBlue;
-    if( wxAnyBtn && wxAnyBtn->UseBgCol() && IsSaturatedAccentColour( wxAnyBtn->GetBackgroundColour() ) )
+    const bool isSoftBlue  = ( winName == wxS( "LixteenSoftBlueBtn" ) );
+    const bool isSoftGreen = ( winName == wxS( "LixteenSoftGreenBtn" ) );
+    bool       isAccent    = false;
+    wxColour   accentBase  = pal.accentBlue;
+    if( !isSoftBlue && !isSoftGreen )
     {
-        isAccent   = true;
-        accentBase = wxAnyBtn->GetBackgroundColour();
-    }
-    else if( ( style & BS_TYPEMASK ) == BS_DEFPUSHBUTTON ||
-             ( wxBtn && ( wxBtn->GetId() == wxID_OK || wxBtn->GetId() == wxID_YES ) ) )
-    {
-        isAccent   = true;
-        accentBase = pal.accentBlue;
+        if( wxAnyBtn && wxAnyBtn->UseBgCol() && IsSaturatedAccentColour( wxAnyBtn->GetBackgroundColour() ) )
+        {
+            isAccent   = true;
+            accentBase = wxAnyBtn->GetBackgroundColour();
+        }
+        else if( ( style & BS_TYPEMASK ) == BS_DEFPUSHBUTTON ||
+                 ( wxBtn && ( wxBtn->GetId() == wxID_OK || wxBtn->GetId() == wxID_YES ) ) )
+        {
+            isAccent   = true;
+            accentBase = pal.accentBlue;
+        }
     }
 
     wxBitmap   bmp( w, h );
@@ -838,6 +891,40 @@ void PaintAppleButton( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aState )
             gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
 
             textCol = enabled ? *wxWHITE : wxColour( 232, 234, 240 );
+        }
+        else if( isSoftBlue || isSoftGreen )
+        {
+            const wxColour softBgBase = isSoftBlue ? pal.accentBlueSoftBg : pal.accentGreenSoftBg;
+            const wxColour softFgBase = isSoftBlue ? pal.accentBlueSoftFg : pal.accentGreenSoftFg;
+            const wxColour softAccent = isSoftBlue ? pal.accentBlue : pal.accentGreen;
+            wxColour       fillCol    = softBgBase;
+            if( !enabled )
+            {
+                fillCol = pal.dark ? wxColour( 38, 42, 48 ) : wxColour( 242, 244, 248 );
+            }
+            else if( pressed )
+            {
+                fillCol = ShiftRgb( softBgBase, pal.dark ? +14 : -14 );
+            }
+            else if( hovered )
+            {
+                fillCol = ShiftRgb( softBgBase, pal.dark ? +8 : -7 );
+            }
+
+            const wxColour bdrCol = !enabled
+                ? pal.hairline
+                : wxColour( softAccent.Red(), softAccent.Green(), softAccent.Blue(),
+                            pal.dark ? ( hovered ? 135 : 96 ) : ( hovered ? 115 : 72 ) );
+
+            gc->SetBrush( wxBrush( fillCol ) );
+            gc->SetPen( *wxTRANSPARENT_PEN );
+            gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
+
+            gc->SetBrush( *wxTRANSPARENT_BRUSH );
+            gc->SetPen( wxPen( bdrCol, 1.0 ) );
+            gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
+
+            textCol = enabled ? softFgBase : pal.textSecondary;
         }
         else
         {
@@ -1129,7 +1216,14 @@ void InstallAppleButtonSubclass( HWND aHwnd )
     const LONG_PTR style    = ::GetWindowLongPtrW( aHwnd, GWL_STYLE );
     const LONG_PTR btnType  = ( style & BS_TYPEMASK );
     wxWindow*      wxWin    = wxFindWinFromHandle( aHwnd );
-    const bool     isWxBtn  = ( wxDynamicCast( wxWin, wxAnyButton ) != nullptr );
+    // Never hijack wxCheckBox or wxRadioButton as push buttons (even when wxMSW converts
+    // them to BS_OWNERDRAW after SetForegroundColour!).
+    if( wxDynamicCast( wxWin, wxCheckBox ) != nullptr ||
+        wxDynamicCast( wxWin, wxRadioButton ) != nullptr )
+    {
+        return;
+    }
+    const bool isWxBtn = ( wxDynamicCast( wxWin, wxAnyButton ) != nullptr );
     // wxButton::SetBackgroundColour() and STD_BITMAP_BUTTON/wxBitmapButton use BS_OWNERDRAW or
     // BS_BITMAP in wxMSW; skin all push/bitmap buttons consistently with Sequoia rounded edges.
     if( btnType != BS_PUSHBUTTON && btnType != BS_DEFPUSHBUTTON &&
@@ -1147,9 +1241,900 @@ void InstallAppleButtonSubclass( HWND aHwnd )
 }
 
 // ============================================================================
-// 3. Apple macOS Pop-Up / Dropdown Subclass (ComboBox / wxChoice / wxBitmapComboBox)
+// 3. Apple macOS Pop-Up / Dropdown Subclass + Global Sequoia Floating Popover
+//    (ComboBox / wxChoice / wxBitmapComboBox)
 // ============================================================================
 constexpr UINT_PTR kAppleComboSubclassId = 0x4C584303u;
+
+namespace
+{
+
+static void SyncAppleComboEditHeight( HWND aHwnd )
+{
+    if( !aHwnd || !::IsWindow( aHwnd ) || IsInsideCompactGrid( aHwnd ) )
+    {
+        return;
+    }
+    const UINT dpi         = GetHwndDpi( aHwnd );
+    const int  targetDip   = std::clamp( LixteenScaleUiDip( 30 ), 26, 44 );
+    const int  targetOuter = ScaleDpi( targetDip, dpi );
+    RECT       winRc{};
+    ::GetWindowRect( aHwnd, &winRc );
+    const int     curOuter = winRc.bottom - winRc.top;
+    const LRESULT curInner = ::SendMessageW( aHwnd, CB_GETITEMHEIGHT, static_cast<WPARAM>( -1 ), 0 );
+    const int     chrome   = ( curInner > 0 && curOuter > static_cast<int>( curInner ) &&
+                               ( curOuter - static_cast<int>( curInner ) ) <= ScaleDpi( 12, dpi ) )
+                                 ? ( curOuter - static_cast<int>( curInner ) )
+                                 : std::max( 4, ScaleDpi( 6, dpi ) );
+    const int     wantInner = std::max( ScaleDpi( 20, dpi ), targetOuter - chrome );
+    if( curInner <= 0 || std::abs( static_cast<int>( curInner ) - wantInner ) >= 2 )
+    {
+        ::SendMessageW( aHwnd, CB_SETITEMHEIGHT, static_cast<WPARAM>( -1 ), wantInner );
+    }
+    const int wantDropRow = ScaleDpi( std::clamp( LixteenScaleUiDip( 28 ), 24, 42 ), dpi );
+    ::SendMessageW( aHwnd, CB_SETITEMHEIGHT, 0, wantDropRow );
+}
+
+struct ComboPopupDismissGuard
+{
+    std::chrono::steady_clock::time_point tick{};
+    HWND                                  comboHwnd = nullptr;
+};
+
+static ComboPopupDismissGuard& LastComboPopupDismiss()
+{
+    static ComboPopupDismissGuard s_guard;
+    return s_guard;
+}
+
+class AppleComboPopupCard;
+class AppleComboPopupSession;
+
+static std::shared_ptr<AppleComboPopupSession>& ActiveComboPopupSession()
+{
+    static std::shared_ptr<AppleComboPopupSession> s_session;
+    return s_session;
+}
+
+static int g_comboPopupDismisserTag = 0;
+
+struct AppleComboPopupItem
+{
+    wxString label;
+    wxBitmap bitmap;
+};
+
+class AppleComboPopupSession final : public wxEventFilter
+{
+public:
+    AppleComboPopupSession()
+    {
+        if( wxTheApp )
+        {
+            wxEvtHandler::AddFilter( this );
+            m_filterInstalled = true;
+        }
+    }
+
+    ~AppleComboPopupSession() override
+    {
+        UninstallFilter();
+        Dismiss();
+    }
+
+    void UninstallFilter()
+    {
+        if( m_filterInstalled )
+        {
+            m_filterInstalled = false;
+            if( wxTheApp )
+            {
+                wxEvtHandler::RemoveFilter( this );
+            }
+        }
+    }
+
+    void Attach( AppleComboPopupCard* aCard, HWND aComboHwnd, AppleCtrlState* aState )
+    {
+        m_card       = aCard;
+        m_comboHwnd  = aComboHwnd;
+        m_comboState = aState;
+    }
+
+    void DetachCard( AppleComboPopupCard* aCard )
+    {
+        if( m_card == aCard )
+        {
+            m_card = nullptr;
+        }
+        if( !m_dismissed )
+        {
+            m_dismissed = true;
+            UninstallFilter();
+            if( m_comboState )
+            {
+                m_comboState->popupOpen = false;
+                m_comboState            = nullptr;
+            }
+            if( m_comboHwnd && ::IsWindow( m_comboHwnd ) )
+            {
+                ::InvalidateRect( m_comboHwnd, nullptr, FALSE );
+            }
+            if( ActiveComboPopupSession().get() == this )
+            {
+                ActiveComboPopupSession().reset();
+            }
+        }
+    }
+
+    void ClearComboStatePtr( HWND aComboHwnd )
+    {
+        if( m_comboHwnd == aComboHwnd )
+        {
+            m_comboState = nullptr;
+        }
+    }
+
+    HWND GetComboHwnd() const { return m_comboHwnd; }
+
+    void Dismiss();
+    int  FilterEvent( wxEvent& aEvent ) override;
+
+private:
+    AppleComboPopupCard* m_card            = nullptr;
+    HWND                 m_comboHwnd       = nullptr;
+    AppleCtrlState*      m_comboState      = nullptr;
+    bool                 m_dismissed       = false;
+    bool                 m_filterInstalled = false;
+};
+
+class AppleComboPopupCard final : public wxPopupWindow
+{
+public:
+    AppleComboPopupCard( wxWindow*                               aParent,
+                         std::shared_ptr<AppleComboPopupSession> aSession,
+                         HWND                                    aComboHwnd,
+                         AppleCtrlState*                         aComboState,
+                         std::vector<AppleComboPopupItem>        aItems,
+                         int                                     aCurrentSel,
+                         const wxFont&                           aFont ) :
+            wxPopupWindow( aParent, wxBORDER_NONE ),
+            m_session( std::move( aSession ) ),
+            m_comboHwnd( aComboHwnd ),
+            m_items( std::move( aItems ) ),
+            m_selectedIdx( aCurrentSel ),
+            m_hoverIdx( aCurrentSel ),
+            m_baseFont( aFont )
+    {
+        SetName( wxS( "LixteenSkipTheme" ) );
+        SetBackgroundStyle( wxBG_STYLE_PAINT );
+
+        if( !m_baseFont.IsOk() )
+        {
+            m_baseFont = LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CONTROL );
+        }
+        SetFont( m_baseFont );
+
+        const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
+        SetBackgroundColour( pal.cardBg );
+        SetForegroundColour( pal.textPrimary );
+
+        m_dpi = GetHwndDpi( aComboHwnd );
+        if( m_session )
+        {
+            m_session->Attach( this, aComboHwnd, aComboState );
+        }
+        if( aComboState )
+        {
+            aComboState->popupOpen = true;
+        }
+        if( aComboHwnd && ::IsWindow( aComboHwnd ) )
+        {
+            ::InvalidateRect( aComboHwnd, nullptr, FALSE );
+        }
+
+        layoutAndPosition();
+
+        if( HWND hwnd = static_cast<HWND>( GetHWND() ) )
+        {
+            // Authentic macOS Sequoia rounded popup card + native Windows 11 drop shadow
+            const DWM_WINDOW_CORNER_PREFERENCE roundPref = DWMWCP_ROUND;
+            ::DwmSetWindowAttribute( hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */,
+                                     &roundPref, sizeof( roundPref ) );
+            const COLORREF borderRef = ToColorRef( pal.hairline );
+            ::DwmSetWindowAttribute( hwnd, 34 /* DWMWA_BORDER_COLOR */,
+                                     &borderRef, sizeof( borderRef ) );
+            const ULONG_PTR clsStyle = ::GetClassLongPtrW( hwnd, GCL_STYLE );
+            if( ( clsStyle & CS_DROPSHADOW ) == 0 )
+            {
+                ::SetClassLongPtrW( hwnd, GCL_STYLE, clsStyle | CS_DROPSHADOW );
+            }
+        }
+
+        Bind( wxEVT_PAINT, &AppleComboPopupCard::onPaint, this );
+        Bind( wxEVT_MOTION, &AppleComboPopupCard::onMotion, this );
+        Bind( wxEVT_LEAVE_WINDOW, &AppleComboPopupCard::onLeave, this );
+        Bind( wxEVT_LEFT_DOWN, &AppleComboPopupCard::onLeftDown, this );
+        Bind( wxEVT_LEFT_UP, &AppleComboPopupCard::onLeftUp, this );
+        Bind( wxEVT_MOUSEWHEEL, &AppleComboPopupCard::onMouseWheel, this );
+
+        Show();
+        Raise();
+    }
+
+    ~AppleComboPopupCard() override
+    {
+        if( m_session )
+        {
+            m_session->DetachCard( this );
+        }
+    }
+
+    void MoveHighlight( int aDelta )
+    {
+        if( m_items.empty() )
+        {
+            return;
+        }
+        int next = m_hoverIdx;
+        if( next < 0 )
+        {
+            next = ( aDelta >= 0 ) ? 0 : static_cast<int>( m_items.size() ) - 1;
+        }
+        else
+        {
+            next = std::clamp( next + aDelta, 0, static_cast<int>( m_items.size() ) - 1 );
+        }
+        if( next != m_hoverIdx )
+        {
+            m_hoverIdx = next;
+            ensureRowVisible( m_hoverIdx );
+            Refresh( false );
+        }
+    }
+
+    void JumpHighlight( int aIdx )
+    {
+        if( m_items.empty() )
+        {
+            return;
+        }
+        const int next = std::clamp( aIdx, 0, static_cast<int>( m_items.size() ) - 1 );
+        if( next != m_hoverIdx )
+        {
+            m_hoverIdx = next;
+            ensureRowVisible( m_hoverIdx );
+            Refresh( false );
+        }
+    }
+
+    void CommitHighlighted()
+    {
+        if( m_hoverIdx >= 0 && m_hoverIdx < static_cast<int>( m_items.size() ) )
+        {
+            commitIndex( m_hoverIdx );
+        }
+        else if( m_session )
+        {
+            m_session->Dismiss();
+        }
+    }
+
+    void ScrollByWheel( int aWheelRotation )
+    {
+        if( m_maxScrollY <= 0 )
+        {
+            return;
+        }
+        const int step = std::max( m_rowH, ScaleDpi( 32, m_dpi ) );
+        const int delta = ( aWheelRotation > 0 ) ? -step : step;
+        const int next  = std::clamp( m_scrollY + delta, 0, m_maxScrollY );
+        if( next != m_scrollY )
+        {
+            m_scrollY = next;
+            Refresh( false );
+        }
+    }
+
+    void CloseCard()
+    {
+        Hide();
+        Destroy();
+    }
+
+private:
+    void layoutAndPosition()
+    {
+        RECT comboRc{};
+        if( !m_comboHwnd || !::GetWindowRect( m_comboHwnd, &comboRc ) )
+        {
+            return;
+        }
+        const int comboW = std::max( ScaleDpi( 64, m_dpi ), static_cast<int>( comboRc.right - comboRc.left ) );
+
+        wxFont boldFont = m_baseFont;
+        boldFont.SetWeight( wxFONTWEIGHT_SEMIBOLD );
+
+        wxClientDC infoDc( this );
+        const wxFont measFont = LixteenScaleFontForMemoryDC( this, infoDc, boldFont );
+        infoDc.SetFont( measFont );
+
+        int maxTextW   = 0;
+        int maxTextH   = ScaleDpi( 16, m_dpi );
+        int maxSwatchW = 0;
+        for( const auto& it : m_items )
+        {
+            int tw = 0;
+            int th = 0;
+            infoDc.GetTextExtent( it.label, &tw, &th );
+            maxTextW = std::max( maxTextW, tw );
+            maxTextH = std::max( maxTextH, th );
+            if( it.bitmap.IsOk() )
+            {
+                maxSwatchW = std::max( maxSwatchW, it.bitmap.GetWidth() );
+            }
+        }
+
+        m_pad       = ScaleDpi( 5, m_dpi );
+        m_checkColW = ScaleDpi( 22, m_dpi );
+        m_swatchW   = ( maxSwatchW > 0 ) ? ( maxSwatchW + ScaleDpi( 6, m_dpi ) ) : 0;
+        m_rowH      = std::max( ScaleDpi( std::clamp( LixteenScaleUiDip( 30 ), 26, 44 ), m_dpi ),
+                                maxTextH + ScaleDpi( 12, m_dpi ) );
+        const int rightPad = ScaleDpi( 16, m_dpi );
+
+        const int contentH = static_cast<int>( m_items.size() ) * m_rowH + m_pad * 2;
+        const int dispIdx  = wxDisplay::GetFromPoint( wxPoint( comboRc.left, comboRc.bottom ) );
+        wxDisplay disp( dispIdx != wxNOT_FOUND ? static_cast<unsigned>( dispIdx ) : 0u );
+        const wxRect work = disp.GetClientArea();
+
+        const int gap        = ScaleDpi( 5, m_dpi );
+        const int maxCapRows = 12;
+        const int maxHByRows = maxCapRows * m_rowH + m_pad * 2;
+        const int availBelow = std::max( m_rowH * 2, work.GetBottom() - static_cast<int>( comboRc.bottom ) - gap * 2 );
+        const int availAbove = std::max( m_rowH * 2, static_cast<int>( comboRc.top ) - work.GetTop() - gap * 2 );
+
+        bool openAbove = false;
+        int  availH    = availBelow;
+        if( contentH > availBelow && availAbove > availBelow )
+        {
+            openAbove = true;
+            availH    = availAbove;
+        }
+        const int popupH = std::min( { contentH, maxHByRows, availH } );
+        m_maxScrollY     = std::max( 0, contentH - popupH );
+        m_scrollBarW     = ( m_maxScrollY > 0 ) ? ScaleDpi( 10, m_dpi ) : 0;
+
+        const int idealW = m_pad * 2 + ScaleDpi( 8, m_dpi ) + m_checkColW + m_swatchW + maxTextW +
+                           rightPad + m_scrollBarW;
+        const int maxWorkW = std::max( comboW, work.GetWidth() - ScaleDpi( 20, m_dpi ) );
+        const int popupW   = std::clamp( std::max( comboW, idealW ), comboW, maxWorkW );
+
+        int posX = static_cast<int>( comboRc.left );
+        if( posX + popupW > work.GetRight() - gap )
+        {
+            posX = std::max( work.GetLeft() + gap, work.GetRight() - popupW - gap );
+        }
+        if( posX < work.GetLeft() + gap )
+        {
+            posX = work.GetLeft() + gap;
+        }
+
+        int posY = openAbove ? ( static_cast<int>( comboRc.top ) - gap - popupH )
+                             : ( static_cast<int>( comboRc.bottom ) + gap );
+        if( posY < work.GetTop() + gap )
+        {
+            posY = work.GetTop() + gap;
+        }
+        if( posY + popupH > work.GetBottom() - gap )
+        {
+            posY = std::max( work.GetTop() + gap, work.GetBottom() - popupH - gap );
+        }
+
+        SetSize( posX, posY, popupW, popupH );
+
+        if( m_selectedIdx >= 0 && m_maxScrollY > 0 )
+        {
+            const int rowCenter = m_pad + m_selectedIdx * m_rowH + m_rowH / 2;
+            m_scrollY = std::clamp( rowCenter - popupH / 2, 0, m_maxScrollY );
+        }
+    }
+
+    void ensureRowVisible( int aIdx )
+    {
+        if( m_maxScrollY <= 0 || aIdx < 0 )
+        {
+            return;
+        }
+        const int viewH  = GetClientSize().y;
+        const int rowTop = m_pad + aIdx * m_rowH;
+        const int rowBot = rowTop + m_rowH;
+        if( rowTop - m_scrollY < m_pad )
+        {
+            m_scrollY = std::max( 0, rowTop - m_pad );
+        }
+        else if( rowBot - m_scrollY > viewH - m_pad )
+        {
+            m_scrollY = std::min( m_maxScrollY, rowBot - viewH + m_pad );
+        }
+    }
+
+    int hitTestRow( const wxPoint& aPos ) const
+    {
+        const wxSize sz = GetClientSize();
+        if( aPos.x < m_pad || aPos.x > sz.x - m_pad - m_scrollBarW ||
+            aPos.y < m_pad || aPos.y > sz.y - m_pad )
+        {
+            return -1;
+        }
+        const int contentY = aPos.y + m_scrollY - m_pad;
+        if( contentY < 0 )
+        {
+            return -1;
+        }
+        const int idx = contentY / std::max( 1, m_rowH );
+        if( idx >= 0 && idx < static_cast<int>( m_items.size() ) )
+        {
+            return idx;
+        }
+        return -1;
+    }
+
+    void commitIndex( int aIdx )
+    {
+        const HWND combo = m_comboHwnd;
+        const int  prev  = ( combo && ::IsWindow( combo ) )
+                               ? static_cast<int>( ::SendMessageW( combo, CB_GETCURSEL, 0, 0 ) )
+                               : -1;
+        if( m_session )
+        {
+            m_session->Dismiss();
+        }
+        if( combo && ::IsWindow( combo ) && aIdx >= 0 )
+        {
+            ::SendMessageW( combo, CB_SETCURSEL, static_cast<WPARAM>( aIdx ), 0 );
+            if( HWND parent = ::GetParent( combo ) )
+            {
+                const WORD ctrlId = static_cast<WORD>( ::GetDlgCtrlID( combo ) );
+                ::SendMessageW( parent, WM_COMMAND, MAKEWPARAM( ctrlId, CBN_SELENDOK ),
+                                reinterpret_cast<LPARAM>( combo ) );
+                if( aIdx != prev )
+                {
+                    ::SendMessageW( parent, WM_COMMAND, MAKEWPARAM( ctrlId, CBN_SELCHANGE ),
+                                    reinterpret_cast<LPARAM>( combo ) );
+                }
+            }
+            ::InvalidateRect( combo, nullptr, FALSE );
+        }
+    }
+
+    void onMotion( wxMouseEvent& aEvt )
+    {
+        const int hit = hitTestRow( aEvt.GetPosition() );
+        if( hit != m_hoverIdx )
+        {
+            m_hoverIdx = hit;
+            SetCursor( hit >= 0 ? wxCursor( wxCURSOR_HAND ) : wxNullCursor );
+            Refresh( false );
+        }
+    }
+
+    void onLeave( wxMouseEvent& )
+    {
+        SetCursor( wxNullCursor );
+    }
+
+    void onLeftDown( wxMouseEvent& aEvt )
+    {
+        m_pressedRow = hitTestRow( aEvt.GetPosition() );
+    }
+
+    void onLeftUp( wxMouseEvent& aEvt )
+    {
+        const int hit = hitTestRow( aEvt.GetPosition() );
+        if( hit >= 0 && ( m_pressedRow == hit || m_pressedRow < 0 ) )
+        {
+            commitIndex( hit );
+        }
+        m_pressedRow = -1;
+    }
+
+    void onMouseWheel( wxMouseEvent& aEvt )
+    {
+        ScrollByWheel( aEvt.GetWheelRotation() );
+    }
+
+    void onPaint( wxPaintEvent& )
+    {
+        wxAutoBufferedPaintDC dc( this );
+        const wxSize          sz = GetClientSize();
+        if( sz.x <= 4 || sz.y <= 4 )
+        {
+            return;
+        }
+
+        const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
+        dc.SetBackground( wxBrush( pal.cardBg ) );
+        dc.Clear();
+
+        wxFont normFont = LixteenScaleFontForMemoryDC( this, dc, m_baseFont );
+        wxFont boldFont = normFont;
+        boldFont.SetWeight( wxFONTWEIGHT_SEMIBOLD );
+
+        struct TextItem
+        {
+            wxString text;
+            wxColour col;
+            bool     bold = false;
+            int      x    = 0;
+            int      y    = 0;
+            int      maxW = 0;
+        };
+        std::vector<TextItem> textRuns;
+
+        {
+            std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+            if( !gc )
+            {
+                return;
+            }
+            gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
+
+            const double pillRad  = ScaleDpiF( 6.0, m_dpi );
+            const int    pillX    = m_pad;
+            const int    pillW    = std::max( 16, sz.x - m_pad * 2 - m_scrollBarW );
+            const int    innerPad = ScaleDpi( 8, m_dpi );
+            const int    textX    = pillX + innerPad + m_checkColW + m_swatchW;
+            const int    textMaxW = std::max( 20, pillX + pillW - textX - ScaleDpi( 10, m_dpi ) );
+
+            for( int i = 0; i < static_cast<int>( m_items.size() ); ++i )
+            {
+                const int ry = m_pad + i * m_rowH - m_scrollY;
+                if( ry + m_rowH < 0 || ry > sz.y )
+                {
+                    continue;
+                }
+
+                const bool isSel = ( i == m_selectedIdx );
+                const bool isHov = ( i == m_hoverIdx );
+
+                if( isHov || isSel )
+                {
+                    wxColour pillBg = pal.accentBlueSoftBg;
+                    if( isSel && !isHov && m_hoverIdx >= 0 )
+                    {
+                        pillBg = pal.dark ? wxColour( 255, 255, 255, 14 ) : wxColour( 0, 122, 255, 14 );
+                    }
+                    gc->SetPen( *wxTRANSPARENT_PEN );
+                    gc->SetBrush( gc->CreateBrush( wxBrush( pillBg ) ) );
+                    gc->DrawRoundedRectangle( pillX, ry + ScaleDpiF( 1.0, m_dpi ), pillW,
+                                              std::max( 4.0, static_cast<double>( m_rowH ) - ScaleDpiF( 2.0, m_dpi ) ),
+                                              pillRad );
+                }
+
+                // Crisp Sequoia checkmark for the active selection
+                if( isSel )
+                {
+                    const double cx = pillX + innerPad + m_checkColW * 0.42;
+                    const double cy = ry + m_rowH * 0.50;
+                    const double u  = ScaleDpiF( 1.0, m_dpi );
+                    wxGraphicsPath ck = gc->CreatePath();
+                    ck.MoveToPoint( cx - 4.0 * u, cy + 0.2 * u );
+                    ck.AddLineToPoint( cx - 1.1 * u, cy + 3.2 * u );
+                    ck.AddLineToPoint( cx + 4.4 * u, cy - 3.1 * u );
+                    gc->SetPen( gc->CreatePen(
+                        wxGraphicsPenInfo( pal.accentBlue, ScaleDpiF( 1.75, m_dpi ) )
+                            .Cap( wxCAP_ROUND )
+                            .Join( wxJOIN_ROUND ) ) );
+                    gc->SetBrush( *wxTRANSPARENT_BRUSH );
+                    gc->StrokePath( ck );
+                }
+
+                if( m_items[static_cast<size_t>( i )].bitmap.IsOk() )
+                {
+                    const wxBitmap& bmp = m_items[static_cast<size_t>( i )].bitmap;
+                    const int       sx  = pillX + innerPad + m_checkColW;
+                    const int       sy  = ry + ( m_rowH - bmp.GetHeight() ) / 2;
+                    gc->DrawBitmap( bmp, sx, sy, bmp.GetWidth(), bmp.GetHeight() );
+                }
+
+                const bool     useBold = isSel;
+                const wxColour fgCol   = ( isHov || isSel ) ? pal.accentBlueSoftFg : pal.textPrimary;
+                dc.SetFont( useBold ? boldFont : normFont );
+                int tw = 0;
+                int th = 0;
+                dc.GetTextExtent( m_items[static_cast<size_t>( i )].label, &tw, &th );
+                textRuns.push_back( { m_items[static_cast<size_t>( i )].label, fgCol, useBold,
+                                      textX, ry + ( m_rowH - th ) / 2, textMaxW } );
+            }
+
+            // Sleek Sequoia pill scrollbar thumb when scrollable
+            if( m_maxScrollY > 0 && m_scrollBarW > 0 )
+            {
+                const int    trackTop = m_pad + ScaleDpi( 3, m_dpi );
+                const int    trackH   = std::max( 20, sz.y - trackTop * 2 );
+                const int    totalH   = static_cast<int>( m_items.size() ) * m_rowH + m_pad * 2;
+                const double ratio    = std::clamp( static_cast<double>( sz.y ) / static_cast<double>( std::max( 1, totalH ) ), 0.15, 0.92 );
+                const double thumbH   = std::max( ScaleDpiF( 24.0, m_dpi ), trackH * ratio );
+                const double frac     = static_cast<double>( m_scrollY ) / static_cast<double>( std::max( 1, m_maxScrollY ) );
+                const double thumbY   = trackTop + ( trackH - thumbH ) * frac;
+                const double thumbW   = ScaleDpiF( 4.5, m_dpi );
+                const double thumbX   = sz.x - m_pad - thumbW - ScaleDpiF( 1.0, m_dpi );
+                gc->SetPen( *wxTRANSPARENT_PEN );
+                gc->SetBrush( gc->CreateBrush( wxBrush( pal.dark ? wxColour( 255, 255, 255, 68 )
+                                                                 : wxColour( 15, 23, 42, 54 ) ) ) );
+                gc->DrawRoundedRectangle( thumbX, thumbY, thumbW, thumbH, thumbW * 0.5 );
+            }
+
+            // Crisp hairline perimeter
+            gc->SetBrush( *wxTRANSPARENT_BRUSH );
+            gc->SetPen( gc->CreatePen( wxGraphicsPenInfo( pal.hairline, 1.0 ) ) );
+            gc->DrawRoundedRectangle( 0.5, 0.5, std::max( 2.0, sz.x - 1.0 ),
+                                      std::max( 2.0, sz.y - 1.0 ), ScaleDpiF( 8.0, m_dpi ) );
+        }
+
+        // Native ClearType crisp text pass (outside wxGraphicsContext lifetime!)
+        dc.SetBackgroundMode( wxTRANSPARENT );
+        for( const auto& run : textRuns )
+        {
+            dc.SetFont( run.bold ? boldFont : normFont );
+            dc.SetTextForeground( run.col );
+            const wxString clipped = wxControl::Ellipsize( run.text, dc, wxELLIPSIZE_END, run.maxW );
+            dc.DrawText( clipped, run.x, run.y );
+        }
+    }
+
+    std::shared_ptr<AppleComboPopupSession> m_session;
+    HWND                                    m_comboHwnd   = nullptr;
+    std::vector<AppleComboPopupItem>        m_items;
+    int                                     m_selectedIdx = -1;
+    int                                     m_hoverIdx    = -1;
+    int                                     m_pressedRow  = -1;
+    wxFont                                  m_baseFont;
+    UINT                                    m_dpi         = 96u;
+    int                                     m_pad         = 5;
+    int                                     m_checkColW   = 22;
+    int                                     m_swatchW     = 0;
+    int                                     m_rowH        = 30;
+    int                                     m_scrollBarW  = 0;
+    int                                     m_scrollY     = 0;
+    int                                     m_maxScrollY  = 0;
+};
+
+void AppleComboPopupSession::Dismiss()
+{
+    if( m_dismissed )
+    {
+        return;
+    }
+    m_dismissed = true;
+    UninstallFilter();
+
+    HWND            combo = m_comboHwnd;
+    AppleCtrlState* st    = m_comboState;
+    m_comboState          = nullptr;
+    if( st )
+    {
+        st->popupOpen = false;
+    }
+    if( AppleComboPopupCard* card = m_card )
+    {
+        m_card = nullptr;
+        card->CloseCard();
+    }
+    if( combo && ::IsWindow( combo ) )
+    {
+        ::InvalidateRect( combo, nullptr, FALSE );
+    }
+    if( ActiveComboPopupSession().get() == this )
+    {
+        ActiveComboPopupSession().reset();
+    }
+}
+
+int AppleComboPopupSession::FilterEvent( wxEvent& aEvent )
+{
+    if( m_dismissed || !m_card )
+    {
+        return Event_Skip;
+    }
+    const wxEventType t = aEvent.GetEventType();
+    if( t == wxEVT_KEY_DOWN )
+    {
+        if( auto* keyEvt = dynamic_cast<wxKeyEvent*>( &aEvent ) )
+        {
+            const int kc = keyEvt->GetKeyCode();
+            if( kc == WXK_ESCAPE )
+            {
+                Dismiss();
+                return Event_Processed;
+            }
+            if( kc == WXK_DOWN )
+            {
+                m_card->MoveHighlight( +1 );
+                return Event_Processed;
+            }
+            if( kc == WXK_UP )
+            {
+                m_card->MoveHighlight( -1 );
+                return Event_Processed;
+            }
+            if( kc == WXK_PAGEUP )
+            {
+                m_card->MoveHighlight( -6 );
+                return Event_Processed;
+            }
+            if( kc == WXK_PAGEDOWN )
+            {
+                m_card->MoveHighlight( +6 );
+                return Event_Processed;
+            }
+            if( kc == WXK_HOME )
+            {
+                m_card->JumpHighlight( 0 );
+                return Event_Processed;
+            }
+            if( kc == WXK_END )
+            {
+                m_card->JumpHighlight( 100000 );
+                return Event_Processed;
+            }
+            if( kc == WXK_RETURN || kc == WXK_NUMPAD_ENTER || kc == WXK_SPACE )
+            {
+                m_card->CommitHighlighted();
+                return Event_Processed;
+            }
+        }
+    }
+    else if( t == wxEVT_LEFT_DOWN || t == wxEVT_RIGHT_DOWN || t == wxEVT_MIDDLE_DOWN )
+    {
+        const wxPoint pt = ::wxGetMousePosition();
+        if( !m_card->IsShown() || !m_card->GetScreenRect().Contains( pt ) )
+        {
+            auto& guard     = LastComboPopupDismiss();
+            guard.tick      = std::chrono::steady_clock::now();
+            guard.comboHwnd = m_comboHwnd;
+            Dismiss();
+        }
+    }
+    else if( t == wxEVT_MOUSEWHEEL )
+    {
+        const wxPoint pt = ::wxGetMousePosition();
+        if( m_card->IsShown() && m_card->GetScreenRect().Contains( pt ) )
+        {
+            if( auto* wEvt = dynamic_cast<wxMouseEvent*>( &aEvent ) )
+            {
+                m_card->ScrollByWheel( wEvt->GetWheelRotation() );
+                return Event_Processed;
+            }
+        }
+        else
+        {
+            Dismiss();
+        }
+    }
+    else if( t == wxEVT_ACTIVATE_APP )
+    {
+        if( auto* actEvt = dynamic_cast<wxActivateEvent*>( &aEvent ) )
+        {
+            if( !actEvt->GetActive() )
+            {
+                Dismiss();
+            }
+        }
+    }
+    return Event_Skip;
+}
+
+static void DismissActiveAppleComboPopupCb( void* )
+{
+    if( auto sess = ActiveComboPopupSession() )
+    {
+        sess->Dismiss();
+    }
+}
+
+static void DismissAppleComboPopupFor( HWND aHwnd )
+{
+    if( auto sess = ActiveComboPopupSession() )
+    {
+        if( !aHwnd || sess->GetComboHwnd() == aHwnd )
+        {
+            sess->ClearComboStatePtr( aHwnd );
+            sess->Dismiss();
+        }
+    }
+}
+
+static bool ShowAppleComboPopup( HWND aHwnd, AppleCtrlState* aState )
+{
+    if( !aHwnd || !::IsWindow( aHwnd ) || !::IsWindowEnabled( aHwnd ) )
+    {
+        return false;
+    }
+    const LRESULT count = ::SendMessageW( aHwnd, CB_GETCOUNT, 0, 0 );
+    if( count <= 0 || count > 4096 )
+    {
+        return false;
+    }
+
+    wxWindow* wxWin = wxFindWinFromHandle( aHwnd );
+    if( !wxWin )
+    {
+        return false;
+    }
+
+    // Toggle-close if user clicked the same trigger while its popup was already open
+    if( auto existing = ActiveComboPopupSession() )
+    {
+        const bool sameCombo = ( existing->GetComboHwnd() == aHwnd );
+        existing->Dismiss();
+        if( sameCombo )
+        {
+            return true;
+        }
+    }
+    {
+        const auto& guard = LastComboPopupDismiss();
+        if( guard.comboHwnd == aHwnd )
+        {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now() - guard.tick )
+                                     .count();
+            if( elapsed >= 0 && elapsed < 220 )
+            {
+                return true;
+            }
+        }
+    }
+
+    // Ensure global overlay dismisser is registered once
+    static bool s_dismisserRegistered = false;
+    if( !s_dismisserRegistered )
+    {
+        LixteenRegisterFloatingOverlayDismisser( &g_comboPopupDismisserTag, &DismissActiveAppleComboPopupCb );
+        s_dismisserRegistered = true;
+    }
+
+    auto* bcb = wxDynamicCast( wxWin, wxBitmapComboBox );
+    std::vector<AppleComboPopupItem> items;
+    items.reserve( static_cast<size_t>( count ) );
+    for( int i = 0; i < static_cast<int>( count ); ++i )
+    {
+        const LRESULT len = ::SendMessageW( aHwnd, CB_GETLBTEXTLEN, static_cast<WPARAM>( i ), 0 );
+        std::wstring  txt;
+        if( len > 0 && len < 4096 )
+        {
+            txt.resize( static_cast<size_t>( len ) + 1u, L'\0' );
+            ::SendMessageW( aHwnd, CB_GETLBTEXT, static_cast<WPARAM>( i ),
+                            reinterpret_cast<LPARAM>( txt.data() ) );
+            txt.resize( ::wcslen( txt.c_str() ) );
+        }
+        AppleComboPopupItem it;
+        it.label = wxString( txt.c_str(), txt.size() );
+        if( bcb )
+        {
+            it.bitmap = bcb->GetItemBitmap( static_cast<unsigned int>( i ) );
+        }
+        items.push_back( std::move( it ) );
+    }
+
+    const int sel = static_cast<int>( ::SendMessageW( aHwnd, CB_GETCURSEL, 0, 0 ) );
+    wxWindow* topParent = wxGetTopLevelParent( wxWin );
+    wxWindow* owner     = topParent ? topParent : wxWin;
+
+    wxFont popFont = wxWin->GetFont();
+    if( !popFont.IsOk() )
+    {
+        popFont = LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CONTROL );
+    }
+
+    auto session = std::make_shared<AppleComboPopupSession>();
+    ActiveComboPopupSession() = session;
+    new AppleComboPopupCard( owner, session, aHwnd, aState, std::move( items ), sel, popFont );
+    return true;
+}
+
+} // namespace
 
 void PaintAppleComboBox( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aState )
 {
@@ -1165,22 +2150,25 @@ void PaintAppleComboBox( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aState
         return;
     }
 
-    const LIXTEEN_UI_PALETTE& pal      = LixteenGetActiveUiPalette();
-    const wxColour            parentBg = ResolveAppleParentBg( aHwnd, pal );
-    const LONG_PTR            style    = ::GetWindowLongPtrW( aHwnd, GWL_STYLE );
-    const bool                enabled  = ( ::IsWindowEnabled( aHwnd ) != FALSE );
-    const bool                dropped  = ( ::SendMessageW( aHwnd, CB_GETDROPPEDSTATE, 0, 0 ) != 0 );
-    const bool                hovered  = enabled && aState && aState->hovered;
+    const UINT                dpi        = GetHwndDpi( aHwnd );
+    const LIXTEEN_UI_PALETTE& pal        = LixteenGetActiveUiPalette();
+    const wxColour            parentBg   = ResolveAppleParentBg( aHwnd, pal );
+    const LONG_PTR            style      = ::GetWindowLongPtrW( aHwnd, GWL_STYLE );
+    const bool                enabled    = ( ::IsWindowEnabled( aHwnd ) != FALSE );
+    const bool                dropped    = ( aState && aState->popupOpen ) ||
+                                           ( ::SendMessageW( aHwnd, CB_GETDROPPEDSTATE, 0, 0 ) != 0 );
+    const bool                hovered    = enabled && aState && aState->hovered;
     const bool                isDropList = ( ( style & 0x0003L ) == CBS_DROPDOWNLIST );
 
     COMBOBOXINFO cbi{};
-    cbi.cbSize      = sizeof( cbi );
+    cbi.cbSize        = sizeof( cbi );
     const bool hasCbi = ( ::GetComboBoxInfo( aHwnd, &cbi ) != FALSE );
-    const bool focused = enabled && ( ::GetFocus() == aHwnd || ( hasCbi && cbi.hwndItem && ::GetFocus() == cbi.hwndItem ) );
+    const bool focused =
+        enabled && ( ::GetFocus() == aHwnd || ( hasCbi && cbi.hwndItem && ::GetFocus() == cbi.hwndItem ) );
 
     wxBitmap   bmp( w, h );
     wxMemoryDC memDc( bmp );
-    const int  chevronAreaW = std::clamp( h, 20, 26 );
+    const int  chevronAreaW = std::clamp( ScaleDpi( 26, dpi ), 20, std::max( 22, w / 3 ) );
 
     if( std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( memDc ) ); gc )
     {
@@ -1189,118 +2177,85 @@ void PaintAppleComboBox( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aState
         gc->SetPen( *wxTRANSPARENT_PEN );
         gc->DrawRectangle( 0.0, 0.0, static_cast<double>( w ), static_cast<double>( h ) );
 
-        const double inset = 1.5;
+        const double inset = ScaleDpiF( 1.2, dpi );
         const double rw    = std::max( 2.0, static_cast<double>( w ) - 2.0 * inset );
         const double rh    = std::max( 2.0, static_cast<double>( h ) - 2.0 * inset );
-        const double rad   = std::clamp( static_cast<double>( h ) * 0.28, 5.5, 8.0 );
+        const double rad   = std::min( ScaleDpiF( 8.0, dpi ), std::min( rw, rh ) * 0.42 );
 
         if( focused || dropped )
         {
             DrawAppleFocusRing( gc.get(), inset, inset, rw, rh, rad, pal.accentBlue, pal.dark );
         }
 
-        wxColour topCol;
-        wxColour botCol;
+        wxColour fillCol;
         wxColour borderCol;
         if( pal.dark )
         {
-            topCol    = !enabled ? wxColour( 36, 36, 38 )
-                                 : ( hovered || dropped ? wxColour( 60, 60, 64 ) : wxColour( 50, 50, 54 ) );
-            botCol    = !enabled ? wxColour( 32, 32, 34 )
-                                 : ( hovered || dropped ? wxColour( 52, 52, 56 ) : wxColour( 43, 43, 47 ) );
+            fillCol   = !enabled ? wxColour( 35, 37, 42 )
+                                 : ( hovered || dropped ? wxColour( 48, 52, 62 ) : wxColour( 40, 44, 53 ) );
             borderCol = ( focused || dropped ) ? pal.accentBlue
-                                               : ( hovered ? wxColour( 92, 92, 98 ) : wxColour( 70, 70, 76 ) );
+                                               : ( hovered ? wxColour( 92, 99, 116 ) : wxColour( 64, 70, 84 ) );
         }
         else if( pal.mode == LIXTEEN_THEME_MODE::EYECARE )
         {
-            topCol    = !enabled ? wxColour( 234, 240, 236 )
-                                 : ( hovered || dropped ? wxColour( 242, 247, 244 ) : wxColour( 247, 250, 248 ) );
-            botCol    = !enabled ? wxColour( 230, 236, 232 )
-                                 : ( hovered || dropped ? wxColour( 233, 240, 235 ) : wxColour( 241, 246, 242 ) );
+            fillCol   = !enabled ? wxColour( 236, 242, 238 )
+                                 : ( hovered || dropped ? wxColour( 244, 249, 246 ) : wxColour( 250, 252, 250 ) );
             borderCol = ( focused || dropped ) ? pal.accentBlue
-                                               : ( hovered ? wxColour( 162, 178, 168 ) : wxColour( 190, 202, 194 ) );
+                                               : ( hovered ? wxColour( 150, 178, 161 ) : wxColour( 184, 203, 191 ) );
         }
         else
         {
-            topCol    = !enabled ? wxColour( 249, 249, 251 ) : wxColour( 255, 255, 255 );
-            botCol    = !enabled ? wxColour( 245, 245, 248 )
-                                 : ( hovered || dropped ? wxColour( 246, 246, 250 ) : wxColour( 250, 250, 252 ) );
+            fillCol   = !enabled ? wxColour( 248, 249, 252 )
+                                 : ( hovered || dropped ? wxColour( 250, 251, 253 ) : wxColour( 255, 255, 255 ) );
             borderCol = ( focused || dropped ) ? pal.accentBlue
-                                               : ( hovered ? wxColour( 186, 186, 194 ) : wxColour( 212, 212, 218 ) );
+                                               : ( hovered ? wxColour( 174, 186, 205 ) : wxColour( 210, 216, 227 ) );
         }
 
-        if( !pal.dark && enabled && !focused && !dropped )
-        {
-            gc->SetBrush( *wxTRANSPARENT_BRUSH );
-            gc->SetPen( wxPen( wxColour( 0, 0, 0, 16 ), 1.0 ) );
-            gc->DrawRoundedRectangle( inset, inset + 0.8, rw, rh, rad );
-        }
-
-        gc->SetBrush( gc->CreateLinearGradientBrush( inset, inset, inset, inset + rh, topCol, botCol ) );
+        gc->SetBrush( wxBrush( fillCol ) );
         gc->SetPen( *wxTRANSPARENT_PEN );
         gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
 
         gc->SetBrush( *wxTRANSPARENT_BRUSH );
-        gc->SetPen( wxPen( borderCol, ( focused || dropped ) ? 1.3 : 1.0 ) );
+        gc->SetPen( wxPen( borderCol, ( focused || dropped ) ? ScaleDpiF( 1.25, dpi ) : 1.0 ) );
         gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
 
-        // Right-side Apple macOS Sonoma Chevron Pill Badge
-        const double badgeSz = std::clamp( static_cast<double>( h ) - 8.0, 14.0, 18.0 );
-        const double bx      = static_cast<double>( w ) - badgeSz - 5.0;
-        const double by      = ( static_cast<double>( h ) - badgeSz ) * 0.5;
-        if( enabled )
-        {
-            const wxColour pillBg = ( dropped || focused )
-                ? pal.accentBlue
-                : ( hovered ? pal.accentBlueSoftBg
-                            : ( pal.dark ? wxColour( 255, 255, 255, 18 ) : wxColour( 0, 0, 0, 11 ) ) );
-            gc->SetBrush( wxBrush( pillBg ) );
-            gc->SetPen( *wxTRANSPARENT_PEN );
-            gc->DrawRoundedRectangle( bx, by, badgeSz, badgeSz, std::min( 5.0, badgeSz * 0.28 ) );
-        }
-
+        // Approved Sequoia Minimal Single Chevron (clean, borderless, smoothly flips upward when open)
         const wxColour chevCol = !enabled
             ? pal.textSecondary
-            : ( ( dropped || focused ) ? *wxWHITE
-                                       : ( hovered ? pal.accentBlue : pal.textSecondary ) );
+            : ( dropped ? pal.accentBlue : ( hovered ? pal.textPrimary : pal.textSecondary ) );
         gc->SetPen( gc->CreatePen(
-            wxGraphicsPenInfo( chevCol, 1.45 ).Cap( wxCAP_ROUND ).Join( wxJOIN_ROUND ) ) );
+            wxGraphicsPenInfo( chevCol, ScaleDpiF( 1.55, dpi ) )
+                .Cap( wxCAP_ROUND )
+                .Join( wxJOIN_ROUND ) ) );
         gc->SetBrush( *wxTRANSPARENT_BRUSH );
 
-        const double ccx = bx + badgeSz * 0.5;
-        const double ccy = by + badgeSz * 0.5;
-        if( isDropList && badgeSz >= 15.0 )
+        const double ccx = static_cast<double>( w ) - static_cast<double>( chevronAreaW ) * 0.52;
+        const double ccy = static_cast<double>( h ) * 0.50;
+        const double hw  = ScaleDpiF( 3.6, dpi );
+        const double hh  = ScaleDpiF( 2.0, dpi );
+        wxGraphicsPath chev = gc->CreatePath();
+        if( dropped )
         {
-            // Signature Apple macOS dual chevron (up + down)
-            wxGraphicsPath upP = gc->CreatePath();
-            upP.MoveToPoint( ccx - 3.0, ccy - 1.6 );
-            upP.AddLineToPoint( ccx, ccy - 4.2 );
-            upP.AddLineToPoint( ccx + 3.0, ccy - 1.6 );
-            gc->StrokePath( upP );
-
-            wxGraphicsPath dnP = gc->CreatePath();
-            dnP.MoveToPoint( ccx - 3.0, ccy + 1.6 );
-            dnP.AddLineToPoint( ccx, ccy + 4.2 );
-            dnP.AddLineToPoint( ccx + 3.0, ccy + 1.6 );
-            gc->StrokePath( dnP );
+            chev.MoveToPoint( ccx - hw, ccy + hh );
+            chev.AddLineToPoint( ccx, ccy - hh );
+            chev.AddLineToPoint( ccx + hw, ccy + hh );
         }
         else
         {
-            wxGraphicsPath dnP = gc->CreatePath();
-            dnP.MoveToPoint( ccx - 3.4, ccy - 1.4 );
-            dnP.AddLineToPoint( ccx, ccy + 2.2 );
-            dnP.AddLineToPoint( ccx + 3.4, ccy - 1.4 );
-            gc->StrokePath( dnP );
+            chev.MoveToPoint( ccx - hw, ccy - hh );
+            chev.AddLineToPoint( ccx, ccy + hh );
+            chev.AddLineToPoint( ccx + hw, ccy - hh );
         }
+        gc->StrokePath( chev );
     }
 
     HDC memHdc = static_cast<HDC>( memDc.GetHDC() );
 
     if( isDropList )
     {
-        int textLeft = 9;
-        wxWindow* wObj = wxFindWinFromHandle( aHwnd );
-        const int sel  = static_cast<int>( ::SendMessageW( aHwnd, CB_GETCURSEL, 0, 0 ) );
+        int       textLeft = ScaleDpi( 11, dpi );
+        wxWindow* wObj     = wxFindWinFromHandle( aHwnd );
+        const int sel      = static_cast<int>( ::SendMessageW( aHwnd, CB_GETCURSEL, 0, 0 ) );
 
         // Preserve color swatches in wxBitmapComboBox (e.g. Stackup layer color column)
         if( auto* bcb = wxDynamicCast( wObj, wxBitmapComboBox ); bcb && sel >= 0 )
@@ -1311,7 +2266,7 @@ void PaintAppleComboBox( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aState
                 const int bw = itemBmp.GetWidth();
                 const int bh = itemBmp.GetHeight();
                 memDc.DrawBitmap( itemBmp, textLeft, ( h - bh ) / 2, true );
-                textLeft += bw + 6;
+                textLeft += bw + ScaleDpi( 6, dpi );
             }
         }
 
@@ -1347,7 +2302,7 @@ void PaintAppleComboBox( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aState
             HGDIOBJ oldFont = ::SelectObject( memHdc, hFont );
             ::SetBkMode( memHdc, TRANSPARENT );
             ::SetTextColor( memHdc, ToColorRef( enabled ? pal.textPrimary : pal.textSecondary ) );
-            RECT trc{ textLeft, 1, std::max( textLeft + 4, w - chevronAreaW - 4 ), h - 1 };
+            RECT trc{ textLeft, 1, std::max( textLeft + 4, w - chevronAreaW - ScaleDpi( 2, dpi ) ), h - 1 };
             ::DrawTextW( memHdc, label.c_str(), static_cast<int>( label.size() ), &trc,
                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX );
             if( oldFont )
@@ -1391,6 +2346,7 @@ LRESULT CALLBACK AppleComboSubclassProc( HWND      aHwnd,
 
     if( aMsg == WM_NCDESTROY )
     {
+        DismissAppleComboPopupFor( aHwnd );
         ::RemoveWindowSubclass( aHwnd, &AppleComboSubclassProc, aIdSubclass );
         delete st;
         return ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
@@ -1416,7 +2372,58 @@ LRESULT CALLBACK AppleComboSubclassProc( HWND      aHwnd,
         return 0;
     }
 
-    if( aMsg == WM_MOUSEMOVE )
+    const LONG_PTR style      = ::GetWindowLongPtrW( aHwnd, GWL_STYLE );
+    const bool     isDropList = ( ( style & 0x0003L ) == CBS_DROPDOWNLIST );
+
+    if( aMsg == WM_LBUTTONDOWN || aMsg == WM_LBUTTONDBLCLK )
+    {
+        if( ::IsWindowEnabled( aHwnd ) )
+        {
+            bool openSequoiaPopup = isDropList;
+            if( !openSequoiaPopup )
+            {
+                // Editable CBS_DROPDOWN: clicking the right chevron button also opens Sequoia popover
+                RECT cli{};
+                if( ::GetClientRect( aHwnd, &cli ) )
+                {
+                    const int  x        = static_cast<short>( LOWORD( aLParam ) );
+                    const UINT dpi      = GetHwndDpi( aHwnd );
+                    const int  chevArea = std::clamp( ScaleDpi( 26, dpi ), 20, std::max( 22, static_cast<int>( cli.right - cli.left ) / 3 ) );
+                    if( x >= ( cli.right - chevArea - ScaleDpi( 4, dpi ) ) )
+                    {
+                        openSequoiaPopup = true;
+                    }
+                }
+            }
+            if( openSequoiaPopup && ::SendMessageW( aHwnd, CB_GETCOUNT, 0, 0 ) > 0 )
+            {
+                ::SetFocus( aHwnd );
+                if( ShowAppleComboPopup( aHwnd, st ) )
+                {
+                    return 0;
+                }
+            }
+        }
+    }
+    else if( aMsg == WM_KEYDOWN )
+    {
+        const bool altDown = ( ( ::GetKeyState( VK_MENU ) & 0x8000 ) != 0 );
+        const bool wantPop = ( aWParam == VK_F4 ) ||
+                             ( altDown && ( aWParam == VK_DOWN || aWParam == VK_UP ) ) ||
+                             ( isDropList && aWParam == VK_SPACE );
+        if( wantPop && ::IsWindowEnabled( aHwnd ) && ::SendMessageW( aHwnd, CB_GETCOUNT, 0, 0 ) > 0 )
+        {
+            if( ShowAppleComboPopup( aHwnd, st ) )
+            {
+                return 0;
+            }
+        }
+    }
+    else if( aMsg == WM_SHOWWINDOW && aWParam == FALSE )
+    {
+        DismissAppleComboPopupFor( aHwnd );
+    }
+    else if( aMsg == WM_MOUSEMOVE )
     {
         if( st && !st->hovered )
         {
@@ -1441,22 +2448,44 @@ LRESULT CALLBACK AppleComboSubclassProc( HWND      aHwnd,
             }
         }
     }
+    else if( aMsg == WM_SETFONT || aMsg == WM_DPICHANGED )
+    {
+        const LRESULT lr = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
+        SyncAppleComboEditHeight( aHwnd );
+        ::InvalidateRect( aHwnd, nullptr, FALSE );
+        return lr;
+    }
     else if( aMsg == WM_SETFOCUS || aMsg == WM_KILLFOCUS || aMsg == WM_ENABLE ||
              aMsg == CB_SETCURSEL || aMsg == WM_SETTEXT || aMsg == CB_SHOWDROPDOWN )
     {
-        if( aMsg == CB_SHOWDROPDOWN && aWParam != 0 )
+        if( aMsg == CB_SHOWDROPDOWN )
         {
-            COMBOBOXINFO cbi{};
-            cbi.cbSize = sizeof( cbi );
-            if( ::GetComboBoxInfo( aHwnd, &cbi ) && cbi.hwndList )
+            if( aWParam == 0 )
             {
-                const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
-                ::SetWindowTheme( cbi.hwndList, pal.dark ? L"DarkMode_Explorer" : L"Explorer", nullptr );
-                // Ensure dropdown item height gives comfortable vertical breathing room (no clipped Chinese text)
-                const LRESULT curItemH = ::SendMessageW( aHwnd, CB_GETITEMHEIGHT, 0, 0 );
-                if( curItemH > 0 && curItemH < 24 )
+                DismissAppleComboPopupFor( aHwnd );
+            }
+            else if( isDropList && ::SendMessageW( aHwnd, CB_GETCOUNT, 0, 0 ) > 0 )
+            {
+                if( ShowAppleComboPopup( aHwnd, st ) )
                 {
-                    ::SendMessageW( aHwnd, CB_SETITEMHEIGHT, 0, 24 );
+                    return TRUE;
+                }
+            }
+            else
+            {
+                COMBOBOXINFO cbi{};
+                cbi.cbSize = sizeof( cbi );
+                if( ::GetComboBoxInfo( aHwnd, &cbi ) && cbi.hwndList )
+                {
+                    const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
+                    ::SetWindowTheme( cbi.hwndList, pal.dark ? L"DarkMode_Explorer" : L"Explorer", nullptr );
+                    const DWM_WINDOW_CORNER_PREFERENCE roundPref = DWMWCP_ROUND;
+                    ::DwmSetWindowAttribute( cbi.hwndList, 33, &roundPref, sizeof( roundPref ) );
+                    const COLORREF borderRef = ToColorRef( pal.hairline );
+                    ::DwmSetWindowAttribute( cbi.hwndList, 34, &borderRef, sizeof( borderRef ) );
+                    const UINT dpi = GetHwndDpi( aHwnd );
+                    ::SendMessageW( aHwnd, CB_SETITEMHEIGHT, 0,
+                                    ScaleDpi( std::clamp( LixteenScaleUiDip( 28 ), 24, 42 ), dpi ) );
                 }
             }
         }
@@ -1477,6 +2506,7 @@ void InstallAppleComboSubclass( HWND aHwnd )
     DWORD_PTR existing = 0;
     if( ::GetWindowSubclass( aHwnd, &AppleComboSubclassProc, kAppleComboSubclassId, &existing ) )
     {
+        SyncAppleComboEditHeight( aHwnd );
         return;
     }
     const LONG_PTR style = ::GetWindowLongPtrW( aHwnd, GWL_STYLE );
@@ -1491,7 +2521,9 @@ void InstallAppleComboSubclass( HWND aHwnd )
                               reinterpret_cast<DWORD_PTR>( st ) ) )
     {
         delete st;
+        return;
     }
+    SyncAppleComboEditHeight( aHwnd );
 }
 
 // ============================================================================
@@ -1513,30 +2545,72 @@ void PaintAppleCheckRadio( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aSta
         return;
     }
 
+    const UINT                dpi      = GetHwndDpi( aHwnd );
     const LIXTEEN_UI_PALETTE& pal      = LixteenGetActiveUiPalette();
     const wxColour            parentBg = ResolveAppleParentBg( aHwnd, pal );
     const LONG_PTR            style    = ::GetWindowLongPtrW( aHwnd, GWL_STYLE );
     const LONG_PTR            btnType  = ( style & BS_TYPEMASK );
-    const bool                isRadio  = ( btnType == BS_RADIOBUTTON || btnType == BS_AUTORADIOBUTTON );
+    wxWindow*                 wxWin    = wxFindWinFromHandle( aHwnd );
+    auto*                     wxCb     = wxDynamicCast( wxWin, wxCheckBox );
+    auto*                     wxRb     = wxDynamicCast( wxWin, wxRadioButton );
+    const bool                isRadio  = ( btnType == BS_RADIOBUTTON || btnType == BS_AUTORADIOBUTTON ||
+                                           wxRb != nullptr );
     const bool                rightBtn = ( ( style & BS_RIGHTBUTTON ) != 0 );
     const bool                multiLn  = ( ( style & BS_MULTILINE ) != 0 );
     const bool                enabled  = ( ::IsWindowEnabled( aHwnd ) != FALSE );
     const bool                hovered  = enabled && aState && aState->hovered;
     const bool                pressed  = enabled && aState && aState->pressed;
     const bool                focused  = enabled && ( ::GetFocus() == aHwnd );
-    const LRESULT             chkState = ::SendMessageW( aHwnd, BM_GETCHECK, 0, 0 );
-    const bool                checked  = ( chkState == BST_CHECKED );
-    const bool                indet    = ( !isRadio && chkState == BST_INDETERMINATE );
 
-    wxWindow* wxWin = wxFindWinFromHandle( aHwnd );
-    const int dip15 = wxWin ? wxWin->FromDIP( 15 ) : 15;
-    const int dip7  = wxWin ? wxWin->FromDIP( 7 ) : 7;
-    const int boxSz = std::clamp( std::min( dip15, h - 2 ), 12, 22 );
-    const int boxX  = rightBtn ? std::max( 1, w - boxSz - 2 ) : 2;
-    const int boxY  = std::max( 1, ( h - boxSz ) / 2 );
+    // Read state via wxCheckBox/wxRadioButton when available because wxMSW switches
+    // GWL_STYLE to BS_OWNERDRAW on SetForegroundColour, making Win32 BM_GETCHECK return 0!
+    bool checked = false;
+    bool indet   = false;
+    if( wxCb )
+    {
+        const wxCheckBoxState st3 = wxCb->Get3StateValue();
+        checked = ( st3 == wxCHK_CHECKED );
+        indet   = ( st3 == wxCHK_UNDETERMINED );
+    }
+    else if( wxRb )
+    {
+        checked = wxRb->GetValue();
+    }
+    else
+    {
+        const LRESULT chkState = ::SendMessageW( aHwnd, BM_GETCHECK, 0, 0 );
+        checked = ( chkState == BST_CHECKED );
+        indet   = ( !isRadio && chkState == BST_INDETERMINATE );
+    }
 
     wxBitmap   bmp( w, h );
     wxMemoryDC memDc( bmp );
+    HDC        memHdc = static_cast<HDC>( memDc.GetHDC() );
+    HFONT      hFont  = reinterpret_cast<HFONT>( ::SendMessageW( aHwnd, WM_GETFONT, 0, 0 ) );
+    if( !hFont )
+    {
+        hFont = static_cast<HFONT>( ::GetStockObject( DEFAULT_GUI_FONT ) );
+    }
+    int fontPixelH = ScaleDpi( 16, dpi );
+    {
+        HGDIOBJ     oldTmp = ::SelectObject( memHdc, hFont );
+        TEXTMETRICW tm{};
+        if( ::GetTextMetricsW( memHdc, &tm ) && tm.tmHeight > 0 )
+        {
+            fontPixelH = tm.tmHeight;
+        }
+        if( oldTmp )
+        {
+            ::SelectObject( memHdc, oldTmp );
+        }
+    }
+
+    const int gapPx   = ScaleDpi( 8, dpi );
+    const int idealBx = std::max( ScaleDpi( 16, dpi ), static_cast<int>( std::lround( fontPixelH * 0.88 ) ) );
+    const int boxSz   = std::clamp( std::min( idealBx, h - 2 ), ScaleDpi( 13, dpi ), ScaleDpi( 26, dpi ) );
+    const int boxX    = rightBtn ? std::max( 1, w - boxSz - ScaleDpi( 2, dpi ) ) : ScaleDpi( 2, dpi );
+    const int boxY    = std::max( 1, ( h - boxSz ) / 2 );
+
     if( std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( memDc ) ); gc )
     {
         gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
@@ -1652,16 +2726,12 @@ void PaintAppleCheckRadio( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aSta
     const int textLen = ::GetWindowTextW( aHwnd, textBuf, 255 );
     if( textLen > 0 )
     {
-        HDC     memHdc = static_cast<HDC>( memDc.GetHDC() );
-        HFONT   hFont  = reinterpret_cast<HFONT>( ::SendMessageW( aHwnd, WM_GETFONT, 0, 0 ) );
-        if( !hFont )
-            hFont = static_cast<HFONT>( ::GetStockObject( DEFAULT_GUI_FONT ) );
         HGDIOBJ oldFont = ::SelectObject( memHdc, hFont );
         ::SetBkMode( memHdc, TRANSPARENT );
         ::SetTextColor( memHdc, ToColorRef( enabled ? pal.textPrimary : pal.textSecondary ) );
 
-        RECT trc = rightBtn ? RECT{ 2, 0, std::max( 4, boxX - dip7 ), h }
-                            : RECT{ boxX + boxSz + dip7, 0, w - 2, h };
+        RECT trc = rightBtn ? RECT{ 2, 0, std::max( 4, boxX - gapPx ), h }
+                            : RECT{ boxX + boxSz + gapPx, 0, w - 2, h };
         DWORD flags = DT_LEFT | DT_HIDEPREFIX;
         if( multiLn )
             flags |= DT_WORDBREAK;
@@ -1740,6 +2810,7 @@ LRESULT CALLBACK AppleCheckRadioSubclassProc( HWND      aHwnd,
             st->pressed = true;
         const LRESULT lr = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
         ::InvalidateRect( aHwnd, nullptr, FALSE );
+        ::UpdateWindow( aHwnd );
         return lr;
     }
     else if( aMsg == WM_LBUTTONUP || aMsg == WM_CAPTURECHANGED )
@@ -1748,10 +2819,12 @@ LRESULT CALLBACK AppleCheckRadioSubclassProc( HWND      aHwnd,
             st->pressed = false;
         const LRESULT lr = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
         ::InvalidateRect( aHwnd, nullptr, FALSE );
+        ::UpdateWindow( aHwnd );
         return lr;
     }
     else if( aMsg == BM_SETCHECK || aMsg == BM_SETSTATE || aMsg == WM_SETFOCUS ||
-             aMsg == WM_KILLFOCUS || aMsg == WM_ENABLE || aMsg == WM_SETTEXT )
+             aMsg == WM_KILLFOCUS || aMsg == WM_ENABLE || aMsg == WM_SETTEXT ||
+             aMsg == WM_SETFONT || aMsg == WM_DPICHANGED || aMsg == WM_KEYUP )
     {
         const LRESULT lr = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
         ::InvalidateRect( aHwnd, nullptr, FALSE );
@@ -1778,12 +2851,23 @@ void InstallAppleCheckboxRadioSubclass( HWND aHwnd )
     {
         return;
     }
+    wxWindow*  wxWin   = wxFindWinFromHandle( aHwnd );
+    const bool isWxChk = ( wxDynamicCast( wxWin, wxCheckBox ) != nullptr );
+    const bool isWxRad = ( wxDynamicCast( wxWin, wxRadioButton ) != nullptr );
     const bool isChkOrRadio = ( btnType == BS_CHECKBOX || btnType == BS_AUTOCHECKBOX ||
                                 btnType == BS_3STATE || btnType == BS_AUTO3STATE ||
-                                btnType == BS_RADIOBUTTON || btnType == BS_AUTORADIOBUTTON );
+                                btnType == BS_RADIOBUTTON || btnType == BS_AUTORADIOBUTTON ||
+                                isWxChk || isWxRad );
     if( !isChkOrRadio )
     {
         return;
+    }
+    // Remove any accidental push-button subclass if wxMSW converted this checkbox to BS_OWNERDRAW
+    DWORD_PTR btnRef = 0;
+    if( ::GetWindowSubclass( aHwnd, &AppleButtonSubclassProc, kAppleButtonSubclassId, &btnRef ) )
+    {
+        ::RemoveWindowSubclass( aHwnd, &AppleButtonSubclassProc, kAppleButtonSubclassId );
+        delete reinterpret_cast<AppleCtrlState*>( btnRef );
     }
     auto* st = new AppleCtrlState();
     if( !::SetWindowSubclass( aHwnd, &AppleCheckRadioSubclassProc, kAppleCheckRadioSubclassId,
@@ -2641,6 +3725,7 @@ LRESULT CALLBACK AppleTrackBarSubclassProc( HWND      aHwnd,
             st->pressed = true;
         const LRESULT lr = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
         ::InvalidateRect( aHwnd, nullptr, FALSE );
+        ::UpdateWindow( aHwnd );
         return lr;
     }
     else if( aMsg == WM_LBUTTONUP || aMsg == WM_CAPTURECHANGED )
@@ -2649,6 +3734,7 @@ LRESULT CALLBACK AppleTrackBarSubclassProc( HWND      aHwnd,
             st->pressed = false;
         const LRESULT lr = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
         ::InvalidateRect( aHwnd, nullptr, FALSE );
+        ::UpdateWindow( aHwnd );
         return lr;
     }
     else if( aMsg == TBM_SETPOS || aMsg == TBM_SETRANGE || aMsg == TBM_SETRANGEMIN ||

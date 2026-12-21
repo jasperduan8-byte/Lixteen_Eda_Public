@@ -453,7 +453,7 @@ void FontPickerButton::openMenu()
     };
 
     addHeader("软件默认与中英常用字体");
-    addFont("", "默认字体", "软件默认 · 中英通用");
+    addFont("", "默认字体", "Times New Roman · 中文回退 Sarasa UI SC");
     addFont("Microsoft YaHei", "微软雅黑 (Microsoft YaHei)", "中英无衬线");
     addFont("SimSun", "宋体 (SimSun)", "中英衬线");
     addFont("SimHei", "黑体 (SimHei)", "中英粗黑");

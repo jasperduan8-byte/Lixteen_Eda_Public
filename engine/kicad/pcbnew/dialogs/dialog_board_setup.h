@@ -24,6 +24,7 @@
 #include "panel_setup_formatting.h"
 
 #include <vector>
+#include <unordered_map>
 
 class PCB_EDIT_FRAME;
 class PANEL_SETUP_CONSTRAINTS;
@@ -178,4 +179,5 @@ private:
     wxTextCtrl*                 m_sidebarSearch;
     SIDEBAR_CANVAS*             m_sidebarCanvas;
     wxPanel*                    m_sidebarDivider;
+    std::unordered_map<wxWindow*, int> m_themedPageModes;
 };

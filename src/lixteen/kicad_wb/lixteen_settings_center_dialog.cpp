@@ -558,7 +558,7 @@ public:
         hdrRow->Add(m_scopeSeg, 0, wxALIGN_CENTER_VERTICAL);
         hdrRow->AddStretchSpacer(1);
 
-        m_statusToast = new MacStatusBadge(hdr, wxString::FromUTF8("零闪烁同步"), MacBadgeTone::Accent, true);
+        m_statusToast = new MacStatusBadge(hdr, wxString::FromUTF8("本机即时生效"), MacBadgeTone::Accent, true);
         hdrRow->Add(m_statusToast, 0, wxALIGN_CENTER_VERTICAL);
 
         auto* hdrWrap = new wxBoxSizer(wxVERTICAL);
@@ -859,6 +859,11 @@ private:
             [this]()
             {
                 if (m_appleAccountCard) m_appleAccountCard->RefreshFromHost();
+            },
+            [this]()
+            {
+                m_cloudPulledInDialog = true;
+                showStatusHint("已从云端拉取到本地", MacBadgeTone::Success);
             });
         {
             const int pageId   = static_cast<int>(m_pageBook->GetPageCount());
@@ -1109,20 +1114,39 @@ private:
 
             m_canvasFontSeg = new MacSegmentedControl(
                 c1, wxID_ANY,
-                {{MacIconId::None, wxString::FromUTF8("资源圆体(默认)"), wxEmptyString},
+                {{MacIconId::None, wxS("Times New Roman"), wxEmptyString},
+                 {MacIconId::None, wxString::FromUTF8("更纱黑体"), wxEmptyString},
+                 {MacIconId::None, wxString::FromUTF8("资源圆体"), wxEmptyString},
                  {MacIconId::None, wxString::FromUTF8("微软雅黑"), wxEmptyString},
-                 {MacIconId::None, wxString::FromUTF8("宋体"), wxEmptyString},
                  {MacIconId::None, wxS("Arial"), wxEmptyString}});
-            m_canvasFontSeg->SetSegmentMetricsDip(64, 27);
+            m_canvasFontSeg->SetSegmentMetricsDip(58, 27);
             m_canvasFontSeg->SetAccentHighlight(true);
             int cfIdx = 0;
-            if (prefs.canvas_font.find("YaHei") != std::string::npos) cfIdx = 1;
-            else if (prefs.canvas_font.find("SimSun") != std::string::npos) cfIdx = 2;
-            else if (prefs.canvas_font == "Arial") cfIdx = 3;
-            m_canvasFontSeg->SetSelectedIndex(cfIdx);
+            if (prefs.canvas_font == "Sarasa UI SC") cfIdx = 1;
+            else if (prefs.canvas_font == "Resource Han Rounded CN") cfIdx = 2;
+            else if (prefs.canvas_font.find("YaHei") != std::string::npos) cfIdx = 3;
+            else if (prefs.canvas_font == "Arial") cfIdx = 4;
+            else if (prefs.canvas_font != "Times New Roman") cfIdx = -1;
+            if (cfIdx >= 0) m_canvasFontSeg->SetSelectedIndex(cfIdx);
+            else m_canvasFontSeg->ClearSelection();
             AddSettingRow(c1, c1s, wxString::FromUTF8("新建图纸默认字体"),
-                          wxString::FromUTF8("支持中英混排；选西文字体导出 PDF 时自动补全中文矢量字形"),
+                          wxString::FromUTF8("默认 Times New Roman；原理图与 PCB 缺字自动使用下方中文回退字体"),
                           m_canvasFontSeg);
+
+            m_cjkFallbackSeg = new MacSegmentedControl(
+                c1, wxID_ANY,
+                {{MacIconId::None, wxS("Sarasa UI SC"), wxEmptyString},
+                 {MacIconId::None, wxString::FromUTF8("资源圆体"), wxEmptyString},
+                 {MacIconId::None, wxString::FromUTF8("微软雅黑"), wxEmptyString}});
+            m_cjkFallbackSeg->SetSegmentMetricsDip(78, 27);
+            m_cjkFallbackSeg->SetAccentHighlight(true);
+            int fbIdx = 0;
+            if (prefs.cjk_fallback_font == "Resource Han Rounded CN") fbIdx = 1;
+            else if (prefs.cjk_fallback_font.find("YaHei") != std::string::npos) fbIdx = 2;
+            m_cjkFallbackSeg->SetSelectedIndex(fbIdx);
+            AddSettingRow(c1, c1s, wxString::FromUTF8("中文回退字体"),
+                          wxString::FromUTF8("西文字体（如 Times New Roman）渲染中文与导出 PDF 时的矢量回退字体"),
+                          m_cjkFallbackSeg);
 
             // Card 2: Theme, Icon size, PPI & Renderer
             wxBoxSizer* c2s = nullptr;
@@ -3073,6 +3097,18 @@ private:
             return aFallback;
         };
 
+        // If the user is currently on the Account page and just manually pulled cloud settings
+        // into local disk, avoid overwriting those freshly pulled preferences with pre-pull controls
+        // from other unedited tabs when clicking "保存并应用".
+        if (m_cloudPulledInDialog && m_scope == SettingsCenterScope::Common && m_activeLocalTab[0] == 0)
+        {
+            if (m_cloudAccountPanel)
+            {
+                m_cloudAccountPanel->SaveSyncSettingsFromControls();
+            }
+            return;
+        }
+
         // 1. Apply COMMON_SETTINGS
         if (COMMON_SETTINGS* cfg = PgmOrNull() ? Pgm().GetCommonSettings() : nullptr)
         {
@@ -3116,6 +3152,10 @@ private:
             const int rd = m_rightDragSeg->GetSelectedIndex();
             cfg->m_Input.drag_right = (rd == 1) ? MOUSE_DRAG_ACTION::ZOOM
                                     : (rd == 2 ? MOUSE_DRAG_ACTION::NONE : MOUSE_DRAG_ACTION::PAN);
+            if (m_host)
+            {
+                m_host->MutableUiPreferences().ad_right_drag_pan = (rd == 0);
+            }
             cfg->m_Input.center_on_zoom       = m_swZoomCenter->GetValue();
             cfg->m_Input.auto_pan             = m_swAutoPan->GetValue();
             cfg->m_Input.zoom_acceleration    = m_swZoomAccel->GetValue();
@@ -3177,8 +3217,20 @@ private:
             prefs.ui_font_pt     = kScalePts[scIdx];
             prefs.ui_font_custom = (scIdx != 1);
 
-            static constexpr const char* kCanvasFonts[4] = {"Resource Han Rounded CN", "Microsoft YaHei UI", "SimSun", "Arial"};
-            prefs.canvas_font = kCanvasFonts[std::clamp(m_canvasFontSeg->GetSelectedIndex(), 0, 3)];
+            static constexpr const char* kCanvasFonts[5] = {
+                "Times New Roman", "Sarasa UI SC", "Resource Han Rounded CN", "Microsoft YaHei", "Arial"};
+            const int cfSel = m_canvasFontSeg->GetSelectedIndex();
+            if (cfSel >= 0 && cfSel < 5)
+                prefs.canvas_font = kCanvasFonts[cfSel];
+
+            static constexpr const char* kCjkFallbacks[3] = {
+                "Sarasa UI SC", "Resource Han Rounded CN", "Microsoft YaHei"};
+            if (m_cjkFallbackSeg)
+            {
+                const int fbSel = m_cjkFallbackSeg->GetSelectedIndex();
+                if (fbSel >= 0 && fbSel < 3)
+                    prefs.cjk_fallback_font = kCjkFallbacks[fbSel];
+            }
 
             const int tmIdx = std::clamp(m_themeSeg->GetSelectedIndex(), 0, 2);
             const LIXTEEN_THEME_MODE nextMode = (tmIdx == 1) ? LIXTEEN_THEME_MODE::DARK
@@ -3330,11 +3382,8 @@ private:
                 m_host->ManagerFrame()->Kiway().CommonSettingsChanged(0);
             }
             m_host->RefreshEditorBottomStrips(true);
-            if (m_cloudAccountPanel)
-            {
-                m_cloudAccountPanel->SaveSyncSettingsFromControls();
-            }
-            m_host->ScheduleDebouncedCloudPush("settings_center");
+            // Local "保存并应用" applies strictly to this machine's settings and NEVER triggers
+            // cloud account sync. Periodic local->cloud backup & manual sync live exclusively in Account.
         }
     }
 
@@ -3356,8 +3405,9 @@ private:
     nlohmann::json m_pcbSnap = nlohmann::json::object();
 
     // Common controls
-    AppleAccountSidebarCard*  m_appleAccountCard   = nullptr;
-    LixteenCloudAccountPanel* m_cloudAccountPanel  = nullptr;
+    AppleAccountSidebarCard*  m_appleAccountCard    = nullptr;
+    LixteenCloudAccountPanel* m_cloudAccountPanel   = nullptr;
+    bool                      m_cloudPulledInDialog = false;
     MacStatusBadge*           m_autoSaveBadge      = nullptr;
     SequoiaToggleSwitch* m_swAutoSave          = nullptr;
     MacSegmentedControl* m_autoSaveIntervalSeg = nullptr;
@@ -3374,7 +3424,8 @@ private:
     MacSegmentedControl* m_langSeg       = nullptr;
     MacSegmentedControl* m_uiFontSeg     = nullptr;
     MacSegmentedControl* m_uiScaleSeg    = nullptr;
-    MacSegmentedControl* m_canvasFontSeg = nullptr;
+    MacSegmentedControl* m_canvasFontSeg  = nullptr;
+    MacSegmentedControl* m_cjkFallbackSeg = nullptr;
     MacSegmentedControl* m_themeSeg      = nullptr;
     MacSegmentedControl* m_iconSizeSeg   = nullptr;
     wxTextCtrl*          m_ppiInput      = nullptr;

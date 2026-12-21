@@ -2743,19 +2743,23 @@ void LIXTEEN_CONTEXT_TOOLBAR::showAppearanceMenu(MacToolbarButton* aAnchor)
     }
 
     items.push_back(MakeSep());
-    items.push_back(MakeHeader("画布字体（默认 资源圆体 CN）", MacSemanticTint::Teal));
+    items.push_back(MakeHeader("画布字体（默认 Times New Roman）", MacSemanticTint::Teal));
 
     const auto& fonts = LIXTEEN_WORKBENCH_HOST::SupportedCanvasFonts();
     for (const auto& fName : fonts)
     {
         std::string label = fName;
-        if (fName == "Resource Han Rounded CN")
+        if (fName == "Times New Roman")
         {
-            label += " (资源圆体 · 默认)";
+            label += " (默认)";
         }
         else if (fName == "Sarasa UI SC")
         {
-            label += " (更纱黑体)";
+            label += " (更纱黑体 · 中文回退)";
+        }
+        else if (fName == "Resource Han Rounded CN")
+        {
+            label += " (资源圆体)";
         }
         else if (fName == "Microsoft YaHei")
         {

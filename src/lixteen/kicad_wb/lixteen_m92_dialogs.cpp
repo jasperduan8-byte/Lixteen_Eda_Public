@@ -191,7 +191,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(50)); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(58)); }
 
     void OnDrawBackground(wxDC& dc, const wxRect& rect, size_t n) const override
     {
@@ -211,13 +211,15 @@ protected:
         const auto  pal = GetMacPalette(m_dark);
 
         const int x0 = rect.x + FromDIP(10);
-        const int y1 = rect.y + FromDIP(5);
-        const int y2 = rect.y + FromDIP(24);
+        const int y1 = rect.y + FromDIP(6);
 
         wxFont fBold = GetFont();
         fBold.SetWeight(wxFONTWEIGHT_BOLD);
         dc.SetFont(fBold);
         dc.SetTextForeground(pal.textPrimary);
+        int th1 = 0, tw1 = 0;
+        dc.GetTextExtent(wxS("Ag"), &tw1, &th1);
+        const int y2 = y1 + th1 + FromDIP(4);
 
         std::string title = r.value;
         if (!r.package_code.empty()) title += " · " + r.package_code;
@@ -1944,7 +1946,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(54)); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(60)); }
 
     void OnDrawBackground(wxDC& dc, const wxRect& rect, size_t n) const override
     {
@@ -2012,7 +2014,6 @@ protected:
         // 3. Left text block (Line 1: Refs + Value + Footprint; Line 2: LCSC/MPN + Reason)
         const int x0 = rect.x + FromDIP(38);
         const int y1 = rect.y + FromDIP(6);
-        const int y2 = rect.y + FromDIP(27);
         const int maxTextW = std::max(FromDIP(120), bx - x0 - FromDIP(10));
 
         dc.SetClippingRegion(x0, rect.y, maxTextW, rect.height);
@@ -2020,6 +2021,9 @@ protected:
         fBold.SetWeight(wxFONTWEIGHT_BOLD);
         dc.SetFont(fBold);
         dc.SetTextForeground(pal.textPrimary);
+        int tw1 = 0, th1 = 0;
+        dc.GetTextExtent(wxS("Ag"), &tw1, &th1);
+        const int y2 = y1 + th1 + FromDIP(4);
         std::string line1 = row.refs_summary + "   |   " + (row.value.empty() ? "(空值)" : row.value)
                             + "   |   " + (row.footprint.empty() ? "(未设封装)" : row.footprint);
         dc.DrawText(Wx(line1), x0, y1);

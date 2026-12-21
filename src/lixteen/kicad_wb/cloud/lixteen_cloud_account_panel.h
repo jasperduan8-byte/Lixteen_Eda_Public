@@ -51,11 +51,16 @@ public:
                              std::function<void()>   aOnOpenFullSettings    = nullptr,
                              std::function<void()>   aOnRequestClose        = nullptr,
                              bool*                   aSuppressBlurFlag      = nullptr,
-                             std::function<void()>   aOnAccountStateChanged = nullptr);
+                             std::function<void()>   aOnAccountStateChanged = nullptr,
+                             std::function<void()>   aOnCloudPulled         = nullptr);
     ~LixteenCloudAccountPanel() override;
 
     void RefreshFromHost();
     void SaveSyncSettingsFromControls();
+
+    /// Returns false while on any guest login/register/OTP/2FA flow or while editing
+    /// profile/password/server or awaiting RPC — preventing accidental blur/Esc dismissal.
+    bool ShouldDismissOnBlur() const;
 
 private:
     enum class GuestMode
@@ -67,6 +72,10 @@ private:
         RegisterOtp   = 4,
         TwoFactor     = 5
     };
+
+    void saveGuestDraft() const;
+    void restoreGuestDraftIfNeeded();
+    void clearGuestDraft();
 
     void buildUi();
     void buildProfileEditorInto(wxWindow* aParent, wxBoxSizer* aTargetSizer, int aInputMin);
@@ -110,6 +119,7 @@ private:
     std::function<void()>   m_onRequestClose;
     bool*                   m_suppressBlurFlag   = nullptr;
     std::function<void()>   m_onAccountStateChanged;
+    std::function<void()>   m_onCloudPulled;
 
     std::shared_ptr<std::atomic<bool>> m_alive;
     std::thread                        m_rpcThread;
@@ -207,8 +217,8 @@ private:
     SequoiaToggleSwitch*      m_swScopeEditors   = nullptr;
     SequoiaToggleSwitch*      m_swScopeAi        = nullptr;
     SequoiaToggleSwitch*      m_swAutoSync       = nullptr;
-    SequoiaToggleSwitch*      m_swStartupPull    = nullptr;
-    SequoiaToggleSwitch*      m_swAutoPush       = nullptr;
+    MacSegmentedControl*      m_autoPushIntervalSeg = nullptr;
+    wxStaticText*             m_compactSyncSubLbl   = nullptr;
     MacSegmentedControl*      m_encModeSeg       = nullptr;
     wxPanel*                  m_e2eePanel        = nullptr;
     LixteenPasswordBox*       m_e2eePassInput    = nullptr;

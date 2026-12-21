@@ -337,6 +337,13 @@ public:
 
         Bind( wxEVT_PAINT, &SIDEBAR_CANVAS::onPaint, this );
         Bind( wxEVT_SIZE, &SIDEBAR_CANVAS::onSize, this );
+        Bind( wxEVT_DPI_CHANGED, [this]( wxDPIChangedEvent& aEvt )
+        {
+            SetScrollRate( 0, FromDIP( 16 ) );
+            RebuildRows();
+            Refresh();
+            aEvt.Skip();
+        } );
         Bind( wxEVT_MOTION, &SIDEBAR_CANVAS::onMouseMove, this );
         Bind( wxEVT_LEAVE_WINDOW, &SIDEBAR_CANVAS::onMouseLeave, this );
         Bind( wxEVT_LEFT_DOWN, &SIDEBAR_CANVAS::onLeftDown, this );
@@ -367,9 +374,16 @@ public:
 
         size_t lastAddedCat = static_cast<size_t>( -1 );
         int    y            = FromDIP( 6 );
-        const int width     = std::max( FromDIP( 228 ), GetClientSize().x );
-        const int headerH   = FromDIP( 26 );
-        const int itemH     = FromDIP( 34 );
+        const int width     = std::max( FromDIP( LixteenScaleUiDip( 228 ) ), GetClientSize().x );
+
+        wxClientDC measDc( this );
+        measDc.SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_BOLD ) );
+        const int catTextH = measDc.GetTextExtent( wxS( "设计规则" ) ).y;
+        measDc.SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BODY_PRIMARY ) );
+        const int itemTextH = measDc.GetTextExtent( wxS( "焊盘与高速走线连接" ) ).y;
+
+        const int headerH = std::max( FromDIP( LixteenScaleUiDip( 28 ) ), catTextH + FromDIP( 10 ) );
+        const int itemH   = std::max( FromDIP( LixteenScaleUiDip( 34 ) ), itemTextH + FromDIP( 12 ) );
 
         for( const auto& m : metas )
         {
@@ -518,92 +532,108 @@ private:
         dc.SetPen( *wxTRANSPARENT_PEN );
         dc.DrawRectangle( 0, 0, w, h );
 
-        std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
-        if( !gc )
-            return;
-
-        gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
-
-        wxFont baseFont = GetFont();
-        if( !baseFont.IsOk() )
-            baseFont = KIUI::GetControlFont( this );
-
-        wxFont catFont = baseFont;
-        catFont.SetPointSize( std::max( 8, baseFont.GetPointSize() - 1 ) );
-        catFont.SetWeight( wxFONTWEIGHT_BOLD );
-
-        wxFont itemFont = baseFont;
-        wxFont itemBoldFont = baseFont;
-        itemBoldFont.SetWeight( wxFONTWEIGHT_SEMIBOLD );
+        const wxFont catFont = LixteenScaleFontForMemoryDC(
+            this, dc, LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_BOLD ) );
+        const wxFont itemFont = LixteenScaleFontForMemoryDC(
+            this, dc, LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BODY_PRIMARY, wxFONTWEIGHT_NORMAL ) );
+        const wxFont itemBoldFont = LixteenScaleFontForMemoryDC(
+            this, dc, LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BODY_PRIMARY, wxFONTWEIGHT_SEMIBOLD ) );
 
         if( m_rows.empty() )
         {
-            gc->SetFont( itemFont, pal.textSecondary );
+            dc.SetFont( itemFont );
+            dc.SetBackgroundMode( wxTRANSPARENT );
+            dc.SetTextForeground( pal.textSecondary );
             const wxString emptyMsg = _( "无匹配规则项" );
-            double tw = 0, th = 0;
-            gc->GetTextExtent( emptyMsg, &tw, &th );
-            gc->DrawText( emptyMsg, std::max( 12.0, ( cs.x - tw ) * 0.5 ), FromDIP( 28 ) );
+            const wxSize   ext      = dc.GetTextExtent( emptyMsg );
+            dc.DrawText( emptyMsg, std::max( FromDIP( 12 ), ( cs.x - ext.x ) / 2 ), FromDIP( 28 ) );
             return;
         }
 
-        const double radius = static_cast<double>( FromDIP( 8 ) );
-        const double iconSz = static_cast<double>( FromDIP( 14 ) );
-
-        for( int i = 0; i < static_cast<int>( m_rows.size() ); ++i )
+        struct SidebarTextRun
         {
-            const DisplayRow& r = m_rows[i];
+            wxString text;
+            wxFont   font;
+            wxColour col;
+            int      x    = 0;
+            int      y    = 0;
+            int      maxW = 0;
+        };
+        std::vector<SidebarTextRun> textRuns;
 
-            if( r.isCategoryHeader )
+        {
+            std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+            if( !gc )
+                return;
+
+            gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
+
+            const double radius = static_cast<double>( FromDIP( 8 ) );
+            const double iconSz = static_cast<double>( FromDIP( std::clamp( LixteenScaleUiDip( 14 ), 13, 18 ) ) );
+
+            for( int i = 0; i < static_cast<int>( m_rows.size() ); ++i )
             {
-                const double iconX = FromDIP( 12 );
-                const double iconY = r.rect.y + ( r.rect.height - iconSz ) * 0.5;
-                DrawCategoryVectorIcon( *gc, r.categoryIndex, iconX, iconY, iconSz, pal.accentSoftFg );
+                const DisplayRow& r = m_rows[i];
 
-                gc->SetFont( catFont, pal.textPrimary );
-                double tw = 0, th = 0;
-                gc->GetTextExtent( r.title, &tw, &th );
-                gc->DrawText( r.title, FromDIP( 31 ), r.rect.y + ( r.rect.height - th ) * 0.5 );
-                continue;
+                if( r.isCategoryHeader )
+                {
+                    const double iconX = static_cast<double>( FromDIP( 12 ) );
+                    const double iconY = r.rect.y + ( r.rect.height - iconSz ) * 0.5;
+                    DrawCategoryVectorIcon( *gc, r.categoryIndex, iconX, iconY, iconSz, pal.textSecondary );
+
+                    dc.SetFont( catFont );
+                    const int th = dc.GetTextExtent( r.title ).y;
+                    const int tx = FromDIP( 12 ) + static_cast<int>( std::lround( iconSz ) ) + FromDIP( 7 );
+                    textRuns.push_back( { r.title, catFont, pal.textSecondary, tx,
+                                          r.rect.y + ( r.rect.height - th ) / 2,
+                                          std::max( 20, cs.x - tx - FromDIP( 10 ) ) } );
+                    continue;
+                }
+
+                const bool   isSelected = ( r.treebookIndex == m_activeTreebookIdx );
+                const bool   isHovered  = ( i == m_hoverIndex );
+                const wxRect pillRect( FromDIP( 8 ), r.rect.y + FromDIP( 1 ),
+                                       std::max( 40, cs.x - FromDIP( 16 ) ), r.rect.height - FromDIP( 2 ) );
+
+                if( isSelected )
+                {
+                    // Calm Apple Sequoia soft blue active pill + crisp 3px left accent indicator bar
+                    gc->SetBrush( gc->CreateBrush( wxBrush( pal.accentSoftBg ) ) );
+                    gc->SetPen( *wxTRANSPARENT_PEN );
+                    gc->DrawRoundedRectangle( pillRect.x, pillRect.y, pillRect.width, pillRect.height, radius );
+
+                    const double barW = std::max( 2.5, static_cast<double>( FromDIP( 3 ) ) );
+                    const double barInsetY = static_cast<double>( FromDIP( 6 ) );
+                    gc->SetBrush( gc->CreateBrush( wxBrush( pal.accent ) ) );
+                    gc->DrawRoundedRectangle( pillRect.x, pillRect.y + barInsetY, barW,
+                                              std::max( 6.0, pillRect.height - barInsetY * 2.0 ), barW * 0.5 );
+                }
+                else if( isHovered )
+                {
+                    gc->SetBrush( gc->CreateBrush( wxBrush( pal.hoverBg ) ) );
+                    gc->SetPen( *wxTRANSPARENT_PEN );
+                    gc->DrawRoundedRectangle( pillRect.x, pillRect.y, pillRect.width, pillRect.height, radius );
+                }
+
+                const wxColour fg   = isSelected ? pal.accentSoftFg : pal.textPrimary;
+                const wxFont&  fUse = isSelected ? itemBoldFont : itemFont;
+                dc.SetFont( fUse );
+                const int th = dc.GetTextExtent( r.title ).y;
+                const int tx = pillRect.x + FromDIP( 14 );
+                textRuns.push_back( { r.title, fUse, fg, tx,
+                                      pillRect.y + ( pillRect.height - th ) / 2,
+                                      std::max( 20, pillRect.width - FromDIP( 22 ) ) } );
             }
+        }
 
-            const bool isSelected = ( r.treebookIndex == m_activeTreebookIdx );
-            const bool isHovered  = ( i == m_hoverIndex );
-            const wxRect pillRect( FromDIP( 8 ), r.rect.y + FromDIP( 1 ),
-                                   std::max( 40, cs.x - FromDIP( 16 ) ), r.rect.height - FromDIP( 2 ) );
-
-            if( isSelected )
-            {
-                gc->SetBrush( gc->CreateBrush( wxBrush( pal.accent ) ) );
-                gc->SetPen( *wxTRANSPARENT_PEN );
-                gc->DrawRoundedRectangle( pillRect.x, pillRect.y, pillRect.width, pillRect.height, radius );
-            }
-            else if( isHovered )
-            {
-                gc->SetBrush( gc->CreateBrush( wxBrush( pal.hoverBg ) ) );
-                gc->SetPen( *wxTRANSPARENT_PEN );
-                gc->DrawRoundedRectangle( pillRect.x, pillRect.y, pillRect.width, pillRect.height, radius );
-            }
-
-            const wxColour fg = isSelected ? *wxWHITE : pal.textPrimary;
-            gc->SetFont( isSelected ? itemBoldFont : itemFont, fg );
-
-            const int    maxTextW = std::max( 20, pillRect.width - FromDIP( 26 ) );
-            const wxString clipped = wxControl::Ellipsize( r.title, dc, wxELLIPSIZE_END, maxTextW );
-            double tw = 0, th = 0;
-            gc->GetTextExtent( clipped, &tw, &th );
-
-            // Subtle indicator dot on active/hovered
-            if( isSelected )
-            {
-                gc->SetBrush( gc->CreateBrush( wxBrush( wxColour( 255, 255, 255, 210 ) ) ) );
-                gc->SetPen( *wxTRANSPARENT_PEN );
-                const double dotD = FromDIP( 5 );
-                gc->DrawEllipse( pillRect.x + FromDIP( 10 ),
-                                 pillRect.y + ( pillRect.height - dotD ) * 0.5, dotD, dotD );
-            }
-
-            gc->DrawText( clipped, pillRect.x + FromDIP( 20 ),
-                          pillRect.y + ( pillRect.height - th ) * 0.5 );
+        // Crisp native ClearType text pass (outside wxGraphicsContext lifetime!)
+        dc.SetBackgroundMode( wxTRANSPARENT );
+        for( const auto& run : textRuns )
+        {
+            dc.SetFont( run.font );
+            dc.SetTextForeground( run.col );
+            const wxString clipped = wxControl::Ellipsize( run.text, dc, wxELLIPSIZE_END, run.maxW );
+            dc.DrawText( clipped, run.x, run.y );
         }
     }
 
@@ -917,16 +947,14 @@ DIALOG_BOARD_SETUP::DIALOG_BOARD_SETUP( PCB_EDIT_FRAME* aFrame, wxWindow* aParen
                     if( m_layers )
                         m_layers->SyncCopperLayers( m_physicalStackup->GetCopperLayerCount() );
                     syncLiveStackupSnapshot();
-                    if( auto* nc = dynamic_cast<PANEL_SETUP_NETCLASSES*>( m_treebook->ResolvePage( m_netclassesPage ) ) )
+                    if( m_netClasses )
                     {
-                        m_netClasses = nc;
-                        nc->ApplyThemeColors( IsAppDarkTheme() );
-                        nc->RefreshFromLiveStackupAndRecalc( m_physicalStackup->IsAutoRecalcBoundNetsEnabled() );
+                        m_netClasses->ApplyThemeColors( IsAppDarkTheme() );
+                        m_netClasses->RefreshFromLiveStackupAndRecalc( m_physicalStackup->IsAutoRecalcBoundNetsEnabled() );
                     }
-                    if( auto* tv = dynamic_cast<PANEL_SETUP_TRACKS_AND_VIAS*>( m_treebook->ResolvePage( m_tracksAndViasPage ) ) )
+                    if( m_tracksAndVias )
                     {
-                        m_tracksAndVias = tv;
-                        tv->RefreshFromLiveStackup();
+                        m_tracksAndVias->RefreshFromLiveStackup();
                     }
                     refreshSummaryBadges();
                 } );
@@ -1093,25 +1121,17 @@ void DIALOG_BOARD_SETUP::buildMacRulesShell()
 
     wxBoxSizer* titleCol = new wxBoxSizer( wxVERTICAL );
     m_headerCatText = new wxStaticText( m_headerPanel, wxID_ANY, _( "规则设置" ) );
-    wxFont catFont = m_headerCatText->GetFont();
-    catFont.SetPointSize( std::max( 8, catFont.GetPointSize() - 1 ) );
-    catFont.SetWeight( wxFONTWEIGHT_BOLD );
-    m_headerCatText->SetFont( catFont );
+    LixteenSetWindowFontRole( m_headerCatText, LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_BOLD );
     titleCol->Add( m_headerCatText, 0, wxBOTTOM, FromDIP( 2 ) );
 
     wxBoxSizer* titleDescRow = new wxBoxSizer( wxHORIZONTAL );
     m_headerTitleText = new wxStaticText( m_headerPanel, wxID_ANY, _( "DRC 规则与间距" ) );
-    wxFont bigFont = m_headerTitleText->GetFont();
-    bigFont.SetPointSize( std::max( 12, bigFont.GetPointSize() + 3 ) );
-    bigFont.SetWeight( wxFONTWEIGHT_BOLD );
-    m_headerTitleText->SetFont( bigFont );
+    LixteenSetWindowFontRole( m_headerTitleText, LIXTEEN_FONT_ROLE::DIALOG_TITLE, wxFONTWEIGHT_BOLD );
     titleDescRow->Add( m_headerTitleText, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 12 ) );
 
     m_headerDescText = new wxStaticText( m_headerPanel, wxID_ANY,
                                          _( "最小间距、线宽、过孔及阻抗容差" ) );
-    wxFont descFont = m_headerDescText->GetFont();
-    descFont.SetPointSize( std::max( 8, descFont.GetPointSize() - 1 ) );
-    m_headerDescText->SetFont( descFont );
+    LixteenSetWindowFontRole( m_headerDescText, LIXTEEN_FONT_ROLE::BODY_SECONDARY );
     titleDescRow->Add( m_headerDescText, 1, wxALIGN_CENTER_VERTICAL );
     titleCol->Add( titleDescRow, 0, wxEXPAND );
 
@@ -1122,11 +1142,8 @@ void DIALOG_BOARD_SETUP::buildMacRulesShell()
     m_summaryBadgePanel->SetBackgroundStyle( wxBG_STYLE_PAINT );
     m_summaryBadgePanel->SetName( wxS( "LixteenSkipTheme" ) );
     m_summaryBadgeText = new wxStaticText( m_summaryBadgePanel, wxID_ANY, wxEmptyString );
-    wxFont badgeFont = m_summaryBadgeText->GetFont();
-    badgeFont.SetPointSize( std::max( 8, badgeFont.GetPointSize() - 1 ) );
-    badgeFont.SetWeight( wxFONTWEIGHT_SEMIBOLD );
-    m_summaryBadgeText->SetFont( badgeFont );
-    m_summaryBadgeText->Hide(); // Label kept for GetSummaryBadgeText(); pill is owner-drawn crisp rounded Sequoia capsule
+    LixteenSetWindowFontRole( m_summaryBadgeText, LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_SEMIBOLD );
+    m_summaryBadgeText->Hide();
     m_summaryBadgePanel->Bind( wxEVT_PAINT, [this]( wxPaintEvent& )
     {
         wxAutoBufferedPaintDC     dc( m_summaryBadgePanel );
@@ -1135,28 +1152,34 @@ void DIALOG_BOARD_SETUP::buildMacRulesShell()
         dc.SetBackground( wxBrush( uiPal.subBarBg ) );
         dc.Clear();
 
-        std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
-        if( !gc )
-            return;
-        gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
-
-        const double rad = static_cast<double>( FromDIP( 7 ) );
-        const wxColour bdr( uiPal.accentBlue.Red(), uiPal.accentBlue.Green(),
-                            uiPal.accentBlue.Blue(), uiPal.dark ? 90 : 54 );
-        gc->SetBrush( gc->CreateBrush( wxBrush( uiPal.accentBlueSoftBg ) ) );
-        gc->SetPen( gc->CreatePen( wxGraphicsPenInfo( bdr, 1.0 ) ) );
-        gc->DrawRoundedRectangle( 0.5, 0.5, std::max( 2.0, sz.x - 1.0 ),
-                                  std::max( 2.0, sz.y - 1.0 ), rad );
+        {
+            std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+            if( gc )
+            {
+                gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
+                const double   rad = std::max( 4.0, sz.y * 0.45 );
+                const wxColour bdr( uiPal.accentBlue.Red(), uiPal.accentBlue.Green(),
+                                    uiPal.accentBlue.Blue(), uiPal.dark ? 90 : 54 );
+                gc->SetBrush( gc->CreateBrush( wxBrush( uiPal.accentBlueSoftBg ) ) );
+                gc->SetPen( gc->CreatePen( wxGraphicsPenInfo( bdr, 1.0 ) ) );
+                gc->DrawRoundedRectangle( 0.5, 0.5, std::max( 2.0, sz.x - 1.0 ),
+                                          std::max( 2.0, sz.y - 1.0 ), rad );
+            }
+        }
 
         if( m_summaryBadgeText )
         {
             const wxString txt = m_summaryBadgeText->GetLabel();
             if( !txt.IsEmpty() )
             {
-                gc->SetFont( m_summaryBadgeText->GetFont(), uiPal.accentBlueSoftFg );
-                double tw = 0.0, th = 0.0;
-                gc->GetTextExtent( txt, &tw, &th );
-                gc->DrawText( txt, ( sz.x - tw ) * 0.5, ( sz.y - th ) * 0.5 );
+                const wxFont f = LixteenScaleFontForMemoryDC(
+                    m_summaryBadgePanel, dc,
+                    LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_SEMIBOLD ) );
+                dc.SetFont( f );
+                dc.SetBackgroundMode( wxTRANSPARENT );
+                dc.SetTextForeground( uiPal.accentBlueSoftFg );
+                const wxSize ext = dc.GetTextExtent( txt );
+                dc.DrawText( txt, ( sz.x - ext.x ) / 2, ( sz.y - ext.y ) / 2 );
             }
         }
     } );
@@ -1164,75 +1187,76 @@ void DIALOG_BOARD_SETUP::buildMacRulesShell()
 
     hdrOuter->Add( topRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 12 ) );
 
-    // Lower row: Sleek Guided DFM Preset Bar + Save/Load Rule Pack Dropdown
+    // Lower row: Sleek Guided DFM Preset Bar + Save/Load Rule Pack Dropdown (Pixel-Aligned Sequoia Height)
+    const int ctrlH = FromDIP( std::clamp( LixteenScaleUiDip( 30 ), 26, 44 ) );
+
     m_presetStripPanel = new wxPanel( m_headerPanel, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE );
     wxBoxSizer* presetRow = new wxBoxSizer( wxHORIZONTAL );
 
-    wxStaticText* presetLabel = new wxStaticText( m_presetStripPanel, wxID_ANY, _( "制板工艺向导：" ) );
-    wxFont lblFont = presetLabel->GetFont();
-    lblFont.SetPointSize( std::max( 8, lblFont.GetPointSize() - 1 ) );
-    lblFont.SetWeight( wxFONTWEIGHT_SEMIBOLD );
-    presetLabel->SetFont( lblFont );
-    presetLabel->SetName( wxS( "LixteenMacMuted" ) );
-    presetRow->Add( presetLabel, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 8 ) );
+    wxStaticText* presetLabel = new wxStaticText( m_presetStripPanel, wxID_ANY, _( "制板工艺向导" ) );
+    LixteenSetWindowFontRole( presetLabel, LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_SEMIBOLD );
+    presetRow->Add( presetLabel, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 10 ) );
 
     wxArrayString dfmChoices;
     for( int i = 0; i < 4; ++i )
         dfmChoices.Add( wxString::FromUTF8( kBuiltInPresets[i].name ) );
     dfmChoices.Add( _( "自定义应用 (自由编辑 / 自定义预设)" ) );
 
-    auto measureBtnWidth = [this]( wxWindow* aWin, const wxString& aLabel, int aMinPx ) -> int
+    auto measureBtnWidth = [this]( wxWindow* aWin, const wxString& aLabel, int aMinDip ) -> int
     {
         int w = aWin ? aWin->GetTextExtent( aLabel ).x : 0;
-        return std::max( FromDIP( aMinPx ), w + FromDIP( 24 ) );
+        return std::max( FromDIP( LixteenScaleUiDip( aMinDip ) ), w + FromDIP( 26 ) );
     };
 
-    m_dfmPresetChoice = new wxChoice( m_presetStripPanel, wxID_ANY, wxDefaultPosition,
-                                      wxSize( FromDIP( 248 ), FromDIP( 28 ) ), dfmChoices );
-    m_dfmPresetChoice->SetMinSize( wxSize( FromDIP( 248 ), FromDIP( 28 ) ) );
-    m_dfmPresetChoice->SetFont( lblFont );
+    m_dfmPresetChoice = new wxChoice( m_presetStripPanel, wxID_ANY, wxDefaultPosition, wxDefaultSize, dfmChoices );
+    LixteenSetWindowFontRole( m_dfmPresetChoice, LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_MEDIUM );
+    int maxChoiceTextW = 0;
+    for( const wxString& s : dfmChoices )
+        maxChoiceTextW = std::max( maxChoiceTextW, m_dfmPresetChoice->GetTextExtent( s ).x );
+    const int dfmChoiceW = std::max( FromDIP( LixteenScaleUiDip( 256 ) ), maxChoiceTextW + FromDIP( 44 ) );
+    m_dfmPresetChoice->SetMinSize( wxSize( dfmChoiceW, ctrlH ) );
     m_dfmPresetChoice->SetSelection( detectMatchingBuiltInPresetIndex() );
     m_dfmPresetChoice->Bind( wxEVT_CHOICE, [this]( wxCommandEvent& ) { updatePresetSummaryText(); } );
     presetRow->Add( m_dfmPresetChoice, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 8 ) );
 
     m_applyPresetBtn = new wxButton( m_presetStripPanel, wxID_ANY, _( "一键应用" ),
                                      wxDefaultPosition, wxDefaultSize );
-    m_applyPresetBtn->SetFont( lblFont );
+    LixteenSetWindowFontRole( m_applyPresetBtn, LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_SEMIBOLD );
     const int applyW = measureBtnWidth( m_applyPresetBtn, _( "一键应用" ), 88 );
-    m_applyPresetBtn->SetMinSize( wxSize( applyW, FromDIP( 28 ) ) );
+    m_applyPresetBtn->SetMinSize( wxSize( applyW, ctrlH ) );
     m_applyPresetBtn->SetToolTip( _( "将所选制板厂安全间距/最小线宽/过孔底线快速应用到当前规则" ) );
     m_applyPresetBtn->Bind( wxEVT_BUTTON, &DIALOG_BOARD_SETUP::onBuiltInPresetClicked, this );
-    presetRow->Add( m_applyPresetBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 10 ) );
+    presetRow->Add( m_applyPresetBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 12 ) );
 
     m_presetSummaryText = new wxStaticText( m_presetStripPanel, wxID_ANY, wxEmptyString,
                                             wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END );
-    m_presetSummaryText->SetFont( lblFont );
+    LixteenSetWindowFontRole( m_presetSummaryText, LIXTEEN_FONT_ROLE::BODY_SECONDARY );
     m_presetSummaryText->SetName( wxS( "LixteenMacMuted" ) );
-    presetRow->Add( m_presetSummaryText, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 8 ) );
+    presetRow->Add( m_presetSummaryText, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 10 ) );
 
     const bool isImpInit = m_frame && EDA_UNIT_UTILS::IsImperialUnit( m_frame->GetUserUnits() );
     m_unitToggleBtn = new wxButton( m_presetStripPanel, wxID_ANY,
                                     isImpInit ? _( "单位: mil" ) : _( "单位: mm" ),
                                     wxDefaultPosition, wxDefaultSize );
-    m_unitToggleBtn->SetFont( lblFont );
+    LixteenSetWindowFontRole( m_unitToggleBtn, LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_MEDIUM );
     const int unitW = std::max( measureBtnWidth( m_unitToggleBtn, _( "单位: mil" ), 92 ),
                                 measureBtnWidth( m_unitToggleBtn, _( "单位: mm" ), 92 ) );
-    m_unitToggleBtn->SetMinSize( wxSize( unitW, FromDIP( 28 ) ) );
+    m_unitToggleBtn->SetMinSize( wxSize( unitW, ctrlH ) );
     m_unitToggleBtn->SetToolTip( _( "一键统一切换当前规则、层叠、网络类与板卡编辑器的 mm / mil 单位" ) );
     m_unitToggleBtn->Bind( wxEVT_BUTTON, &DIALOG_BOARD_SETUP::onUnitToggleClicked, this );
     presetRow->Add( m_unitToggleBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 6 ) );
 
     m_presetMenuBtn = new wxButton( m_presetStripPanel, wxID_ANY, _( "导入/导出 ▾" ),
                                     wxDefaultPosition, wxDefaultSize );
-    m_presetMenuBtn->SetFont( lblFont );
+    LixteenSetWindowFontRole( m_presetMenuBtn, LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_MEDIUM );
     const int menuW = measureBtnWidth( m_presetMenuBtn, _( "导入/导出 ▾" ), 104 );
-    m_presetMenuBtn->SetMinSize( wxSize( menuW, FromDIP( 28 ) ) );
+    m_presetMenuBtn->SetMinSize( wxSize( menuW, ctrlH ) );
     m_presetMenuBtn->SetToolTip( _( "导出整套规则为 JSON 模板，或从本地 JSON 规则文件加载" ) );
     m_presetMenuBtn->Bind( wxEVT_BUTTON, &DIALOG_BOARD_SETUP::onPresetMenuClicked, this );
     presetRow->Add( m_presetMenuBtn, 0, wxALIGN_CENTER_VERTICAL );
 
     m_presetStripPanel->SetSizer( presetRow );
-    hdrOuter->Add( m_presetStripPanel, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP( 8 ) );
+    hdrOuter->Add( m_presetStripPanel, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP( 10 ) );
     updatePresetSummaryText();
 
     // Bottom hairline inside header
@@ -1247,14 +1271,16 @@ void DIALOG_BOARD_SETUP::buildMacRulesShell()
     treeSizer->Detach( m_treebook );
     treeSizer->SetOrientation( wxHORIZONTAL );
 
+    const int sidebarW = FromDIP( std::clamp( LixteenScaleUiDip( 248 ), 224, 320 ) );
     m_sidebarPane = new wxPanel( treebookPanel, wxID_ANY, wxDefaultPosition,
-                                 wxSize( FromDIP( 248 ), -1 ), wxBORDER_NONE );
-    m_sidebarPane->SetMinSize( wxSize( FromDIP( 248 ), -1 ) );
+                                 wxSize( sidebarW, -1 ), wxBORDER_NONE );
+    m_sidebarPane->SetMinSize( wxSize( sidebarW, -1 ) );
     wxBoxSizer* sideSizer = new wxBoxSizer( wxVERTICAL );
 
     m_sidebarSearch = new wxTextCtrl( m_sidebarPane, wxID_ANY, wxEmptyString, wxDefaultPosition,
-                                      wxSize( -1, FromDIP( 30 ) ), wxTE_PROCESS_ENTER );
-    m_sidebarSearch->SetMinSize( wxSize( -1, FromDIP( 30 ) ) );
+                                      wxSize( -1, ctrlH ), wxTE_PROCESS_ENTER );
+    LixteenSetWindowFontRole( m_sidebarSearch, LIXTEEN_FONT_ROLE::BODY_SECONDARY );
+    m_sidebarSearch->SetMinSize( wxSize( -1, ctrlH ) );
     m_sidebarSearch->SetHint( _( "搜索规则分类或关键词..." ) );
     m_sidebarSearch->Bind( wxEVT_TEXT, &DIALOG_BOARD_SETUP::onSidebarSearchChanged, this );
     sideSizer->Add( m_sidebarSearch, 0, wxEXPAND | wxALL, FromDIP( 10 ) );
@@ -1484,6 +1510,7 @@ void DIALOG_BOARD_SETUP::refreshSummaryBadges()
 
 void DIALOG_BOARD_SETUP::applyShellTheme()
 {
+    m_themedPageModes.clear();
     const bool              dark = IsAppDarkTheme();
     const RulesThemePalette pal  = GetRulesPalette( dark );
 
@@ -1512,7 +1539,10 @@ void DIALOG_BOARD_SETUP::applyShellTheme()
         for( wxWindow* ch : m_presetStripPanel->GetChildren() )
         {
             if( wxStaticText* st = dynamic_cast<wxStaticText*>( ch ) )
-                st->SetForegroundColour( pal.textSecondary );
+            {
+                const bool isMuted = ( st->GetName() == wxS( "LixteenMacMuted" ) );
+                st->SetForegroundColour( isMuted ? pal.textSecondary : pal.textPrimary );
+            }
         }
     }
 
@@ -1525,15 +1555,9 @@ void DIALOG_BOARD_SETUP::applyShellTheme()
         ApplyMswControlTheme( aBtn, dark );
     };
 
-    for( wxButton* b : { m_unitToggleBtn, m_presetMenuBtn, m_savePresetBtn, m_loadPresetBtn, m_auxiliaryButton, m_resetButton } )
+    for( wxButton* b : { m_applyPresetBtn, m_unitToggleBtn, m_presetMenuBtn, m_savePresetBtn, m_loadPresetBtn, m_auxiliaryButton, m_resetButton } )
         styleBtn( b );
 
-    if( m_applyPresetBtn )
-    {
-        m_applyPresetBtn->SetBackgroundColour( pal.accent );
-        m_applyPresetBtn->SetForegroundColour( *wxWHITE );
-        ApplyMswControlTheme( m_applyPresetBtn, dark );
-    }
     if( m_dfmPresetChoice )
     {
         m_dfmPresetChoice->SetBackgroundColour( pal.inputBg );
@@ -1595,6 +1619,11 @@ void DIALOG_BOARD_SETUP::applyThemeToResolvedPage( wxWindow* aPage )
     if( !aPage )
         return;
 
+    const int curModeKey = static_cast<int>( LixteenGetActiveThemeMode() ) + 1;
+    if( auto it = m_themedPageModes.find( aPage ); it != m_themedPageModes.end() && it->second == curModeKey )
+        return;
+    m_themedPageModes[aPage] = curModeKey;
+
     const bool              dark = IsAppDarkTheme();
     const RulesThemePalette pal  = GetRulesPalette( dark );
 
@@ -1648,6 +1677,12 @@ void DIALOG_BOARD_SETUP::applyThemeToResolvedPage( wxWindow* aPage )
 
     if( auto* mp = dynamic_cast<PANEL_SETUP_MASK_AND_PASTE*>( aPage ) )
         mp->ApplyThemeColors( dark );
+
+    if( auto* compCls = dynamic_cast<PANEL_ASSIGN_COMPONENT_CLASSES*>( aPage ) )
+    {
+        compCls->ApplyThemeColors( dark );
+        return;
+    }
 
     std::function<void( wxWindow*, const wxColour& )> walk =
             [&]( wxWindow* aWin, const wxColour& aContainerBg )
@@ -1835,24 +1870,17 @@ void DIALOG_BOARD_SETUP::onPageChanged( wxBookCtrlEvent& aEvent )
 
     if( m_physicalStackupPage > 0 )     // Don't run this during initialization
     {
-        if( m_currentPage == m_physicalStackupPage || page == m_physicalStackupPage || page == m_netclassesPage
-            || page == m_tuningProfilesPage || page == m_zoneHatchOffsetsPage )
+        // Strictly lazy resolution: NEVER eagerly instantiate unrelated heavy sibling pages
+        // (e.g., 2,600-net NetClasses or 2,400-footprint TuningProfiles) just because user
+        // opened Physical Stackup on a 14..32-layer board! Only sync already-created pages.
+        if( m_currentPage == m_physicalStackupPage && m_physicalStackup )
         {
-            m_layers = RESOLVE_PAGE( PANEL_SETUP_LAYERS, m_layersPage );
-            m_physicalStackup = RESOLVE_PAGE( PANEL_SETUP_BOARD_STACKUP, m_physicalStackupPage );
-            m_tuningProfiles = RESOLVE_PAGE( PANEL_SETUP_TUNING_PROFILES, m_tuningProfilesPage );
-            m_netClasses = RESOLVE_PAGE( PANEL_SETUP_NETCLASSES, m_netclassesPage );
-            m_zoneHatchOffsets = RESOLVE_PAGE( PANEL_SETUP_ZONE_HATCH_OFFSETS, m_zoneHatchOffsetsPage );
-        }
-
-        // Ensure layer page always gets updated even if we aren't moving towards it
-        if( m_currentPage == m_physicalStackupPage )
-        {
-            m_layers->SyncCopperLayers( m_physicalStackup->GetCopperLayerCount() );
+            const int cuCount = m_physicalStackup->GetCopperLayerCount();
+            if( m_layers )
+                m_layers->SyncCopperLayers( cuCount );
             syncLiveStackupSnapshot();
-
-            // Avoid calling SyncCopperLayers twice if moving from stackup to tuning profiles directly
-            m_tuningProfiles->SyncCopperLayers( m_physicalStackup->GetCopperLayerCount() );
+            if( m_tuningProfiles && page != m_tuningProfilesPage )
+                m_tuningProfiles->SyncCopperLayers( cuCount );
         }
         else if( m_currentPage == m_layersPage && m_layers && m_physicalStackup )
         {
@@ -1862,12 +1890,19 @@ void DIALOG_BOARD_SETUP::onPageChanged( wxBookCtrlEvent& aEvent )
 
         if( page == m_physicalStackupPage )
         {
-            m_physicalStackup->OnLayersOptionsChanged( m_layers->GetUILayerMask() );
+            m_physicalStackup = RESOLVE_PAGE( PANEL_SETUP_BOARD_STACKUP, m_physicalStackupPage );
+            if( m_currentPage == m_layersPage && m_layers && m_layers->IsInitialized() && m_physicalStackup )
+                m_physicalStackup->OnLayersOptionsChanged( m_layers->GetUILayerMask() );
         }
-        else if( page == m_netclassesPage || m_currentPage == m_tuningProfilesPage )
+        else if( page == m_netclassesPage || ( m_currentPage == m_tuningProfilesPage && m_netClasses ) )
         {
-            m_netClasses->UpdateDelayProfileNames( m_tuningProfiles->GetDelayProfileNames() );
             if( page == m_netclassesPage )
+                m_netClasses = RESOLVE_PAGE( PANEL_SETUP_NETCLASSES, m_netclassesPage );
+
+            if( m_netClasses && m_tuningProfiles )
+                m_netClasses->UpdateDelayProfileNames( m_tuningProfiles->GetDelayProfileNames() );
+
+            if( page == m_netclassesPage && m_netClasses )
                 m_netClasses->RefreshFromLiveStackupAndRecalc( false );
         }
         else if( page == m_tracksAndViasPage )
@@ -1880,11 +1915,25 @@ void DIALOG_BOARD_SETUP::onPageChanged( wxBookCtrlEvent& aEvent )
         }
         else if( page == m_tuningProfilesPage )
         {
-            m_tuningProfiles->SyncCopperLayers( m_physicalStackup->GetCopperLayerCount() );
+            m_tuningProfiles = RESOLVE_PAGE( PANEL_SETUP_TUNING_PROFILES, m_tuningProfilesPage );
+            if( m_tuningProfiles )
+            {
+                const int cuCount = m_physicalStackup
+                                        ? m_physicalStackup->GetCopperLayerCount()
+                                        : ( m_frame && m_frame->GetBoard() ? m_frame->GetBoard()->GetCopperLayerCount() : 2 );
+                m_tuningProfiles->SyncCopperLayers( cuCount );
+            }
         }
         else if( page == m_zoneHatchOffsetsPage )
         {
-            m_zoneHatchOffsets->SyncCopperLayers( m_physicalStackup->GetCopperLayerCount() );
+            m_zoneHatchOffsets = RESOLVE_PAGE( PANEL_SETUP_ZONE_HATCH_OFFSETS, m_zoneHatchOffsetsPage );
+            if( m_zoneHatchOffsets )
+            {
+                const int cuCount = m_physicalStackup
+                                        ? m_physicalStackup->GetCopperLayerCount()
+                                        : ( m_frame && m_frame->GetBoard() ? m_frame->GetBoard()->GetCopperLayerCount() : 2 );
+                m_zoneHatchOffsets->SyncCopperLayers( cuCount );
+            }
         }
 
         if( page == m_classClearancePage )

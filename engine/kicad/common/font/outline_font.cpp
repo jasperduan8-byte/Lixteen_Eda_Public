@@ -105,12 +105,39 @@ OUTLINE_FONT* OUTLINE_FONT::LoadFont( const wxString& aFontName, bool aBold, boo
     std::unique_ptr<OUTLINE_FONT> font = std::make_unique<OUTLINE_FONT>();
 
     wxString fontFile;
-    int      faceIndex;
+    int      faceIndex = 0;
     using fc = fontconfig::FONTCONFIG;
 
 
-    fc::FF_RESULT retval = Fontconfig()->FindFont( aFontName, fontFile, faceIndex, aBold, aItalic,
-                                                   aEmbeddedFiles );
+    fc::FF_RESULT retval = fc::FF_RESULT::FF_ERROR;
+
+    // On CAD canvases (schematic/PCB/symbol), use Medium (500) weight for non-bold
+    // Resource Han Rounded CN so horizontal bars stay crisp & unbroken even when zoomed out
+    // to full-sheet FPGA bank views, while keeping Bold (700) distinct for titles/emphasis.
+    if( !aBold && aFontName.IsSameAs( wxS( "Resource Han Rounded CN" ), false ) )
+    {
+        wxString medFile;
+        int      medIdx = 0;
+        const fc::FF_RESULT medRes = Fontconfig()->FindFont(
+                wxS( "Resource Han Rounded CN Medium" ), medFile, medIdx, false, aItalic,
+                aEmbeddedFiles );
+        const bool isMediumFile = medFile.Lower().Contains( wxS( "medium" ) );
+        if( isMediumFile
+            && ( medRes == fc::FF_RESULT::FF_OK || medRes == fc::FF_RESULT::FF_MISSING_ITAL
+                 || medRes == fc::FF_RESULT::FF_SUBSTITUTE ) )
+        {
+            fontFile  = medFile;
+            faceIndex = medIdx;
+            retval    = ( medRes == fc::FF_RESULT::FF_MISSING_ITAL ) ? fc::FF_RESULT::FF_MISSING_ITAL
+                                                                     : fc::FF_RESULT::FF_OK;
+        }
+    }
+
+    if( retval == fc::FF_RESULT::FF_ERROR )
+    {
+        retval = Fontconfig()->FindFont( aFontName, fontFile, faceIndex, aBold, aItalic,
+                                         aEmbeddedFiles );
+    }
 
     if( retval == fc::FF_RESULT::FF_ERROR )
         return nullptr;
@@ -696,6 +723,23 @@ static const CANONICAL_GLYPH_DATA& getCanonicalGlyphUnlocked(
 }
 
 
+// Calibrate optical metrics for CJK/rounded UI fonts on CAD canvases:
+// Standard TrueType CJK families have taller cap-height (0.733 vs Arial 0.716) and wider Latin
+// advances (~25.5 vs KiCad osifont 20.8 at 1.4x), causing long FPGA pin names to collide across
+// symbol bodies. Matching KiCad's engineering optical box keeps text sharp and overlap-free
+// consistently across OpenGL, selection hit-tests, and PDF/SVG exports.
+static VECTOR2D outlineOpticalScaleForFont( const wxString& aFontName, double aDefaultComp )
+{
+    if( aFontName.IsSameAs( wxS( "Resource Han Rounded CN" ), false )
+        || aFontName.IsSameAs( wxS( "Resource Han Rounded CN Medium" ), false )
+        || aFontName.IsSameAs( wxS( "Sarasa UI SC" ), false ) )
+    {
+        return VECTOR2D( 1.18, 1.26 );
+    }
+    return VECTOR2D( aDefaultComp, aDefaultComp );
+}
+
+
 VECTOR2I OUTLINE_FONT::getTextAsGlyphsUnlocked( BOX2I* aBBox,
                                                 std::vector<std::unique_ptr<GLYPH>>* aGlyphs,
                                                 const wxString& aText, const VECTOR2I& aSize,
@@ -720,8 +764,9 @@ VECTOR2I OUTLINE_FONT::getTextAsGlyphsUnlocked( BOX2I* aBBox,
     const hb_glyph_info_t* glyphInfo = hbShape.m_GlyphInfo.data();
     const hb_glyph_position_t* glyphPos = hbShape.m_GlyphPositions.data();
 
-    VECTOR2D scaleFactor( glyphSize.x / faceSize(), -glyphSize.y / faceSize() );
-    scaleFactor = scaleFactor * m_outlineFontSizeCompensation;
+    const VECTOR2D optScale = outlineOpticalScaleForFont( m_fontName, m_outlineFontSizeCompensation );
+    VECTOR2D scaleFactor( ( glyphSize.x / faceSize() ) * optScale.x,
+                          ( -glyphSize.y / faceSize() ) * optScale.y );
 
     const double subSuperOffY = IsSubscript( aTextStyle )
                                         ? ( m_subscriptVerticalOffset * scaler )
@@ -877,9 +922,10 @@ void OUTLINE_FONT::DrawPlainTextDirect( KIGFX::GAL* aGal, const wxString& aText,
         const hb_glyph_info_t*     glyphInfo = hbShape.m_GlyphInfo.data();
         const hb_glyph_position_t* glyphPos  = hbShape.m_GlyphPositions.data();
 
-        VECTOR2D scaleFactor( static_cast<double>( aSize.x ) / aFont->faceSize(),
-                              -static_cast<double>( aSize.y ) / aFont->faceSize() );
-        scaleFactor = scaleFactor * aFont->m_outlineFontSizeCompensation;
+        const VECTOR2D optScale = outlineOpticalScaleForFont( aFont->m_fontName,
+                                                              aFont->m_outlineFontSizeCompensation );
+        VECTOR2D scaleFactor( ( static_cast<double>( aSize.x ) / aFont->faceSize() ) * optScale.x,
+                              ( -static_cast<double>( aSize.y ) / aFont->faceSize() ) * optScale.y );
 
         const double subSuperOffY = IsSubscript( aTextStyle )
                                             ? ( aFont->m_subscriptVerticalOffset * scaler )

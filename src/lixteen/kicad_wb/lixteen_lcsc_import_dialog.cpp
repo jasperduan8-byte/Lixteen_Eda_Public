@@ -172,7 +172,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(38)); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(42)); }
 
     void OnDrawBackground(wxDC& dc, const wxRect& r, size_t n) const override
     {
@@ -195,12 +195,12 @@ protected:
         if (!gc) return;
         gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
 
-        const int textY = r.y + FromDIP(9);
-        wxFont fb = GetFont();
-        fb.SetPointSize(8);
-        fb.SetWeight(wxFONTWEIGHT_BOLD);
-        wxFont fn = GetFont();
-        fn.SetPointSize(8);
+        const wxFont fb = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_SECONDARY, wxFONTWEIGHT_BOLD);
+        const wxFont fn = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_SECONDARY);
+        double       fth = 0.0, ftw = 0.0;
+        gc->SetFont(fb, pal.textPrimary);
+        gc->GetTextExtent(wxS("Ag"), &ftw, &fth);
+        const int textY = r.y + std::max(FromDIP(4), static_cast<int>((r.height - fth) * 0.5));
 
         const int xCheck = r.x + FromDIP(9);
         const int cbSz   = FromDIP(15);

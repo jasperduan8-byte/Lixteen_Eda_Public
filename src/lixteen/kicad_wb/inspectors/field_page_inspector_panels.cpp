@@ -1456,7 +1456,7 @@ public:
         auto* compRow = new wxBoxSizer(wxHORIZONTAL);
         compRow->Add(makeFormLabel(propCard, "所属器件", 56), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
         m_parentBtn = new MacToolbarButton(propCard, wxID_ANY, wxString::FromUTF8("C1"),
-                                           MacIconId::None, MacButtonVariant::TintedAccent);
+                                           MacIconId::None, MacButtonVariant::Capsule);
         m_parentBtn->SetMinHeightDip(22);
         m_parentBtn->SetToolTip(wxString::FromUTF8("点击选中所属器件并切换至完整器件属性"));
         m_parentBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -2386,6 +2386,7 @@ public:
                 else if (pType == "A0") idx = 4;
             }
             if (idx >= 0) m_isoSeg->SetSelectedIndex(idx);
+            else m_isoSeg->ClearSelection();
         }
         if (m_oriSeg) m_oriSeg->SetSelectedIndex(m_portrait ? 1 : 0);
 

@@ -304,6 +304,13 @@ std::string SerializeEdaSyncPayloadJson(const EdaSyncPayload& payload)
     return j.dump();
 }
 
+std::string ComputeEdaSyncPayloadContentHash(const EdaSyncPayload& payload)
+{
+    EdaSyncPayload normalized = SanitizeEdaSyncPayload(payload);
+    normalized.exported_at_iso.clear();
+    return ComputeSha256Hex(SerializeEdaSyncPayloadJson(normalized));
+}
+
 bool ParseEdaSyncPayloadJson(std::string_view raw_json,
                              EdaSyncPayload&  out_payload,
                              std::string*     err_out)
@@ -914,6 +921,14 @@ std::string DefaultCloudDeviceLabel()
     return "Win11-Workstation";
 }
 
+int ClampCloudAutoPushIntervalMin(int minutes)
+{
+    if (minutes <= 0) return kEdaSyncDefaultAutoPushMin;
+    if (minutes < kEdaSyncMinAutoPushMin) return kEdaSyncMinAutoPushMin;
+    if (minutes > kEdaSyncMaxAutoPushMin) return kEdaSyncMaxAutoPushMin;
+    return minutes;
+}
+
 CloudSyncSettings LoadCloudSyncSettings(const std::filesystem::path& user_settings_dir)
 {
     CloudSyncSettings cfg;
@@ -925,9 +940,14 @@ CloudSyncSettings LoadCloudSyncSettings(const std::filesystem::path& user_settin
     const nlohmann::json j = nlohmann::json::parse(raw, nullptr, false);
     if (!j.is_object()) return cfg;
 
+    const int cfgVersion             = j.value("version", 1);
     cfg.auto_sync_enabled            = j.value("autoSyncEnabled", true);
-    cfg.sync_on_startup              = j.value("syncOnStartup", true);
-    cfg.auto_push_on_change          = j.value("autoPushOnChange", true);
+    cfg.auto_push_interval_min       =
+        (cfgVersion >= 2) ? ClampCloudAutoPushIntervalMin(j.value("autoPushIntervalMin", kEdaSyncDefaultAutoPushMin))
+                          : kEdaSyncDefaultAutoPushMin;
+    // Cloud -> local pull is strictly manual inside Account; local Save & Apply never triggers immediate cloud sync.
+    cfg.sync_on_startup              = false;
+    cfg.auto_push_on_change          = false;
     cfg.encryption_mode              = (j.value("encryptionMode", std::string("account_tls")) == "e2ee")
                                            ? CloudSyncEncryptionMode::E2eePassphrase
                                            : CloudSyncEncryptionMode::AccountTls;
@@ -947,6 +967,7 @@ CloudSyncSettings LoadCloudSyncSettings(const std::filesystem::path& user_settin
     cfg.last_synced_at_iso         = j.value("lastSyncedAtIso", std::string());
     cfg.last_synced_fingerprint    = j.value("lastSyncedFingerprint", std::string());
     cfg.last_synced_payload_sha256 = j.value("lastSyncedPayloadSha256", std::string());
+    cfg.last_synced_content_hash   = j.value("lastSyncedContentHash", std::string());
     return cfg;
 }
 
@@ -955,10 +976,11 @@ bool SaveCloudSyncSettings(const std::filesystem::path& user_settings_dir,
 {
     // Strictly non-secret settings only (passphrase & token live in Win32 Credential Manager)
     const nlohmann::json j = {
-        {"version", 1},
+        {"version", 2},
         {"autoSyncEnabled", settings.auto_sync_enabled},
-        {"syncOnStartup", settings.sync_on_startup},
-        {"autoPushOnChange", settings.auto_push_on_change},
+        {"autoPushIntervalMin", ClampCloudAutoPushIntervalMin(settings.auto_push_interval_min)},
+        {"syncOnStartup", false},
+        {"autoPushOnChange", false},
         {"encryptionMode",
          settings.encryption_mode == CloudSyncEncryptionMode::E2eePassphrase ? "e2ee" : "account_tls"},
         {"rememberPassphraseInVault", settings.remember_passphrase_in_vault},
@@ -976,6 +998,7 @@ bool SaveCloudSyncSettings(const std::filesystem::path& user_settings_dir,
         {"lastSyncedAtIso", settings.last_synced_at_iso},
         {"lastSyncedFingerprint", settings.last_synced_fingerprint},
         {"lastSyncedPayloadSha256", settings.last_synced_payload_sha256},
+        {"lastSyncedContentHash", settings.last_synced_content_hash},
     };
     return WriteSmallTextFile(user_settings_dir / kSyncSettingsFilename, j.dump(2) + "\n");
 }

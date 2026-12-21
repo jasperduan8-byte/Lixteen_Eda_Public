@@ -3557,6 +3557,13 @@ bool SCH_EDIT_FRAME::ApplyQuickPageSize( const std::string& aSizeCode,
     {
         if( !item || item == dsAsItem )
             continue;
+        // Skip SCH_GROUP containers (their members are already top-level screen items;
+        // moving both group and members would translate grouped objects twice) and skip
+        // non-top-level child items whose parent owns their coordinates.
+        if( item->Type() == SCH_GROUP_T )
+            continue;
+        if( EDA_ITEM* parent = item->GetParent(); parent && parent != screen )
+            continue;
         screenItems.push_back( item );
         const BOX2I ib = item->GetBoundingBox();
         if( !hasContent )
@@ -3818,6 +3825,7 @@ bool SCH_EDIT_FRAME::ApplyQuickPageSize( const std::string& aSizeCode,
         {
             commit.Modify( item, screen );
             item->Move( shift );
+            item->ClearCaches();
             screen->Update( item, false );
         }
         if( !commit.Empty() )

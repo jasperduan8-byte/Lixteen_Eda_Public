@@ -260,10 +260,8 @@ private:
         gc->DrawRoundedRectangle( 0.5, 0.5, std::max( 2.0, sz.x - 1.0 ),
                                   std::max( 2.0, sz.y - 1.0 ), FromDIP( 8 ) );
 
-        wxFont smallF = GetFont();
-        smallF.SetPointSize( 8 );
-        wxFont boldF = smallF;
-        boldF.SetWeight( wxFONTWEIGHT_BOLD );
+        const wxFont smallF = LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BADGE_MICRO );
+        const wxFont boldF  = LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BADGE_MICRO, wxFONTWEIGHT_BOLD );
 
         gc->SetFont( smallF, pal.accentBlue );
         gc->DrawText( m_pairTitle.IsEmpty() ? _( "不同网络最小间距" ) : m_pairTitle,
@@ -396,11 +394,8 @@ private:
         gc->DrawEllipse( cx - holeR, cy - holeR, holeR * 2.0, holeR * 2.0 );
 
         // Mode caption on the right
-        wxFont titleF = GetFont();
-        titleF.SetPointSize( 8 );
-        titleF.SetWeight( wxFONTWEIGHT_BOLD );
-        wxFont subF = GetFont();
-        subF.SetPointSize( 8 );
+        const wxFont titleF = LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_BOLD );
+        const wxFont subF   = LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BADGE_MICRO );
 
         const double tx = boxX + boxS + FromDIP( 10 );
         const wxString modeTitle = ( m_mode == 0 ) ? _( "十字花热焊盘" )
@@ -410,12 +405,24 @@ private:
                                  : ( m_mode == 1 ) ? _( "低阻大电流" )
                                                    : _( "完全断开铜皮" );
 
+        double tw1 = 0.0, th1 = 0.0, tw2 = 0.0, th2 = 0.0;
         gc->SetFont( titleF, pal.accentBlue );
-        gc->DrawText( modeTitle, tx, FromDIP( 24 ) );
+        gc->GetTextExtent( modeTitle, &tw1, &th1 );
         gc->SetFont( subF, pal.textSecondary );
-        gc->DrawText( modeSub, tx, FromDIP( 44 ) );
+        gc->GetTextExtent( modeSub, &tw2, &th2 );
+
+        const double gap   = FromDIP( 4 );
+        const double total = th1 + gap + th2 + ( m_caption.IsEmpty() ? 0.0 : ( gap + th2 ) );
+        const double y1    = std::max<double>( FromDIP( 8 ), ( sz.y - total ) * 0.5 );
+        const double y2    = y1 + th1 + gap;
+        const double y3    = y2 + th2 + gap;
+
+        gc->SetFont( titleF, pal.accentBlue );
+        gc->DrawText( modeTitle, tx, y1 );
+        gc->SetFont( subF, pal.textSecondary );
+        gc->DrawText( modeSub, tx, y2 );
         if( !m_caption.IsEmpty() )
-            gc->DrawText( m_caption, tx, FromDIP( 64 ) );
+            gc->DrawText( m_caption, tx, y3 );
     }
 
     int      m_mode = 0;

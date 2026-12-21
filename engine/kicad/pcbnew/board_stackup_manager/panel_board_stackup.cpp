@@ -58,9 +58,13 @@
 #include <pgm_base.h>
 #include <wx/dcbuffer.h>
 #include <wx/graphics.h>
+#include <wx/stdpaths.h>
+#include <wx/weakref.h>
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <map>
+#include <thread>
 
 
 // Some wx widget ID to know what widget has fired a event:
@@ -111,15 +115,78 @@ private:
         if( gc )
         {
             gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
+            const double rad = static_cast<double>( FromDIP( 12 ) );
+            if( !pal.dark )
+            {
+                gc->SetBrush( *wxTRANSPARENT_BRUSH );
+                gc->SetPen( wxPen( wxColour( 15, 23, 42, 12 ), 1.0 ) );
+                gc->DrawRoundedRectangle( 0.5, 1.5, std::max( 2.0, sz.x - 1.0 ),
+                                          std::max( 2.0, sz.y - 2.0 ), rad );
+            }
             gc->SetBrush( gc->CreateBrush( wxBrush( pal.cardBg ) ) );
             gc->SetPen( gc->CreatePen( wxGraphicsPenInfo( pal.hairline, 1.0 ) ) );
             gc->DrawRoundedRectangle( 0.5, 0.5,
                                       std::max( 2.0, sz.x - 1.0 ),
-                                      std::max( 2.0, sz.y - 1.0 ),
-                                      FromDIP( 10 ) );
+                                      std::max( 2.0, sz.y - 1.5 ),
+                                      rad );
         }
     }
 };
+
+class JlcSpecStripPanel : public wxPanel
+{
+public:
+    JlcSpecStripPanel( wxWindow* aParent ) :
+            wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                     wxTAB_TRAVERSAL | wxBORDER_NONE | wxFULL_REPAINT_ON_RESIZE,
+                     wxS( "LixteenSkipTheme" ) )
+    {
+        SetBackgroundStyle( wxBG_STYLE_PAINT );
+        Bind( wxEVT_PAINT, &JlcSpecStripPanel::onPaint, this );
+    }
+
+private:
+    void onPaint( wxPaintEvent& )
+    {
+        wxAutoBufferedPaintDC     dc( this );
+        const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
+        const wxSize              sz  = GetClientSize();
+        dc.SetBackground( wxBrush( pal.cardBg ) );
+        dc.Clear();
+
+        std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+        if( gc )
+        {
+            gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
+            const wxColour fill = pal.dark ? wxColour( 39, 44, 54 )
+                                           : ( pal.mode == LIXTEEN_THEME_MODE::EYECARE
+                                                   ? wxColour( 231, 240, 233 )
+                                                   : wxColour( 243, 245, 249 ) );
+            gc->SetBrush( gc->CreateBrush( wxBrush( fill ) ) );
+            gc->SetPen( gc->CreatePen( wxGraphicsPenInfo( pal.hairline, 1.0 ) ) );
+            gc->DrawRoundedRectangle( 0.5, 0.5,
+                                      std::max( 2.0, sz.x - 1.0 ),
+                                      std::max( 2.0, sz.y - 1.0 ),
+                                      static_cast<double>( FromDIP( 8 ) ) );
+        }
+    }
+};
+
+static std::filesystem::path ResolveJlcpcbCacheFilePath()
+{
+    try
+    {
+        const wxString dir = wxStandardPaths::Get().GetUserDataDir();
+        if( !dir.IsEmpty() )
+        {
+            return std::filesystem::path( dir.ToStdWstring() ) / L"jlc_stackup_cache.json";
+        }
+    }
+    catch( ... )
+    {
+    }
+    return {};
+}
 
 lixteen::pcb::StackupSnapshot BuildSnapshotFromBoardStackupDescriptor( const BOARD_STACKUP& aBs,
                                                                       int                  aCuCount )
@@ -306,10 +373,13 @@ PANEL_SETUP_BOARD_STACKUP::PANEL_SETUP_BOARD_STACKUP( wxWindow* aParentWindow,
         btn->SetMinSize( wxSize( std::max( FromDIP( 88 ), tw + FromDIP( 24 ) ), FromDIP( 28 ) ) );
     }
 
-    buildLayerStackPanel( true );
-    synchronizeWithBoard( true );
-    computeBoardThickness();
-    buildJlcpcbGuidedCard();
+    {
+        wxWindowUpdateLocker buildLock( this );
+        buildLayerStackPanel( true );
+        synchronizeWithBoard( true );
+        computeBoardThickness();
+        buildJlcpcbGuidedCard();
+    }
     notifyLiveStackupChanged();
 
     m_frame->Bind( EDA_EVT_UNITS_CHANGED, &PANEL_SETUP_BOARD_STACKUP::onUnitsChanged, this );
@@ -365,8 +435,7 @@ void PANEL_SETUP_BOARD_STACKUP::onCopperLayersSelCount( wxCommandEvent& event )
     setDefaultLayerWidths( oldBoardWidth );
     computeBoardThickness();
     m_activePresetId = "CUSTOM";
-    if( m_jlcLayersChoice )
-        m_jlcLayersChoice->SetSelection( 4 );
+    selectJlcLayerCount( 0 );
     updateJlcpcbSummaryLabel();
     notifyLiveStackupChanged();
     if( m_onStackupChangedCb )
@@ -931,6 +1000,8 @@ void PANEL_SETUP_BOARD_STACKUP::synchronizeWithBoard( bool aFullSync )
 
 void PANEL_SETUP_BOARD_STACKUP::showOnlyActiveLayers()
 {
+    wxWindowUpdateLocker gridLock( m_scGridWin );
+
     // Now enable/disable stackup items, according to the m_enabledLayers config
     // Calculate copper layer count from m_enabledLayers, and *do not use* brd_stackup
     // for that, because it is not necessary up to date
@@ -1847,48 +1918,76 @@ wxBitmapComboBox* PANEL_SETUP_BOARD_STACKUP::createColorBox( BOARD_STACKUP_ITEM*
                                                     wxEmptyString, wxDefaultPosition,
                                                     wxDefaultSize, 0, nullptr, wxCB_READONLY );
 
-    // Fills the combo box with choice list + bitmaps
+    // Fills the combo box with choice list + cached standard color bitmaps
     BOARD_STACKUP_ITEM_TYPE itemType = aStackupItem ? aStackupItem->GetType()
                                                     : BS_ITEM_TYPE_SILKSCREEN;
 
-    for( size_t ii = 0; ii < GetStandardColors( itemType ).size(); ii++ )
+    struct SwatchCacheEntry
     {
-        wxString label;
-        COLOR4D  curr_color;
+        wxSize                  swatchSz;
+        std::vector<wxString>   labels;
+        std::vector<wxBitmap>   bitmaps;
+        wxSize                  bestSz;
+    };
+    static std::map<int, SwatchCacheEntry> s_swatchCache;
 
-        // Defined colors have a name, the user color uses HTML notation ( i.e. #FF000080)
-        if( IsCustomColorIdx( itemType, ii )
-                && aStackupItem && aStackupItem->GetColor().StartsWith( wxT( "#" ) ) )
+    const size_t stdCount = GetStandardColors( itemType ).size();
+    auto&        cached   = s_swatchCache[static_cast<int>( itemType )];
+    if( cached.swatchSz != m_colorSwatchesSize || cached.bitmaps.size() != stdCount )
+    {
+        cached.swatchSz = m_colorSwatchesSize;
+        cached.labels.clear();
+        cached.bitmaps.clear();
+        cached.bestSz = wxDefaultSize;
+        cached.labels.reserve( stdCount );
+        cached.bitmaps.reserve( stdCount );
+
+        for( size_t ii = 0; ii < stdCount; ++ii )
         {
-            label = aStackupItem->GetColor();
-            curr_color = COLOR4D( label );
+            cached.labels.push_back( wxGetTranslation( GetStandardColorName( itemType, ii ) ) );
+            wxBitmap layerbmp( m_colorSwatchesSize.x, m_colorSwatchesSize.y );
+            LAYER_PRESENTATION::DrawColorSwatch( layerbmp, COLOR4D( 0, 0, 0, 0 ),
+                                                 GetStandardColor( itemType, ii ) );
+            cached.bitmaps.push_back( std::move( layerbmp ) );
+        }
+    }
+
+    const bool hasCustomHex = aStackupItem && aStackupItem->GetColor().StartsWith( wxT( "#" ) );
+    for( size_t ii = 0; ii < stdCount; ii++ )
+    {
+        if( hasCustomHex && IsCustomColorIdx( itemType, ii ) )
+        {
+            wxString label      = aStackupItem->GetColor();
+            COLOR4D  curr_color = COLOR4D( label );
+            wxBitmap layerbmp( m_colorSwatchesSize.x, m_colorSwatchesSize.y );
+            LAYER_PRESENTATION::DrawColorSwatch( layerbmp, COLOR4D( 0, 0, 0, 0 ), curr_color );
+            combo->Append( label, layerbmp );
         }
         else
         {
-            label = wxGetTranslation( GetStandardColorName( itemType, ii ) );
-            curr_color = GetStandardColor( itemType, ii );
+            combo->Append( cached.labels[ii], cached.bitmaps[ii] );
         }
-
-        wxBitmap layerbmp( m_colorSwatchesSize.x, m_colorSwatchesSize.y );
-        LAYER_PRESENTATION::DrawColorSwatch( layerbmp, COLOR4D( 0, 0, 0, 0 ), curr_color );
-
-        combo->Append( label, layerbmp );
     }
 
-    // Ensure the size of the widget is enough to show the text and the icon
-    // We have to have a selected item when doing this, because otherwise GTK
-    // will just choose a random size that might not fit the actual data
-    // (such as in cases where the font size is very large). So we select
-    // the longest item (which should be the last item), and size it that way.
-    int sel = combo->GetSelection();
-    combo->SetSelection( combo->GetCount() - 1 );
+    if( !cached.bestSz.IsFullySpecified() || hasCustomHex )
+    {
+        int sel = combo->GetSelection();
+        combo->SetSelection( combo->GetCount() - 1 );
 
-    combo->SetMinSize( wxSize( -1, -1 ) );
-    wxSize bestSize = combo->GetBestSize();
+        combo->SetMinSize( wxSize( -1, -1 ) );
+        wxSize bestSize = combo->GetBestSize();
+        bestSize.x = bestSize.x + m_colorSwatchesSize.x;
 
-    bestSize.x = bestSize.x + m_colorSwatchesSize.x;
-    combo->SetMinSize( bestSize );
-    combo->SetSelection( sel );
+        if( !hasCustomHex )
+            cached.bestSz = bestSize;
+
+        combo->SetMinSize( bestSize );
+        combo->SetSelection( sel );
+    }
+    else
+    {
+        combo->SetMinSize( cached.bestSz );
+    }
 
     // add the wxBitmapComboBox to wxControl list, to be able to disconnect the event
     // on exit
@@ -1958,106 +2057,361 @@ void PANEL_SETUP_BOARD_STACKUP::notifyLiveStackupChanged()
 }
 
 
+int PANEL_SETUP_BOARD_STACKUP::selectedJlcLayerCount() const
+{
+    if( !m_jlcLayersChoice )
+        return 0;
+    const int sel = m_jlcLayersChoice->GetSelection();
+    if( sel >= 0 && static_cast<size_t>( sel ) < m_jlcLayerCounts.size() )
+        return m_jlcLayerCounts[static_cast<size_t>( sel )];
+    return 0; // Custom
+}
+
+
+void PANEL_SETUP_BOARD_STACKUP::selectJlcLayerCount( int aCopperLayers )
+{
+    if( !m_jlcLayersChoice )
+        return;
+    for( size_t i = 0; i < m_jlcLayerCounts.size(); ++i )
+    {
+        if( m_jlcLayerCounts[i] == aCopperLayers )
+        {
+            m_jlcLayersChoice->SetSelection( static_cast<int>( i ) );
+            return;
+        }
+    }
+    if( m_jlcLayersChoice->GetCount() > 0 )
+        m_jlcLayersChoice->SetSelection( static_cast<int>( m_jlcLayersChoice->GetCount() ) - 1 );
+}
+
+
+void PANEL_SETUP_BOARD_STACKUP::resizeJlcpcbControlsForDpi()
+{
+    if( !m_jlcCard )
+        return;
+
+    const int ctrlH  = FromDIP( std::clamp( LixteenScaleUiDip( 30 ), 26, 44 ) );
+    const int smBtnH = FromDIP( std::clamp( LixteenScaleUiDip( 26 ), 22, 38 ) );
+
+    auto measureChoiceW = [this]( wxChoice* aCh, const wxString& aSample, int aMinDip ) -> int
+    {
+        if( !aCh )
+            return FromDIP( aMinDip );
+        int maxW = aCh->GetTextExtent( aSample ).x;
+        for( unsigned i = 0; i < aCh->GetCount(); ++i )
+            maxW = std::max( maxW, aCh->GetTextExtent( aCh->GetString( i ) ).x );
+        return std::max( FromDIP( LixteenScaleUiDip( aMinDip ) ), maxW + FromDIP( 42 ) );
+    };
+
+    if( m_jlcLayersChoice )
+    {
+        const int w = measureChoiceW( m_jlcLayersChoice, _( "自定义层叠" ), 106 );
+        m_jlcLayersChoice->SetMinSize( wxSize( w, ctrlH ) );
+    }
+    if( m_jlcThicknessChoice )
+    {
+        const int w = measureChoiceW( m_jlcThicknessChoice, wxS( "2.5 mm" ), 96 );
+        m_jlcThicknessChoice->SetMinSize( wxSize( w, ctrlH ) );
+    }
+    if( m_jlcCopperOzChoice )
+    {
+        const int w = measureChoiceW( m_jlcCopperOzChoice, _( "2 oz 厚铜" ), 118 );
+        m_jlcCopperOzChoice->SetMinSize( wxSize( w, ctrlH ) );
+    }
+    if( m_jlcPresetChoice )
+    {
+        m_jlcPresetChoice->SetMinSize( wxSize( FromDIP( LixteenScaleUiDip( 240 ) ), ctrlH ) );
+    }
+    if( m_jlcApplyBtn )
+    {
+        const int w = std::max( FromDIP( LixteenScaleUiDip( 112 ) ),
+                                m_jlcApplyBtn->GetTextExtent( m_jlcApplyBtn->GetLabel() ).x + FromDIP( 28 ) );
+        m_jlcApplyBtn->SetMinSize( wxSize( w, ctrlH ) );
+    }
+    if( m_jlcRefreshBtn )
+    {
+        const int w = std::max( FromDIP( LixteenScaleUiDip( 86 ) ),
+                                std::max( m_jlcRefreshBtn->GetTextExtent( _( "刷新叠构" ) ).x,
+                                          m_jlcRefreshBtn->GetTextExtent( _( "同步中..." ) ).x ) + FromDIP( 24 ) );
+        m_jlcRefreshBtn->SetMinSize( wxSize( w, smBtnH ) );
+    }
+    if( m_jlcAutoRecalcCb )
+    {
+        const int cbTextH = m_jlcAutoRecalcCb->GetTextExtent( m_jlcAutoRecalcCb->GetLabel() ).y;
+        const int cbTextW = m_jlcAutoRecalcCb->GetTextExtent( m_jlcAutoRecalcCb->GetLabel() ).x;
+        const int cbH     = std::max( smBtnH, cbTextH + FromDIP( 6 ) );
+        m_jlcAutoRecalcCb->SetMinSize( wxSize( cbTextW + FromDIP( 30 ), cbH ) );
+    }
+    updateJlcpcbLiveBadgeSize();
+    m_jlcCard->Layout();
+}
+
+
+void PANEL_SETUP_BOARD_STACKUP::updateJlcpcbLiveBadgeSize()
+{
+    if( !m_jlcLiveBadge )
+        return;
+
+    wxClientDC cdc( m_jlcLiveBadge );
+    cdc.SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_SEMIBOLD ) );
+    const wxSize ext = cdc.GetTextExtent(
+        m_jlcLiveBadgeText.IsEmpty() ? wxString( wxS( "14层 · 1.6 mm · 1 oz" ) ) : m_jlcLiveBadgeText );
+    const wxSize wantSz( ext.x + FromDIP( 18 ),
+                         std::max( FromDIP( LixteenScaleUiDip( 22 ) ), ext.y + FromDIP( 6 ) ) );
+    if( m_jlcLiveBadge->GetMinSize() != wantSz )
+    {
+        m_jlcLiveBadge->SetMinSize( wantSz );
+        if( m_jlcCard )
+            m_jlcCard->Layout();
+    }
+    m_jlcLiveBadge->Refresh( false );
+}
+
+
+void PANEL_SETUP_BOARD_STACKUP::triggerJlcpcbLiveRefresh( bool aForceRefresh )
+{
+    const int layers = selectedJlcLayerCount();
+    if( layers < 4 || layers > 32 )
+    {
+        if( m_jlcSyncStatusText )
+        {
+            m_jlcSyncStatusText->SetLabel( layers == 2 ? _( "双面板标准内置库" ) : _( "自定义层叠模式" ) );
+            if( m_jlcSpecStrip )
+                m_jlcSpecStrip->Layout();
+        }
+        return;
+    }
+
+    double thickMm = 1.6;
+    if( m_jlcThicknessChoice )
+    {
+        const wxString ts     = m_jlcThicknessChoice->GetStringSelection();
+        double         parsed = 0.0;
+        if( ts.BeforeFirst( ' ' ).ToCDouble( &parsed ) && parsed > 0.2 )
+            thickMm = parsed;
+    }
+    double outerOz = 1.0;
+    if( m_jlcCopperOzChoice && m_jlcCopperOzChoice->GetStringSelection().Find( wxS( "2 oz" ) ) != wxNOT_FOUND )
+        outerOz = 2.0;
+
+    const std::string key = wxString::Format( wxS( "%d_%.1f_%.0f" ), layers, thickMm, outerOz ).ToStdString();
+    if( !aForceRefresh && m_jlcSyncedKeys.count( key ) > 0 )
+        return;
+
+    const uint64_t gen = ++m_jlcRefreshGen;
+    if( m_jlcRefreshBtn )
+    {
+        m_jlcRefreshBtn->SetLabel( _( "同步中..." ) );
+        m_jlcRefreshBtn->Enable( false );
+    }
+    if( m_jlcSyncStatusText )
+    {
+        m_jlcSyncStatusText->SetLabel( _( "正在实时同步嘉立创官网叠构..." ) );
+        if( m_jlcSpecStrip )
+            m_jlcSpecStrip->Layout();
+    }
+
+    wxWeakRef<PANEL_SETUP_BOARD_STACKUP> weakSelf( this );
+    const std::filesystem::path          cachePath = ResolveJlcpcbCacheFilePath();
+
+    std::thread( [weakSelf, gen, layers, thickMm, outerOz, key, cachePath]()
+    {
+        const auto res = lixteen::pcb::FetchLiveJlcpcbStackups( layers, thickMm, outerOz, 0.0, 6500 );
+        if( res.ok && res.fetched_count > 0 && !cachePath.empty() )
+        {
+            lixteen::pcb::SaveJlcpcbLiveCacheToFile( cachePath );
+        }
+
+        if( !wxTheApp )
+            return;
+
+        wxTheApp->CallAfter( [weakSelf, gen, key, res]()
+        {
+            PANEL_SETUP_BOARD_STACKUP* self = weakSelf.get();
+            if( !self )
+                return;
+            if( self->m_jlcRefreshGen.load() != gen )
+                return;
+
+            if( self->m_jlcRefreshBtn )
+            {
+                self->m_jlcRefreshBtn->SetLabel( _( "刷新叠构" ) );
+                self->m_jlcRefreshBtn->Enable( self->selectedJlcLayerCount() >= 4 );
+            }
+            if( res.ok )
+            {
+                self->m_jlcSyncedKeys.insert( key );
+                self->refreshJlcpcbDropdownsForSelection( false );
+                self->updateJlcpcbSummaryLabel();
+                if( self->m_jlcSyncStatusText )
+                {
+                    self->m_jlcSyncStatusText->SetLabel( wxString::FromUTF8( res.source_label ) );
+                }
+            }
+            else if( self->m_jlcSyncStatusText )
+            {
+                self->m_jlcSyncStatusText->SetLabel(
+                    wxString::Format( _( "离线内置库（%s）" ), wxString::FromUTF8( res.error_message ) ) );
+            }
+            if( self->m_jlcSpecStrip )
+                self->m_jlcSpecStrip->Layout();
+            if( self->m_jlcCard )
+                self->m_jlcCard->Layout();
+        } );
+    } ).detach();
+}
+
+
 void PANEL_SETUP_BOARD_STACKUP::buildJlcpcbGuidedCard()
 {
     wxSizer* rootSizer = GetSizer();
     if( !rootSizer )
         return;
 
+    static bool s_diskCacheLoaded = false;
+    if( !s_diskCacheLoaded )
+    {
+        s_diskCacheLoaded = true;
+        const auto cachePath = ResolveJlcpcbCacheFilePath();
+        if( !cachePath.empty() )
+            lixteen::pcb::LoadJlcpcbLiveCacheFromFile( cachePath );
+    }
+
     m_jlcCard = new JlcStackupCardPanel( this );
     wxBoxSizer* cardCol = new wxBoxSizer( wxVERTICAL );
     m_jlcCard->SetSizer( cardCol );
 
-    // Row 1: Step 1 (Layers) -> Step 2 (Thickness & Copper) -> Step 3 (JLCPCB Stackup Model) -> Apply Button
-    wxBoxSizer* topRow = new wxBoxSizer( wxHORIZONTAL );
+    // Tier 1: Card Header (Title + Live Pill Badge | Refresh Button + Checkbox)
+    wxBoxSizer* headerRow = new wxBoxSizer( wxHORIZONTAL );
 
     wxStaticText* cardTitle = new wxStaticText( m_jlcCard, wxID_ANY, _( "嘉立创叠构向导" ) );
-    wxFont        tf        = cardTitle->GetFont();
-    tf.SetWeight( wxFONTWEIGHT_BOLD );
-    cardTitle->SetFont( tf );
-    topRow->Add( cardTitle, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 10 ) );
+    LixteenSetWindowFontRole( cardTitle, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_BOLD );
+    headerRow->Add( cardTitle, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 10 ) );
 
-    wxFont smFont = tf;
-    smFont.SetPointSize( std::max( 8, smFont.GetPointSize() - 1 ) );
-    smFont.SetWeight( wxFONTWEIGHT_NORMAL );
-
-    auto addStepLbl = [&]( const wxString& aTxt )
+    m_jlcLiveBadge = new wxPanel( m_jlcCard, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                  wxBORDER_NONE | wxFULL_REPAINT_ON_RESIZE,
+                                  wxS( "LixteenSkipTheme" ) );
+    m_jlcLiveBadge->SetBackgroundStyle( wxBG_STYLE_PAINT );
+    m_jlcLiveBadge->Bind( wxEVT_PAINT, [this]( wxPaintEvent& )
     {
-        wxStaticText* st = new wxStaticText( m_jlcCard, wxID_ANY, aTxt );
-        st->SetName( wxS( "LixteenMacMuted" ) );
-        st->SetFont( smFont );
-        topRow->Add( st, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 4 ) );
-    };
+        wxAutoBufferedPaintDC     dc( m_jlcLiveBadge );
+        const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
+        const wxSize              sz  = m_jlcLiveBadge->GetClientSize();
+        dc.SetBackground( wxBrush( pal.cardBg ) );
+        dc.Clear();
 
-    addStepLbl( _( "1.层数" ) );
-    wxArrayString layerChoices;
-    layerChoices.Add( _( "2 层板" ) );
-    layerChoices.Add( _( "4 层板" ) );
-    layerChoices.Add( _( "6 层板" ) );
-    layerChoices.Add( _( "8 层板" ) );
-    layerChoices.Add( _( "自定义层叠" ) );
-    m_jlcLayersChoice = new wxChoice( m_jlcCard, wxID_ANY, wxDefaultPosition, wxSize( FromDIP( 98 ), FromDIP( 28 ) ),
-                                      layerChoices );
-    m_jlcLayersChoice->SetMinSize( wxSize( FromDIP( 98 ), FromDIP( 28 ) ) );
-    m_jlcLayersChoice->SetFont( smFont );
-    topRow->Add( m_jlcLayersChoice, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 8 ) );
+        {
+            std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+            if( gc )
+            {
+                gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
+                const double   rad = std::max( 4.0, sz.y * 0.48 );
+                const wxColour bdr( pal.accentBlue.Red(), pal.accentBlue.Green(),
+                                    pal.accentBlue.Blue(), pal.dark ? 96 : 64 );
+                gc->SetBrush( gc->CreateBrush( wxBrush( pal.accentBlueSoftBg ) ) );
+                gc->SetPen( gc->CreatePen( wxGraphicsPenInfo( bdr, 1.0 ) ) );
+                gc->DrawRoundedRectangle( 0.5, 0.5, std::max( 2.0, sz.x - 1.0 ),
+                                          std::max( 2.0, sz.y - 1.0 ), rad );
+            }
+        }
+        if( !m_jlcLiveBadgeText.IsEmpty() )
+        {
+            const wxFont f = LixteenScaleFontForMemoryDC(
+                m_jlcLiveBadge, dc,
+                LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_SEMIBOLD ) );
+            dc.SetFont( f );
+            dc.SetBackgroundMode( wxTRANSPARENT );
+            dc.SetTextForeground( pal.accentBlueSoftFg );
+            const wxSize ext = dc.GetTextExtent( m_jlcLiveBadgeText );
+            dc.DrawText( m_jlcLiveBadgeText, ( sz.x - ext.x ) / 2, ( sz.y - ext.y ) / 2 );
+        }
+    } );
+    headerRow->Add( m_jlcLiveBadge, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 10 ) );
+    headerRow->AddStretchSpacer( 1 );
 
-    addStepLbl( _( "2.板厚" ) );
-    m_jlcThicknessChoice = new wxChoice( m_jlcCard, wxID_ANY, wxDefaultPosition, wxSize( FromDIP( 78 ), FromDIP( 28 ) ) );
-    m_jlcThicknessChoice->SetMinSize( wxSize( FromDIP( 78 ), FromDIP( 28 ) ) );
-    m_jlcThicknessChoice->SetFont( smFont );
-    topRow->Add( m_jlcThicknessChoice, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 6 ) );
-
-    m_jlcCopperOzChoice = new wxChoice( m_jlcCard, wxID_ANY, wxDefaultPosition, wxSize( FromDIP( 84 ), FromDIP( 28 ) ) );
-    m_jlcCopperOzChoice->SetMinSize( wxSize( FromDIP( 84 ), FromDIP( 28 ) ) );
-    m_jlcCopperOzChoice->SetFont( smFont );
-    topRow->Add( m_jlcCopperOzChoice, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 8 ) );
-
-    addStepLbl( _( "3.叠构" ) );
-    m_jlcPresetChoice = new wxChoice( m_jlcCard, wxID_ANY, wxDefaultPosition, wxSize( FromDIP( 265 ), FromDIP( 28 ) ) );
-    m_jlcPresetChoice->SetMinSize( wxSize( FromDIP( 265 ), FromDIP( 28 ) ) );
-    m_jlcPresetChoice->SetFont( smFont );
-    topRow->Add( m_jlcPresetChoice, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 8 ) );
-
-    m_jlcApplyBtn = new wxButton( m_jlcCard, wxID_ANY, _( "一键套用叠构" ),
-                                  wxDefaultPosition, wxDefaultSize );
-    wxFont btnFont = smFont;
-    btnFont.SetWeight( wxFONTWEIGHT_SEMIBOLD );
-    m_jlcApplyBtn->SetFont( btnFont );
-    const int jlcBtnW = std::max( FromDIP( 112 ), m_jlcApplyBtn->GetTextExtent( m_jlcApplyBtn->GetLabel() ).x + FromDIP( 26 ) );
-    m_jlcApplyBtn->SetMinSize( wxSize( jlcBtnW, FromDIP( 28 ) ) );
-    topRow->Add( m_jlcApplyBtn, 0, wxALIGN_CENTER_VERTICAL );
-
-    cardCol->Add( topRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
-
-    // Row 2: Live preview summary & auto-recalculate checkbox
-    wxBoxSizer* bottomRow = new wxBoxSizer( wxHORIZONTAL );
-    m_jlcSummaryText      = new wxStaticText( m_jlcCard, wxID_ANY, wxEmptyString );
-    m_jlcSummaryText->SetName( wxS( "LixteenMacMuted" ) );
-    m_jlcSummaryText->SetFont( smFont );
-    bottomRow->Add( m_jlcSummaryText, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 10 ) );
+    m_jlcRefreshBtn = new wxButton( m_jlcCard, wxID_ANY, _( "刷新叠构" ), wxDefaultPosition, wxDefaultSize );
+    LixteenSetWindowFontRole( m_jlcRefreshBtn, LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_MEDIUM );
+    m_jlcRefreshBtn->SetToolTip( _( "从嘉立创官网接口实时拉取当前层数/板厚的全部官方标准阻抗叠构" ) );
+    headerRow->Add( m_jlcRefreshBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 12 ) );
 
     m_jlcAutoRecalcCb = new wxCheckBox( m_jlcCard, wxID_ANY, _( "套用时重算阻抗网络线宽" ) );
-    m_jlcAutoRecalcCb->SetFont( smFont );
+    LixteenSetWindowFontRole( m_jlcAutoRecalcCb, LIXTEEN_FONT_ROLE::BODY_SECONDARY, wxFONTWEIGHT_MEDIUM );
     m_jlcAutoRecalcCb->SetValue( true );
-    bottomRow->Add( m_jlcAutoRecalcCb, 0, wxALIGN_CENTER_VERTICAL );
+    headerRow->Add( m_jlcAutoRecalcCb, 0, wxALIGN_CENTER_VERTICAL );
 
-    cardCol->Add( bottomRow, 0, wxEXPAND | wxALL, FromDIP( 8 ) );
+    cardCol->Add( headerRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 14 ) );
 
-    rootSizer->Insert( 0, m_jlcCard, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 6 ) );
+    // Tier 2: Structured Form Fields (Caption above Dropdown, Pixel-Aligned)
+    wxBoxSizer* formRow = new wxBoxSizer( wxHORIZONTAL );
 
-    // Determine initial selection from board / saved project config
-    int initialCu = m_board ? m_board->GetCopperLayerCount() : 4;
-    if( initialCu == 2 )
-        m_jlcLayersChoice->SetSelection( 0 );
-    else if( initialCu == 4 )
-        m_jlcLayersChoice->SetSelection( 1 );
-    else if( initialCu == 6 )
-        m_jlcLayersChoice->SetSelection( 2 );
-    else if( initialCu == 8 )
-        m_jlcLayersChoice->SetSelection( 3 );
-    else
-        m_jlcLayersChoice->SetSelection( 4 );
+    auto makeFieldCol = [&]( const wxString& aCaption, wxWindow* aCtrl, int aProp, int aRightGapDip )
+    {
+        wxBoxSizer*   col = new wxBoxSizer( wxVERTICAL );
+        wxStaticText* cap = new wxStaticText( m_jlcCard, wxID_ANY, aCaption );
+        cap->SetName( wxS( "LixteenMacMuted" ) );
+        LixteenSetWindowFontRole( cap, LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_SEMIBOLD );
+        col->Add( cap, 0, wxBOTTOM, FromDIP( 4 ) );
+        col->Add( aCtrl, 0, wxEXPAND );
+        formRow->Add( col, aProp, wxALIGN_BOTTOM | ( aRightGapDip > 0 ? wxRIGHT : 0 ),
+                      aRightGapDip > 0 ? FromDIP( aRightGapDip ) : 0 );
+    };
+
+    m_jlcLayerCounts = lixteen::pcb::SupportedJlcpcbLayerCounts(); // 2..32L (16 even counts)
+    wxArrayString layerChoices;
+    for( int cnt : m_jlcLayerCounts )
+        layerChoices.Add( wxString::Format( _( "%d 层板" ), cnt ) );
+    layerChoices.Add( _( "自定义层叠" ) );
+
+    m_jlcLayersChoice = new wxChoice( m_jlcCard, wxID_ANY, wxDefaultPosition, wxDefaultSize, layerChoices );
+    LixteenSetWindowFontRole( m_jlcLayersChoice, LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_MEDIUM );
+    makeFieldCol( _( "1. 层数 (2~32层)" ), m_jlcLayersChoice, 0, 10 );
+
+    m_jlcThicknessChoice = new wxChoice( m_jlcCard, wxID_ANY, wxDefaultPosition, wxDefaultSize );
+    LixteenSetWindowFontRole( m_jlcThicknessChoice, LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_MEDIUM );
+    makeFieldCol( _( "2. 板厚" ), m_jlcThicknessChoice, 0, 10 );
+
+    m_jlcCopperOzChoice = new wxChoice( m_jlcCard, wxID_ANY, wxDefaultPosition, wxDefaultSize );
+    LixteenSetWindowFontRole( m_jlcCopperOzChoice, LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_MEDIUM );
+    makeFieldCol( _( "3. 外层铜厚" ), m_jlcCopperOzChoice, 0, 10 );
+
+    m_jlcPresetChoice = new wxChoice( m_jlcCard, wxID_ANY, wxDefaultPosition, wxDefaultSize );
+    LixteenSetWindowFontRole( m_jlcPresetChoice, LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_MEDIUM );
+    makeFieldCol( _( "4. 嘉立创标准叠构型号" ), m_jlcPresetChoice, 1, 10 );
+
+    m_jlcApplyBtn = new wxButton( m_jlcCard, wxID_ANY, _( "一键套用叠构" ),
+                                  wxDefaultPosition, wxDefaultSize, 0, wxDefaultValidator,
+                                  wxS( "LixteenSoftBlueBtn" ) );
+    LixteenSetWindowFontRole( m_jlcApplyBtn, LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_SEMIBOLD );
+    formRow->Add( m_jlcApplyBtn, 0, wxALIGN_BOTTOM );
+
+    cardCol->Add( formRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 12 ) );
+
+    // Tier 3: Calm Rounded Spec Summary Strip + Live Sync Status
+    m_jlcSpecStrip = new JlcSpecStripPanel( m_jlcCard );
+    wxBoxSizer* specPad = new wxBoxSizer( wxHORIZONTAL );
+    wxBoxSizer* specRow = new wxBoxSizer( wxHORIZONTAL );
+
+    m_jlcSummaryText = new wxStaticText( m_jlcSpecStrip, wxID_ANY, wxEmptyString,
+                                         wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END );
+    m_jlcSummaryText->SetName( wxS( "LixteenMacMuted" ) );
+    LixteenSetWindowFontRole( m_jlcSummaryText, LIXTEEN_FONT_ROLE::BODY_SECONDARY );
+    specRow->Add( m_jlcSummaryText, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 12 ) );
+
+    m_jlcSyncStatusText = new wxStaticText( m_jlcSpecStrip, wxID_ANY, _( "内置基线 · 支持实时刷新" ) );
+    m_jlcSyncStatusText->SetName( wxS( "LixteenMacMuted" ) );
+    LixteenSetWindowFontRole( m_jlcSyncStatusText, LIXTEEN_FONT_ROLE::CAPTION );
+    specRow->Add( m_jlcSyncStatusText, 0, wxALIGN_CENTER_VERTICAL );
+
+    specPad->Add( specRow, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP( 8 ) );
+    m_jlcSpecStrip->SetSizer( specPad );
+
+    cardCol->Add( m_jlcSpecStrip, 0, wxEXPAND | wxALL, FromDIP( 12 ) );
+
+    rootSizer->Insert( 0, m_jlcCard, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 8 ) );
+
+    // Determine initial selection from board / saved project config (supports full 2..32 layers!)
+    const int initialCu = m_board ? m_board->GetCopperLayerCount() : 4;
+    selectJlcLayerCount( initialCu );
 
     if( m_frame && !m_frame->Prj().IsNullProject() )
     {
@@ -2076,17 +2430,9 @@ void PANEL_SETUP_BOARD_STACKUP::buildJlcpcbGuidedCard()
     // Try selecting the saved/closest matching preset if not custom
     if( const auto* savedPreset = lixteen::pcb::FindJlcpcbPresetById( m_activePresetId ) )
     {
-        if( savedPreset->copper_layers == 2 )
-            m_jlcLayersChoice->SetSelection( 0 );
-        else if( savedPreset->copper_layers == 4 )
-            m_jlcLayersChoice->SetSelection( 1 );
-        else if( savedPreset->copper_layers == 6 )
-            m_jlcLayersChoice->SetSelection( 2 );
-        else if( savedPreset->copper_layers == 8 )
-            m_jlcLayersChoice->SetSelection( 3 );
+        selectJlcLayerCount( savedPreset->copper_layers );
         refreshJlcpcbDropdownsForSelection( true );
 
-        // Select matching thickness, oz & model
         const wxString wantT = wxString::Format( wxT( "%.1f mm" ), savedPreset->nominal_thickness_mm );
         for( unsigned i = 0; i < m_jlcThicknessChoice->GetCount(); ++i )
         {
@@ -2116,30 +2462,49 @@ void PANEL_SETUP_BOARD_STACKUP::buildJlcpcbGuidedCard()
         }
     }
     updateJlcpcbSummaryLabel();
+    resizeJlcpcbControlsForDpi();
+
+    m_jlcCard->Bind( wxEVT_DPI_CHANGED, [this]( wxDPIChangedEvent& aEvt )
+    {
+        resizeJlcpcbControlsForDpi();
+        aEvt.Skip();
+    } );
 
     m_jlcLayersChoice->Bind( wxEVT_CHOICE, [this]( wxCommandEvent& )
     {
         refreshJlcpcbDropdownsForSelection( true );
         updateJlcpcbSummaryLabel();
-        if( m_jlcLayersChoice->GetSelection() == 4 )
+        resizeJlcpcbControlsForDpi();
+        if( selectedJlcLayerCount() == 0 )
             m_activePresetId = "CUSTOM";
+        else
+            triggerJlcpcbLiveRefresh( false );
     } );
 
     m_jlcThicknessChoice->Bind( wxEVT_CHOICE, [this]( wxCommandEvent& )
     {
         refreshJlcpcbDropdownsForSelection( false );
         updateJlcpcbSummaryLabel();
+        resizeJlcpcbControlsForDpi();
+        triggerJlcpcbLiveRefresh( false );
     } );
 
     m_jlcCopperOzChoice->Bind( wxEVT_CHOICE, [this]( wxCommandEvent& )
     {
         refreshJlcpcbDropdownsForSelection( false );
         updateJlcpcbSummaryLabel();
+        resizeJlcpcbControlsForDpi();
+        triggerJlcpcbLiveRefresh( false );
     } );
 
     m_jlcPresetChoice->Bind( wxEVT_CHOICE, [this]( wxCommandEvent& )
     {
         updateJlcpcbSummaryLabel();
+    } );
+
+    m_jlcRefreshBtn->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
+    {
+        triggerJlcpcbLiveRefresh( true );
     } );
 
     m_jlcApplyBtn->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
@@ -2150,6 +2515,9 @@ void PANEL_SETUP_BOARD_STACKUP::buildJlcpcbGuidedCard()
             ApplyJlcpcbStackupPreset( m_jlcPresetIds[static_cast<size_t>( sel )] );
         }
     } );
+
+    // Gentle background live sync for the active board's layer/thickness
+    triggerJlcpcbLiveRefresh( false );
 }
 
 
@@ -2158,15 +2526,16 @@ void PANEL_SETUP_BOARD_STACKUP::refreshJlcpcbDropdownsForSelection( bool aSelect
     if( !m_jlcLayersChoice || !m_jlcThicknessChoice || !m_jlcCopperOzChoice || !m_jlcPresetChoice )
         return;
 
-    const int lSel = m_jlcLayersChoice->GetSelection();
-    const bool isCustom = ( lSel == 4 || lSel == wxNOT_FOUND );
-    const int layers = ( lSel == 0 ) ? 2 : ( lSel == 1 ? 4 : ( lSel == 2 ? 6 : 8 ) );
+    const int  layers   = selectedJlcLayerCount();
+    const bool isCustom = ( layers < 2 );
 
     m_jlcThicknessChoice->Enable( !isCustom );
     m_jlcCopperOzChoice->Enable( !isCustom );
     m_jlcPresetChoice->Enable( !isCustom );
     if( m_jlcApplyBtn )
         m_jlcApplyBtn->Enable( !isCustom );
+    if( m_jlcRefreshBtn )
+        m_jlcRefreshBtn->Enable( layers >= 4 );
 
     if( isCustom )
     {
@@ -2180,9 +2549,15 @@ void PANEL_SETUP_BOARD_STACKUP::refreshJlcpcbDropdownsForSelection( bool aSelect
     const auto byLayer = lixteen::pcb::FilterJlcpcbPresets( layers );
     wxString   prevT   = m_jlcThicknessChoice->GetStringSelection();
     wxString   prevOz  = m_jlcCopperOzChoice->GetStringSelection();
+    std::string prevId;
+    if( const int ps = m_jlcPresetChoice->GetSelection();
+        ps != wxNOT_FOUND && static_cast<size_t>( ps ) < m_jlcPresetIds.size() )
+    {
+        prevId = m_jlcPresetIds[static_cast<size_t>( ps )];
+    }
 
     m_jlcThicknessChoice->Clear();
-    std::vector<double> thicks;
+    std::vector<double> thicks = lixteen::pcb::SupportedJlcpcbThicknessesForLayers( layers );
     for( const auto& p : byLayer )
     {
         if( std::none_of( thicks.begin(), thicks.end(),
@@ -2192,23 +2567,26 @@ void PANEL_SETUP_BOARD_STACKUP::refreshJlcpcbDropdownsForSelection( bool aSelect
         }
     }
     std::sort( thicks.begin(), thicks.end() );
-    int tSel = 0;
+    int          tSel       = 0;
+    const double preferredT = ( layers <= 14 ) ? 1.6 : ( layers <= 20 ? 2.0 : ( layers <= 26 ? 2.5 : 3.0 ) );
     for( size_t i = 0; i < thicks.size(); ++i )
     {
         const wxString ts = wxString::Format( wxT( "%.1f mm" ), thicks[i] );
         m_jlcThicknessChoice->Append( ts );
         if( !aSelectDefaultForLayers && ts == prevT )
             tSel = static_cast<int>( i );
-        else if( aSelectDefaultForLayers && std::abs( thicks[i] - 1.6 ) < 0.05 )
+        else if( aSelectDefaultForLayers && std::abs( thicks[i] - preferredT ) < 0.06 )
             tSel = static_cast<int>( i );
     }
     if( m_jlcThicknessChoice->GetCount() > 0 )
         m_jlcThicknessChoice->SetSelection( tSel );
 
-    double chosenThick = thicks.empty() ? 1.6 : thicks[static_cast<size_t>( tSel )];
+    const double chosenThick = thicks.empty() ? 1.6 : thicks[static_cast<size_t>( tSel )];
 
     m_jlcCopperOzChoice->Clear();
-    std::vector<double> ozList;
+    std::vector<double> ozList = { 1.0 };
+    if( layers <= 8 )
+        ozList.push_back( 2.0 );
     for( const auto& p : byLayer )
     {
         if( std::abs( p.nominal_thickness_mm - chosenThick ) > 0.08 )
@@ -2219,8 +2597,6 @@ void PANEL_SETUP_BOARD_STACKUP::refreshJlcpcbDropdownsForSelection( bool aSelect
             ozList.push_back( p.outer_copper_oz );
         }
     }
-    if( ozList.empty() )
-        ozList.push_back( 1.0 );
     std::sort( ozList.begin(), ozList.end() );
     int ozSel = 0;
     for( size_t i = 0; i < ozList.size(); ++i )
@@ -2231,18 +2607,29 @@ void PANEL_SETUP_BOARD_STACKUP::refreshJlcpcbDropdownsForSelection( bool aSelect
             ozSel = static_cast<int>( i );
     }
     m_jlcCopperOzChoice->SetSelection( ozSel );
-    double chosenOz = ozList[static_cast<size_t>( ozSel )];
+    const double chosenOz = ozList[static_cast<size_t>( ozSel )];
 
-    const auto filtered = lixteen::pcb::FilterJlcpcbPresets( layers, chosenThick, chosenOz );
+    auto filtered = lixteen::pcb::FilterJlcpcbPresets( layers, chosenThick, chosenOz );
+    if( filtered.empty() )
+        filtered = lixteen::pcb::FilterJlcpcbPresets( layers, 0.0, chosenOz );
+    if( filtered.empty() )
+        filtered = byLayer;
+
     m_jlcPresetChoice->Clear();
     m_jlcPresetIds.clear();
-    for( const auto& p : filtered )
+    int restoreSel = 0;
+    for( size_t i = 0; i < filtered.size(); ++i )
     {
+        const auto& p = filtered[i];
         m_jlcPresetChoice->Append( wxString::FromUTF8( p.display_name ) );
         m_jlcPresetIds.push_back( p.id );
+        if( !prevId.empty() && p.id == prevId )
+            restoreSel = static_cast<int>( i );
     }
     if( m_jlcPresetChoice->GetCount() > 0 )
-        m_jlcPresetChoice->SetSelection( 0 );
+        m_jlcPresetChoice->SetSelection( restoreSel );
+    if( m_jlcApplyBtn )
+        m_jlcApplyBtn->Enable( !m_jlcPresetIds.empty() );
 }
 
 
@@ -2252,10 +2639,13 @@ void PANEL_SETUP_BOARD_STACKUP::updateJlcpcbSummaryLabel()
         return;
 
     const bool isImperial = m_frame && EDA_UNIT_UTILS::IsImperialUnit( m_frame->GetUserUnits() );
-    const int lSel        = m_jlcLayersChoice ? m_jlcLayersChoice->GetSelection() : 4;
-    if( lSel == 4 )
+    const int  layers     = selectedJlcLayerCount();
+    if( layers < 2 )
     {
         const auto snap = BuildCurrentStackupSnapshot();
+        m_jlcLiveBadgeText = wxString::Format( _( "自定义 · %d层 · %.2f mm" ),
+                                               snap.copper_layer_count, snap.TotalThicknessMm() );
+        updateJlcpcbLiveBadgeSize();
         if( isImperial )
         {
             m_jlcSummaryText->SetLabel( wxString::Format(
@@ -2276,6 +2666,11 @@ void PANEL_SETUP_BOARD_STACKUP::updateJlcpcbSummaryLabel()
     {
         if( const auto* p = lixteen::pcb::FindJlcpcbPresetById( m_jlcPresetIds[static_cast<size_t>( pSel )] ) )
         {
+            const wxString ozLbl = ( p->outer_copper_oz >= 1.8 ) ? wxS( "2 oz" ) : wxS( "1 oz" );
+            m_jlcLiveBadgeText = wxString::Format( _( "%d层 · %.1f mm · %s · 共%zu项" ),
+                                                   p->copper_layers, p->nominal_thickness_mm, ozLbl,
+                                                   m_jlcPresetIds.size() );
+            updateJlcpcbLiveBadgeSize();
             if( isImperial )
             {
                 m_jlcSummaryText->SetLabel( wxString::Format(
@@ -2290,7 +2685,9 @@ void PANEL_SETUP_BOARD_STACKUP::updateJlcpcbSummaryLabel()
             return;
         }
     }
-    m_jlcSummaryText->SetLabel( _( "请选择嘉立创层数、板厚与叠构型号，点击「一键套用叠构」立即生效" ) );
+    m_jlcLiveBadgeText = wxString::Format( _( "%d层 · 待同步" ), layers );
+    updateJlcpcbLiveBadgeSize();
+    m_jlcSummaryText->SetLabel( _( "请选择嘉立创层数、板厚与叠构型号，或点击「刷新叠构」获取官网最新规格" ) );
 }
 
 
@@ -2364,17 +2761,10 @@ bool PANEL_SETUP_BOARD_STACKUP::ApplyJlcpcbStackupPreset( const std::string& aPr
 
     m_activePresetId = preset->id;
 
-    // Sync JLCPCB guided dropdown controls to reflect applied preset
+    // Sync JLCPCB guided dropdown controls to reflect applied preset (full 2..32 layers)
     if( m_jlcLayersChoice )
     {
-        if( targetCu == 2 )
-            m_jlcLayersChoice->SetSelection( 0 );
-        else if( targetCu == 4 )
-            m_jlcLayersChoice->SetSelection( 1 );
-        else if( targetCu == 6 )
-            m_jlcLayersChoice->SetSelection( 2 );
-        else if( targetCu == 8 )
-            m_jlcLayersChoice->SetSelection( 3 );
+        selectJlcLayerCount( targetCu );
         refreshJlcpcbDropdownsForSelection( true );
 
         const wxString wantT = wxString::Format( wxT( "%.1f mm" ), preset->nominal_thickness_mm );
@@ -2431,6 +2821,7 @@ bool PANEL_SETUP_BOARD_STACKUP::ApplyJlcpcbStackupPreset( const std::string& aPr
 
 void PANEL_SETUP_BOARD_STACKUP::ApplyThemeColors( bool /*aDark*/ )
 {
+    wxWindowUpdateLocker      themeLock( this );
     const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
     LixteenApplyRecursiveDialogTheme( this, false );
     SetBackgroundColour( pal.chromeBg );
@@ -2438,22 +2829,55 @@ void PANEL_SETUP_BOARD_STACKUP::ApplyThemeColors( bool /*aDark*/ )
     {
         m_jlcCard->SetBackgroundColour( pal.cardBg );
         m_jlcCard->SetForegroundColour( pal.textPrimary );
+        const wxColour stripBg = pal.dark ? wxColour( 39, 44, 54 )
+                                          : ( pal.mode == LIXTEEN_THEME_MODE::EYECARE
+                                                  ? wxColour( 231, 240, 233 )
+                                                  : wxColour( 243, 245, 249 ) );
+        if( m_jlcSpecStrip )
+        {
+            m_jlcSpecStrip->SetBackgroundColour( stripBg );
+            m_jlcSpecStrip->Refresh( false );
+        }
         if( m_jlcSummaryText )
+        {
+            m_jlcSummaryText->SetBackgroundColour( stripBg );
             m_jlcSummaryText->SetForegroundColour( pal.textSecondary );
+        }
+        if( m_jlcSyncStatusText )
+        {
+            m_jlcSyncStatusText->SetBackgroundColour( stripBg );
+            m_jlcSyncStatusText->SetForegroundColour( pal.textSecondary );
+        }
+        if( m_jlcLiveBadge )
+            m_jlcLiveBadge->Refresh( false );
         if( m_jlcApplyBtn )
         {
-            m_jlcApplyBtn->SetBackgroundColour( pal.accentGreen );
-            m_jlcApplyBtn->SetForegroundColour( *wxWHITE );
-            LixteenSyncMswControlSubtree( m_jlcApplyBtn );
+            m_jlcApplyBtn->SetName( wxS( "LixteenSoftBlueBtn" ) );
+            m_jlcApplyBtn->SetBackgroundColour( pal.accentBlueSoftBg );
+            m_jlcApplyBtn->SetForegroundColour( pal.accentBlueSoftFg );
+            m_jlcApplyBtn->Refresh( false );
         }
-        m_jlcCard->Refresh();
+        if( m_jlcRefreshBtn )
+        {
+            m_jlcRefreshBtn->SetBackgroundColour( pal.btnCapsuleBg );
+            m_jlcRefreshBtn->SetForegroundColour( pal.textPrimary );
+            m_jlcRefreshBtn->Refresh( false );
+        }
+        if( m_jlcAutoRecalcCb )
+        {
+            m_jlcAutoRecalcCb->SetBackgroundColour( pal.cardBg );
+            m_jlcAutoRecalcCb->SetForegroundColour( pal.textPrimary );
+            m_jlcAutoRecalcCb->Refresh( false );
+        }
+        m_jlcCard->Refresh( false );
     }
     if( m_scGridWin )
     {
-        LixteenApplyRecursiveDialogTheme( m_scGridWin, false );
+        // Note: LixteenApplyRecursiveDialogTheme( this, false ) above already walked & themed
+        // all rows inside m_scGridWin; only sync m_scGridWin's own chrome backdrop here!
         m_scGridWin->SetBackgroundColour( pal.chromeBg );
     }
-    Refresh();
+    Refresh( false );
 }
 
 

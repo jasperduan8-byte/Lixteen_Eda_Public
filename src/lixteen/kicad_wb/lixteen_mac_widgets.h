@@ -333,6 +333,7 @@ public:
 
     void SetSegments(std::vector<SegmentItem> aItems, int aSelectedIndex = 0);
     void SetSelectedIndex(int aIndex);
+    void ClearSelection();
     int  GetSelectedIndex() const { return m_selectedIndex; }
     int  GetSegmentCount() const { return static_cast<int>(m_items.size()); }
 

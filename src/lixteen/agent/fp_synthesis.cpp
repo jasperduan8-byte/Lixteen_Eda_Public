@@ -258,8 +258,12 @@ bool TryInferFootprintSpecFromName(std::string_view fp_name, SynthFootprintSpec&
     {
         out_spec.package_type = "power_ind";
         out_spec.pin_count    = 2;
-        if (low.find("10x10") != std::string::npos) { out_spec.body_width_mm = 10.0; out_spec.body_height_mm = 10.0; }
-        else if (low.find("6.5x6.5") != std::string::npos) { out_spec.body_width_mm = 6.5; out_spec.body_height_mm = 6.5; }
+        if (low.find("10x10") != std::string::npos || low.find("1040") != std::string::npos) { out_spec.body_width_mm = 10.0; out_spec.body_height_mm = 10.0; }
+        else if (low.find("6.5x6.5") != std::string::npos || low.find("6045") != std::string::npos) { out_spec.body_width_mm = 6.5; out_spec.body_height_mm = 6.5; }
+        else if (low.find("5040") != std::string::npos || low.find("5x5") != std::string::npos) { out_spec.body_width_mm = 5.0; out_spec.body_height_mm = 5.0; }
+        else if (low.find("3015") != std::string::npos || low.find("3x3") != std::string::npos) { out_spec.body_width_mm = 3.0; out_spec.body_height_mm = 3.0; }
+        else if (low.find("2520") != std::string::npos || low.find("2.5x2") != std::string::npos) { out_spec.body_width_mm = 2.5; out_spec.body_height_mm = 2.0; }
+        else if (low.find("2016") != std::string::npos || low.find("2.0x1.6") != std::string::npos) { out_spec.body_width_mm = 2.0; out_spec.body_height_mm = 1.6; }
         else { out_spec.body_width_mm = 4.0; out_spec.body_height_mm = 4.0; }
         return true;
     }
@@ -293,22 +297,74 @@ bool TryInferFootprintSpecFromName(std::string_view fp_name, SynthFootprintSpec&
         out_spec.pitch_mm     = 2.50;
         return true;
     }
-    if (low.find("cp_elec") != std::string::npos || low.find("elec_6.3x5.4") != std::string::npos ||
-        (low.find("6.3x5.4") != std::string::npos && (low.find("cp") != std::string::npos || low.find("elec") != std::string::npos || low.find("cap") != std::string::npos)))
+    if (low.find("cp_elec") != std::string::npos || low.find("elec_4x5") != std::string::npos ||
+        low.find("elec_5x5") != std::string::npos || low.find("elec_6.3x") != std::string::npos ||
+        low.find("elec_8x10") != std::string::npos || low.find("elec_10x10") != std::string::npos ||
+        ((low.find("cp") != std::string::npos || low.find("elec") != std::string::npos || low.find("cap") != std::string::npos) &&
+         (low.find("4x5.4") != std::string::npos || low.find("5x5.4") != std::string::npos ||
+          low.find("6.3x5.4") != std::string::npos || low.find("6.3x7.7") != std::string::npos ||
+          low.find("8x10.5") != std::string::npos || low.find("10x10.5") != std::string::npos)))
     {
-        out_spec.package_type   = "cp_elec_63x54";
-        out_spec.pin_count      = 2;
-        out_spec.body_width_mm  = 6.60;
-        out_spec.body_height_mm = 6.60;
+        out_spec.package_type = "cp_elec_smd";
+        out_spec.pin_count    = 2;
+        if (low.find("10x10") != std::string::npos) { out_spec.body_width_mm = 10.30; out_spec.body_height_mm = 10.30; }
+        else if (low.find("8x10") != std::string::npos) { out_spec.body_width_mm = 8.30; out_spec.body_height_mm = 8.30; }
+        else if (low.find("4x5") != std::string::npos) { out_spec.body_width_mm = 4.30; out_spec.body_height_mm = 4.30; }
+        else if (low.find("5x5") != std::string::npos) { out_spec.body_width_mm = 5.30; out_spec.body_height_mm = 5.30; }
+        else { out_spec.body_width_mm = 6.60; out_spec.body_height_mm = 6.60; }
         return true;
     }
     if (low.find("cp_tant") != std::string::npos || low.find("tant_case") != std::string::npos ||
-        low.find("case-a") != std::string::npos || low.find("case_a") != std::string::npos)
+        low.find("case-a") != std::string::npos || low.find("case_a") != std::string::npos ||
+        low.find("case-b") != std::string::npos || low.find("case_b") != std::string::npos ||
+        low.find("case-c") != std::string::npos || low.find("case_c") != std::string::npos ||
+        low.find("case-d") != std::string::npos || low.find("case_d") != std::string::npos)
     {
-        out_spec.package_type   = "cp_tant_a";
-        out_spec.pin_count      = 2;
-        out_spec.body_width_mm  = 3.20;
-        out_spec.body_height_mm = 1.60;
+        out_spec.package_type = "cp_tant_smd";
+        out_spec.pin_count    = 2;
+        if (low.find("7343") != std::string::npos || low.find("cased") != std::string::npos || low.find("case-d") != std::string::npos || low.find("case_d") != std::string::npos)
+        {
+            out_spec.body_width_mm = 7.30; out_spec.body_height_mm = 4.30;
+        }
+        else if (low.find("6032") != std::string::npos || low.find("casec") != std::string::npos || low.find("case-c") != std::string::npos || low.find("case_c") != std::string::npos)
+        {
+            out_spec.body_width_mm = 6.00; out_spec.body_height_mm = 3.20;
+        }
+        else if (low.find("3528") != std::string::npos || low.find("caseb") != std::string::npos || low.find("case-b") != std::string::npos || low.find("case_b") != std::string::npos)
+        {
+            out_spec.body_width_mm = 3.50; out_spec.body_height_mm = 2.80;
+        }
+        else
+        {
+            out_spec.body_width_mm = 3.20; out_spec.body_height_mm = 1.60;
+        }
+        return true;
+    }
+    if (low.find("jumper") != std::string::npos || low.rfind("jmp_", 0) == 0 ||
+        low.rfind("jmp-", 0) == 0 || low.rfind("r_jmp", 0) == 0)
+    {
+        out_spec.pin_count = 2;
+        if (low.find("0402_0603") != std::string::npos || low.find("0402/0603") != std::string::npos)
+            out_spec.package_type = "jumper_0402_0603";
+        else if (low.find("0603_0805") != std::string::npos || low.find("0603/0805") != std::string::npos)
+            out_spec.package_type = "jumper_0603_0805";
+        else if (low.find("0805_1206") != std::string::npos || low.find("0805/1206") != std::string::npos)
+            out_spec.package_type = "jumper_0805_1206";
+        else if (low.find("0201") != std::string::npos)
+            out_spec.package_type = "jumper_0201";
+        else if (low.find("0402") != std::string::npos)
+            out_spec.package_type = "jumper_0402";
+        else if (low.find("0805") != std::string::npos)
+            out_spec.package_type = "jumper_0805";
+        else if (low.find("1206") != std::string::npos)
+            out_spec.package_type = "jumper_1206";
+        else
+            out_spec.package_type = "jumper_0603";
+        return true;
+    }
+    if (low.find("1210") != std::string::npos)
+    {
+        out_spec.package_type = "chip_1210";
         return true;
     }
     if (low.find("0201") != std::string::npos)
@@ -605,7 +661,8 @@ std::string SynthesizeFootprintVrml2Model(const SynthFootprintSpec&         raw_
     const std::string lowName = ToLowerAscii(fp_name);
     if (pkg == "crystal_3225" || pkg == "sw_smd_2p" ||
         pkg == "chip_0201" || pkg == "chip_0402" || pkg == "chip_0603" ||
-        pkg == "chip_0805" || pkg == "chip_1206" ||
+        pkg == "chip_0805" || pkg == "chip_1206" || pkg == "chip_1210" ||
+        pkg.rfind("jumper_", 0) == 0 ||
         pkg == "sod123" || pkg == "d_sma")
     {
         double bodyH = 0.55;
@@ -613,11 +670,12 @@ std::string SynthesizeFootprintVrml2Model(const SynthFootprintSpec&         raw_
         double bodyR = 0.16, bodyG = 0.17, bodyB = 0.20;
         double transp = 0.0;
 
-        if (pkg == "chip_0201") { bodyH = 0.30; }
-        else if (pkg == "chip_0402") { bodyH = 0.40; }
-        else if (pkg == "chip_0603") { bodyH = 0.55; }
-        else if (pkg == "chip_0805") { bodyH = 0.85; }
-        else if (pkg == "chip_1206") { bodyH = 1.05; }
+        if (pkg == "chip_0201" || pkg == "jumper_0201") { bodyH = 0.30; }
+        else if (pkg == "chip_0402" || pkg == "jumper_0402") { bodyH = 0.40; }
+        else if (pkg == "chip_0603" || pkg == "jumper_0603" || pkg == "jumper_0402_0603") { bodyH = 0.55; }
+        else if (pkg == "chip_0805" || pkg == "jumper_0805" || pkg == "jumper_0603_0805") { bodyH = 0.85; }
+        else if (pkg == "chip_1206" || pkg == "jumper_1206" || pkg == "jumper_0805_1206") { bodyH = 1.05; }
+        else if (pkg == "chip_1210") { bodyH = 1.35; }
         else if (pkg == "crystal_3225") { bodyH = 0.75; }
         else if (pkg == "d_sma" || pkg == "sod123") { bodyH = 1.35; }
 
@@ -850,11 +908,13 @@ std::string SynthesizeKiCadFootprintMod(
         const double bh = raw_spec.body_height_mm > 1.0 ? raw_spec.body_height_mm : bw;
         fab_w = bw;
         fab_h = bh;
-        const double pw = bw * 0.34;
-        const double ph = bh * 0.60;
-        const double px = bw * 0.38;
-        crtyd_w = bw + 2.0 * crtydMargin + 0.4;
-        crtyd_h = bh + 2.0 * crtydMargin;
+        // Datasheet-matched pads for compact molded 2016/2520/3015 and square 4020/5040/6045/1040 power inductors
+        const bool isCompactMolded = (bw <= 3.2);
+        const double pw = isCompactMolded ? (bw * (is_hd ? 0.30 : 0.34)) : (bw * 0.34);
+        const double ph = isCompactMolded ? (bh * (is_hd ? 0.80 : 0.86)) : (bh * 0.60);
+        const double px = isCompactMolded ? (bw * 0.38) : (bw * 0.38);
+        crtyd_w = std::max(bw, 2.0 * px + pw) + 2.0 * crtydMargin + (isCompactMolded ? 0.16 : 0.40);
+        crtyd_h = std::max(bh, ph) + 2.0 * crtydMargin;
         pads.push_back({pin_num(0), "smd", "roundrect", -px, 0.0, pw, ph, 0.0});
         pads.push_back({pin_num(1), "smd", "roundrect",  px, 0.0, pw, ph, 0.0});
     }
@@ -1041,38 +1101,61 @@ std::string SynthesizeKiCadFootprintMod(
         pads.push_back({pin_num(2), "smd", "roundrect",  1.10, -0.85, 1.20, 0.95, 0.0});
         pads.push_back({pin_num(3), "smd", "roundrect", -1.10, -0.85, 1.20, 0.95, 0.0});
     }
-    else if (pkg == "cp_elec_63x54")
+    else if (pkg == "cp_elec_smd" || pkg == "cp_elec_63x54")
     {
-        // SMD Aluminum Electrolytic Capacitor Ø6.3x5.4mm (Pin 1 = + left, Pin 2 = - right)
-        fab_w = 6.60; fab_h = 6.60;
-        crtyd_w = 8.80; crtyd_h = 7.40;
-        pads.push_back({pin_num(0), "smd", "roundrect", -2.50, 0.0, 2.60, 1.60, 0.0});
-        pads.push_back({pin_num(1), "smd", "roundrect",  2.50, 0.0, 2.60, 1.60, 0.0});
+        // Parameterized JEDEC/Panasonic/JIERR/ROQANG SMD Aluminum Electrolytic (D4, D5, D6.3, D8, D10; Pin 1 = + left)
+        const double base = raw_spec.body_width_mm > 3.5 ? raw_spec.body_width_mm : 6.60;
+        fab_w = base;
+        fab_h = base;
+        double padX = 2.50, padW = 2.60, padH = 1.60;
+        if (base <= 4.6)       { padX = 1.70; padW = 2.20; padH = 1.40; }  // Ø4.0 (4.3x4.3)
+        else if (base <= 5.6)  { padX = 1.90; padW = 2.40; padH = 1.50; }  // Ø5.0 (5.3x5.3)
+        else if (base <= 7.0)  { padX = 2.50; padW = 2.60; padH = 1.60; }  // Ø6.3 (6.6x6.6)
+        else if (base <= 8.8)  { padX = 3.30; padW = 3.50; padH = 1.90; }  // Ø8.0 (8.3x8.3)
+        else                   { padX = 4.20; padW = 4.00; padH = 2.10; }  // Ø10.0 (10.3x10.3)
+        crtyd_w = std::max(base, 2.0 * padX + padW) + 1.20;
+        crtyd_h = base + 0.80;
+        pads.push_back({pin_num(0), "smd", "roundrect", -padX, 0.0, padW, padH, 0.0});
+        pads.push_back({pin_num(1), "smd", "roundrect",  padX, 0.0, padW, padH, 0.0});
     }
-    else if (pkg == "cp_tant_a")
+    else if (pkg == "cp_tant_smd" || pkg == "cp_tant_a")
     {
-        // SMD Tantalum Capacitor EIA-3216-18 Case-A (Pin 1 = + anode left, Pin 2 = - cathode right)
-        fab_w = 3.20; fab_h = 1.60;
-        const double pitch = is_hd ? 2.70 : 2.90;
-        const double pw    = is_hd ? 0.95 : 1.10;
-        const double ph    = is_hd ? 1.15 : 1.30;
+        // Parameterized EIA SMD Tantalum Capacitor: Case A (3216), B (3528), C (6032), D (7343) (Pin 1 = + anode left)
+        fab_w = raw_spec.body_width_mm > 2.5 ? raw_spec.body_width_mm : 3.20;
+        fab_h = raw_spec.body_height_mm > 1.2 ? raw_spec.body_height_mm : 1.60;
+        double pitch = 2.90, pw = 1.10, ph = 1.30;
+        if (fab_w >= 6.8)       { pitch = is_hd ? 6.00 : 6.20; pw = is_hd ? 1.65 : 1.80; ph = is_hd ? 2.40 : 2.60; }  // Case D (7343)
+        else if (fab_w >= 5.2)  { pitch = is_hd ? 4.80 : 5.00; pw = is_hd ? 1.55 : 1.70; ph = is_hd ? 2.20 : 2.40; }  // Case C (6032)
+        else if (fab_h >= 2.3)  { pitch = is_hd ? 2.85 : 3.00; pw = is_hd ? 1.05 : 1.15; ph = is_hd ? 2.15 : 2.30; }  // Case B (3528)
+        else                    { pitch = is_hd ? 2.70 : 2.90; pw = is_hd ? 0.95 : 1.10; ph = is_hd ? 1.15 : 1.30; }  // Case A (3216)
         crtyd_w = std::max(fab_w, pitch + pw) + 2.0 * crtydMargin + 0.60;
         crtyd_h = std::max(fab_h, ph) + 2.0 * crtydMargin + 0.30;
         pads.push_back({pin_num(0), "smd", "roundrect", -pitch * 0.5, 0.0, pw, ph, 0.0});
         pads.push_back({pin_num(1), "smd", "roundrect",  pitch * 0.5, 0.0, pw, ph, 0.0});
     }
     else if (pkg == "crystal_3225" || pkg == "sw_smd_2p" ||
-             pkg == "chip_0201" || pkg == "chip_0402" || pkg == "chip_0603" || pkg == "chip_0805" || pkg == "chip_1206" ||
+             pkg.rfind("jumper_", 0) == 0 ||
+             pkg == "chip_0201" || pkg == "chip_0402" || pkg == "chip_0603" || pkg == "chip_0805" || pkg == "chip_1206" || pkg == "chip_1210" ||
              pkg == "sod123" || pkg == "sod323" || pkg == "d_sma")
     {
         double pitch = 1.65, pw = 0.80, ph = 0.95;
         if (pkg == "crystal_3225") { pitch = 2.20; pw = 1.20; ph = 1.80; fab_w = 3.2; fab_h = 2.5; crtyd_w = 3.9; crtyd_h = 3.0; }
         else if (pkg == "sw_smd_2p") { pitch = 4.00; pw = 1.20; ph = 1.60; fab_w = 3.5; fab_h = 2.6; crtyd_w = 5.6; crtyd_h = 3.4; }
+        // Close-gap 0R / solder-bridge jumper footprints (inner gap 0.14-0.24mm: easy 1-touch solder bridge + real 0R SMT compatible!)
+        else if (pkg == "jumper_0201")      { pitch = 0.50; pw = 0.36; ph = 0.36; fab_w = 0.60; fab_h = 0.30; }
+        else if (pkg == "jumper_0402")      { pitch = 0.86; pw = 0.68; ph = 0.62; fab_w = 1.00; fab_h = 0.50; }
+        else if (pkg == "jumper_0603")      { pitch = 1.24; pw = 1.04; ph = 0.95; fab_w = 1.60; fab_h = 0.80; }
+        else if (pkg == "jumper_0805")      { pitch = 1.56; pw = 1.34; ph = 1.40; fab_w = 2.00; fab_h = 1.25; }
+        else if (pkg == "jumper_1206")      { pitch = 2.16; pw = 1.92; ph = 1.75; fab_w = 3.20; fab_h = 1.60; }
+        else if (pkg == "jumper_0402_0603") { pitch = 1.24; pw = 1.06; ph = 0.90; fab_w = 1.60; fab_h = 0.80; }
+        else if (pkg == "jumper_0603_0805") { pitch = 1.54; pw = 1.34; ph = 1.30; fab_w = 2.00; fab_h = 1.25; }
+        else if (pkg == "jumper_0805_1206") { pitch = 2.16; pw = 1.94; ph = 1.65; fab_w = 3.20; fab_h = 1.60; }
         else if (pkg == "chip_0201") { pitch = is_hd ? 0.52 : 0.56; pw = is_hd ? 0.26 : 0.32; ph = is_hd ? 0.28 : 0.32; fab_w = 0.6; fab_h = 0.3; }
         else if (pkg == "chip_0402") { pitch = is_hd ? 0.92 : 1.00; pw = is_hd ? 0.46 : 0.56; ph = is_hd ? 0.52 : 0.62; fab_w = 1.0; fab_h = 0.5; }
         else if (pkg == "chip_0603") { pitch = is_hd ? 1.50 : 1.65; pw = is_hd ? 0.68 : 0.80; ph = is_hd ? 0.82 : 0.95; fab_w = 1.6; fab_h = 0.8; }
         else if (pkg == "chip_0805") { pitch = is_hd ? 1.85 : 2.00; pw = is_hd ? 0.85 : 1.00; ph = is_hd ? 1.15 : 1.30; fab_w = 2.0; fab_h = 1.25; }
         else if (pkg == "chip_1206") { pitch = is_hd ? 2.80 : 2.95; pw = is_hd ? 0.95 : 1.15; ph = is_hd ? 1.55 : 1.75; fab_w = 3.2; fab_h = 1.6; }
+        else if (pkg == "chip_1210") { pitch = is_hd ? 2.80 : 2.95; pw = is_hd ? 0.95 : 1.15; ph = is_hd ? 2.35 : 2.60; fab_w = 3.2; fab_h = 2.5; }
         else if (pkg == "d_sma") { pitch = 4.00; pw = 1.50; ph = 1.70; fab_w = 4.3; fab_h = 2.6; }
         else if (pkg == "sod323") { pitch = is_hd ? 2.05 : 2.15; pw = is_hd ? 0.65 : 0.80; ph = is_hd ? 0.60 : 0.70; fab_w = 1.7; fab_h = 1.25; }
         else { pitch = is_hd ? 3.15 : 3.30; pw = is_hd ? 1.00 : 1.20; ph = is_hd ? 1.00 : 1.20; fab_w = 2.7; fab_h = 1.6; }
@@ -1382,13 +1465,14 @@ std::string SynthesizeKiCadFootprintMod(
         ss << "\t(fp_circle (center 0 0) (end " << FormatCoordMm(fab_w * 0.5)
            << " 0) (stroke (width 0.08) (type solid)) (fill no) (layer \"F.Fab\"))\n";
     }
-    else if (pkg == "cp_elec_63x54")
+    else if (pkg == "cp_elec_smd" || pkg == "cp_elec_63x54")
     {
-        // SMD Aluminum Electrolytic Ø6.3x5.4mm: chamfered square base + Ø6.3mm cylinder on F.Fab,
+        // Parameterized SMD Aluminum Electrolytic: chamfered square base + cylinder on F.Fab,
         // clean chamfered silkscreen strictly outside pads + explicit '+' polarity cross on Pin 1 (-X) side.
-        const double f = fab_w * 0.5;
-        const double ch = 1.10;
-        ss << "\t(fp_circle (center 0 0) (end 3.15 0) (stroke (width 0.08) (type solid)) (fill no) (layer \"F.Fab\"))\n"
+        const double f    = fab_w * 0.5;
+        const double canR = std::max(1.5, f - 0.15);
+        const double ch   = std::clamp(fab_w * 0.16, 0.75, 1.50);
+        ss << "\t(fp_circle (center 0 0) (end " << FormatCoordMm(canR) << " 0) (stroke (width 0.08) (type solid)) (fill no) (layer \"F.Fab\"))\n"
            << "\t(fp_poly (pts (xy " << FormatCoordMm(-f + ch) << " " << FormatCoordMm(-f)
            << ") (xy " << FormatCoordMm(f) << " " << FormatCoordMm(-f)
            << ") (xy " << FormatCoordMm(f) << " " << FormatCoordMm(f)
@@ -1396,38 +1480,49 @@ std::string SynthesizeKiCadFootprintMod(
            << ") (xy " << FormatCoordMm(-f) << " " << FormatCoordMm(f - ch)
            << ") (xy " << FormatCoordMm(-f) << " " << FormatCoordMm(-f + ch)
            << ")) (stroke (width 0.08) (type solid)) (fill no) (layer \"F.Fab\"))\n";
-        const double s = 3.42;
-        const double sc = 1.07;
-        const double gapY = 1.15;  // Pad 1/2 Y extent is ±0.80 -> 0.35mm clean silk-to-pad clearance
+        const double s    = f + 0.12;
+        const double sc   = std::min(ch, s * 0.34);
+        const double padH = pads.empty() ? 1.60 : pads[0].height_mm;
+        const double gapY = std::min(s - sc - 0.05, padH * 0.5 + 0.32);
         ss << "\t(fp_line (start " << FormatCoordMm(-s + sc) << " " << FormatCoordMm(-s)
            << ") (end " << FormatCoordMm(s) << " " << FormatCoordMm(-s)
-           << ") (stroke (width 0.12) (type solid)) (layer \"F.SilkS\"))\n"
+           << ") (stroke (width 0.10) (type solid)) (layer \"F.SilkS\"))\n"
            << "\t(fp_line (start " << FormatCoordMm(-s + sc) << " " << FormatCoordMm(s)
            << ") (end " << FormatCoordMm(s) << " " << FormatCoordMm(s)
-           << ") (stroke (width 0.12) (type solid)) (layer \"F.SilkS\"))\n"
+           << ") (stroke (width 0.10) (type solid)) (layer \"F.SilkS\"))\n"
            << "\t(fp_line (start " << FormatCoordMm(-s) << " " << FormatCoordMm(-s + sc)
            << ") (end " << FormatCoordMm(-s + sc) << " " << FormatCoordMm(-s)
-           << ") (stroke (width 0.12) (type solid)) (layer \"F.SilkS\"))\n"
+           << ") (stroke (width 0.10) (type solid)) (layer \"F.SilkS\"))\n"
            << "\t(fp_line (start " << FormatCoordMm(-s) << " " << FormatCoordMm(s - sc)
            << ") (end " << FormatCoordMm(-s + sc) << " " << FormatCoordMm(s)
-           << ") (stroke (width 0.12) (type solid)) (layer \"F.SilkS\"))\n"
-           << "\t(fp_line (start " << FormatCoordMm(-s) << " " << FormatCoordMm(-s + sc)
-           << ") (end " << FormatCoordMm(-s) << " " << FormatCoordMm(-gapY)
-           << ") (stroke (width 0.12) (type solid)) (layer \"F.SilkS\"))\n"
-           << "\t(fp_line (start " << FormatCoordMm(-s) << " " << FormatCoordMm(gapY)
-           << ") (end " << FormatCoordMm(-s) << " " << FormatCoordMm(s - sc)
-           << ") (stroke (width 0.12) (type solid)) (layer \"F.SilkS\"))\n"
-           << "\t(fp_line (start " << FormatCoordMm(s) << " " << FormatCoordMm(-s)
+           << ") (stroke (width 0.10) (type solid)) (layer \"F.SilkS\"))\n";
+        if (s - sc > gapY + 0.10)
+        {
+            ss << "\t(fp_line (start " << FormatCoordMm(-s) << " " << FormatCoordMm(-s + sc)
+               << ") (end " << FormatCoordMm(-s) << " " << FormatCoordMm(-gapY)
+               << ") (stroke (width 0.10) (type solid)) (layer \"F.SilkS\"))\n"
+               << "\t(fp_line (start " << FormatCoordMm(-s) << " " << FormatCoordMm(gapY)
+               << ") (end " << FormatCoordMm(-s) << " " << FormatCoordMm(s - sc)
+               << ") (stroke (width 0.10) (type solid)) (layer \"F.SilkS\"))\n";
+        }
+        ss << "\t(fp_line (start " << FormatCoordMm(s) << " " << FormatCoordMm(-s)
            << ") (end " << FormatCoordMm(s) << " " << FormatCoordMm(-gapY)
-           << ") (stroke (width 0.12) (type solid)) (layer \"F.SilkS\"))\n"
+           << ") (stroke (width 0.10) (type solid)) (layer \"F.SilkS\"))\n"
            << "\t(fp_line (start " << FormatCoordMm(s) << " " << FormatCoordMm(gapY)
            << ") (end " << FormatCoordMm(s) << " " << FormatCoordMm(s)
-           << ") (stroke (width 0.12) (type solid)) (layer \"F.SilkS\"))\n"
-           // Explicit '+' polarity cross cleanly outside Pin 1 (-X) silkscreen wall and pad
-           << "\t(fp_line (start -4.25 -1.85) (end -3.65 -1.85) (stroke (width 0.15) (type solid)) (layer \"F.SilkS\"))\n"
-           << "\t(fp_line (start -3.95 -2.15) (end -3.95 -1.55) (stroke (width 0.15) (type solid)) (layer \"F.SilkS\"))\n";
+           << ") (stroke (width 0.10) (type solid)) (layer \"F.SilkS\"))\n";
+        // Explicit '+' polarity cross cleanly outside Pin 1 (-X) pad & chamfer wall
+        const double pad1Left = pads.empty() ? -s : (pads[0].x_mm - pads[0].width_mm * 0.5);
+        const double plusX    = std::min(-s - 0.52, pad1Left - 0.45);
+        const double plusY    = -(padH * 0.5 + 0.55);
+        ss << "\t(fp_line (start " << FormatCoordMm(plusX - 0.28) << " " << FormatCoordMm(plusY)
+           << ") (end " << FormatCoordMm(plusX + 0.28) << " " << FormatCoordMm(plusY)
+           << ") (stroke (width 0.14) (type solid)) (layer \"F.SilkS\"))\n"
+           << "\t(fp_line (start " << FormatCoordMm(plusX) << " " << FormatCoordMm(plusY - 0.28)
+           << ") (end " << FormatCoordMm(plusX) << " " << FormatCoordMm(plusY + 0.28)
+           << ") (stroke (width 0.14) (type solid)) (layer \"F.SilkS\"))\n";
     }
-    else if (pkg == "cp_tant_a")
+    else if (pkg == "cp_tant_smd" || pkg == "cp_tant_a")
     {
         // SMD Tantalum Case-A (3.2x1.6mm): Anode (+) U-bracket + '+' cross strictly outside Pad 1 (-X)
         ss << "\t(fp_rect (start " << FormatCoordMm(-fab_w * 0.5) << " " << FormatCoordMm(-fab_h * 0.5)
@@ -1474,7 +1569,8 @@ std::string SynthesizeKiCadFootprintMod(
            << ") (stroke (width 0.08) (type solid)) (fill no) (layer \"F.Fab\"))\n";
 
         // Fine 0.10 mm silkscreen cleanly outside pads (zero silk-on-pad)
-        if (pkg.rfind("chip_", 0) == 0 || pkg == "sod123" || pkg == "sod323" || pkg == "d_sma" || pkg == "power_ind")
+        if (pkg.rfind("chip_", 0) == 0 || pkg.rfind("jumper_", 0) == 0 ||
+            pkg == "sod123" || pkg == "sod323" || pkg == "d_sma" || pkg == "power_ind")
         {
             const bool isPolarized2Pin =
                 (pkg == "sod123" || pkg == "sod323" || pkg == "d_sma" ||

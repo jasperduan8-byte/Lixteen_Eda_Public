@@ -240,26 +240,55 @@ void LIXTEEN_WORKBENCH_HOST::InitializeCloudAccountAndSync()
         m_cloudAutoPushTimer = new wxTimer();
         m_cloudAutoPushTimer->Bind(wxEVT_TIMER, [this](wxTimerEvent&)
         {
-            if (m_cloudHostClosing.load()) return;
+            if (m_cloudHostClosing.load() || !IsCloudAccountSignedIn() || m_cloudSyncBusy.load())
+                return;
+            const auto cfg = GetCloudSyncSettings();
+            if (!cfg.auto_sync_enabled)
+                return;
+            // Skip redundant network uploads if local content has not changed since the last backup.
+            const EdaSyncPayload localPayload = CollectLocalCloudSyncPayload();
+            const std::string    contentHash  = ComputeEdaSyncPayloadContentHash(localPayload);
+            if (!m_cloudLocalSettingsDirty.load(std::memory_order_relaxed) &&
+                !cfg.last_synced_content_hash.empty() &&
+                contentHash == cfg.last_synced_content_hash)
+            {
+                return;
+            }
             TriggerCloudPushAsync(false, false, nullptr);
         });
     }
 
+    ConfigureCloudPeriodicPushTimer();
     notifyCloudUiStateChanged();
 
-    // Non-blocking startup Browser/Web profile refresh (avatar + nickname) & optional auto-pull
+    // Non-blocking startup profile refresh (avatar & nickname only).
+    // Cloud -> local EDA settings pull is strictly manual inside Account so local settings are never overwritten.
     const auto sess = GetCloudAccountSession();
-    const auto cfg  = GetCloudSyncSettings();
     if (sess.has_value() && !sess->session_token.empty())
     {
-        if (cfg.auto_sync_enabled && cfg.sync_on_startup)
-        {
-            TriggerCloudPullAsync(false, nullptr);
-        }
-        else
-        {
-            RefreshCloudAccountProfileAsync(nullptr);
-        }
+        RefreshCloudAccountProfileAsync(nullptr);
+    }
+}
+
+void LIXTEEN_WORKBENCH_HOST::ConfigureCloudPeriodicPushTimer()
+{
+    if (!m_cloudAutoPushTimer) return;
+    if (m_cloudHostClosing.load() || !IsCloudAccountSignedIn())
+    {
+        m_cloudAutoPushTimer->Stop();
+        return;
+    }
+    const auto cfg = GetCloudSyncSettings();
+    if (!cfg.auto_sync_enabled)
+    {
+        m_cloudAutoPushTimer->Stop();
+        return;
+    }
+    const int intervalMin = ClampCloudAutoPushIntervalMin(cfg.auto_push_interval_min);
+    const int intervalMs  = intervalMin * 60 * 1000;
+    if (!m_cloudAutoPushTimer->IsRunning() || m_cloudAutoPushTimer->GetInterval() != intervalMs)
+    {
+        m_cloudAutoPushTimer->Start(intervalMs, wxTIMER_CONTINUOUS);
     }
 }
 
@@ -331,19 +360,25 @@ void LIXTEEN_WORKBENCH_HOST::SetCloudAccountSession(const std::optional<CloudAcc
     }
 
     m_eventBus.Publish(ev);
+    ConfigureCloudPeriodicPushTimer();
     notifyCloudUiStateChanged();
 }
 
 void LIXTEEN_WORKBENCH_HOST::SetCloudSyncSettings(const CloudSyncSettings& aSettings, bool aPersist)
 {
+    CloudSyncSettings normalized = aSettings;
+    normalized.auto_push_interval_min = ClampCloudAutoPushIntervalMin(normalized.auto_push_interval_min);
+    normalized.sync_on_startup        = false;
+    normalized.auto_push_on_change    = false;
     {
         std::lock_guard<std::mutex> lock(m_cloudMutex);
-        m_cloudSyncSettings = aSettings;
+        m_cloudSyncSettings = normalized;
     }
     if (aPersist)
     {
-        SaveCloudSyncSettings(UserSettingsRootDir(), aSettings);
+        SaveCloudSyncSettings(UserSettingsRootDir(), normalized);
     }
+    ConfigureCloudPeriodicPushTimer();
     notifyCloudUiStateChanged();
 }
 
@@ -351,11 +386,9 @@ void LIXTEEN_WORKBENCH_HOST::ScheduleDebouncedCloudPush(const char* aReason)
 {
     (void)aReason;
     if (m_suppressAutoCloudPush || m_cloudHostClosing.load()) return;
-    if (!IsCloudAccountSignedIn()) return;
-    const auto cfg = GetCloudSyncSettings();
-    if (!cfg.auto_sync_enabled || !cfg.auto_push_on_change) return;
-    if (!m_cloudAutoPushTimer) return;
-    m_cloudAutoPushTimer->StartOnce(3000);
+    // Saving local preferences must apply locally only and NEVER immediately trigger cloud sync.
+    // Mark local state dirty so the next periodic backup cycle (default 1 hour) or manual upload backs it up.
+    m_cloudLocalSettingsDirty.store(true, std::memory_order_relaxed);
 }
 
 std::string LIXTEEN_WORKBENCH_HOST::GetCloudSyncStatusSummary() const
@@ -737,9 +770,10 @@ void LIXTEEN_WORKBENCH_HOST::TriggerCloudPushAsync(
         return;
     }
 
-    const CloudSyncSettings cfg     = GetCloudSyncSettings();
-    const std::string       syncUrl = ResolveActiveCloudSyncUrl();
-    const EdaSyncPayload    payload = CollectLocalCloudSyncPayload();
+    const CloudSyncSettings cfg         = GetCloudSyncSettings();
+    const std::string       syncUrl     = ResolveActiveCloudSyncUrl();
+    const EdaSyncPayload    payload     = CollectLocalCloudSyncPayload();
+    const std::string       contentHash = ComputeEdaSyncPayloadContentHash(payload);
     std::string             passphrase;
     if (cfg.encryption_mode == CloudSyncEncryptionMode::E2eePassphrase)
     {
@@ -781,7 +815,7 @@ void LIXTEEN_WORKBENCH_HOST::TriggerCloudPushAsync(
     notifyCloudUiStateChanged();
     joinCloudBgThread();
     m_cloudBgThread = std::thread(
-        [this, syncUrl, token, payload, encMode = cfg.encryption_mode, passphrase, expectedRev,
+        [this, syncUrl, token, payload, contentHash, encMode = cfg.encryption_mode, passphrase, expectedRev,
          aForceOverwrite, aInteractive, aOnDone = std::move(aOnDone)]() mutable
         {
             const CloudSyncOpResult res = PushEdaSyncOnline(
@@ -792,22 +826,24 @@ void LIXTEEN_WORKBENCH_HOST::TriggerCloudPushAsync(
                 return;
             }
             m_managerFrame->CallAfter(
-                [this, res, aInteractive, aOnDone = std::move(aOnDone)]()
+                [this, res, contentHash, aInteractive, aOnDone = std::move(aOnDone)]()
                 {
                     m_cloudSyncBusy.store(false);
                     if (m_cloudHostClosing.load()) return;
 
                     if (res.ok)
                     {
-                        auto updated                     = GetCloudSyncSettings();
-                        updated.last_synced_revision     = res.remote_revision;
-                        updated.last_synced_at_iso       = res.remote_exported_at_iso.empty()
-                                                               ? FormatCurrentUtcIso8601()
-                                                               : res.remote_exported_at_iso;
-                        updated.last_synced_fingerprint  = res.fingerprint;
+                        auto updated                       = GetCloudSyncSettings();
+                        updated.last_synced_revision       = res.remote_revision;
+                        updated.last_synced_at_iso         = res.remote_exported_at_iso.empty()
+                                                                 ? FormatCurrentUtcIso8601()
+                                                                 : res.remote_exported_at_iso;
+                        updated.last_synced_fingerprint    = res.fingerprint;
                         updated.last_synced_payload_sha256 = res.payload_sha256_hex;
-                        m_cloudSyncConflict              = false;
-                        m_cloudLastStatusText            = res.message;
+                        updated.last_synced_content_hash   = contentHash;
+                        m_cloudLocalSettingsDirty.store(false, std::memory_order_relaxed);
+                        m_cloudSyncConflict                = false;
+                        m_cloudLastStatusText              = res.message;
                         SetCloudSyncSettings(updated, true);
                     }
                     else if (res.status == CloudSyncStatusKind::Unauthorized)
@@ -986,6 +1022,8 @@ void LIXTEEN_WORKBENCH_HOST::TriggerCloudPullAsync(
                                                                  : res.remote_exported_at_iso;
                         updated.last_synced_fingerprint    = res.fingerprint;
                         updated.last_synced_payload_sha256 = res.payload_sha256_hex;
+                        updated.last_synced_content_hash   = ComputeEdaSyncPayloadContentHash(*res.payload);
+                        m_cloudLocalSettingsDirty.store(false, std::memory_order_relaxed);
                         m_cloudSyncConflict                = false;
                         m_cloudLastStatusText              = applySummary.empty() ? res.message : applySummary;
                         SetCloudSyncSettings(updated, true);

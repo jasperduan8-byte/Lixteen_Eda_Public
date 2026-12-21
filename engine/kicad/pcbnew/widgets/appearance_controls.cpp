@@ -19,6 +19,7 @@
  */
 
 #include <widgets/appearance_controls.h>
+#include "appearance_nets_widgets.h"
 
 #include <bitmaps.h>
 #include <board.h>
@@ -29,6 +30,7 @@
 #include <pad.h>
 #include <pcb_track.h>
 #include <eda_list_dialog.h>
+#include <eda_pattern_match.h>
 #include <string_utils.h>
 #include <footprint_edit_frame.h>
 #include <confirm.h>
@@ -423,11 +425,13 @@ private:
         if( !baseBg.IsOk() )
             baseBg = wxColour( 255, 255, 255 );
 
-        const std::uint32_t baseRgba = baseBg.GetRGBA();
+        const std::uint32_t baseRgba   = baseBg.GetRGBA();
+        const int           fontTenths = LixteenGetUiFontTenths();
         const int           flags = ( m_expanded ? 1 : 0 ) | ( m_hovered ? 2 : 0 ) | ( m_checkHovered ? 4 : 0 );
 
         if( m_cachedHeaderBmp.IsOk() && m_cachedHeaderSz == sz && m_cachedBaseBgRgba == baseRgba
-            && m_cachedVis == m_visibleCount && m_cachedTot == m_totalCount && m_cachedFlags == flags )
+            && m_cachedFontTenths == fontTenths && m_cachedVis == m_visibleCount
+            && m_cachedTot == m_totalCount && m_cachedFlags == flags )
         {
             dc.DrawBitmap( m_cachedHeaderBmp, 0, 0, false );
             return;
@@ -479,13 +483,12 @@ private:
         const wxRect checkRect( checkX, ( sz.y - checkSide ) / 2, checkSide, checkSide );
 
         const wxString badge     = wxString::Format( wxS( "%d/%d" ), m_visibleCount, m_totalCount );
-        wxFont         badgeFont = GetFont();
-        if( badgeFont.GetPointSize() > 9 )
-            badgeFont.SetPointSize( 9 );
+        const wxFont   badgeFont = LixteenScaleFontForMemoryDC(
+                this, memDc, LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BADGE_MICRO, wxFONTWEIGHT_SEMIBOLD ) );
         memDc.SetFont( badgeFont );
         const wxSize badgeExt = memDc.GetTextExtent( badge );
         const int    pillW    = badgeExt.x + FromDIP( 10 );
-        const int    pillH    = std::min( sz.y - FromDIP( 6 ), badgeExt.y + FromDIP( 4 ) );
+        const int    pillH    = std::min( sz.y - FromDIP( 4 ), badgeExt.y + FromDIP( 4 ) );
         const int    pillX    = std::max( FromDIP( 30 ), checkX - FromDIP( 8 ) - pillW );
         const int    pillY    = ( sz.y - pillH ) / 2;
 
@@ -499,8 +502,8 @@ private:
         memDc.SetTextForeground( mutedCol );
         memDc.DrawText( badge, pillX + ( pillW - badgeExt.x ) / 2, pillY + ( pillH - badgeExt.y ) / 2 );
 
-        wxFont titleFont = GetFont();
-        titleFont.SetWeight( wxFONTWEIGHT_BOLD );
+        const wxFont titleFont = LixteenScaleFontForMemoryDC(
+                this, memDc, LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BODY_SECONDARY, wxFONTWEIGHT_BOLD ) );
         memDc.SetFont( titleFont );
         memDc.SetTextForeground( titleCol );
         const wxSize titleExt  = memDc.GetTextExtent( m_title );
@@ -529,6 +532,7 @@ private:
         m_cachedHeaderBmp  = std::move( bmp );
         m_cachedHeaderSz   = sz;
         m_cachedBaseBgRgba = baseRgba;
+        m_cachedFontTenths = fontTenths;
         m_cachedVis        = m_visibleCount;
         m_cachedTot        = m_totalCount;
         m_cachedFlags      = flags;
@@ -546,6 +550,7 @@ private:
     wxBitmap      m_cachedHeaderBmp;
     wxSize        m_cachedHeaderSz;
     std::uint32_t m_cachedBaseBgRgba = 0;
+    int           m_cachedFontTenths = 0;
     int           m_cachedVis        = -1;
     int           m_cachedTot        = -1;
     int           m_cachedFlags      = -1;
@@ -600,10 +605,7 @@ private:
             dc.DrawLine( FromDIP( 6 ), FromDIP( 3 ), sz.x - FromDIP( 6 ), FromDIP( 3 ) );
         }
 
-        wxFont hdrFont = GetFont();
-        hdrFont.SetWeight( wxFONTWEIGHT_BOLD );
-        if( hdrFont.GetPointSize() > 9 )
-            hdrFont.SetPointSize( 9 );
+        const wxFont hdrFont = LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_BOLD );
         dc.SetFont( hdrFont );
         dc.SetTextForeground( labelCol );
 
@@ -766,10 +768,8 @@ private:
             dc.DrawRoundedRectangle( 0, 0, sz.x, sz.y, radius );
         }
 
-        wxFont btnFont = GetFont();
-        if( btnFont.GetPointSize() > 8 )
-            btnFont.SetPointSize( 8 );
-        btnFont.SetWeight( m_accent ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL );
+        const wxFont btnFont = LixteenMakeRoleFont(
+                LIXTEEN_FONT_ROLE::BADGE_MICRO, m_accent ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL );
         dc.SetFont( btnFont );
         dc.SetTextForeground( textCol );
 
@@ -1239,6 +1239,11 @@ APPEARANCE_CONTROLS::APPEARANCE_CONTROLS( PCB_BASE_FRAME* aParent, wxWindow* aFo
     // Add direct "+ 新建网络类" button right beside the Netclasses gear icon
     if( wxSizer* ncHdrSizer = m_btnConfigureNetClasses->GetContainingSizer() )
     {
+        m_netclassCountPill = new wxStaticText( m_panelNetclasses, wxID_ANY, wxS( "0" ) );
+        m_netclassCountPill->SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BADGE_MICRO, wxFONTWEIGHT_SEMIBOLD ) );
+        m_netclassCountPill->SetForegroundColour( uiPal.textSecondary );
+        ncHdrSizer->Insert( 1, m_netclassCountPill, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 6 ) );
+
         m_btnAddNetClass = new BITMAP_BUTTON( m_panelNetclasses, wxID_ANY, wxDefaultPosition, wxDefaultSize, 0 );
         m_btnAddNetClass->SetBitmap( KiBitmapBundle( BITMAPS::small_plus ) );
         m_btnAddNetClass->SetPadding( 2 );
@@ -1249,8 +1254,20 @@ APPEARANCE_CONTROLS::APPEARANCE_CONTROLS( PCB_BASE_FRAME* aParent, wxWindow* aFo
                     promptCreateNewNetclass();
                     passOnFocus();
                 } );
-        ncHdrSizer->Insert( 1, m_btnAddNetClass, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
+        ncHdrSizer->Insert( 2, m_btnAddNetClass, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4 );
     }
+
+    setupCompactFooterPresetsUi();
+    if( !m_isFpEditor )
+        setupModernNetsUi();
+
+    LixteenRegisterFloatingOverlayDismisser(
+            this,
+            []( void* aTag )
+            {
+                if( auto* self = static_cast<APPEARANCE_CONTROLS*>( aTag ) )
+                    self->dismissNetAutocompletePopup();
+            } );
 
     // Replace cramped edge-hugging Win32 wxNotebook tabs with a clean Sequoia segmented switcher
     {
@@ -1437,7 +1454,20 @@ APPEARANCE_CONTROLS::APPEARANCE_CONTROLS( PCB_BASE_FRAME* aParent, wxWindow* aFo
 
 APPEARANCE_CONTROLS::~APPEARANCE_CONTROLS()
 {
-    m_frame->Unbind( EDA_LANG_CHANGED, &APPEARANCE_CONTROLS::OnLanguageChanged, this );
+    if( m_alive )
+        m_alive->store( false );
+
+    LixteenUnregisterFloatingOverlayDismisser( this );
+
+    if( m_netAutocompletePopup )
+    {
+        m_netAutocompletePopup->HidePopup();
+        m_netAutocompletePopup->Destroy();
+        m_netAutocompletePopup = nullptr;
+    }
+
+    if( m_frame )
+        m_frame->Unbind( EDA_LANG_CHANGED, &APPEARANCE_CONTROLS::OnLanguageChanged, this );
 
     delete m_iconProvider;
 }
@@ -1523,107 +1553,77 @@ void APPEARANCE_CONTROLS::createControls()
                                          Thaw();
                                      } );
 
-    // Create net display options
+    // Create net display options (compact Sequoia segmented pills — zero clipping at narrow widths)
 
     m_paneNetDisplayOptions = new WX_COLLAPSIBLE_PANE( m_panelNetsAndClasses, wxID_ANY,
                                                        _( "Net Display Options" ) );
     m_paneNetDisplayOptions->Collapse();
     m_paneNetDisplayOptions->SetBackgroundColour( m_layerPanelColour );
 
-    wxWindow* netDisplayPane = m_paneNetDisplayOptions->GetPane();
+    wxWindow*   netDisplayPane         = m_paneNetDisplayOptions->GetPane();
+    netDisplayPane->SetBackgroundColour( m_layerPanelColour );
     wxBoxSizer* netDisplayOptionsSizer = new wxBoxSizer( wxVERTICAL );
 
-    //// Net color mode
-
-    hotkey = PCB_ACTIONS::netColorModeCycle.GetHotKey();
-
-    if( hotkey )
-        msg = wxString::Format( _( "Net colors (%s):" ), KeyNameFromKeyCode( hotkey ) );
-    else
-        msg = _( "Net colors:" );
-
-    m_txtNetDisplayTitle = new wxStaticText( netDisplayPane, wxID_ANY, msg );
-    m_txtNetDisplayTitle->SetFont( infoFont );
-    m_txtNetDisplayTitle->Wrap( -1 );
-    m_txtNetDisplayTitle->SetToolTip( _( "Choose when to show net and netclass colors" ) );
-
-    netDisplayOptionsSizer->Add( m_txtNetDisplayTitle, 0, wxEXPAND | wxBOTTOM | wxLEFT, 2 );
-
-    wxBoxSizer* netColorSizer = new wxBoxSizer( wxHORIZONTAL );
-
+    // Keep legacy radio controls hidden & synced for full state compatibility
     m_rbNetColorAll = new KI_MAC_RADIOBUTTON( netDisplayPane, wxID_ANY, _( "All" ), wxDefaultPosition,
-                                                 wxDefaultSize, wxRB_GROUP );
-    m_rbNetColorAll->SetFont( infoFont );
-    m_rbNetColorAll->SetToolTip( _( "Net and netclass colors are shown on all copper items" ) );
-
-    netColorSizer->Add( m_rbNetColorAll, 0, wxRIGHT, 5 );
-    netColorSizer->AddStretchSpacer();
-
+                                              wxDefaultSize, wxRB_GROUP );
     m_rbNetColorRatsnest = new KI_MAC_RADIOBUTTON( netDisplayPane, wxID_ANY, _( "Ratsnest" ) );
-    m_rbNetColorRatsnest->SetFont( infoFont );
+    m_rbNetColorOff      = new KI_MAC_RADIOBUTTON( netDisplayPane, wxID_ANY, _( "None" ) );
     m_rbNetColorRatsnest->SetValue( true );
-    m_rbNetColorRatsnest->SetToolTip( _( "Net and netclass colors are shown on the ratsnest only" ) );
-
-    netColorSizer->Add( m_rbNetColorRatsnest, 0, wxRIGHT, 5 );
-    netColorSizer->AddStretchSpacer();
-
-    m_rbNetColorOff = new KI_MAC_RADIOBUTTON( netDisplayPane, wxID_ANY, _( "None" ) );
-    m_rbNetColorOff->SetFont( infoFont );
-    m_rbNetColorOff->SetToolTip( _( "Net and netclass colors are not shown" ) );
-
-    netColorSizer->Add( m_rbNetColorOff, 0, 0, 5 );
-
-    netDisplayOptionsSizer->Add( netColorSizer, 0, wxEXPAND | wxBOTTOM, 5 );
-
-    //// Ratsnest display
-
-    hotkey = PCB_ACTIONS::ratsnestModeCycle.GetHotKey();
-
-    if( hotkey )
-        msg = wxString::Format( _( "Ratsnest display (%s):" ), KeyNameFromKeyCode( hotkey ) );
-    else
-        msg = _( "Ratsnest display:" );
-
-    m_txtRatsnestVisibility = new wxStaticText( netDisplayPane, wxID_ANY, msg );
-    m_txtRatsnestVisibility->SetFont( infoFont );
-    m_txtRatsnestVisibility->Wrap( -1 );
-    m_txtRatsnestVisibility->SetToolTip( _( "Choose which ratsnest lines to display" ) );
-
-    netDisplayOptionsSizer->Add( m_txtRatsnestVisibility, 0, wxEXPAND | wxBOTTOM | wxLEFT, 2 );
-
-    wxBoxSizer* ratsnestDisplayModeSizer = new wxBoxSizer( wxHORIZONTAL );
+    m_rbNetColorAll->Hide();
+    m_rbNetColorRatsnest->Hide();
+    m_rbNetColorOff->Hide();
 
     m_rbRatsnestAllLayers = new KI_MAC_RADIOBUTTON( netDisplayPane, wxID_ANY, _( "All" ),
-                                                       wxDefaultPosition, wxDefaultSize, wxRB_GROUP );
-    m_rbRatsnestAllLayers->SetFont( infoFont );
-    m_rbRatsnestAllLayers->SetValue( true );
-    m_rbRatsnestAllLayers->SetToolTip( _( "Show ratsnest lines to items on all layers" ) );
-
-    ratsnestDisplayModeSizer->Add( m_rbRatsnestAllLayers, 0, wxRIGHT, 5 );
-    ratsnestDisplayModeSizer->AddStretchSpacer();
-
+                                                    wxDefaultPosition, wxDefaultSize, wxRB_GROUP );
     m_rbRatsnestVisLayers = new KI_MAC_RADIOBUTTON( netDisplayPane, wxID_ANY, _( "Visible layers" ) );
-    m_rbRatsnestVisLayers->SetFont( infoFont );
-    m_rbRatsnestVisLayers->SetToolTip( _( "Show ratsnest lines to items on visible layers" ) );
+    m_rbRatsnestNone      = new KI_MAC_RADIOBUTTON( netDisplayPane, wxID_ANY, _( "None" ) );
+    m_rbRatsnestAllLayers->SetValue( true );
+    m_rbRatsnestAllLayers->Hide();
+    m_rbRatsnestVisLayers->Hide();
+    m_rbRatsnestNone->Hide();
 
-    ratsnestDisplayModeSizer->Add( m_rbRatsnestVisLayers, 0, wxRIGHT, 5 );
-    ratsnestDisplayModeSizer->AddStretchSpacer();
+    //// Row 1: Net color mode
+    auto* netColorRow = new wxBoxSizer( wxHORIZONTAL );
+    m_txtNetDisplayTitle = new wxStaticText( netDisplayPane, wxID_ANY, wxString::FromUTF8( "网络颜色" ) );
+    m_txtNetDisplayTitle->SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_NORMAL ) );
+    m_txtNetDisplayTitle->SetMinSize( FromDIP( wxSize( 52, -1 ) ) );
+    m_txtNetDisplayTitle->SetToolTip( wxString::FromUTF8( "选择何时在画布上显示网络与网络类的自定义颜色" ) );
 
-    m_rbRatsnestNone = new KI_MAC_RADIOBUTTON( netDisplayPane, wxID_ANY, _( "None" ) );
-    m_rbRatsnestNone->SetFont( infoFont );
-    m_rbRatsnestNone->SetToolTip( _( "Hide all ratsnest lines" ) );
+    m_segNetColorMode = new LixteenMiniSegmentedControl(
+            netDisplayPane,
+            { wxString::FromUTF8( "所有" ), wxString::FromUTF8( "飞线" ), wxString::FromUTF8( "无" ) },
+            [this]( int aIdx ) { applyNetColorModeIndex( aIdx ); } );
+    m_segNetColorMode->SetSelectedIndex( 1, false );
+    m_segNetColorMode->SetToolTip( wxString::FromUTF8( "所有：全部铜皮与飞线均着色 · 飞线：仅飞线着色 · 无：不显示网络自定义色" ) );
 
-    ratsnestDisplayModeSizer->Add( m_rbRatsnestNone, 0, 0, 5 );
+    netColorRow->Add( m_txtNetDisplayTitle, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 6 ) );
+    netColorRow->Add( m_segNetColorMode, 1, wxALIGN_CENTER_VERTICAL );
+    netDisplayOptionsSizer->Add( netColorRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP( 5 ) );
 
-    netDisplayOptionsSizer->Add( ratsnestDisplayModeSizer, 0, wxEXPAND | wxBOTTOM, 5 );
+    //// Row 2: Ratsnest display mode
+    auto* ratsnestRow = new wxBoxSizer( wxHORIZONTAL );
+    m_txtRatsnestVisibility = new wxStaticText( netDisplayPane, wxID_ANY, wxString::FromUTF8( "飞线显示" ) );
+    m_txtRatsnestVisibility->SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_NORMAL ) );
+    m_txtRatsnestVisibility->SetMinSize( FromDIP( wxSize( 52, -1 ) ) );
+    m_txtRatsnestVisibility->SetToolTip( wxString::FromUTF8( "控制飞线的显示范围" ) );
 
-    ////
+    m_segRatsnestMode = new LixteenMiniSegmentedControl(
+            netDisplayPane,
+            { wxString::FromUTF8( "所有" ), wxString::FromUTF8( "可见层" ), wxString::FromUTF8( "无" ) },
+            [this]( int aIdx ) { applyRatsnestModeIndex( aIdx ); } );
+    m_segRatsnestMode->SetSelectedIndex( 0, false );
+    m_segRatsnestMode->SetToolTip( wxString::FromUTF8( "所有：显示全部飞线 · 可见层：仅显示可见层的飞线 · 无：隐藏全部飞线" ) );
+
+    ratsnestRow->Add( m_txtRatsnestVisibility, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 6 ) );
+    ratsnestRow->Add( m_segRatsnestMode, 1, wxALIGN_CENTER_VERTICAL );
+    netDisplayOptionsSizer->Add( ratsnestRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP( 4 ) );
 
     netDisplayPane->SetSizer( netDisplayOptionsSizer );
     netDisplayPane->Layout();
     netDisplayOptionsSizer->Fit( netDisplayPane );
 
-    m_netsTabOuterSizer->Add( m_paneNetDisplayOptions, 0, wxEXPAND | wxTOP, 5 );
+    m_netsTabOuterSizer->Add( m_paneNetDisplayOptions, 0, wxEXPAND | wxTOP | wxLEFT | wxRIGHT, FromDIP( 6 ) );
 
     m_paneNetDisplayOptions->Bind( WX_COLLAPSIBLE_PANE_CHANGED,
                                    [&]( wxCommandEvent& aEvent )
@@ -1698,6 +1698,13 @@ void APPEARANCE_CONTROLS::idleFocusHandler( wxIdleEvent& aEvent )
 
 void APPEARANCE_CONTROLS::OnSetFocus( wxFocusEvent& aEvent )
 {
+    if( ( m_netSearchCtrl && m_netSearchCtrl->HasFocus() )
+        || ( m_netListView && m_netListView->HasFocus() ) )
+    {
+        aEvent.Skip();
+        return;
+    }
+
 #ifdef __WXMSW__
     // In wxMSW, buttons won't process events unless they have focus, so we'll let it take the
     // focus and give it back to the parent in the button event handler.
@@ -1920,6 +1927,9 @@ void APPEARANCE_CONTROLS::OnBoardChanged()
         return;
 
     m_netsGrid->ClearSelection();
+    m_activeNetclassFilter.clear();
+    if( m_netListView )
+        m_netListView->ClearSelection();
 
     Freeze();
     rebuildLayers();
@@ -1961,6 +1971,9 @@ void APPEARANCE_CONTROLS::OnNetVisibilityChanged( int aNetCode, bool aVisibility
         m_netsTable->SetValueAsBool( row, NET_GRID_TABLE::COL_VISIBILITY, aVisibility );
         m_netsGrid->ForceRefresh();
     }
+
+    if( m_netListView )
+        m_netListView->UpdateNetVisibility( aNetCode, aVisibility );
 }
 
 
@@ -2168,18 +2181,33 @@ void APPEARANCE_CONTROLS::OnDarkModeToggle()
     {
         if( !pair.second )
             continue;
+        const bool     activeFilter = ( !m_activeNetclassFilter.IsEmpty() && m_activeNetclassFilter == pair.first );
+        const wxColour rowBg        = activeFilter ? uiPal.accentBlueSoftBg : m_layerPanelColour;
         if( pair.second->ctl_panel )
-            pair.second->ctl_panel->SetBackgroundColour( m_layerPanelColour );
+        {
+            pair.second->ctl_panel->SetBackgroundColour( rowBg );
+            pair.second->ctl_panel->Refresh( false );
+        }
         if( pair.second->ctl_text )
-            pair.second->ctl_text->SetForegroundColour( rowFg );
+            pair.second->ctl_text->SetForegroundColour( activeFilter ? uiPal.accentBlueSoftFg : rowFg );
+        if( pair.second->ctl_count )
+        {
+            pair.second->ctl_count->SetForegroundColour( uiPal.textSecondary );
+            pair.second->ctl_count->SetBackgroundColour( rowBg );
+            pair.second->ctl_count->Refresh( false );
+        }
         if( pair.second->ctl_color )
             pair.second->ctl_color->OnDarkModeToggle();
+        if( pair.second->ctl_dot_swatch )
+            pair.second->ctl_dot_swatch->SetSurfaceBg( rowBg );
         if( pair.second->ctl_visibility )
         {
-            pair.second->ctl_visibility->SetBackgroundColour( m_layerPanelColour );
+            pair.second->ctl_visibility->SetBackgroundColour( rowBg );
             pair.second->ctl_visibility->Refresh();
         }
     }
+
+    updateModernNetsTheme();
 
     syncLayerCategoryHeaders();
     OnLayerChanged();       // Update selected highlighting
@@ -2417,9 +2445,21 @@ void APPEARANCE_CONTROLS::UpdateDisplayOptions()
 
     switch( options.m_NetColorMode )
     {
-    case NET_COLOR_MODE::ALL:      m_rbNetColorAll->SetValue( true );      break;
-    case NET_COLOR_MODE::RATSNEST: m_rbNetColorRatsnest->SetValue( true ); break;
-    case NET_COLOR_MODE::OFF:      m_rbNetColorOff->SetValue( true );      break;
+    case NET_COLOR_MODE::ALL:
+        m_rbNetColorAll->SetValue( true );
+        if( m_segNetColorMode )
+            m_segNetColorMode->SetSelectedIndex( 0, false );
+        break;
+    case NET_COLOR_MODE::RATSNEST:
+        m_rbNetColorRatsnest->SetValue( true );
+        if( m_segNetColorMode )
+            m_segNetColorMode->SetSelectedIndex( 1, false );
+        break;
+    case NET_COLOR_MODE::OFF:
+        m_rbNetColorOff->SetValue( true );
+        if( m_segNetColorMode )
+            m_segNetColorMode->SetSelectedIndex( 2, false );
+        break;
     }
 
     m_cbFlipBoard->SetValue( m_frame->GetDisplayOptions().m_FlipBoardView );
@@ -2429,11 +2469,23 @@ void APPEARANCE_CONTROLS::UpdateDisplayOptions()
         if( PCBNEW_SETTINGS* cfg = m_frame->GetPcbNewSettings() )
         {
             if( !cfg->m_Display.m_ShowGlobalRatsnest )
+            {
                 m_rbRatsnestNone->SetValue( true );
+                if( m_segRatsnestMode )
+                    m_segRatsnestMode->SetSelectedIndex( 2, false );
+            }
             else if( cfg->m_Display.m_RatsnestMode == RATSNEST_MODE::ALL )
+            {
                 m_rbRatsnestAllLayers->SetValue( true );
+                if( m_segRatsnestMode )
+                    m_segRatsnestMode->SetSelectedIndex( 0, false );
+            }
             else
+            {
                 m_rbRatsnestVisLayers->SetValue( true );
+                if( m_segRatsnestMode )
+                    m_segRatsnestMode->SetSelectedIndex( 1, false );
+            }
 
             wxASSERT( m_objectSettingsMap.count( LAYER_RATSNEST ) );
             APPEARANCE_SETTING* ratsnest = m_objectSettingsMap.at( LAYER_RATSNEST );
@@ -3130,6 +3182,9 @@ void APPEARANCE_CONTROLS::selectTabInternal( int aTab )
         return;
 
     m_activeTabIndex = aTab;
+    if( aTab != 2 )
+        dismissNetAutocompletePopup();
+
     if( auto* tb = dynamic_cast<AppearanceSegmentedTabBar*>( m_tabBar ) )
         tb->SetSelectedIndex( aTab );
 
@@ -3146,6 +3201,16 @@ void APPEARANCE_CONTROLS::selectTabInternal( int aTab )
         m_pagesHost->Refresh( false );
     }
     Layout();
+
+    if( !m_isFpEditor && aTab == 2 && m_netsTabSplitter && !m_netsSplitterInited )
+    {
+        const int h = m_netsTabSplitter->GetClientSize().y;
+        if( h > FromDIP( 220 ) )
+        {
+            m_netsSplitterInited = true;
+            m_netsTabSplitter->SetSashPosition( static_cast<int>( h * 0.56 ) );
+        }
+    }
 }
 
 
@@ -3818,12 +3883,22 @@ void APPEARANCE_CONTROLS::rebuildNets()
     COLOR_SETTINGS* theme   = m_frame->GetColorSettings();
     COLOR4D         bgColor = theme->GetColor( LAYER_PCB_BACKGROUND );
 
-    m_staticTextNets->SetLabel( _( "Nets" ) );
-    m_staticTextNetClasses->SetLabel( _( "Net Classes" ) );
+    m_staticTextNets->SetLabel( wxString::FromUTF8( "网络" ) );
+    m_staticTextNetClasses->SetLabel( wxString::FromUTF8( "网络类" ) );
+    m_staticTextNets->SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BODY_SECONDARY, wxFONTWEIGHT_BOLD ) );
+    m_staticTextNetClasses->SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BODY_SECONDARY, wxFONTWEIGHT_BOLD ) );
 
     std::shared_ptr<NET_SETTINGS>& netSettings = board->GetDesignSettings().m_NetSettings;
 
     const std::set<wxString>& hiddenClasses = m_frame->Prj().GetLocalSettings().m_HiddenNetclasses;
+    const LIXTEEN_UI_PALETTE& uiPal         = LixteenGetActiveUiPalette();
+
+    // If active netclass filter points to a deleted netclass, reset it cleanly
+    if( !m_activeNetclassFilter.IsEmpty() && m_activeNetclassFilter != NETCLASS::Default
+        && !netSettings->HasNetclass( m_activeNetclassFilter ) )
+    {
+        m_activeNetclassFilter.clear();
+    }
 
     m_netclassSettings.clear();
     m_netclassSettingsMap.clear();
@@ -3862,9 +3937,14 @@ void APPEARANCE_CONTROLS::rebuildNets()
                 APPEARANCE_SETTING* setting = m_netclassSettings.back().get();
                 m_netclassSettingsMap[name] = setting;
 
+                const bool     isFiltered = ( !m_activeNetclassFilter.IsEmpty() && m_activeNetclassFilter == name );
+                const wxColour rowBg      = isFiltered ? uiPal.accentBlueSoftBg : m_layerPanelColour;
+                const wxColour rowFg      = isFiltered ? uiPal.accentBlueSoftFg : uiPal.textPrimary;
+                const wxColour metaFg     = uiPal.textSecondary;
+
                 setting->ctl_panel = new wxPanel( m_netclassScrolledWindow, aId, wxDefaultPosition,
                                                   wxDefaultSize, wxTAB_TRAVERSAL | wxCLIP_CHILDREN );
-                setting->ctl_panel->SetBackgroundColour( m_layerPanelColour );
+                setting->ctl_panel->SetBackgroundColour( rowBg );
                 wxBoxSizer* sizer = new wxBoxSizer( wxHORIZONTAL );
                 setting->ctl_panel->SetSizer( sizer );
 
@@ -3872,64 +3952,116 @@ void APPEARANCE_CONTROLS::rebuildNets()
                                         ? netSettings->GetNetClassByName( name )->GetPcbColor()
                                         : COLOR4D::UNSPECIFIED;
 
-                setting->ctl_color = new COLOR_SWATCH( setting->ctl_panel, color, aId, bgColor,
-                                                       COLOR4D::UNSPECIFIED, SWATCH_SMALL );
-                setting->ctl_color->SetToolTip( wxString::FromUTF8(
-                        "网络类自定义着色（灰白格 = 未着色/默认）：双击或中键设置高亮色，右键清除" ) );
-
-                setting->ctl_color->Bind( COLOR_SWATCH_CHANGED,
-                                          &APPEARANCE_CONTROLS::onNetclassColorChanged, this );
-
-                // Default netclass can't have an override color
-                if( isDefaultClass )
-                    setting->ctl_color->Hide();
+                // Style A hollow-ring / solid-dot color swatch (zero checkerboard!)
+                if( !isDefaultClass )
+                {
+                    setting->ctl_dot_swatch = new LixteenNetColorDotSwatch(
+                            setting->ctl_panel, color, bgColor,
+                            wxString::Format( wxString::FromUTF8( "网络类「%s」着色" ), name ),
+                            [this, name]( const COLOR4D& aNewCol )
+                            {
+                                applyNetclassColorDirect( name, aNewCol );
+                            } );
+                    setting->ctl_dot_swatch->SetSurfaceBg( rowBg );
+                    setting->ctl_dot_swatch->SetToolTip( wxString::FromUTF8(
+                            "点击选择网络类高亮色（空心圆环 = 默认未着色，右键查看更多）" ) );
+                }
 
                 setting->ctl_visibility = new BITMAP_TOGGLE( setting->ctl_panel, aId,
                                                              m_visibleBitmapBundle,
                                                              m_notVisibileBitmapBundle,
                                                              !hiddenClasses.count( name ) );
-                setting->ctl_visibility->SetBackgroundColour( m_layerPanelColour );
+                setting->ctl_visibility->SetBackgroundColour( rowBg );
 
                 wxString tip;
                 tip.Printf( _( "Show or hide ratsnest for nets in %s" ), name );
                 setting->ctl_visibility->SetToolTip( tip );
 
                 setting->ctl_text = new wxStaticText( setting->ctl_panel, aId, name );
-                setting->ctl_text->SetFont( m_rowFont );
+                setting->ctl_text->SetFont( LixteenMakeRoleFont(
+                        LIXTEEN_FONT_ROLE::BODY_SECONDARY,
+                        isFiltered ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL ) );
                 setting->ctl_text->Wrap( -1 );
-
-                const bool     layerDark = ( 0.299 * m_layerPanelColour.Red() + 0.587 * m_layerPanelColour.Green() + 0.114 * m_layerPanelColour.Blue() ) < 128.0;
-                const wxColour rowFg     = layerDark ? wxColour( 242, 242, 247 ) : wxColour( 29, 29, 31 );
-                const wxColour metaFg    = layerDark ? wxColour( 148, 163, 184 ) : wxColour( 100, 116, 139 );
                 setting->ctl_text->SetForegroundColour( rowFg );
                 setting->ctl_text->SetToolTip( isDefaultClass
-                        ? wxString::FromUTF8( "默认网络类（未归入其他类的网络）· 双击可快速新建自定义网络类" )
-                        : wxString::FromUTF8( "双击管理成员（将网络加入或移出该网络类）· 右键查看更多操作" ) );
+                        ? wxString::FromUTF8( "默认网络类 · 单击筛选上方网络（再点取消）· 双击快速新建网络类" )
+                        : wxString::FromUTF8( "单击筛选上方网络（再点取消）· 双击管理成员 · 右键查看更多操作" ) );
 
                 const int memberCnt = classMemberCounts.count( name ) ? classMemberCounts.at( name ) : 0;
                 auto* countLbl = new wxStaticText( setting->ctl_panel, aId,
                                                    wxString::Format( wxString::FromUTF8( "%d 网" ), memberCnt ) );
-                wxFont cntFont = m_rowFont;
-                cntFont.SetPointSize( std::max( 8, cntFont.GetPointSize() - 1 ) );
-                countLbl->SetFont( cntFont );
+                setting->ctl_count = countLbl;
+                countLbl->SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BADGE_MICRO, wxFONTWEIGHT_NORMAL ) );
                 countLbl->SetForegroundColour( metaFg );
                 countLbl->SetToolTip( setting->ctl_text->GetToolTipText() );
 
                 int flags = wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM;
 
-                sizer->Add( setting->ctl_color, 0, flags | wxRESERVE_SPACE_EVEN_IF_HIDDEN, FromDIP( 2 ) );
-                sizer->AddSpacer( 7 );
+                if( setting->ctl_dot_swatch )
+                    sizer->Add( setting->ctl_dot_swatch, 0, flags | wxLEFT, FromDIP( 2 ) );
+                else
+                    sizer->AddSpacer( FromDIP( 20 ) );
+
+                sizer->AddSpacer( FromDIP( 5 ) );
                 sizer->Add( setting->ctl_visibility, 0, flags, FromDIP( 2 ) );
-                sizer->AddSpacer( 5 );
+                sizer->AddSpacer( FromDIP( 5 ) );
                 sizer->Add( setting->ctl_text, 1, flags, FromDIP( 2 ) );
                 sizer->Add( countLbl, 0, flags | wxRIGHT, FromDIP( 6 ) );
 
-                m_netclassOuterSizer->Add( setting->ctl_panel, 0, wxEXPAND, 5 );
-                m_netclassOuterSizer->AddSpacer( 2 );
+                m_netclassOuterSizer->Add( setting->ctl_panel, 0, wxEXPAND, 0 );
+                m_netclassOuterSizer->AddSpacer( FromDIP( 2 ) );
 
                 setting->ctl_visibility->Bind( TOGGLE_CHANGED,
                                                &APPEARANCE_CONTROLS::onNetclassVisibilityChanged,
                                                this );
+
+                // Single-click toggles quick filter on the Nets list above
+                auto clickFilterHandler =
+                        [this, name]( wxMouseEvent& aEvt )
+                        {
+                            m_activeNetclassFilter = ( m_activeNetclassFilter == name ) ? wxString() : name;
+                            applyNetFilterAndMeta( false );
+                            // Update row highlight styling without tearing down rows
+                            const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
+                            for( const auto& [ncName, s] : m_netclassSettingsMap )
+                            {
+                                if( !s )
+                                    continue;
+                                const bool     act = ( !m_activeNetclassFilter.IsEmpty() && m_activeNetclassFilter == ncName );
+                                const wxColour bg  = act ? pal.accentBlueSoftBg : m_layerPanelColour;
+                                if( s->ctl_panel )
+                                {
+                                    s->ctl_panel->SetBackgroundColour( bg );
+                                    s->ctl_panel->Refresh( false );
+                                }
+                                if( s->ctl_text )
+                                {
+                                    s->ctl_text->SetForegroundColour( act ? pal.accentBlueSoftFg : pal.textPrimary );
+                                    s->ctl_text->SetFont( LixteenMakeRoleFont(
+                                            LIXTEEN_FONT_ROLE::BODY_SECONDARY,
+                                            act ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL ) );
+                                    s->ctl_text->Refresh( false );
+                                }
+                                if( s->ctl_count )
+                                {
+                                    s->ctl_count->SetBackgroundColour( bg );
+                                    s->ctl_count->Refresh( false );
+                                }
+                                if( s->ctl_panel )
+                                    s->ctl_panel->Layout();
+                                if( s->ctl_dot_swatch )
+                                    s->ctl_dot_swatch->SetSurfaceBg( bg );
+                                if( s->ctl_visibility )
+                                {
+                                    s->ctl_visibility->SetBackgroundColour( bg );
+                                    s->ctl_visibility->Refresh( false );
+                                }
+                            }
+                            aEvt.Skip();
+                        };
+                setting->ctl_panel->Bind( wxEVT_LEFT_UP, clickFilterHandler );
+                setting->ctl_text->Bind( wxEVT_LEFT_UP, clickFilterHandler );
+                countLbl->Bind( wxEVT_LEFT_UP, clickFilterHandler );
 
                 auto dclickHandler =
                         [this, name, isDefaultClass]( wxMouseEvent& )
@@ -3945,18 +4077,20 @@ void APPEARANCE_CONTROLS::rebuildNets()
                 countLbl->Bind( wxEVT_LEFT_DCLICK, dclickHandler );
 
                 auto menuHandler =
-                        [&, name, isDefaultClass]( wxMouseEvent& aEvent )
+                        [this, name, isDefaultClass]( wxMouseEvent& )
                         {
                             wxMenu menu;
                             buildNetClassMenu( menu, isDefaultClass, name );
 
                             m_contextMenuNetclass = name;
+                            LixteenPrepareWindowForPopupMenu( this );
                             PopupMenu( &menu );
                         };
 
                 setting->ctl_panel->Bind( wxEVT_RIGHT_DOWN, menuHandler );
                 setting->ctl_visibility->Bind( wxEVT_RIGHT_DOWN, menuHandler );
-                setting->ctl_color->Bind( wxEVT_RIGHT_DOWN, menuHandler );
+                if( setting->ctl_dot_swatch )
+                    setting->ctl_dot_swatch->Bind( wxEVT_RIGHT_DOWN, menuHandler );
                 setting->ctl_text->Bind( wxEVT_RIGHT_DOWN, menuHandler );
                 countLbl->Bind( wxEVT_RIGHT_DOWN, menuHandler );
             };
@@ -3979,59 +4113,29 @@ void APPEARANCE_CONTROLS::rebuildNets()
         appendNetclass( idx++, netSettings->GetNetclasses().at( name ) );
     }
 
-    int      hotkey;
-    wxString msg;
+    if( m_netclassCountPill )
+        m_netclassCountPill->SetLabel( wxString::Format( wxS( "%zu" ), names.size() + 1 ) );
 
-    m_paneNetDisplayOptions->SetLabel( _( "Net Display Options" ) );
-
-    hotkey = PCB_ACTIONS::netColorModeCycle.GetHotKey();
-
-    if( hotkey )
-        msg = wxString::Format( _( "Net colors (%s):" ), KeyNameFromKeyCode( hotkey ) );
-    else
-        msg = _( "Net colors:" );
-
-    m_txtNetDisplayTitle->SetLabel( msg );
-    m_txtNetDisplayTitle->SetToolTip( _( "Choose when to show net and netclass colors" ) );
-
-    m_rbNetColorAll->SetLabel( _( "All" ) );
-    m_rbNetColorAll->SetToolTip( _( "Net and netclass colors are shown on all copper items" ) );
-
-    m_rbNetColorRatsnest->SetLabel( _( "Ratsnest" ) );
-    m_rbNetColorRatsnest->SetToolTip( _( "Net and netclass colors are shown on the ratsnest only" ) );
-
-    m_rbNetColorOff->SetLabel( _( "None" ) );
-    m_rbNetColorOff->SetToolTip( _( "Net and netclass colors are not shown" ) );
-
-    hotkey = PCB_ACTIONS::ratsnestModeCycle.GetHotKey();
-
-    if( hotkey )
-        msg = wxString::Format( _( "Ratsnest display (%s):" ), KeyNameFromKeyCode( hotkey ) );
-    else
-        msg = _( "Ratsnest display:" );
-
-    m_txtRatsnestVisibility->SetLabel( msg );
-    m_txtRatsnestVisibility->SetToolTip( _( "Choose which ratsnest lines to display" ) );
-
-    m_rbRatsnestAllLayers->SetLabel( _( "All" ) );
-    m_rbRatsnestAllLayers->SetToolTip( _( "Show ratsnest lines to items on all layers" ) );
-
-    m_rbRatsnestVisLayers->SetLabel( _( "Visible layers" ) );
-    m_rbRatsnestVisLayers->SetToolTip( _( "Show ratsnest lines to items on visible layers" ) );
-
-    m_rbRatsnestNone->SetLabel( _( "None" ) );
-    m_rbRatsnestNone->SetToolTip( _( "Hide all ratsnest lines" ) );
+    m_paneNetDisplayOptions->SetLabel( wxString::FromUTF8( "网络显示选项" ) );
+    if( m_txtNetDisplayTitle )
+        m_txtNetDisplayTitle->SetLabel( wxString::FromUTF8( "网络颜色" ) );
+    if( m_txtRatsnestVisibility )
+        m_txtRatsnestVisibility->SetLabel( wxString::FromUTF8( "飞线显示" ) );
 
     m_netclassOuterSizer->Layout();
+    m_netclassScrolledWindow->FitInside();
 
     m_netsTable->Rebuild();
+    syncNetsListFromBoard();
     m_panelNets->GetSizer()->Layout();
+    m_panelNetclasses->GetSizer()->Layout();
 }
 
 
 void APPEARANCE_CONTROLS::rebuildLayerPresetsWidget( bool aReset )
 {
-    m_presetsLabel->SetLabel( wxString::Format( _( "Presets (%s+Tab):" ), KeyNameFromKeyCode( PRESET_SWITCH_KEY ) ) );
+    m_presetsLabel->SetLabel( wxString::Format( wxString::FromUTF8( "预设 (%s+Tab)" ),
+                                                KeyNameFromKeyCode( PRESET_SWITCH_KEY ) ) );
 
     m_cbLayerPresets->Clear();
 
@@ -4361,7 +4465,7 @@ void APPEARANCE_CONTROLS::doApplyLayerPreset( const LAYER_PRESET& aPreset )
 
 void APPEARANCE_CONTROLS::rebuildViewportsWidget()
 {
-    m_viewportsLabel->SetLabel( wxString::Format( _( "Viewports (%s+Tab):" ),
+    m_viewportsLabel->SetLabel( wxString::Format( wxString::FromUTF8( "视角 (%s+Tab)" ),
                                                   KeyNameFromKeyCode( VIEWPORT_SWITCH_KEY ) ) );
 
     m_cbViewports->Clear();
@@ -4877,6 +4981,9 @@ void APPEARANCE_CONTROLS::showNetclass( const wxString& aClassName, bool aShow )
 
             if( row >= 0 )
                 m_netsTable->SetValueAsBool( row, NET_GRID_TABLE::COL_VISIBILITY, aShow );
+
+            if( m_netListView )
+                m_netListView->UpdateNetVisibility( net->GetNetCode(), aShow );
         }
     }
 
@@ -4969,8 +5076,11 @@ void APPEARANCE_CONTROLS::onRatsnestMode( wxCommandEvent& aEvent )
             editframe->SetElementVisibility( LAYER_RATSNEST, cfg->m_Display.m_ShowGlobalRatsnest );
 
         editframe->OnDisplayOptionsChanged();
-        editframe->GetCanvas()->RedrawRatsnest();
-        editframe->GetCanvas()->Refresh();
+        if( editframe->GetCanvas() )
+        {
+            editframe->GetCanvas()->RedrawRatsnest();
+            editframe->GetCanvas()->Refresh();
+        }
     }
 
     passOnFocus();
@@ -5016,7 +5126,11 @@ void APPEARANCE_CONTROLS::onNetclassContextMenu( wxCommandEvent& aEvent )
 
         case ID_SET_NET_COLOR:
         {
-            if( setting )
+            if( setting && setting->ctl_dot_swatch )
+            {
+                setting->ctl_dot_swatch->OpenColorPickerPopup();
+            }
+            else if( setting && setting->ctl_color )
             {
                 setting->ctl_color->GetNewSwatchColor();
 
@@ -5029,6 +5143,7 @@ void APPEARANCE_CONTROLS::onNetclassContextMenu( wxCommandEvent& aEvent )
                 }
 
                 view->UpdateAllLayersColor();
+                syncNetsListFromBoard();
             }
 
             break;
@@ -5038,12 +5153,16 @@ void APPEARANCE_CONTROLS::onNetclassContextMenu( wxCommandEvent& aEvent )
         {
             if( setting )
             {
-                setting->ctl_color->SetSwatchColor( COLOR4D( 0, 0, 0, 0 ), true );
+                if( setting->ctl_dot_swatch )
+                    setting->ctl_dot_swatch->SetSwatchColor( COLOR4D::UNSPECIFIED, false );
+                if( setting->ctl_color )
+                    setting->ctl_color->SetSwatchColor( COLOR4D( 0, 0, 0, 0 ), true );
 
                 netSettings->GetNetClassByName( m_contextMenuNetclass )->SetPcbColor( COLOR4D::UNSPECIFIED );
                 netSettings->RecomputeEffectiveNetclasses();
 
                 view->UpdateAllLayersColor();
+                syncNetsListFromBoard();
             }
 
             break;
@@ -5056,12 +5175,16 @@ void APPEARANCE_CONTROLS::onNetclassContextMenu( wxCommandEvent& aEvent )
                 std::shared_ptr<NETCLASS> nc = netSettings->GetNetClassByName( m_contextMenuNetclass );
                 const KIGFX::COLOR4D ncColor = nc->GetSchematicColor();
 
-                setting->ctl_color->SetSwatchColor( ncColor, true );
+                if( setting->ctl_dot_swatch )
+                    setting->ctl_dot_swatch->SetSwatchColor( ncColor, false );
+                if( setting->ctl_color )
+                    setting->ctl_color->SetSwatchColor( ncColor, true );
 
                 netSettings->GetNetClassByName( m_contextMenuNetclass )->SetPcbColor( ncColor );
                 netSettings->RecomputeEffectiveNetclasses();
 
                 view->UpdateAllLayersColor();
+                syncNetsListFromBoard();
             }
 
             break;
@@ -5071,10 +5194,10 @@ void APPEARANCE_CONTROLS::onNetclassContextMenu( wxCommandEvent& aEvent )
         {
             if( !m_contextMenuNetclass.IsEmpty() )
             {
+                bool first = true;
                 runOnNetsOfClass( m_contextMenuNetclass,
                         [&]( NETINFO_ITEM* aItem )
                         {
-                            static bool first = true;
                             int code = aItem->GetNetCode();
 
                             if( first )
@@ -5204,7 +5327,7 @@ bool APPEARANCE_CONTROLS::IsTogglingNetclassRatsnestVisibility()
 }
 
 
-void APPEARANCE_CONTROLS::promptCreateNewNetclass()
+void APPEARANCE_CONTROLS::promptCreateNewNetclass( const std::vector<wxString>& aPreselectedNets )
 {
     BOARD* board = m_frame ? m_frame->GetBoard() : nullptr;
     if( !board )
@@ -5214,14 +5337,26 @@ void APPEARANCE_CONTROLS::promptCreateNewNetclass()
     if( !netSettings )
         return;
 
+    const bool   hasPreselected = !aPreselectedNets.empty();
+    wxString     suggestedName;
+    wxString     suggestedWildcard;
+    if( hasPreselected )
+        LixteenSuggestNetclassFromNames( aPreselectedNets, suggestedName, suggestedWildcard );
+
     const std::shared_ptr<NETCLASS> defNc = netSettings->GetDefaultNetclass();
     const double defWidthMm = defNc && defNc->HasTrackWidth() ? pcbIUScale.IUTomm( defNc->GetTrackWidth() ) : 0.25;
     const double defClearMm = defNc && defNc->HasClearance()  ? pcbIUScale.IUTomm( defNc->GetClearance() )  : 0.20;
     const double defViaDiaMm   = defNc && defNc->HasViaDiameter() ? pcbIUScale.IUTomm( defNc->GetViaDiameter() ) : 0.60;
     const double defViaDrillMm = defNc && defNc->HasViaDrill()    ? pcbIUScale.IUTomm( defNc->GetViaDrill() )    : 0.30;
 
-    wxDialog dlg( m_frame, wxID_ANY, wxString::FromUTF8( "新建网络类" ),
-                  wxDefaultPosition, FromDIP( wxSize( 390, 310 ) ),
+    const wxString dlgTitle = hasPreselected
+                                      ? wxString::Format(
+                                                wxString::FromUTF8( "将已选 %zu 条网络新建为网络类" ),
+                                                aPreselectedNets.size() )
+                                      : wxString::FromUTF8( "新建网络类" );
+
+    wxDialog dlg( m_frame, wxID_ANY, dlgTitle,
+                  wxDefaultPosition, FromDIP( wxSize( 440, hasPreselected ? 430 : 330 ) ),
                   wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER );
 
     auto* root = new wxBoxSizer( wxVERTICAL );
@@ -5235,9 +5370,94 @@ void APPEARANCE_CONTROLS::promptCreateNewNetclass()
         form->Add( aCtrl, 1, wxEXPAND | wxALIGN_CENTER_VERTICAL );
     };
 
-    auto* nameCtrl = new wxTextCtrl( &dlg, wxID_ANY, wxEmptyString );
-    nameCtrl->SetHint( wxString::FromUTF8( "如 Power_5V / USB_Diff / HighCurrent" ) );
+    auto* nameCtrl = new wxTextCtrl( &dlg, wxID_ANY, suggestedName );
+    nameCtrl->SetHint( wxString::FromUTF8( "如 PL_DDR4_DQ / Power_5V / HighSpeed" ) );
     addRow( "网络类名称", nameCtrl );
+
+    // Membership assignment mode (shown when creating from selected nets)
+    int                          assignMode        = 0; // 0 = exact selected, 1 = wildcard rule
+    LixteenMiniSegmentedControl* assignModeSeg     = nullptr;
+    wxTextCtrl*                  wildcardCtrl      = nullptr;
+    wxStaticText*                wildcardCountLbl  = nullptr;
+    wxPanel*                     wildcardRowPanel  = nullptr;
+
+    if( hasPreselected )
+    {
+        assignModeSeg = new LixteenMiniSegmentedControl(
+                &dlg,
+                { wxString::Format( wxString::FromUTF8( "精确加入 (%zu 网)" ), aPreselectedNets.size() ),
+                  wxString::FromUTF8( "通配符自动归类" ) },
+                nullptr );
+        addRow( "成员归类方式", assignModeSeg );
+
+        wildcardRowPanel = new wxPanel( &dlg, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE );
+        auto* wcSz = new wxBoxSizer( wxHORIZONTAL );
+        wildcardCtrl = new wxTextCtrl( wildcardRowPanel, wxID_ANY, suggestedWildcard );
+        wildcardCtrl->SetHint( wxString::FromUTF8( "例如 PL_DDR4_DQ* 或 13N37*" ) );
+        wildcardCountLbl = new wxStaticText( wildcardRowPanel, wxID_ANY, wxEmptyString );
+        wildcardCountLbl->SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_SEMIBOLD ) );
+        wcSz->Add( wildcardCtrl, 1, wxEXPAND | wxRIGHT, FromDIP( 6 ) );
+        wcSz->Add( wildcardCountLbl, 0, wxALIGN_CENTER_VERTICAL );
+        wildcardRowPanel->SetSizer( wcSz );
+
+        auto* wcLabel = new wxStaticText( &dlg, wxID_ANY, wxString::FromUTF8( "通配符规则" ) );
+        form->Add( wcLabel, 0, wxALIGN_CENTER_VERTICAL | wxALIGN_RIGHT );
+        form->Add( wildcardRowPanel, 1, wxEXPAND | wxALIGN_CENTER_VERTICAL );
+        wcLabel->Hide();
+        wildcardRowPanel->Hide();
+
+        auto updateWildcardPreview = [board, wildcardCtrl, wildcardCountLbl, wildcardRowPanel]()
+        {
+            const wxString pat = wildcardCtrl->GetValue().Trim( true ).Trim( false );
+            int            cnt = 0;
+            if( !pat.IsEmpty() )
+            {
+                EDA_COMBINED_MATCHER matcher( pat, CTX_NETCLASS );
+                for( NETINFO_ITEM* net : board->GetNetInfo() )
+                {
+                    if( net && net->GetNetCode() > 0 && !net->GetNetname().IsEmpty()
+                        && !net->GetNetname().StartsWith( wxS( "unconnected-(" ) )
+                        && matcher.Find( net->GetNetname() ) )
+                    {
+                        ++cnt;
+                    }
+                }
+            }
+            wildcardCountLbl->SetLabel( wxString::Format( wxString::FromUTF8( "匹配 %d 网" ), cnt ) );
+            wildcardRowPanel->Layout();
+        };
+        updateWildcardPreview();
+        wildcardCtrl->Bind( wxEVT_TEXT, [updateWildcardPreview]( wxCommandEvent& ) { updateWildcardPreview(); } );
+
+        assignModeSeg->SetOnSelect(
+                [&assignMode, wcLabel, wildcardRowPanel, &dlg, updateWildcardPreview]( int aIdx )
+                {
+                    assignMode = aIdx;
+                    const bool isWild = ( aIdx == 1 );
+                    wcLabel->Show( isWild );
+                    wildcardRowPanel->Show( isWild );
+                    if( isWild )
+                        updateWildcardPreview();
+                    dlg.Layout();
+                } );
+
+        // Compact preview of selected nets
+        wxString previewStr;
+        const size_t showN = std::min<size_t>( 4, aPreselectedNets.size() );
+        for( size_t i = 0; i < showN; ++i )
+        {
+            if( i > 0 )
+                previewStr += wxS( ", " );
+            previewStr += aPreselectedNets[i];
+        }
+        if( aPreselectedNets.size() > showN )
+            previewStr += wxString::Format( wxString::FromUTF8( " 等共 %zu 条网络" ), aPreselectedNets.size() );
+
+        auto* previewLbl = new wxStaticText( &dlg, wxID_ANY, previewStr );
+        previewLbl->SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_NORMAL ) );
+        previewLbl->Wrap( FromDIP( 290 ) );
+        addRow( "已选网络", previewLbl );
+    }
 
     auto* widthCtrl = new wxTextCtrl( &dlg, wxID_ANY, wxString::Format( wxS( "%.3f" ), defWidthMm ) );
     addRow( "走线宽度 (mm)", widthCtrl );
@@ -5258,11 +5478,13 @@ void APPEARANCE_CONTROLS::promptCreateNewNetclass()
     COLOR_SETTINGS* theme   = m_frame->GetColorSettings();
     const COLOR4D   bgColor = theme ? theme->GetColor( LAYER_PCB_BACKGROUND ) : COLOR4D::BLACK;
     auto* colorRow = new wxBoxSizer( wxHORIZONTAL );
-    auto* colorSwatch = new COLOR_SWATCH( &dlg, COLOR4D::UNSPECIFIED, wxID_ANY, bgColor,
-                                          COLOR4D::UNSPECIFIED, SWATCH_SMALL );
-    colorSwatch->SetToolTip( wxString::FromUTF8( "双击或中键选择网络类高亮颜色（留空跟随默认）" ) );
-    auto* colorHint = new wxStaticText( &dlg, wxID_ANY, wxString::FromUTF8( "双击色块可选自定义高亮色（可选）" ) );
-    colorRow->Add( colorSwatch, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 8 ) );
+    auto* colorDot = new LixteenNetColorDotSwatch(
+            &dlg, COLOR4D::UNSPECIFIED, bgColor, wxString::FromUTF8( "网络类高亮颜色" ),
+            []( const COLOR4D& ) {} );
+    colorDot->SetToolTip( wxString::FromUTF8( "点击选择网络类预设高亮颜色（空心环 = 跟随默认）" ) );
+    auto* colorHint = new wxStaticText( &dlg, wxID_ANY, wxString::FromUTF8( "点击圆环选择预设高亮色（可选）" ) );
+    colorHint->SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_NORMAL ) );
+    colorRow->Add( colorDot, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 8 ) );
     colorRow->Add( colorHint, 1, wxALIGN_CENTER_VERTICAL );
     form->Add( new wxStaticText( &dlg, wxID_ANY, wxString::FromUTF8( "高亮颜色" ) ),
                0, wxALIGN_CENTER_VERTICAL | wxALIGN_RIGHT );
@@ -5271,8 +5493,8 @@ void APPEARANCE_CONTROLS::promptCreateNewNetclass()
     root->Add( form, 0, wxEXPAND | wxALL, FromDIP( 14 ) );
 
     auto* openMembersCb = new wxCheckBox( &dlg, wxID_ANY,
-                                          wxString::FromUTF8( "创建后立即打开「添加网络到此网络类」窗口" ) );
-    openMembersCb->SetValue( true );
+                                          wxString::FromUTF8( "创建后打开「管理网络类成员」微调窗口" ) );
+    openMembersCb->SetValue( !hasPreselected );
     root->Add( openMembersCb, 0, wxLEFT | wxRIGHT | wxBOTTOM, FromDIP( 14 ) );
 
     auto* errLbl = new wxStaticText( &dlg, wxID_ANY, wxEmptyString );
@@ -5284,7 +5506,9 @@ void APPEARANCE_CONTROLS::promptCreateNewNetclass()
 
     auto* btnRow   = new wxBoxSizer( wxHORIZONTAL );
     auto* cancelBn = new wxButton( &dlg, wxID_CANCEL, wxString::FromUTF8( "取消" ) );
-    auto* okBn     = new wxButton( &dlg, wxID_OK, wxString::FromUTF8( "创建网络类" ) );
+    auto* okBn     = new wxButton( &dlg, wxID_OK,
+                                   hasPreselected ? wxString::FromUTF8( "创建并归类" )
+                                                  : wxString::FromUTF8( "创建网络类" ) );
     okBn->SetDefault();
     btnRow->AddStretchSpacer( 1 );
     btnRow->Add( cancelBn, 0, wxRIGHT, FromDIP( 8 ) );
@@ -5292,11 +5516,17 @@ void APPEARANCE_CONTROLS::promptCreateNewNetclass()
     root->Add( btnRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP( 14 ) );
 
     dlg.SetSizer( root );
-    dlg.SetMinSize( FromDIP( wxSize( 370, 290 ) ) );
+    dlg.SetMinSize( FromDIP( wxSize( 410, hasPreselected ? 380 : 300 ) ) );
     dlg.Layout();
     dlg.CentreOnParent();
     LixteenApplyRecursiveDialogTheme( &dlg, true );
+    if( colorDot )
+        colorDot->SetSurfaceBg( dlg.GetBackgroundColour() );
+    if( assignModeSeg )
+        assignModeSeg->SetSurfaceBg( dlg.GetBackgroundColour() );
     nameCtrl->SetFocus();
+    if( !suggestedName.IsEmpty() )
+        nameCtrl->SelectAll();
 
     wxString createdName;
     okBn->Bind( wxEVT_BUTTON, [&]( wxCommandEvent& )
@@ -5318,6 +5548,18 @@ void APPEARANCE_CONTROLS::promptCreateNewNetclass()
             nameCtrl->SetFocus();
             return;
         }
+        if( hasPreselected && assignMode == 1 && wildcardCtrl )
+        {
+            const wxString pat = wildcardCtrl->GetValue().Trim( true ).Trim( false );
+            if( pat.IsEmpty() )
+            {
+                errLbl->SetLabel( wxString::FromUTF8( "请输入通配符匹配规则（例如 PL_DDR4_*）。" ) );
+                errLbl->Show();
+                dlg.Layout();
+                wildcardCtrl->SetFocus();
+                return;
+            }
+        }
 
         double wMm = defWidthMm, cMm = defClearMm, vdMm = defViaDiaMm, vrMm = defViaDrillMm;
         widthCtrl->GetValue().ToDouble( &wMm );
@@ -5330,11 +5572,30 @@ void APPEARANCE_CONTROLS::promptCreateNewNetclass()
         if( cMm >= 0.01 ) nc->SetClearance( pcbIUScale.mmToIU( cMm ) );
         if( vdMm > 0.05 ) nc->SetViaDiameter( pcbIUScale.mmToIU( vdMm ) );
         if( vrMm > 0.05 ) nc->SetViaDrill( pcbIUScale.mmToIU( std::min( vrMm, vdMm ) ) );
-        const COLOR4D chosenCol = colorSwatch->GetSwatchColor();
+        const COLOR4D chosenCol = colorDot->GetSwatchColor();
         if( chosenCol != COLOR4D::UNSPECIFIED && chosenCol.a > 0.0 )
             nc->SetPcbColor( chosenCol );
 
         netSettings->SetNetclass( trimmed, nc );
+
+        if( hasPreselected )
+        {
+            if( assignMode == 1 && wildcardCtrl )
+            {
+                const wxString pat = wildcardCtrl->GetValue().Trim( true ).Trim( false );
+                if( !pat.IsEmpty() )
+                    netSettings->SetNetclassPatternAssignment( pat, trimmed );
+            }
+            else
+            {
+                for( const wxString& netName : aPreselectedNets )
+                {
+                    if( !netName.IsEmpty() )
+                        netSettings->SetNetclassPatternAssignment( netName, trimmed );
+                }
+            }
+        }
+
         netSettings->ClearAllCaches();
         board->SynchronizeNetsAndNetClasses( false );
         m_frame->OnModify();
@@ -5679,5 +5940,1214 @@ void APPEARANCE_CONTROLS::promptManageNetclassMembers( const wxString& aNetclass
             m_frame->GetCanvas()->GetView()->UpdateAllLayersColor();
         m_frame->GetCanvas()->RedrawRatsnest();
         m_frame->GetCanvas()->Refresh();
+    }
+}
+
+
+// ============================================================================
+// Modern Sequoia Nets & Netclasses Panel + Compact Bottom Breathing Footer
+// ============================================================================
+
+void APPEARANCE_CONTROLS::setupCompactFooterPresetsUi()
+{
+    if( !m_sizerOuter || !m_presetsLabel || !m_cbLayerPresets || !m_viewportsLabel || !m_cbViewports )
+        return;
+
+    const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
+
+    // Detach the 4 footer widgets from wxFormBuilder's stacked bBottomMargin
+    for( wxWindow* w : { static_cast<wxWindow*>( m_presetsLabel ),
+                         static_cast<wxWindow*>( m_cbLayerPresets ),
+                         static_cast<wxWindow*>( m_viewportsLabel ),
+                         static_cast<wxWindow*>( m_cbViewports ) } )
+    {
+        if( wxSizer* sz = w->GetContainingSizer() )
+            sz->Detach( w );
+    }
+
+    // Remove the old cramped bBottomMargin sizer (last item in m_sizerOuter at construction time)
+    if( m_sizerOuter->GetItemCount() >= 2 )
+        m_sizerOuter->Remove( static_cast<int>( m_sizerOuter->GetItemCount() - 1 ) );
+
+    m_footerPresetsCard = new wxPanel( this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                       wxBORDER_NONE | wxCLIP_CHILDREN );
+    m_footerPresetsCard->SetBackgroundStyle( wxBG_STYLE_PAINT );
+    m_footerPresetsCard->SetBackgroundColour( pal.cardBg );
+    m_footerPresetsCard->Bind( wxEVT_ERASE_BACKGROUND, []( wxEraseEvent& ) {} );
+    m_footerPresetsCard->Bind( wxEVT_PAINT, [this, alive = m_alive]( wxPaintEvent& )
+    {
+        if( !alive || !alive->load() || !m_footerPresetsCard )
+            return;
+        wxAutoBufferedPaintDC     dc( m_footerPresetsCard );
+        const wxSize              sz = m_footerPresetsCard->GetClientSize();
+        const LIXTEEN_UI_PALETTE& p  = LixteenGetActiveUiPalette();
+        dc.SetBrush( wxBrush( p.surfaceBg ) );
+        dc.SetPen( *wxTRANSPARENT_PEN );
+        dc.DrawRectangle( 0, 0, sz.x, sz.y );
+
+        if( std::unique_ptr<wxGraphicsContext> gc{ wxGraphicsContext::Create( dc ) } )
+        {
+            gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
+            gc->SetBrush( wxBrush( p.cardBg ) );
+            gc->SetPen( wxPen( p.hairline, 1.0 ) );
+            gc->DrawRoundedRectangle( 0.5, 0.5, std::max( 1.0, sz.x - 1.0 ),
+                                      std::max( 1.0, sz.y - 1.0 ), FromDIP( 8 ) );
+        }
+    } );
+
+    m_presetsLabel->Reparent( m_footerPresetsCard );
+    m_cbLayerPresets->Reparent( m_footerPresetsCard );
+    m_viewportsLabel->Reparent( m_footerPresetsCard );
+    m_cbViewports->Reparent( m_footerPresetsCard );
+
+    const wxFont lblFont = LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BADGE_MICRO, wxFONTWEIGHT_SEMIBOLD );
+    m_presetsLabel->SetFont( lblFont );
+    m_viewportsLabel->SetFont( lblFont );
+    m_presetsLabel->SetForegroundColour( pal.textSecondary );
+    m_viewportsLabel->SetForegroundColour( pal.textSecondary );
+    m_presetsLabel->SetBackgroundColour( pal.cardBg );
+    m_viewportsLabel->SetBackgroundColour( pal.cardBg );
+
+    m_cbLayerPresets->SetMinSize( wxSize( FromDIP( 60 ), FromDIP( 25 ) ) );
+    m_cbViewports->SetMinSize( wxSize( FromDIP( 60 ), FromDIP( 25 ) ) );
+
+    auto* col1 = new wxBoxSizer( wxVERTICAL );
+    col1->Add( m_presetsLabel, 0, wxEXPAND | wxBOTTOM, FromDIP( 3 ) );
+    col1->Add( m_cbLayerPresets, 0, wxEXPAND );
+
+    auto* col2 = new wxBoxSizer( wxVERTICAL );
+    col2->Add( m_viewportsLabel, 0, wxEXPAND | wxBOTTOM, FromDIP( 3 ) );
+    col2->Add( m_cbViewports, 0, wxEXPAND );
+
+    auto* grid = new wxGridSizer( 1, 2, 0, FromDIP( 6 ) );
+    grid->Add( col1, 1, wxEXPAND );
+    grid->Add( col2, 1, wxEXPAND );
+
+    auto* cardOuter = new wxBoxSizer( wxVERTICAL );
+    cardOuter->Add( grid, 0, wxEXPAND | wxALL, FromDIP( 7 ) );
+    m_footerPresetsCard->SetSizer( cardOuter );
+
+    // Add clean top separation and generous 12 DIP bottom screen-edge breathing room!
+    m_sizerOuter->AddSpacer( FromDIP( 6 ) );
+    m_sizerOuter->Add( m_footerPresetsCard, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP( 8 ) );
+    m_sizerOuter->AddSpacer( FromDIP( 12 ) );
+}
+
+
+void APPEARANCE_CONTROLS::setupModernNetsUi()
+{
+    if( !m_panelNets || !m_netsGrid || !m_netsTabSplitter )
+        return;
+
+    const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
+
+    // Cancel wxFormBuilder's hardcoded 300px idle sash lock and set balanced 56%/44% split
+    m_netsTabSplitter->Disconnect(
+            wxEVT_IDLE, wxIdleEventHandler( APPEARANCE_CONTROLS_BASE::m_netsTabSplitterOnIdle ),
+            nullptr, this );
+    m_netsTabSplitter->SetSashGravity( 0.56 );
+    m_netsTabSplitter->SetMinimumPaneSize( FromDIP( 110 ) );
+    m_netsTabSplitter->SetBackgroundColour( m_layerPanelColour );
+    m_panelNets->SetBackgroundColour( m_layerPanelColour );
+    m_panelNetclasses->SetBackgroundColour( m_layerPanelColour );
+    m_netclassScrolledWindow->SetBackgroundColour( m_layerPanelColour );
+    m_panelNetsAndClasses->SetBackgroundColour( m_layerPanelColour );
+
+    m_netsTabSplitter->Bind( wxEVT_SIZE, [this, alive = m_alive]( wxSizeEvent& aEvt )
+    {
+        if( alive && alive->load() && !m_netsSplitterInited && m_netsTabSplitter )
+        {
+            const int h = m_netsTabSplitter->GetClientSize().y;
+            if( h > FromDIP( 220 ) )
+            {
+                m_netsSplitterInited = true;
+                m_netsTabSplitter->SetSashPosition( static_cast<int>( h * 0.56 ) );
+            }
+        }
+        aEvt.Skip();
+    } );
+
+    wxSizer* netsRootSizer = m_panelNets->GetSizer();
+    if( !netsRootSizer )
+        return;
+
+    // Enhance Nets header row with count pill & "仅着色" filter toggle
+    if( wxSizer* hdrSizer = m_staticTextNets->GetContainingSizer() )
+    {
+        m_netCountPill = new wxStaticText( m_panelNets, wxID_ANY, wxS( "0" ) );
+        m_netCountPill->SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BADGE_MICRO, wxFONTWEIGHT_SEMIBOLD ) );
+        m_netCountPill->SetForegroundColour( pal.textSecondary );
+        hdrSizer->Insert( 1, m_netCountPill, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 6 ) );
+
+        m_btnNetOnlyColored = new LixteenMiniActionButton(
+                m_panelNets, wxString::FromUTF8( "仅着色" ), false,
+                [this]()
+                {
+                    m_onlyColoredNets = !m_onlyColoredNets;
+                    if( m_btnNetOnlyColored )
+                        m_btnNetOnlyColored->SetToggled( m_onlyColoredNets );
+                    applyNetFilterAndMeta( false );
+                } );
+        m_btnNetOnlyColored->SetSurfaceBg( m_layerPanelColour );
+        m_btnNetOnlyColored->SetToolTip( wxString::FromUTF8( "切换：仅显示已分配自定义高亮色的网络" ) );
+        hdrSizer->Insert( static_cast<int>( hdrSizer->GetItemCount() - 1 ), m_btnNetOnlyColored, 0,
+                          wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 4 ) );
+    }
+
+    // Hide legacy single-select checkerboard grid (keep owned by m_panelNets so base dtor stays valid)
+    netsRootSizer->Detach( m_netsGrid );
+    m_netsGrid->Hide();
+    if( m_txtNetFilter )
+        m_txtNetFilter->Hide();
+
+    // 1. Sequoia rounded Search Bar + Autocomplete
+    m_netSearchShell = new wxPanel( m_panelNets, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                    wxBORDER_NONE | wxCLIP_CHILDREN );
+    m_netSearchShell->SetName( wxS( "LixteenSkipTheme" ) );
+    m_netSearchShell->SetBackgroundStyle( wxBG_STYLE_PAINT );
+    m_netSearchShell->SetMinSize( wxSize( -1, FromDIP( 28 ) ) );
+    m_netSearchShell->Bind( wxEVT_ERASE_BACKGROUND, []( wxEraseEvent& ) {} );
+    m_netSearchShell->Bind( wxEVT_PAINT, [this, alive = m_alive]( wxPaintEvent& )
+    {
+        if( !alive || !alive->load() || !m_netSearchShell )
+            return;
+        wxAutoBufferedPaintDC     dc( m_netSearchShell );
+        const wxSize              sz      = m_netSearchShell->GetClientSize();
+        const LIXTEEN_UI_PALETTE& p       = LixteenGetActiveUiPalette();
+        const bool                focused = m_netSearchCtrl && m_netSearchCtrl->HasFocus();
+
+        dc.SetBrush( wxBrush( m_layerPanelColour ) );
+        dc.SetPen( *wxTRANSPARENT_PEN );
+        dc.DrawRectangle( 0, 0, sz.x, sz.y );
+
+        if( std::unique_ptr<wxGraphicsContext> gc{ wxGraphicsContext::Create( dc ) } )
+        {
+            gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
+            gc->SetBrush( wxBrush( focused ? p.surfaceBg : p.inputBg ) );
+            gc->SetPen( wxPen( focused ? p.accentBlue : p.hairline, focused ? 1.4 : 1.0 ) );
+            gc->DrawRoundedRectangle( 0.5, 0.5, std::max( 1.0, sz.x - 1.0 ),
+                                      std::max( 1.0, sz.y - 1.0 ), FromDIP( 7 ) );
+
+            // Crisp magnifier glyph on the left
+            const double cx = FromDIP( 11 );
+            const double cy = sz.y * 0.5 - FromDIP( 1 );
+            const double r  = FromDIP( 4 );
+            gc->SetBrush( *wxTRANSPARENT_BRUSH );
+            gc->SetPen( wxPen( focused ? p.accentBlue : p.textSecondary, 1.4 ) );
+            gc->DrawEllipse( cx - r, cy - r, r * 2.0, r * 2.0 );
+            gc->StrokeLine( cx + r * 0.72, cy + r * 0.72, cx + r * 1.55, cy + r * 1.55 );
+        }
+    } );
+
+    m_netSearchCtrl = new wxTextCtrl( m_netSearchShell, wxID_ANY, wxEmptyString, wxDefaultPosition,
+                                      wxDefaultSize, wxBORDER_NONE | wxTE_PROCESS_ENTER );
+    m_netSearchCtrl->SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_NORMAL ) );
+    m_netSearchCtrl->SetBackgroundColour( pal.inputBg );
+    m_netSearchCtrl->SetForegroundColour( pal.textPrimary );
+    m_netSearchCtrl->SetHint( wxString::FromUTF8( "搜索网络 / 前缀 / 通配符 *" ) );
+
+    m_btnNetSearchClear = new LixteenMiniActionButton(
+            m_netSearchShell, wxString::FromUTF8( "×" ), false,
+            [this, alive = m_alive]()
+            {
+                if( !alive || !alive->load() || !m_netSearchCtrl )
+                    return;
+                m_suppressNetSearchEvt = true;
+                m_netSearchCtrl->ChangeValue( wxEmptyString );
+                m_suppressNetSearchEvt = false;
+                if( !m_activeNetclassFilter.IsEmpty() )
+                {
+                    m_activeNetclassFilter.clear();
+                    const LIXTEEN_UI_PALETTE& p = LixteenGetActiveUiPalette();
+                    for( const auto& [ncName, s] : m_netclassSettingsMap )
+                    {
+                        if( !s )
+                            continue;
+                        if( s->ctl_panel )
+                        {
+                            s->ctl_panel->SetBackgroundColour( m_layerPanelColour );
+                            s->ctl_panel->Refresh( false );
+                        }
+                        if( s->ctl_text )
+                        {
+                            s->ctl_text->SetForegroundColour( p.textPrimary );
+                            s->ctl_text->SetFont( LixteenMakeRoleFont(
+                                    LIXTEEN_FONT_ROLE::BODY_SECONDARY, wxFONTWEIGHT_NORMAL ) );
+                            s->ctl_text->Refresh( false );
+                        }
+                        if( s->ctl_count )
+                        {
+                            s->ctl_count->SetBackgroundColour( m_layerPanelColour );
+                            s->ctl_count->Refresh( false );
+                        }
+                        if( s->ctl_dot_swatch )
+                            s->ctl_dot_swatch->SetSurfaceBg( m_layerPanelColour );
+                        if( s->ctl_visibility )
+                        {
+                            s->ctl_visibility->SetBackgroundColour( m_layerPanelColour );
+                            s->ctl_visibility->Refresh( false );
+                        }
+                    }
+                }
+                dismissNetAutocompletePopup();
+                applyNetFilterAndMeta( false );
+                m_suppressNetFocusPopup = true;
+                m_netSearchCtrl->SetFocus();
+                m_suppressNetFocusPopup = false;
+            } );
+    m_btnNetSearchClear->SetSurfaceBg( pal.inputBg );
+    m_btnNetSearchClear->SetToolTip( wxString::FromUTF8( "清空搜索过滤" ) );
+    m_btnNetSearchClear->Hide();
+
+    auto* searchSz = new wxBoxSizer( wxHORIZONTAL );
+    searchSz->AddSpacer( FromDIP( 22 ) );
+    searchSz->Add( m_netSearchCtrl, 1, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM, FromDIP( 3 ) );
+    searchSz->Add( m_btnNetSearchClear, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP( 3 ) );
+    m_netSearchShell->SetSizer( searchSz );
+
+    // Autocomplete floating popup
+    m_netAutocompletePopup = new LixteenNetAutocompletePopup(
+            this,
+            [this]( const LixteenNetSuggestion& aSug )
+            {
+                if( !m_netSearchCtrl )
+                    return;
+                m_suppressNetSearchEvt = true;
+                m_netSearchCtrl->ChangeValue( aSug.value );
+                m_netSearchCtrl->SetInsertionPointEnd();
+                m_suppressNetSearchEvt = false;
+                applyNetFilterAndMeta( false );
+                if( !aSug.isPrefixGroup && aSug.netCode > 0 && m_netListView )
+                    m_netListView->SelectSingleNetCode( aSug.netCode, true );
+            } );
+
+    m_netSearchCtrl->Bind( wxEVT_TEXT, [this]( wxCommandEvent& )
+    {
+        if( m_suppressNetSearchEvt )
+            return;
+        applyNetFilterAndMeta( true );
+    } );
+
+    m_netSearchCtrl->Bind( wxEVT_SET_FOCUS, [this, alive = m_alive]( wxFocusEvent& aEvt )
+    {
+        if( !alive || !alive->load() || !m_netSearchCtrl )
+        {
+            aEvt.Skip();
+            return;
+        }
+        const LIXTEEN_UI_PALETTE& p = LixteenGetActiveUiPalette();
+        m_netSearchCtrl->SetBackgroundColour( p.surfaceBg );
+        if( m_btnNetSearchClear )
+            m_btnNetSearchClear->SetSurfaceBg( p.surfaceBg );
+        if( m_netSearchShell )
+            m_netSearchShell->Refresh( false );
+        if( !m_suppressNetFocusPopup )
+            applyNetFilterAndMeta( true );
+        aEvt.Skip();
+    } );
+
+    m_netSearchCtrl->Bind( wxEVT_KILL_FOCUS, [this, alive = m_alive]( wxFocusEvent& aEvt )
+    {
+        if( !alive || !alive->load() || !m_netSearchCtrl )
+        {
+            aEvt.Skip();
+            return;
+        }
+        const LIXTEEN_UI_PALETTE& p = LixteenGetActiveUiPalette();
+        m_netSearchCtrl->SetBackgroundColour( p.inputBg );
+        if( m_btnNetSearchClear )
+            m_btnNetSearchClear->SetSurfaceBg( p.inputBg );
+        if( m_netSearchShell )
+            m_netSearchShell->Refresh( false );
+
+        CallAfter( [this, alive]()
+        {
+            if( !alive || !alive->load() || IsBeingDeleted() || !m_netAutocompletePopup )
+                return;
+            if( m_netSearchCtrl && m_netSearchCtrl->HasFocus() )
+                return;
+            dismissNetAutocompletePopup();
+        } );
+        aEvt.Skip();
+    } );
+
+    m_netSearchCtrl->Bind( wxEVT_KEY_DOWN, [this]( wxKeyEvent& aEvt )
+    {
+        const int key = aEvt.GetKeyCode();
+        if( m_netAutocompletePopup && m_netAutocompletePopup->IsPopupShown() )
+        {
+            if( key == WXK_DOWN )
+            {
+                m_netAutocompletePopup->MoveHighlight( 1 );
+                return;
+            }
+            if( key == WXK_UP )
+            {
+                m_netAutocompletePopup->MoveHighlight( -1 );
+                return;
+            }
+            if( key == WXK_TAB )
+            {
+                if( m_netAutocompletePopup->AcceptHighlighted() )
+                    return;
+            }
+            if( key == WXK_RETURN || key == WXK_NUMPAD_ENTER )
+            {
+                if( m_netAutocompletePopup->AcceptHighlighted() )
+                    return;
+            }
+            if( key == WXK_ESCAPE )
+            {
+                dismissNetAutocompletePopup();
+                return;
+            }
+        }
+        else if( key == WXK_ESCAPE )
+        {
+            if( !m_netSearchCtrl->GetValue().IsEmpty() )
+            {
+                m_suppressNetSearchEvt = true;
+                m_netSearchCtrl->ChangeValue( wxEmptyString );
+                m_suppressNetSearchEvt = false;
+                applyNetFilterAndMeta( false );
+            }
+            else
+            {
+                passOnFocus();
+            }
+            return;
+        }
+        aEvt.Skip();
+    } );
+
+    // 2. Compact Filter Meta Strip ("匹配 12 条  [全选匹配 (12)]")
+    m_netFilterMetaRow = new wxPanel( m_panelNets, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                      wxBORDER_NONE | wxCLIP_CHILDREN );
+    m_netFilterMetaRow->SetBackgroundColour( m_layerPanelColour );
+    auto* metaSz = new wxBoxSizer( wxHORIZONTAL );
+    m_netFilterMetaLabel = new wxStaticText( m_netFilterMetaRow, wxID_ANY, wxEmptyString );
+    m_netFilterMetaLabel->SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BADGE_MICRO, wxFONTWEIGHT_NORMAL ) );
+    m_netFilterMetaLabel->SetForegroundColour( pal.textSecondary );
+
+    m_btnSelectAllFiltered = new LixteenMiniActionButton(
+            m_netFilterMetaRow, wxString::FromUTF8( "全选匹配" ), false,
+            [this]()
+            {
+                if( m_netListView )
+                    m_netListView->SelectAllFiltered();
+            } );
+    m_btnSelectAllFiltered->SetSurfaceBg( m_layerPanelColour );
+
+    metaSz->Add( m_netFilterMetaLabel, 1, wxALIGN_CENTER_VERTICAL );
+    metaSz->Add( m_btnSelectAllFiltered, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP( 4 ) );
+    m_netFilterMetaRow->SetSizer( metaSz );
+    m_netFilterMetaRow->Hide();
+
+    // 3. High-Performance Virtual Sequoia Net List (proportion = 1 -> ZERO dead void!)
+    LixteenVirtualNetList::Callbacks cbs;
+    cbs.onSelectionChanged = [this]() { syncNetSelectionBar(); };
+    cbs.onToggleVisibility = [this, alive = m_alive]( int aNetCode, bool aVisible )
+    {
+        if( !alive || !alive->load() || !m_frame || !m_frame->GetToolManager() )
+            return;
+        const TOOL_ACTION& action = aVisible ? PCB_ACTIONS::showNetInRatsnest
+                                             : PCB_ACTIONS::hideNetInRatsnest;
+        m_frame->GetToolManager()->RunAction( action, aNetCode );
+    };
+    cbs.onClickColorDot = [this, alive = m_alive]( const std::vector<int>& aNetCodes, const wxPoint& aScreenPos )
+    {
+        if( !alive || !alive->load() || aNetCodes.empty() || !m_frame )
+            return;
+
+        COLOR4D curCol = COLOR4D::UNSPECIFIED;
+        if( m_frame->GetCanvas() && m_frame->GetCanvas()->GetView()
+            && m_frame->GetCanvas()->GetView()->GetPainter() )
+        {
+            auto* rs = static_cast<KIGFX::PCB_RENDER_SETTINGS*>(
+                    m_frame->GetCanvas()->GetView()->GetPainter()->GetSettings() );
+            if( rs && rs->GetNetColorMap().count( aNetCodes[0] ) > 0 )
+                curCol = rs->GetNetColorMap().at( aNetCodes[0] );
+        }
+        const COLOR4D  bgCol = m_frame->GetColorSettings()
+                                       ? m_frame->GetColorSettings()->GetColor( LAYER_PCB_BACKGROUND )
+                                       : COLOR4D::BLACK;
+        const wxString title = aNetCodes.size() > 1
+                                       ? wxString::Format( wxString::FromUTF8( "批量着色 (%zu 条网络)" ), aNetCodes.size() )
+                                       : wxString::FromUTF8( "选择网络高亮色" );
+
+        LixteenShowNetColorPopup( this, aScreenPos, title, curCol, bgCol,
+                                  [this, alive, aNetCodes]( const COLOR4D& aPicked )
+                                  {
+                                      if( alive && alive->load() )
+                                          applyBatchNetColor( aNetCodes, aPicked );
+                                  } );
+    };
+    cbs.onRightClickColorDot = [this, alive = m_alive]( int aNetCode )
+    {
+        if( alive && alive->load() )
+            applyBatchNetColor( { aNetCode }, COLOR4D::UNSPECIFIED );
+    };
+    cbs.onContextMenu = [this, alive = m_alive]( const wxPoint& aScreenPos )
+    {
+        if( alive && alive->load() )
+            showNetsBatchContextMenu( aScreenPos );
+    };
+    cbs.onDoubleClickNet = [this, alive = m_alive]( int aNetCode )
+    {
+        if( !alive || !alive->load() || !m_frame || !m_frame->GetToolManager() )
+            return;
+        m_frame->GetToolManager()->RunAction( PCB_ACTIONS::highlightNet, aNetCode );
+        if( m_frame->GetCanvas() )
+            m_frame->GetCanvas()->Refresh();
+        passOnFocus();
+    };
+
+    m_netListView = new LixteenVirtualNetList( m_panelNets, std::move( cbs ) );
+    m_netListView->ApplyThemeColors( m_layerPanelColour );
+
+    // 4. Inline Multi-Selection Batch Bar ("已选 N 网  [+ 建类] [设色] [×]")
+    m_netSelActionBar = new wxPanel( m_panelNets, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                     wxBORDER_NONE | wxCLIP_CHILDREN );
+    m_netSelActionBar->SetBackgroundColour( pal.accentBlueSoftBg );
+
+    m_netSelCountLabel = new wxStaticText( m_netSelActionBar, wxID_ANY, wxEmptyString );
+    m_netSelCountLabel->SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BADGE_MICRO, wxFONTWEIGHT_BOLD ) );
+    m_netSelCountLabel->SetForegroundColour( pal.accentBlueSoftFg );
+
+    m_btnBatchCreateClass = new LixteenMiniActionButton(
+            m_netSelActionBar, wxString::FromUTF8( "+ 建类" ), true,
+            [this]()
+            {
+                if( m_netListView )
+                    promptCreateNewNetclass( m_netListView->GetSelectedNetNames() );
+            } );
+    m_btnBatchCreateClass->SetSurfaceBg( pal.accentBlueSoftBg );
+    m_btnBatchCreateClass->SetToolTip( wxString::FromUTF8( "将当前选中的网络直接新建为网络类" ) );
+
+    m_btnBatchColor = new LixteenMiniActionButton(
+            m_netSelActionBar, wxString::FromUTF8( "设色" ), false,
+            [this, alive = m_alive]()
+            {
+                if( !alive || !alive->load() || !m_frame || !m_netListView || !m_netListView->HasSelection() )
+                    return;
+                const auto    codes = m_netListView->GetSelectedNetCodes();
+                const wxPoint scr   = m_btnBatchColor->ClientToScreen( wxPoint( 0, -FromDIP( 178 ) ) );
+                const COLOR4D bgCol = m_frame->GetColorSettings()
+                                              ? m_frame->GetColorSettings()->GetColor( LAYER_PCB_BACKGROUND )
+                                              : COLOR4D::BLACK;
+                LixteenShowNetColorPopup(
+                        this, scr,
+                        wxString::Format( wxString::FromUTF8( "批量着色 (%zu 条网络)" ), codes.size() ),
+                        COLOR4D::UNSPECIFIED, bgCol,
+                        [this, alive, codes]( const COLOR4D& aPicked )
+                        {
+                            if( alive && alive->load() )
+                                applyBatchNetColor( codes, aPicked );
+                        } );
+            } );
+    m_btnBatchColor->SetSurfaceBg( pal.accentBlueSoftBg );
+
+    m_btnBatchClearSel = new LixteenMiniActionButton(
+            m_netSelActionBar, wxString::FromUTF8( "×" ), false,
+            [this]()
+            {
+                if( m_netListView )
+                    m_netListView->ClearSelection();
+            } );
+    m_btnBatchClearSel->SetSurfaceBg( pal.accentBlueSoftBg );
+    m_btnBatchClearSel->SetToolTip( wxString::FromUTF8( "取消多选" ) );
+
+    auto* selBarSz = new wxBoxSizer( wxHORIZONTAL );
+    selBarSz->Add( m_netSelCountLabel, 1, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP( 6 ) );
+    selBarSz->Add( m_btnBatchCreateClass, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 4 ) );
+    selBarSz->Add( m_btnBatchColor, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 4 ) );
+    selBarSz->Add( m_btnBatchClearSel, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 5 ) );
+    auto* selBarWrap = new wxBoxSizer( wxVERTICAL );
+    selBarWrap->Add( selBarSz, 0, wxEXPAND | wxTOP | wxBOTTOM, FromDIP( 4 ) );
+    m_netSelActionBar->SetSizer( selBarWrap );
+    m_netSelActionBar->Hide();
+
+    netsRootSizer->Add( m_netSearchShell, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 6 ) );
+    netsRootSizer->Add( m_netFilterMetaRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 6 ) );
+    netsRootSizer->Add( m_netListView, 1, wxEXPAND | wxTOP | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP( 4 ) );
+    netsRootSizer->Add( m_netSelActionBar, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP( 4 ) );
+    m_panelNets->Layout();
+}
+
+
+void APPEARANCE_CONTROLS::syncNetsListFromBoard()
+{
+    if( !m_netListView || !m_frame )
+        return;
+
+    BOARD* board = m_frame->GetBoard();
+    if( !board || !m_frame->GetCanvas() || !m_frame->GetCanvas()->GetView()
+        || !m_frame->GetCanvas()->GetView()->GetPainter() )
+    {
+        m_netListView->SetItems( {} );
+        applyNetFilterAndMeta( false );
+        return;
+    }
+
+    auto* rs = static_cast<KIGFX::PCB_RENDER_SETTINGS*>(
+            m_frame->GetCanvas()->GetView()->GetPainter()->GetSettings() );
+    if( !rs )
+    {
+        m_netListView->SetItems( {} );
+        applyNetFilterAndMeta( false );
+        return;
+    }
+    const std::set<int>&                 hiddenNets = rs->GetHiddenNets();
+    const std::map<int, KIGFX::COLOR4D>& netColors  = rs->GetNetColorMap();
+    const NETNAMES_MAP&                  nets       = board->GetNetInfo().NetsByName();
+
+    std::vector<LixteenNetItem> items;
+    items.reserve( nets.size() );
+
+    for( const auto& [name, netItem] : nets )
+    {
+        if( !netItem )
+            continue;
+        const int netCode = netItem->GetNetCode();
+        if( netCode <= 0 || name.IsEmpty() || name.StartsWith( wxT( "unconnected-(" ) ) )
+            continue;
+
+        LixteenNetItem entry;
+        entry.code    = netCode;
+        entry.name    = name;
+        entry.visible = ( hiddenNets.count( netCode ) == 0 );
+        entry.ownColor = netColors.count( netCode ) ? netColors.at( netCode ) : COLOR4D::UNSPECIFIED;
+
+        if( const NETCLASS* eff = netItem->GetNetClass() )
+        {
+            entry.netclassName   = eff->GetHumanReadableName();
+            entry.inheritedColor = eff->GetPcbColor();
+            for( const NETCLASS* cn : eff->GetConstituentNetclasses() )
+            {
+                if( cn )
+                    entry.constituentNetclasses.push_back( cn->GetName() );
+            }
+            if( entry.constituentNetclasses.empty() )
+                entry.constituentNetclasses.push_back( NETCLASS::Default );
+        }
+        items.push_back( std::move( entry ) );
+    }
+
+    std::sort( items.begin(), items.end(),
+               []( const LixteenNetItem& a, const LixteenNetItem& b )
+               {
+                   return a.name.CmpNoCase( b.name ) < 0;
+               } );
+
+    m_netListView->SetItems( std::move( items ) );
+    applyNetFilterAndMeta( false );
+    syncNetSelectionBar();
+}
+
+
+void APPEARANCE_CONTROLS::applyNetFilterAndMeta( bool aUpdateAutocomplete )
+{
+    if( !m_netListView )
+        return;
+
+    wxString query = m_netSearchCtrl ? m_netSearchCtrl->GetValue() : wxString();
+    m_netListView->SetFilter( query, m_activeNetclassFilter, m_onlyColoredNets );
+
+    const size_t totalCnt = m_netListView->GetTotalCount();
+    const size_t visCnt   = m_netListView->GetFilteredCount();
+    wxString     trimmedQ = query;
+    trimmedQ.Trim( true ).Trim( false );
+    const bool   hasQuery = !trimmedQ.IsEmpty();
+    const bool   isFilter = hasQuery || !m_activeNetclassFilter.IsEmpty() || m_onlyColoredNets;
+
+    if( m_netCountPill )
+    {
+        m_netCountPill->SetLabel( isFilter ? wxString::Format( wxS( "%zu / %zu" ), visCnt, totalCnt )
+                                           : wxString::Format( wxS( "%zu" ), totalCnt ) );
+    }
+
+    if( m_btnNetSearchClear )
+    {
+        const bool showClear = hasQuery || !m_activeNetclassFilter.IsEmpty();
+        if( m_btnNetSearchClear->IsShown() != showClear )
+        {
+            m_btnNetSearchClear->Show( showClear );
+            if( m_netSearchShell )
+                m_netSearchShell->Layout();
+        }
+    }
+
+    if( m_netFilterMetaRow )
+    {
+        if( isFilter )
+        {
+            wxString scope;
+            if( !m_activeNetclassFilter.IsEmpty() )
+                scope += wxString::Format( wxString::FromUTF8( "类 %s · " ), m_activeNetclassFilter );
+            if( m_onlyColoredNets )
+                scope += wxString::FromUTF8( "已着色 · " );
+            m_netFilterMetaLabel->SetLabel(
+                    wxString::Format( wxString::FromUTF8( "%s匹配 %zu 条" ), scope, visCnt ) );
+            m_btnSelectAllFiltered->SetLabelText(
+                    wxString::Format( wxString::FromUTF8( "全选匹配 (%zu)" ), visCnt ) );
+            m_btnSelectAllFiltered->Show( visCnt > 0 );
+        }
+
+        if( m_netFilterMetaRow->IsShown() != isFilter )
+        {
+            m_netFilterMetaRow->Show( isFilter );
+            m_panelNets->Layout();
+        }
+        else if( isFilter )
+        {
+            m_netFilterMetaRow->Layout();
+        }
+    }
+
+    if( aUpdateAutocomplete && m_netAutocompletePopup && m_netSearchShell && m_netSearchCtrl
+        && m_netSearchCtrl->HasFocus() )
+    {
+        const auto suggestions = m_netListView->ComputeAutocompleteSuggestions( query );
+        const wxRect anchorRect( m_netSearchShell->ClientToScreen( wxPoint( 0, 0 ) ),
+                                 m_netSearchShell->GetSize() );
+        m_netAutocompletePopup->UpdateSuggestions( suggestions, query, anchorRect );
+    }
+}
+
+
+void APPEARANCE_CONTROLS::syncNetSelectionBar()
+{
+    if( !m_netSelActionBar || !m_netListView )
+        return;
+
+    const size_t cnt  = m_netListView->GetSelectedCount();
+    const bool   show = ( cnt > 0 );
+
+    if( show && m_netSelCountLabel )
+        m_netSelCountLabel->SetLabel( wxString::Format( wxString::FromUTF8( "已选 %zu 网" ), cnt ) );
+
+    if( m_netSelActionBar->IsShown() != show )
+    {
+        m_netSelActionBar->Show( show );
+        if( m_panelNets )
+            m_panelNets->Layout();
+    }
+    else if( show )
+    {
+        m_netSelActionBar->Layout();
+    }
+}
+
+
+void APPEARANCE_CONTROLS::applyBatchNetColor( const std::vector<int>& aNetCodes, const COLOR4D& aColor )
+{
+    if( aNetCodes.empty() || !m_frame || !m_frame->GetCanvas() || !m_frame->GetCanvas()->GetView()
+        || !m_frame->GetCanvas()->GetView()->GetPainter() )
+        return;
+
+    auto* rs = static_cast<KIGFX::PCB_RENDER_SETTINGS*>(
+            m_frame->GetCanvas()->GetView()->GetPainter()->GetSettings() );
+    if( !rs )
+        return;
+    auto& netColors = rs->GetNetColorMap();
+
+    const bool hasCol = ( aColor != COLOR4D::UNSPECIFIED && aColor.a > 0.01 );
+    for( int code : aNetCodes )
+    {
+        if( hasCol )
+            netColors[code] = aColor;
+        else
+            netColors.erase( code );
+    }
+
+    if( m_netListView )
+    {
+        m_netListView->UpdateNetColorsBatch( aNetCodes, hasCol ? aColor : COLOR4D::UNSPECIFIED );
+        if( m_onlyColoredNets )
+            applyNetFilterAndMeta( false );
+    }
+
+    m_frame->GetCanvas()->GetView()->UpdateAllLayersColor();
+    m_frame->GetCanvas()->RedrawRatsnest();
+    m_frame->GetCanvas()->Refresh();
+}
+
+
+void APPEARANCE_CONTROLS::applyBatchNetVisibility( const std::vector<int>& aNetCodes,
+                                                   bool                    aVisible,
+                                                   bool                    aOnlyThese )
+{
+    BOARD* board = m_frame ? m_frame->GetBoard() : nullptr;
+    if( !board || !m_frame->GetToolManager() )
+        return;
+
+    std::vector<std::pair<int, bool>> batchUpdates;
+    const bool                        prevGuard = m_togglingNetclassRatsnestVisibility;
+    m_togglingNetclassRatsnestVisibility        = true;
+
+    if( aOnlyThese )
+    {
+        std::set<int> keep( aNetCodes.begin(), aNetCodes.end() );
+        batchUpdates.reserve( board->GetNetCount() );
+        for( NETINFO_ITEM* net : board->GetNetInfo() )
+        {
+            if( !net || net->GetNetCode() <= 0 )
+                continue;
+            const bool vis = keep.count( net->GetNetCode() ) > 0;
+            m_frame->GetToolManager()->RunAction(
+                    vis ? PCB_ACTIONS::showNetInRatsnest : PCB_ACTIONS::hideNetInRatsnest,
+                    net->GetNetCode() );
+            batchUpdates.emplace_back( net->GetNetCode(), vis );
+        }
+    }
+    else
+    {
+        const TOOL_ACTION& action = aVisible ? PCB_ACTIONS::showNetInRatsnest
+                                             : PCB_ACTIONS::hideNetInRatsnest;
+        batchUpdates.reserve( aNetCodes.size() );
+        for( int code : aNetCodes )
+        {
+            m_frame->GetToolManager()->RunAction( action, code );
+            batchUpdates.emplace_back( code, aVisible );
+        }
+    }
+
+    m_togglingNetclassRatsnestVisibility = prevGuard;
+
+    if( m_netListView )
+        m_netListView->UpdateNetVisibilitiesBatch( batchUpdates );
+
+    if( m_frame->GetCanvas() )
+    {
+        m_frame->GetCanvas()->RedrawRatsnest();
+        m_frame->GetCanvas()->Refresh();
+    }
+}
+
+
+void APPEARANCE_CONTROLS::assignNetsToExistingNetclass( const std::vector<wxString>& aNetNames,
+                                                        const wxString&              aNetclassName )
+{
+    BOARD* board = m_frame ? m_frame->GetBoard() : nullptr;
+    if( !board || aNetNames.empty() || aNetclassName.IsEmpty() )
+        return;
+
+    std::shared_ptr<NET_SETTINGS>& netSettings = board->GetDesignSettings().m_NetSettings;
+    if( !netSettings || !netSettings->HasNetclass( aNetclassName ) )
+        return;
+
+    for( const wxString& n : aNetNames )
+    {
+        if( !n.IsEmpty() )
+            netSettings->SetNetclassPatternAssignment( n, aNetclassName );
+    }
+
+    netSettings->ClearAllCaches();
+    board->SynchronizeNetsAndNetClasses( false );
+    m_frame->OnModify();
+    rebuildNets();
+
+    if( m_frame->GetCanvas() )
+    {
+        if( m_frame->GetCanvas()->GetView() )
+            m_frame->GetCanvas()->GetView()->UpdateAllLayersColor();
+        m_frame->GetCanvas()->RedrawRatsnest();
+        m_frame->GetCanvas()->Refresh();
+    }
+}
+
+
+void APPEARANCE_CONTROLS::showNetsBatchContextMenu( const wxPoint& aScreenPos )
+{
+    if( !m_netListView || !m_netListView->HasSelection() )
+        return;
+
+    BOARD* board = m_frame ? m_frame->GetBoard() : nullptr;
+    if( !board )
+        return;
+
+    const std::vector<int>      selCodes = m_netListView->GetSelectedNetCodes();
+    const std::vector<wxString> selNames = m_netListView->GetSelectedNetNames();
+    if( selCodes.empty() )
+        return;
+
+    const size_t   cnt        = selCodes.size();
+    const wxString prefixHint = LixteenSuggestPrefixForNet( selNames[0] );
+
+    wxMenu menu;
+    menu.Append( ID_CREATE_NETCLASS_FROM_SEL,
+                 wxString::Format( wxString::FromUTF8( "＋ 将已选 %zu 条网络新建为网络类..." ), cnt ) );
+
+    // Submenu: join existing custom netclass
+    std::vector<wxString> existingClasses;
+    if( auto& netSettings = board->GetDesignSettings().m_NetSettings )
+    {
+        for( const auto& [ncName, _] : netSettings->GetNetclasses() )
+            existingClasses.push_back( ncName );
+        std::sort( existingClasses.begin(), existingClasses.end() );
+    }
+
+    if( !existingClasses.empty() )
+    {
+        auto* joinSub = new wxMenu();
+        for( size_t i = 0; i < existingClasses.size(); ++i )
+        {
+            joinSub->Append( ID_JOIN_NETCLASS_BASE + static_cast<int>( i ), existingClasses[i] );
+        }
+        menu.AppendSubMenu( joinSub, wxString::FromUTF8( "归入已有网络类" ) );
+    }
+
+    menu.AppendSeparator();
+    menu.Append( ID_SET_NET_COLOR,
+                 cnt > 1 ? wxString::Format( wxString::FromUTF8( "批量设置高亮颜色 (%zu 网)..." ), cnt )
+                         : wxString::FromUTF8( "设置高亮颜色..." ) );
+    menu.Append( ID_CLEAR_NET_COLOR, wxString::FromUTF8( "清除自定义颜色" ) );
+
+    menu.AppendSeparator();
+    menu.Append( ID_SELECT_SAME_PREFIX_NETS,
+                 wxString::Format( wxString::FromUTF8( "选中同前缀网络 (%s)" ), prefixHint ) );
+    menu.Append( ID_SHOW_SELECTED_NETS, wxString::FromUTF8( "显示已选飞线" ) );
+    menu.Append( ID_HIDE_SELECTED_NETS, wxString::FromUTF8( "隐藏已选飞线" ) );
+    menu.Append( ID_ONLY_SHOW_SELECTED_NETS, wxString::FromUTF8( "仅显示已选飞线" ) );
+    menu.Append( ID_SHOW_ALL_NETS, wxString::FromUTF8( "显示全部网络飞线" ) );
+
+    menu.AppendSeparator();
+    menu.Append( ID_HIGHLIGHT_NET,
+                 cnt > 1 ? wxString::Format( wxString::FromUTF8( "在 PCB 画布高亮已选 %zu 条网络" ), cnt )
+                         : wxString::Format( wxString::FromUTF8( "在 PCB 画布高亮 %s" ), selNames[0] ) );
+    menu.Append( ID_SELECT_NET, wxString::FromUTF8( "在 PCB 选中所选网络的走线与过孔" ) );
+    menu.Append( ID_DESELECT_NET, wxString::FromUTF8( "在 PCB 取消选中所选网络" ) );
+
+    menu.Bind( wxEVT_COMMAND_MENU_SELECTED,
+               [this, selCodes, selNames, existingClasses, prefixHint, aScreenPos]( wxCommandEvent& aEvt )
+               {
+                   const int id = aEvt.GetId();
+
+                   if( id >= ID_JOIN_NETCLASS_BASE
+                       && id < ID_JOIN_NETCLASS_BASE + static_cast<int>( existingClasses.size() ) )
+                   {
+                       assignNetsToExistingNetclass(
+                               selNames, existingClasses[static_cast<size_t>( id - ID_JOIN_NETCLASS_BASE )] );
+                       passOnFocus();
+                       return;
+                   }
+
+                   switch( id )
+                   {
+                   case ID_CREATE_NETCLASS_FROM_SEL:
+                       promptCreateNewNetclass( selNames );
+                       break;
+
+                   case ID_SET_NET_COLOR:
+                   {
+                       const COLOR4D bgCol = m_frame->GetColorSettings()
+                                                     ? m_frame->GetColorSettings()->GetColor( LAYER_PCB_BACKGROUND )
+                                                     : COLOR4D::BLACK;
+                       const wxString title = selCodes.size() > 1
+                                                      ? wxString::Format(
+                                                                wxString::FromUTF8( "批量着色 (%zu 条网络)" ),
+                                                                selCodes.size() )
+                                                      : wxString::FromUTF8( "选择网络高亮色" );
+                       auto alive = m_alive;
+                       LixteenShowNetColorPopup( this, aScreenPos, title, COLOR4D::UNSPECIFIED, bgCol,
+                                                 [this, alive, selCodes]( const COLOR4D& aPicked )
+                                                 {
+                                                     if( alive && alive->load() )
+                                                         applyBatchNetColor( selCodes, aPicked );
+                                                 } );
+                       return;
+                   }
+
+                   case ID_CLEAR_NET_COLOR:
+                       applyBatchNetColor( selCodes, COLOR4D::UNSPECIFIED );
+                       break;
+
+                   case ID_SELECT_SAME_PREFIX_NETS:
+                       if( m_netListView )
+                           m_netListView->SelectByWildcard( prefixHint );
+                       return;
+
+                   case ID_SHOW_SELECTED_NETS:
+                       applyBatchNetVisibility( selCodes, true, false );
+                       break;
+
+                   case ID_HIDE_SELECTED_NETS:
+                       applyBatchNetVisibility( selCodes, false, false );
+                       break;
+
+                   case ID_ONLY_SHOW_SELECTED_NETS:
+                       applyBatchNetVisibility( selCodes, true, true );
+                       break;
+
+                   case ID_SHOW_ALL_NETS:
+                   {
+                       const bool prevGuard                 = m_togglingNetclassRatsnestVisibility;
+                       m_togglingNetclassRatsnestVisibility = true;
+                       if( m_netsTable )
+                           m_netsTable->ShowAllNets();
+                       m_togglingNetclassRatsnestVisibility = prevGuard;
+                       if( m_netListView )
+                           m_netListView->SetAllVisibility( true );
+                       if( m_frame->GetCanvas() )
+                       {
+                           m_frame->GetCanvas()->RedrawRatsnest();
+                           m_frame->GetCanvas()->Refresh();
+                       }
+                       break;
+                   }
+
+                   case ID_HIGHLIGHT_NET:
+                   {
+                       BOARD* b = m_frame->GetBoard();
+                       if( b && m_frame->GetCanvas() && m_frame->GetCanvas()->GetView()
+                           && m_frame->GetCanvas()->GetView()->GetPainter() )
+                       {
+                           auto* view = m_frame->GetCanvas()->GetView();
+                           auto* rs   = static_cast<KIGFX::PCB_RENDER_SETTINGS*>(
+                                   view->GetPainter()->GetSettings() );
+                           if( !rs )
+                               break;
+                           bool first = true;
+                           for( int code : selCodes )
+                           {
+                               if( first )
+                               {
+                                   b->SetHighLightNet( code );
+                                   rs->SetHighlight( true, code );
+                                   first = false;
+                               }
+                               else
+                               {
+                                   b->SetHighLightNet( code, true );
+                                   rs->SetHighlight( true, code, true );
+                               }
+                           }
+                           view->UpdateAllLayersColor();
+                           b->HighLightON();
+                           m_frame->GetCanvas()->Refresh();
+                       }
+                       break;
+                   }
+
+                   case ID_SELECT_NET:
+                   case ID_DESELECT_NET:
+                   {
+                       if( m_frame->GetToolManager() )
+                       {
+                           const TOOL_ACTION& act = ( id == ID_SELECT_NET ) ? PCB_ACTIONS::selectNet
+                                                                            : PCB_ACTIONS::deselectNet;
+                           for( int code : selCodes )
+                               m_frame->GetToolManager()->RunAction( act, code );
+                       }
+                       if( m_frame->GetCanvas() )
+                           m_frame->GetCanvas()->Refresh();
+                       break;
+                   }
+
+                   default:
+                       break;
+                   }
+
+                   passOnFocus();
+               } );
+
+    LixteenPrepareWindowForPopupMenu( this );
+    PopupMenu( &menu );
+}
+
+
+void APPEARANCE_CONTROLS::applyNetclassColorDirect( const wxString& aNetclassName, const COLOR4D& aColor )
+{
+    BOARD* board = m_frame ? m_frame->GetBoard() : nullptr;
+    if( !board || aNetclassName.IsEmpty() )
+        return;
+
+    std::shared_ptr<NET_SETTINGS>& netSettings = board->GetDesignSettings().m_NetSettings;
+    if( !netSettings || !netSettings->HasNetclass( aNetclassName ) )
+        return;
+
+    netSettings->GetNetClassByName( aNetclassName )->SetPcbColor( aColor );
+    netSettings->RecomputeEffectiveNetclasses();
+
+    if( m_frame->GetCanvas() )
+    {
+        if( m_frame->GetCanvas()->GetView() )
+            m_frame->GetCanvas()->GetView()->UpdateAllLayersColor();
+        m_frame->GetCanvas()->RedrawRatsnest();
+        m_frame->GetCanvas()->Refresh();
+    }
+
+    syncNetsListFromBoard();
+    passOnFocus();
+}
+
+
+void APPEARANCE_CONTROLS::applyNetColorModeIndex( int aIdx )
+{
+    PCB_DISPLAY_OPTIONS options = m_frame->GetDisplayOptions();
+
+    if( aIdx == 0 )
+    {
+        options.m_NetColorMode = NET_COLOR_MODE::ALL;
+        if( m_rbNetColorAll )
+            m_rbNetColorAll->SetValue( true );
+    }
+    else if( aIdx == 1 )
+    {
+        options.m_NetColorMode = NET_COLOR_MODE::RATSNEST;
+        if( m_rbNetColorRatsnest )
+            m_rbNetColorRatsnest->SetValue( true );
+    }
+    else
+    {
+        options.m_NetColorMode = NET_COLOR_MODE::OFF;
+        if( m_rbNetColorOff )
+            m_rbNetColorOff->SetValue( true );
+    }
+
+    m_frame->SetDisplayOptions( options );
+    if( m_frame->GetCanvas() && m_frame->GetCanvas()->GetView() )
+        m_frame->GetCanvas()->GetView()->UpdateAllLayersColor();
+    passOnFocus();
+}
+
+
+void APPEARANCE_CONTROLS::applyRatsnestModeIndex( int aIdx )
+{
+    if( PCBNEW_SETTINGS* cfg = m_frame->GetPcbNewSettings() )
+    {
+        if( aIdx == 0 )
+        {
+            cfg->m_Display.m_ShowGlobalRatsnest = true;
+            cfg->m_Display.m_RatsnestMode       = RATSNEST_MODE::ALL;
+            if( m_rbRatsnestAllLayers )
+                m_rbRatsnestAllLayers->SetValue( true );
+        }
+        else if( aIdx == 1 )
+        {
+            cfg->m_Display.m_ShowGlobalRatsnest = true;
+            cfg->m_Display.m_RatsnestMode       = RATSNEST_MODE::VISIBLE;
+            if( m_rbRatsnestVisLayers )
+                m_rbRatsnestVisLayers->SetValue( true );
+        }
+        else
+        {
+            cfg->m_Display.m_ShowGlobalRatsnest = false;
+            if( m_rbRatsnestNone )
+                m_rbRatsnestNone->SetValue( true );
+        }
+    }
+
+    if( PCB_EDIT_FRAME* editframe = dynamic_cast<PCB_EDIT_FRAME*>( m_frame ) )
+    {
+        if( PCBNEW_SETTINGS* cfg = m_frame->GetPcbNewSettings() )
+            editframe->SetElementVisibility( LAYER_RATSNEST, cfg->m_Display.m_ShowGlobalRatsnest );
+
+        editframe->OnDisplayOptionsChanged();
+        if( editframe->GetCanvas() )
+        {
+            editframe->GetCanvas()->RedrawRatsnest();
+            editframe->GetCanvas()->Refresh();
+        }
+    }
+
+    passOnFocus();
+}
+
+
+void APPEARANCE_CONTROLS::dismissNetAutocompletePopup()
+{
+    if( m_netAutocompletePopup )
+        m_netAutocompletePopup->HidePopup();
+}
+
+
+void APPEARANCE_CONTROLS::updateModernNetsTheme()
+{
+    const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
+
+    if( m_panelNetsAndClasses )
+        m_panelNetsAndClasses->SetBackgroundColour( m_layerPanelColour );
+    if( m_netsTabSplitter )
+        m_netsTabSplitter->SetBackgroundColour( m_layerPanelColour );
+    if( m_panelNets )
+        m_panelNets->SetBackgroundColour( m_layerPanelColour );
+    if( m_panelNetclasses )
+        m_panelNetclasses->SetBackgroundColour( m_layerPanelColour );
+    if( m_netclassScrolledWindow )
+        m_netclassScrolledWindow->SetBackgroundColour( m_layerPanelColour );
+
+    if( m_staticTextNets )
+        m_staticTextNets->SetForegroundColour( pal.textPrimary );
+    if( m_staticTextNetClasses )
+        m_staticTextNetClasses->SetForegroundColour( pal.textPrimary );
+    if( m_netCountPill )
+        m_netCountPill->SetForegroundColour( pal.textSecondary );
+    if( m_netclassCountPill )
+        m_netclassCountPill->SetForegroundColour( pal.textSecondary );
+    if( m_btnNetOnlyColored )
+        m_btnNetOnlyColored->SetSurfaceBg( m_layerPanelColour );
+
+    if( m_netSearchCtrl )
+    {
+        const wxColour sbg = m_netSearchCtrl->HasFocus() ? pal.surfaceBg : pal.inputBg;
+        m_netSearchCtrl->SetBackgroundColour( sbg );
+        m_netSearchCtrl->SetForegroundColour( pal.textPrimary );
+        if( m_btnNetSearchClear )
+            m_btnNetSearchClear->SetSurfaceBg( sbg );
+    }
+    if( m_netSearchShell )
+        m_netSearchShell->Refresh( false );
+
+    if( m_netFilterMetaRow )
+        m_netFilterMetaRow->SetBackgroundColour( m_layerPanelColour );
+    if( m_netFilterMetaLabel )
+        m_netFilterMetaLabel->SetForegroundColour( pal.textSecondary );
+    if( m_btnSelectAllFiltered )
+        m_btnSelectAllFiltered->SetSurfaceBg( m_layerPanelColour );
+
+    if( m_netListView )
+        m_netListView->ApplyThemeColors( m_layerPanelColour );
+
+    if( m_netSelActionBar )
+        m_netSelActionBar->SetBackgroundColour( pal.accentBlueSoftBg );
+    if( m_netSelCountLabel )
+        m_netSelCountLabel->SetForegroundColour( pal.accentBlueSoftFg );
+    if( m_btnBatchCreateClass )
+        m_btnBatchCreateClass->SetSurfaceBg( pal.accentBlueSoftBg );
+    if( m_btnBatchColor )
+        m_btnBatchColor->SetSurfaceBg( pal.accentBlueSoftBg );
+    if( m_btnBatchClearSel )
+        m_btnBatchClearSel->SetSurfaceBg( pal.accentBlueSoftBg );
+
+    if( m_paneNetDisplayOptions )
+    {
+        m_paneNetDisplayOptions->SetBackgroundColour( m_layerPanelColour );
+        if( wxWindow* pane = m_paneNetDisplayOptions->GetPane() )
+            pane->SetBackgroundColour( m_layerPanelColour );
+    }
+    if( m_txtNetDisplayTitle )
+        m_txtNetDisplayTitle->SetForegroundColour( pal.textSecondary );
+    if( m_txtRatsnestVisibility )
+        m_txtRatsnestVisibility->SetForegroundColour( pal.textSecondary );
+    if( m_segNetColorMode )
+        m_segNetColorMode->SetSurfaceBg( m_layerPanelColour );
+    if( m_segRatsnestMode )
+        m_segRatsnestMode->SetSurfaceBg( m_layerPanelColour );
+
+    if( m_footerPresetsCard )
+    {
+        m_footerPresetsCard->SetBackgroundColour( pal.cardBg );
+        m_footerPresetsCard->Refresh( false );
+    }
+    if( m_presetsLabel )
+    {
+        m_presetsLabel->SetForegroundColour( pal.textSecondary );
+        m_presetsLabel->SetBackgroundColour( pal.cardBg );
+    }
+    if( m_viewportsLabel )
+    {
+        m_viewportsLabel->SetForegroundColour( pal.textSecondary );
+        m_viewportsLabel->SetBackgroundColour( pal.cardBg );
     }
 }

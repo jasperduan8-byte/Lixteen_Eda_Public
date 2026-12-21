@@ -5,10 +5,26 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
+#include <deque>
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <mutex>
 #include <sstream>
+#include <unordered_map>
+#include <unordered_set>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <winhttp.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "winhttp.lib")
+#endif
+#endif
 
 #ifdef _MSC_VER
 #pragma warning(push)
@@ -751,12 +767,24 @@ const std::vector<JlcpcbStackupPreset>& BuiltInJlcpcbStackupPresets()
         make4L("JLC04161H-7628", 1.6, 1.0, 0.5, "PP 7628", 0.2104, 4.40, 1.065, 4.60,
                "JLC04161H-7628 · 4层 1.6mm 通用免费/经济打样 (7628 PP)",
                "L1/L4 1oz · L2/L3 0.5oz · 7628 PP 0.2104mm (εr=4.4) + Core 1.065mm · 宽线距低成本");
+        make4L("JLC04161H-2116", 1.6, 1.0, 0.5, "PP 2116", 0.1168, 4.16, 1.265, 4.60,
+               "JLC04161H-2116 · 4层 1.6mm 均衡阻抗优选 (2116 PP)",
+               "L1/L4 1oz · L2/L3 0.5oz · 2116 PP 0.1168mm (εr=4.16) + Core 1.265mm");
         make4L("JLC04161H-1080", 1.6, 1.0, 0.5, "PP 1080", 0.0764, 3.91, 1.310, 4.60,
                "JLC04161H-1080 · 4层 1.6mm 高密BGA超薄介质 (1080 PP)",
                "L1/L4 1oz · L2/L3 0.5oz · 1080 PP 0.0764mm (εr=3.91) + Core 1.31mm · BGA 细线宽");
+        make4L("JLC04161H-3313A", 1.6, 1.0, 0.5, "PP 3313*2", 0.1988, 4.10, 1.065, 4.60,
+               "JLC04161H-3313A · 4层 1.6mm 双张3313高耐压 (3313*2 PP)",
+               "L1/L4 1oz · L2/L3 0.5oz · 3313*2 PP 0.1988mm (εr=4.1) + Core 1.065mm");
+        make4L("JLC04161H-7628A", 1.6, 1.0, 0.5, "PP 7628*2", 0.4208, 4.40, 0.665, 4.60,
+               "JLC04161H-7628A · 4层 1.6mm 双张7628厚介质 (7628*2 PP)",
+               "L1/L4 1oz · L2/L3 0.5oz · 7628*2 PP 0.4208mm (εr=4.4) + Core 0.665mm");
         make4L("JLC04162H-7628", 1.6, 2.0, 1.0, "PP 7628", 0.2104, 4.40, 0.950, 4.60,
                "JLC04162H-7628 · 4层 1.6mm 厚铜动力板 (外2oz/内1oz)",
                "L1/L4 2oz(70μm) · L2/L3 1oz(35μm) · 7628 PP 0.2104mm + Core 0.95mm");
+        make4L("JLC04162H-3313", 1.6, 2.0, 1.0, "PP 3313", 0.0994, 4.10, 1.150, 4.60,
+               "JLC04162H-3313 · 4层 1.6mm 厚铜阻抗板 (外2oz/内1oz)",
+               "L1/L4 2oz(70μm) · L2/L3 1oz(35μm) · 3313 PP 0.0994mm + Core 1.15mm");
         make4L("JLC04121H-3313", 1.2, 1.0, 0.5, "PP 3313", 0.0994, 4.10, 0.865, 4.60,
                "JLC04121H-3313 · 4层 1.2mm 阻抗叠构 (3313 PP)",
                "L1/L4 1oz · L2/L3 0.5oz · 3313 PP 0.0994mm + Core 0.865mm");
@@ -819,9 +847,18 @@ const std::vector<JlcpcbStackupPreset>& BuiltInJlcpcbStackupPresets()
         make6L("JLC06161H-2116", 1.6, 0.1168, 4.20, "PP 2116", 0.500, 0.180,
                "JLC06161H-2116 · 6层 1.6mm 通用阻抗叠构 (2116 PP)",
                "Top/Bot 1oz · 内层 0.5oz · 2116 PP 0.1168mm + Core 0.50mm + PP 0.180mm");
+        make6L("JLC06161H-7628", 1.6, 0.2104, 4.40, "PP 7628", 0.400, 0.2104,
+               "JLC06161H-7628 · 6层 1.6mm 常规经济叠构 (7628 PP)",
+               "Top/Bot 1oz · 内层 0.5oz · 7628 PP 0.2104mm + Core 0.40mm");
+        make6L("JLC06161H-1080", 1.6, 0.0764, 3.91, "PP 1080", 0.565, 0.132,
+               "JLC06161H-1080 · 6层 1.6mm 高密细线叠构 (1080 PP)",
+               "Top/Bot 1oz · 内层 0.5oz · 1080 PP 0.0764mm + Core 0.565mm");
         make6L("JLC06121H-3313", 1.2, 0.0994, 4.10, "PP 3313", 0.360, 0.1168,
                "JLC06121H-3313 · 6层 1.2mm 紧凑阻抗叠构 (3313 PP)",
                "Top/Bot 1oz · 内层 0.5oz · 3313 PP 0.0994mm + Core 0.36mm + PP 0.1168mm");
+        make6L("JLC06201H-3313", 2.0, 0.0994, 4.10, "PP 3313", 0.700, 0.2104,
+               "JLC06201H-3313 · 6层 2.0mm 加厚阻抗叠构 (3313 PP)",
+               "Top/Bot 1oz · 内层 0.5oz · 3313 PP 0.0994mm + Core 0.70mm");
 
         auto make8L = [&](std::string id, double thickMm, double ppOuterMm, double ppOuterEr, double coreOuterMm, double coreMidMm, std::string name, std::string badge)
         {
@@ -862,6 +899,15 @@ const std::vector<JlcpcbStackupPreset>& BuiltInJlcpcbStackupPresets()
         make8L("JLC08161H-3313", 1.6, 0.0994, 4.10, 0.200, 0.500,
                "JLC08161H-3313 · 8层 1.6mm 高速多层叠构 (3313 PP)",
                "Top/Bot 1oz · 内层 0.5oz · 外PP 0.0994mm + 双Core 0.20/0.50mm · 高速 DDR/PCIe 首选");
+        make8L("JLC08161H-2116", 1.6, 0.1168, 4.16, 0.200, 0.450,
+               "JLC08161H-2116 · 8层 1.6mm 均衡阻抗叠构 (2116 PP)",
+               "Top/Bot 1oz · 内层 0.5oz · 外PP 0.1168mm + Core 0.20/0.45mm");
+        make8L("JLC08161H-1080", 1.6, 0.0764, 3.91, 0.200, 0.560,
+               "JLC08161H-1080 · 8层 1.6mm 细线 BGA 叠构 (1080 PP)",
+               "Top/Bot 1oz · 内层 0.5oz · 外PP 0.0764mm + Core 0.20/0.56mm");
+        make8L("JLC08121H-1080", 1.2, 0.0764, 3.91, 0.130, 0.350,
+               "JLC08121H-1080 · 8层 1.2mm 薄板高速叠构 (1080 PP)",
+               "Top/Bot 1oz · 内层 0.5oz · 外PP 0.0764mm + 薄Core 0.13/0.35mm");
         make8L("JLC08201H-2116", 2.0, 0.1168, 4.20, 0.300, 0.620,
                "JLC08201H-2116 · 8层 2.0mm 服务器/核心板叠构 (2116 PP)",
                "Top/Bot 1oz · 内层 0.5oz · 外PP 0.1168mm + Core 0.30/0.62mm");
@@ -929,27 +975,125 @@ const std::vector<JlcpcbStackupPreset>& BuiltInJlcpcbStackupPresets()
         makeHighLayer("JLC10161H-3313", 10, 1.6, 0.0994, 4.10, "PP 3313", 0.016, "standard",
                       "JLC10161H-3313 · 10层 1.6mm 标准高速叠构 (3313 PP)",
                       "Top/Bot 1oz · 内层 0.5oz · 10层双内信号对 + 完整参考地 · SoC/FPGA 核心板");
+        makeHighLayer("JLC10161H-2313", 10, 1.6, 0.1039, 4.31, "PP 2313", 0.016, "standard",
+                      "JLC10161H-2313 · 10层 1.6mm 生益S1000标准叠构 (2313 PP)",
+                      "10层 1.6mm · 生益 S1000-2M 高Tg基材 · 2313 PP (εr=4.31)");
+        makeHighLayer("JLC10161H-1080", 10, 1.6, 0.0841, 3.99, "PP 1080", 0.016, "standard",
+                      "JLC10161H-1080 · 10层 1.6mm 高密细线叠构 (1080 PP)",
+                      "10层 1.6mm · 生益 S1000-2M · 1080 PP (εr=3.99) · 细间距 BGA");
+        makeHighLayer("JLC10121H-1080", 10, 1.2, 0.0841, 3.99, "PP 1080", 0.016, "standard",
+                      "JLC10121H-1080 · 10层 1.2mm 紧凑轻薄叠构 (1080 PP)",
+                      "10层 1.2mm · 生益 S1000-2M · 轻薄嵌入式/核心板");
+        makeHighLayer("JLC10201H-2313", 10, 2.0, 0.1039, 4.31, "PP 2313", 0.016, "standard",
+                      "JLC10201H-2313 · 10层 2.0mm 加厚工业主板叠构 (2313 PP)",
+                      "10层 2.0mm · 生益 S1000-2M · 高刚度工业/工控主板");
         makeHighLayer("JLC10161H-HDI2", 10, 1.6, 0.0764, 3.91, "PP 1080", 0.014, "2_n_2",
                       "JLC10161H-HDI2 · 10层 1.6mm 2阶 HDI (2-6-2 盲埋孔)",
                       "2阶激光微孔 + 盲孔 + L3-L8 埋孔 · LPDDR4/5 & PCIe Gen4 高密封装");
-        makeHighLayer("JLC12161H-1080", 12, 1.6, 0.0764, 3.91, "PP 1080", 0.014, "standard",
+
+        makeHighLayer("JLC12161H-1080", 12, 1.6, 0.0841, 3.99, "PP 1080", 0.014, "standard",
                       "JLC12161H-1080 · 12层 1.6mm 标准高速叠构 (1080 PP)",
-                      "12层 1.6mm · 多电源域 + 6 内层高速带状线 + 低损耗高 Tg 基材");
+                      "12层 1.6mm · 生益 S1000-2M · 多电源域 + 6 内层高速带状线");
+        makeHighLayer("JLC12161H-2313", 12, 1.6, 0.1039, 4.31, "PP 2313", 0.014, "standard",
+                      "JLC12161H-2313 · 12层 1.6mm 通用高速叠构 (2313 PP)",
+                      "12层 1.6mm · 生益 S1000-2M · 2313 PP (εr=4.31)");
+        makeHighLayer("JLC12201H-2313", 12, 2.0, 0.1039, 4.31, "PP 2313", 0.014, "standard",
+                      "JLC12201H-2313 · 12层 2.0mm 稳健高速叠构 (2313 PP)",
+                      "12层 2.0mm · 生益 S1000-2M · DDR4/PCIe 推荐");
+        makeHighLayer("JLC12251H-2313", 12, 2.5, 0.1039, 4.31, "PP 2313", 0.014, "standard",
+                      "JLC12251H-2313 · 12层 2.5mm 加厚背板叠构 (2313 PP)",
+                      "12层 2.5mm · 生益 S1000-2M · 高刚度服务器/测试底板");
         makeHighLayer("JLC12161H-HDI2", 12, 1.6, 0.0764, 3.91, "PP 1080", 0.012, "2_n_2",
                       "JLC12161H-HDI2 · 12层 1.6mm 2阶 HDI (2-8-2 盲埋孔)",
                       "2阶激光微孔(0.10mm) + L1-L3/L10-L12 盲孔 + L3-L10 埋孔 · 服务器/AI 加速卡");
+
+        makeHighLayer("JLC14161H-2313", 14, 1.6, 0.1039, 4.31, "PP 2313", 0.014, "standard",
+                      "JLC14161H-2313 · 14层 1.6mm 标准高速叠构 (2313 PP)",
+                      "14层 1.6mm · 生益 S1000-2M · FPGA/Zynq 高速板优选");
+        makeHighLayer("JLC14161H-1080", 14, 1.6, 0.0841, 3.99, "PP 1080", 0.014, "standard",
+                      "JLC14161H-1080 · 14层 1.6mm 高密细线叠构 (1080 PP)",
+                      "14层 1.6mm · 生益 S1000-2M · 1080 PP (εr=3.99) · 精密 BGA 扇出");
+        makeHighLayer("JLC14201H-2313", 14, 2.0, 0.1039, 4.31, "PP 2313", 0.013, "standard",
+                      "JLC14201H-2313 · 14层 2.0mm 标准高速叠构 (2313 PP)",
+                      "14层 2.0mm · 生益 S1000-2M · 高速互连 + 完整电源地平面");
         makeHighLayer("JLC14201H-HDI2", 14, 2.0, 0.0764, 3.91, "PP 1080", 0.012, "2_n_2",
                       "JLC14201H-HDI2 · 14层 2.0mm 2阶 HDI 高速板",
                       "14层 2.0mm · 2阶盲埋孔 + 低损耗介质 · 10G/25G 高速互连");
+        makeHighLayer("JLC14251H-2313", 14, 2.5, 0.1039, 4.31, "PP 2313", 0.013, "standard",
+                      "JLC14251H-2313 · 14层 2.5mm 加厚高多层叠构 (2313 PP)",
+                      "14层 2.5mm · 生益 S1000-2M · 大尺寸抗板翘优选");
+
+        makeHighLayer("JLC16161H-2313", 16, 1.6, 0.1039, 4.31, "PP 2313", 0.013, "standard",
+                      "JLC16161H-2313 · 16层 1.6mm 标准高多层叠构 (2313 PP)",
+                      "16层 1.6mm · 生益 S1000-2M · 高密通信/FPGA 核心板");
+        makeHighLayer("JLC16201H-2313", 16, 2.0, 0.1039, 4.31, "PP 2313", 0.012, "standard",
+                      "JLC16201H-2313 · 16层 2.0mm 标准高速叠构 (2313 PP)",
+                      "16层 2.0mm · 生益 S1000-2M · 高速信号全屏蔽带状线");
         makeHighLayer("JLC16201H-HDI2", 16, 2.0, 0.0764, 3.85, "PP 1080 Low-Loss", 0.008, "2_n_2",
                       "JLC16201H-HDI2 · 16层 2.0mm 2阶 HDI 低损耗高速板",
                       "16层 2.0mm · TU-872/M6 低损耗基材 (tanδ=0.008) + 2阶盲埋孔 + 反钻支持");
+        makeHighLayer("JLC16251H-2313", 16, 2.5, 0.1039, 4.31, "PP 2313", 0.012, "standard",
+                      "JLC16251H-2313 · 16层 2.5mm 服务器主板叠构 (2313 PP)",
+                      "16层 2.5mm · 生益 S1000-2M · 服务器/计算卡优选");
+
+        makeHighLayer("JLC18161H-1080", 18, 1.6, 0.0841, 3.99, "PP 1080", 0.012, "standard",
+                      "JLC18161H-1080 · 18层 1.6mm 薄型高多层叠构 (1080 PP)",
+                      "18层 1.6mm · 生益 S1000-2M · 1080 PP 超薄高密叠层");
+        makeHighLayer("JLC18201H-2313", 18, 2.0, 0.1039, 4.31, "PP 2313", 0.012, "standard",
+                      "JLC18201H-2313 · 18层 2.0mm 标准高多层叠构 (2313 PP)",
+                      "18层 2.0mm · 生益 S1000-2M · 多高速通道隔离");
+        makeHighLayer("JLC18251H-2313", 18, 2.5, 0.1039, 4.31, "PP 2313", 0.011, "standard",
+                      "JLC18251H-2313 · 18层 2.5mm 服务器/交换机叠构 (2313 PP)",
+                      "18层 2.5mm · 生益 S1000-2M · 均衡对称抗翘曲");
+
+        makeHighLayer("JLC20201H-2313", 20, 2.0, 0.1039, 4.31, "PP 2313", 0.011, "standard",
+                      "JLC20201H-2313 · 20层 2.0mm 官方标准叠构 (2313 PP)",
+                      "20层 2.0mm · 生益 S1000-2M · 嘉立创高多层标准量产规格");
+        makeHighLayer("JLC20251H-2313", 20, 2.5, 0.1039, 4.31, "PP 2313", 0.010, "standard",
+                      "JLC20251H-2313 · 20层 2.5mm 高速背板叠构 (2313 PP)",
+                      "20层 2.5mm · 生益 S1000-2M · 25G/56G 高速互连");
+        makeHighLayer("JLC20301H-2313", 20, 3.0, 0.1039, 4.31, "PP 2313", 0.010, "standard",
+                      "JLC20301H-2313 · 20层 3.0mm 加厚背板/测试卡叠构 (2313 PP)",
+                      "20层 3.0mm · 高刚度大型背板/ATE 测试板");
         makeHighLayer("JLC20241H-HDI", 20, 2.4, 0.0764, 3.80, "PP 1080 Low-Loss", 0.006, "2_n_2",
                       "JLC20241H-HDI · 20层 2.4mm 服务器/背板 HDI 叠构",
                       "20层 2.4mm · 超低损耗介质 + 2阶盲埋孔 · 56G/112G PAM4 SerDes");
+
+        makeHighLayer("JLC22251H-2313", 22, 2.5, 0.1039, 4.31, "PP 2313", 0.010, "standard",
+                      "JLC22251H-2313 · 22层 2.5mm 高多层官方叠构 (2313 PP)",
+                      "22层 2.5mm · 生益 S1000-2M · 高密通信/计算背板");
+        makeHighLayer("JLC22301H-2313", 22, 3.0, 0.1039, 4.31, "PP 2313", 0.010, "standard",
+                      "JLC22301H-2313 · 22层 3.0mm 加厚高多层叠构 (2313 PP)",
+                      "22层 3.0mm · 生益 S1000-2M · 大尺寸抗翘曲");
+
+        makeHighLayer("JLC24251H-2313", 24, 2.5, 0.0841, 3.99, "PP 1080", 0.009, "standard",
+                      "JLC24251H-2313 · 24层 2.5mm 高多层标准叠构 (1080 PP)",
+                      "24层 2.5mm · 生益 S1000-2M · GPU/交换机核心主板");
+        makeHighLayer("JLC24321H-2313", 24, 3.2, 0.1039, 4.31, "PP 2313", 0.009, "standard",
+                      "JLC24321H-2313 · 24层 3.2mm 标准背板叠构 (2313 PP)",
+                      "24层 3.2mm · 生益 S1000-2M · 高速通信背板");
         makeHighLayer("JLC24261H-ANY", 24, 2.6, 0.0680, 3.75, "PP 1067 Low-Loss", 0.006, "any_layer",
                       "JLC24261H-ANY · 24层 2.6mm 任意层互连 (Any-Layer HDI)",
                       "24层 2.6mm · 任意相邻层激光微孔 + 埋孔 · 超高密 BGA / GPU 主板");
+
+        makeHighLayer("JLC26251H-1080", 26, 2.5, 0.0841, 3.99, "PP 1080", 0.009, "standard",
+                      "JLC26251H-1080 · 26层 2.5mm 高多层标准叠构 (1080 PP)",
+                      "26层 2.5mm · 生益 S1000-2M · 高速多通道核心板");
+        makeHighLayer("JLC26301H-2313", 26, 3.0, 0.1039, 4.31, "PP 2313", 0.009, "standard",
+                      "JLC26301H-2313 · 26层 3.0mm 稳健背板叠构 (2313 PP)",
+                      "26层 3.0mm · 生益 S1000-2M · 大型系统主板");
+
+        makeHighLayer("JLC28301H-1080", 28, 3.0, 0.0841, 3.99, "PP 1080", 0.008, "standard",
+                      "JLC28301H-1080 · 28层 3.0mm 官方高多层叠构 (1080 PP)",
+                      "28层 3.0mm · 生益 S1000-2M · 超大规模芯片验证/AI 载板");
+
+        makeHighLayer("JLC30301H-1080", 30, 3.0, 0.0841, 3.99, "PP 1080", 0.008, "standard",
+                      "JLC30301H-1080 · 30层 3.0mm 高多层叠构 (1080 PP)",
+                      "30层 3.0mm · 生益 S1000-2M · 高密通信与服务器背板");
+
+        makeHighLayer("JLC32301H-1080", 32, 3.0, 0.0841, 3.99, "PP 1080", 0.007, "standard",
+                      "JLC32301H-1080 · 32层 3.0mm 嘉立创满层标准叠构 (1080 PP)",
+                      "32层 3.0mm · 嘉立创常规最高工艺层数 · 支持盘中孔与精密阻抗控制");
         makeHighLayer("LIXTEEN-32L-ANY", 32, 3.2, 0.0650, 3.70, "PP 1067 Ultra-Low-Loss", 0.005, "any_layer",
                       "LIXTEEN-32L-ANY · 32层 3.2mm 内核满层任意阶 HDI 旗舰叠构",
                       "32层(F.Cu+In1..In30+B.Cu) · 内核最大铜层上限 · Any-Layer HDI + 反钻支持");
@@ -967,10 +1111,790 @@ const std::vector<JlcpcbStackupPreset>& BuiltInJlcpcbStackupPresets()
     return kPresets;
 }
 
+namespace
+{
+
+// Thread-safe, pointer-stable runtime cache of live-fetched JLCPCB official stackups.
+struct LiveJlcpcbCatalogState
+{
+    std::mutex                                          mtx;
+    std::deque<JlcpcbStackupPreset>                     storage;       // append-only -> stable const pointers forever
+    std::unordered_map<std::string, const JlcpcbStackupPreset*> byUpperId;
+    std::vector<std::string>                            orderUpperIds;
+};
+
+LiveJlcpcbCatalogState& LiveCatalog()
+{
+    static LiveJlcpcbCatalogState s;
+    return s;
+}
+
+double ParseLeadingMmValue(const std::string& aRaw, double aFallback)
+{
+    std::string num;
+    bool        seenDot = false;
+    for (char ch : aRaw)
+    {
+        if (ch >= '0' && ch <= '9')
+        {
+            num.push_back(ch);
+        }
+        else if (ch == '.' && !seenDot)
+        {
+            seenDot = true;
+            num.push_back(ch);
+        }
+        else if (!num.empty())
+        {
+            break;
+        }
+    }
+    if (num.empty())
+    {
+        return aFallback;
+    }
+    try
+    {
+        const double v = std::stod(num);
+        return (std::isfinite(v) && v > 0.0001) ? v : aFallback;
+    }
+    catch (...)
+    {
+        return aFallback;
+    }
+}
+
+double ResolveJlcpcbPrepregDk(const std::string& aPreMaterial, int aLayers)
+{
+    const bool s1000 = (aLayers >= 10);
+    if (aPreMaterial.find("7628") != std::string::npos) return 4.40;
+    if (aPreMaterial.find("2313") != std::string::npos) return 4.31;
+    if (aPreMaterial.find("2116") != std::string::npos) return s1000 ? 4.29 : 4.16;
+    if (aPreMaterial.find("3313") != std::string::npos || aPreMaterial.find("3311") != std::string::npos)
+        return 4.10;
+    if (aPreMaterial.find("1080") != std::string::npos) return s1000 ? 3.99 : 3.91;
+    if (aPreMaterial.find("106") != std::string::npos) return 3.92;
+    return s1000 ? 4.15 : 4.20;
+}
+
+void MergeLivePresetsLocked(LiveJlcpcbCatalogState& aState, const std::vector<JlcpcbStackupPreset>& aIncoming)
+{
+    for (const auto& p : aIncoming)
+    {
+        if (p.id.empty() || p.copper_layers < 2)
+        {
+            continue;
+        }
+        const std::string key = ToUpperAscii(p.id);
+        aState.storage.push_back(p);
+        const JlcpcbStackupPreset* ptr = &aState.storage.back();
+        if (aState.byUpperId.find(key) == aState.byUpperId.end())
+        {
+            aState.orderUpperIds.push_back(key);
+        }
+        aState.byUpperId[key] = ptr;
+    }
+}
+
+#ifdef _WIN32
+std::string DetectSystemProxyForStackupWinHttp()
+{
+    HKEY hKey = nullptr;
+    if (::RegOpenKeyExW(HKEY_CURRENT_USER,
+                        L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
+                        0, KEY_READ, &hKey) == ERROR_SUCCESS)
+    {
+        DWORD enabled = 0;
+        DWORD sz      = sizeof(enabled);
+        if (::RegQueryValueExW(hKey, L"ProxyEnable", nullptr, nullptr,
+                               reinterpret_cast<LPBYTE>(&enabled), &sz) == ERROR_SUCCESS &&
+            enabled != 0)
+        {
+            wchar_t buf[512]{};
+            DWORD   bufSz = sizeof(buf);
+            if (::RegQueryValueExW(hKey, L"ProxyServer", nullptr, nullptr,
+                                   reinterpret_cast<LPBYTE>(buf), &bufSz) == ERROR_SUCCESS)
+            {
+                ::RegCloseKey(hKey);
+                const int n = ::WideCharToMultiByte(CP_UTF8, 0, buf, -1, nullptr, 0, nullptr, nullptr);
+                if (n > 1)
+                {
+                    std::string out(static_cast<std::size_t>(n - 1), '\0');
+                    ::WideCharToMultiByte(CP_UTF8, 0, buf, -1, out.data(), n - 1, nullptr, nullptr);
+                    return out;
+                }
+            }
+        }
+        ::RegCloseKey(hKey);
+    }
+    for (const char* env : {"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"})
+    {
+        char*  buf = nullptr;
+        size_t len = 0;
+        if (_dupenv_s(&buf, &len, env) == 0 && buf != nullptr)
+        {
+            std::string val(buf);
+            std::free(buf);
+            if (!val.empty())
+            {
+                return val;
+            }
+        }
+    }
+    return {};
+}
+
+bool WinHttpPostJlcpcbJson(const std::string& aBody, int aTimeoutMs, std::string& aOutResp, std::string& aOutErr)
+{
+    aOutResp.clear();
+    aOutErr.clear();
+
+    const std::string proxyRaw = DetectSystemProxyForStackupWinHttp();
+    std::wstring      proxyW;
+    if (!proxyRaw.empty())
+    {
+        std::string cleaned = proxyRaw;
+        if (cleaned.rfind("https://", 0) == 0) cleaned = cleaned.substr(8);
+        else if (cleaned.rfind("http://", 0) == 0) cleaned = cleaned.substr(7);
+        while (!cleaned.empty() && (cleaned.back() == '/' || cleaned.back() == ' ')) cleaned.pop_back();
+        const int n = ::MultiByteToWideChar(CP_UTF8, 0, cleaned.data(), static_cast<int>(cleaned.size()), nullptr, 0);
+        if (n > 0)
+        {
+            proxyW.resize(static_cast<std::size_t>(n));
+            ::MultiByteToWideChar(CP_UTF8, 0, cleaned.data(), static_cast<int>(cleaned.size()), proxyW.data(), n);
+        }
+    }
+
+    const DWORD accessType = proxyW.empty() ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NAMED_PROXY;
+    HINTERNET   hSession   = ::WinHttpOpen(L"LixteenEDA/2.0",
+                                           accessType,
+                                           proxyW.empty() ? WINHTTP_NO_PROXY_NAME : proxyW.c_str(),
+                                           proxyW.empty() ? WINHTTP_NO_PROXY_BYPASS : L"<local>",
+                                           0);
+    if (!hSession)
+    {
+        aOutErr = "WinHttpOpen failed";
+        return false;
+    }
+
+    const int clampedMs = std::clamp(aTimeoutMs, 1500, 15000);
+    ::WinHttpSetTimeouts(hSession, clampedMs, clampedMs, clampedMs, clampedMs);
+
+    HINTERNET hConnect = ::WinHttpConnect(hSession, L"cart.jlcpcb.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!hConnect)
+    {
+        ::WinHttpCloseHandle(hSession);
+        aOutErr = "连接 cart.jlcpcb.com 失败";
+        return false;
+    }
+
+    HINTERNET hReq = ::WinHttpOpenRequest(
+        hConnect,
+        L"POST",
+        L"/api/overseas-shop-cart/v1/shoppingCart/getImpedanceTemplateSettings",
+        nullptr,
+        WINHTTP_NO_REFERER,
+        WINHTTP_DEFAULT_ACCEPT_TYPES,
+        WINHTTP_FLAG_SECURE);
+    if (!hReq)
+    {
+        ::WinHttpCloseHandle(hConnect);
+        ::WinHttpCloseHandle(hSession);
+        aOutErr = "创建 HTTPS 请求失败";
+        return false;
+    }
+
+    const wchar_t* headers = L"Content-Type: application/json\r\nAccept: application/json\r\n";
+    BOOL           ok      = ::WinHttpSendRequest(
+        hReq,
+        headers,
+        static_cast<DWORD>(-1),
+        const_cast<char*>(aBody.data()),
+        static_cast<DWORD>(aBody.size()),
+        static_cast<DWORD>(aBody.size()),
+        0);
+    if (ok)
+    {
+        ok = ::WinHttpReceiveResponse(hReq, nullptr);
+    }
+
+    DWORD statusCode = 0;
+    DWORD statusSz   = sizeof(statusCode);
+    if (ok)
+    {
+        ::WinHttpQueryHeaders(hReq,
+                              WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                              WINHTTP_HEADER_NAME_BY_INDEX,
+                              &statusCode,
+                              &statusSz,
+                              WINHTTP_NO_HEADER_INDEX);
+    }
+
+    if (!ok || statusCode != 200)
+    {
+        aOutErr = ok ? ("嘉立创接口返回 HTTP " + std::to_string(statusCode)) : "网络超时或无法访问嘉立创服务";
+        ::WinHttpCloseHandle(hReq);
+        ::WinHttpCloseHandle(hConnect);
+        ::WinHttpCloseHandle(hSession);
+        return false;
+    }
+
+    for (;;)
+    {
+        DWORD avail = 0;
+        if (!::WinHttpQueryDataAvailable(hReq, &avail) || avail == 0)
+        {
+            break;
+        }
+        if (aOutResp.size() + avail > 8u * 1024u * 1024u)
+        {
+            break;
+        }
+        const std::size_t oldSz = aOutResp.size();
+        aOutResp.resize(oldSz + avail);
+        DWORD readBytes = 0;
+        if (!::WinHttpReadData(hReq, aOutResp.data() + oldSz, avail, &readBytes) || readBytes == 0)
+        {
+            aOutResp.resize(oldSz);
+            break;
+        }
+        aOutResp.resize(oldSz + readBytes);
+    }
+
+    ::WinHttpCloseHandle(hReq);
+    ::WinHttpCloseHandle(hConnect);
+    ::WinHttpCloseHandle(hSession);
+    return !aOutResp.empty();
+}
+#endif
+
+} // namespace
+
+std::vector<int> SupportedJlcpcbLayerCounts()
+{
+    return {2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32};
+}
+
+std::vector<double> SupportedJlcpcbThicknessesForLayers(int aCopperLayers)
+{
+    if (aCopperLayers <= 2) return {0.6, 0.8, 1.0, 1.2, 1.6, 2.0};
+    if (aCopperLayers == 4) return {0.8, 1.0, 1.2, 1.6, 2.0};
+    if (aCopperLayers <= 8) return {1.0, 1.2, 1.6, 2.0};
+    if (aCopperLayers == 10) return {1.2, 1.6, 2.0, 2.5};
+    if (aCopperLayers <= 14) return {1.2, 1.6, 2.0, 2.5, 3.0};
+    if (aCopperLayers <= 18) return {1.6, 2.0, 2.5, 3.0};
+    if (aCopperLayers == 20) return {2.0, 2.4, 2.5, 3.0};
+    if (aCopperLayers <= 26) return {2.5, 2.6, 3.0, 3.2};
+    return {3.0, 3.2};
+}
+
+std::vector<JlcpcbStackupPreset> ParseJlcpcbImpedanceTemplateJson(
+    std::string_view aJsonText,
+    int              aFallbackLayers)
+{
+    std::vector<JlcpcbStackupPreset> out;
+    if (aJsonText.empty())
+    {
+        return out;
+    }
+
+    nlohmann::json root;
+    try
+    {
+        root = nlohmann::json::parse(aJsonText.begin(), aJsonText.end());
+    }
+    catch (...)
+    {
+        return out;
+    }
+
+    if (!root.is_object() || !root.contains("data") || !root["data"].is_array())
+    {
+        return out;
+    }
+    if (root.contains("code") && root["code"].is_number_integer() && root["code"].get<int>() != 200)
+    {
+        return out;
+    }
+
+    // Track deduplication by templateName (API often emits two rows with the same templateName:
+    // one with showName=="No requirement" & defaultFlag==true, and one with showName==templateName).
+    std::unordered_map<std::string, std::size_t> seenByUpperId;
+
+    for (const auto& item : root["data"])
+    {
+        if (!item.is_object())
+        {
+            continue;
+        }
+        if (item.contains("enableFlag") && item["enableFlag"].is_boolean() && !item["enableFlag"].get<bool>())
+        {
+            continue;
+        }
+
+        const std::string tplName = item.value("templateName", std::string());
+        if (tplName.empty())
+        {
+            continue;
+        }
+        const bool        isDefault = item.value("defaultFlag", false);
+        const std::string showName  = item.value("showName", std::string());
+        const std::string upperKey  = ToUpperAscii(tplName);
+
+        if (auto it = seenByUpperId.find(upperKey); it != seenByUpperId.end())
+        {
+            // Merge defaultFlag onto already-parsed template instead of duplicating
+            if (isDefault && out[it->second].display_name.find("推荐") == std::string::npos)
+            {
+                out[it->second].display_name += " ★推荐";
+            }
+            continue;
+        }
+
+        const int    layers   = item.value("stencilLayer", aFallbackLayers);
+        const double thickMm  = item.value("stencilPly", 1.6);
+        const double outerOz  = item.value("cuprumThickness", 1.0);
+        const double innerOz  = item.value("insideCuprumThickness", 0.5);
+        const double compMm   = item.value("compressionThickness", thickMm);
+        if (layers < 2 || layers > 32)
+        {
+            continue;
+        }
+
+        JlcpcbStackupPreset p;
+        p.id                   = tplName;
+        p.copper_layers        = layers;
+        p.nominal_thickness_mm = thickMm;
+        p.outer_copper_oz      = outerOz;
+        p.inner_copper_oz      = innerOz;
+        p.hdi_tier             = "standard";
+        p.via_spans            = BuildDefaultHdiViaSpans(layers, "standard");
+
+        p.stackup.copper_layer_count   = layers;
+        p.stackup.top_soldermask_mm    = 0.025;
+        p.stackup.bottom_soldermask_mm = 0.025;
+        p.stackup.soldermask_er        = 3.5;
+
+        std::string firstPpLabel;
+        double      firstPpMm = 0.0;
+        double      firstPpEr = 4.2;
+        double      firstCoreMm = 0.0;
+
+        if (item.contains("iaminationList") && item["iaminationList"].is_array())
+        {
+            std::vector<nlohmann::json> lams(item["iaminationList"].begin(), item["iaminationList"].end());
+            std::sort(lams.begin(), lams.end(), [](const nlohmann::json& a, const nlohmann::json& b)
+            {
+                return a.value("sort", 0) < b.value("sort", 0);
+            });
+
+            int cuIdx = 0;
+            auto makeCuLayerName = [&](int idx) -> std::string
+            {
+                if (idx == 0) return "F.Cu";
+                if (idx == layers - 1) return "B.Cu";
+                return "In" + std::to_string(idx) + ".Cu";
+            };
+            auto isLikelyPlane = [&](int idx) -> bool
+            {
+                return (idx == 1 || idx == layers - 2);
+            };
+
+            for (const auto& lam : lams)
+            {
+                const int         lType   = lam.value("iaminationType", 0);
+                const std::string rawBody = lam.value("content", std::string());
+                nlohmann::json    c;
+                try
+                {
+                    if (!rawBody.empty())
+                    {
+                        c = nlohmann::json::parse(rawBody);
+                    }
+                }
+                catch (...)
+                {
+                    continue;
+                }
+                if (!c.is_object())
+                {
+                    continue;
+                }
+
+                if (lType == 1)
+                {
+                    const double cuMm = ParseLeadingMmValue(
+                        c.value("LineThickness", std::string()),
+                        (outerOz >= 1.8) ? 0.070 : 0.035);
+                    p.stackup.copper_layers.push_back(
+                        {cuIdx, makeCuLayerName(cuIdx), cuMm, isLikelyPlane(cuIdx)});
+                    ++cuIdx;
+                }
+                else if (lType == 2)
+                {
+                    const std::string preMat = c.value("preMaterialType", std::string("PP"));
+                    const double      ppMm   = ParseLeadingMmValue(c.value("preThickness", std::string()), 0.10);
+                    const double      ppEr   = ResolveJlcpcbPrepregDk(preMat, layers);
+                    if (firstPpLabel.empty())
+                    {
+                        firstPpLabel = preMat;
+                        firstPpMm    = ppMm;
+                        firstPpEr    = ppEr;
+                    }
+                    p.stackup.dielectrics.push_back(
+                        {"prepreg", "PP " + preMat, ppMm, ppEr, (layers >= 10) ? 0.016 : 0.020});
+                }
+                else if (lType == 3)
+                {
+                    const double cu1Mm  = ParseLeadingMmValue(c.value("coreBoardThickness1", std::string()), 0.0152);
+                    const double coreMm = ParseLeadingMmValue(c.value("coreBoardThickness2", std::string()), 0.20);
+                    const double cu3Mm  = ParseLeadingMmValue(c.value("coreBoardThickness3", std::string()), 0.0152);
+                    const std::string remark = c.value("coreBoardRemark", std::string());
+                    if (firstCoreMm <= 0.0)
+                    {
+                        firstCoreMm = coreMm;
+                    }
+                    p.stackup.copper_layers.push_back(
+                        {cuIdx, makeCuLayerName(cuIdx), cu1Mm, isLikelyPlane(cuIdx)});
+                    ++cuIdx;
+
+                    const std::string coreMat = (layers >= 10)
+                                                    ? (remark.empty() ? "S1000-2M Core" : ("S1000-2M Core " + remark))
+                                                    : (remark.empty() ? "FR4 Core" : ("FR4 Core " + remark));
+                    p.stackup.dielectrics.push_back(
+                        {"core", coreMat, coreMm, (layers >= 10) ? 4.50 : 4.60, (layers >= 10) ? 0.016 : 0.020});
+
+                    p.stackup.copper_layers.push_back(
+                        {cuIdx, makeCuLayerName(cuIdx), cu3Mm, isLikelyPlane(cuIdx)});
+                    ++cuIdx;
+                }
+            }
+        }
+
+        if (static_cast<int>(p.stackup.copper_layers.size()) != layers ||
+            static_cast<int>(p.stackup.dielectrics.size()) != layers - 1)
+        {
+            p.stackup.copper_layers.clear();
+            p.stackup.dielectrics.clear();
+            p.stackup.NormalizeDefaultIfEmpty(layers);
+        }
+
+        std::ostringstream nameOss;
+        nameOss << tplName << " · " << layers << "层 " << FormatMm(thickMm, 1) << "mm";
+        if (!firstPpLabel.empty())
+        {
+            nameOss << " (" << firstPpLabel << " PP)";
+        }
+        if (innerOz >= 0.9)
+        {
+            nameOss << " [内1oz]";
+        }
+        if (isDefault)
+        {
+            nameOss << " ★推荐";
+        }
+        p.display_name = nameOss.str();
+
+        std::ostringstream badgeOss;
+        badgeOss << "外层 " << FormatMm(outerOz, 0) << "oz / 内层 "
+                 << ((innerOz >= 0.9) ? "1oz" : "0.5oz");
+        if (!firstPpLabel.empty())
+        {
+            badgeOss << " · " << firstPpLabel << " PP " << FormatMm(firstPpMm, 4)
+                     << "mm (εr=" << FormatMm(firstPpEr, 2) << ")";
+        }
+        if (firstCoreMm > 0.0)
+        {
+            badgeOss << " · Core " << FormatMm(firstCoreMm, 3) << "mm";
+        }
+        badgeOss << " · 压合总厚 " << FormatMm(compMm > 0.2 ? compMm : thickMm, 2) << "mm";
+        if (!showName.empty() && showName != "No requirement" && showName != tplName)
+        {
+            badgeOss << " · " << showName;
+        }
+        p.short_badge = badgeOss.str();
+
+        seenByUpperId[upperKey] = out.size();
+        out.push_back(std::move(p));
+    }
+
+    return out;
+}
+
+JlcpcbLiveRefreshResult FetchLiveJlcpcbStackups(
+    int    aCopperLayers,
+    double aNominalThicknessMm,
+    double aOuterOz,
+    double aInnerOz,
+    int    aTimeoutMs)
+{
+    JlcpcbLiveRefreshResult res;
+    if (aCopperLayers < 4 || aCopperLayers > 32)
+    {
+        res.ok           = true;
+        res.presets      = FilterJlcpcbPresets(aCopperLayers, aNominalThicknessMm, aOuterOz);
+        res.fetched_count = static_cast<int>(res.presets.size());
+        res.source_label = "双面板使用标准 FR4 内置库";
+        return res;
+    }
+
+#ifndef _WIN32
+    res.ok            = false;
+    res.error_message = "当前平台不支持 WinHTTP 在线同步";
+    return res;
+#else
+    std::vector<double> innerTrials;
+    if (aInnerOz > 0.1)
+    {
+        innerTrials.push_back(aInnerOz);
+    }
+    else
+    {
+        innerTrials.push_back(0.5);
+        if (aCopperLayers >= 4 && aCopperLayers <= 16)
+        {
+            innerTrials.push_back(1.0);
+        }
+    }
+
+    std::unordered_set<std::string> seenIds;
+    bool                            anyHttpOk = false;
+    std::string                     lastErr;
+
+    for (double inOz : innerTrials)
+    {
+        nlohmann::json reqBody = {
+            {"stencilLayer", aCopperLayers},
+            {"stencilPly", aNominalThicknessMm},
+            {"cuprumThickness", aOuterOz > 0.1 ? aOuterOz : 1.0},
+            {"insideCuprumThickness", inOz},
+        };
+        std::string respText;
+        std::string errMsg;
+        if (!WinHttpPostJlcpcbJson(reqBody.dump(), aTimeoutMs, respText, errMsg))
+        {
+            lastErr = errMsg;
+            continue;
+        }
+        anyHttpOk = true;
+        auto parsed = ParseJlcpcbImpedanceTemplateJson(respText, aCopperLayers);
+        for (auto& p : parsed)
+        {
+            const std::string key = ToUpperAscii(p.id);
+            if (seenIds.insert(key).second)
+            {
+                res.presets.push_back(std::move(p));
+            }
+        }
+    }
+
+    if (!anyHttpOk)
+    {
+        res.ok            = false;
+        res.error_message = lastErr.empty() ? "无法连接嘉立创叠构接口" : lastErr;
+        res.source_label  = "离线内置基线";
+        return res;
+    }
+
+    if (!res.presets.empty())
+    {
+        auto& cat = LiveCatalog();
+        std::lock_guard<std::mutex> lk(cat.mtx);
+        MergeLivePresetsLocked(cat, res.presets);
+    }
+
+    res.ok            = true;
+    res.fetched_count = static_cast<int>(res.presets.size());
+    res.source_label  = res.fetched_count > 0
+                            ? ("嘉立创官网实时同步 (" + std::to_string(res.fetched_count) + "项)")
+                            : "官网无此板厚标准模板（已保留内置参考）";
+    return res;
+#endif
+}
+
+bool SaveJlcpcbLiveCacheToFile(const std::filesystem::path& aCachePath)
+{
+    if (aCachePath.empty())
+    {
+        return false;
+    }
+    try
+    {
+        if (aCachePath.has_parent_path())
+        {
+            std::filesystem::create_directories(aCachePath.parent_path());
+        }
+        nlohmann::json arr = nlohmann::json::array();
+        {
+            auto& cat = LiveCatalog();
+            std::lock_guard<std::mutex> lk(cat.mtx);
+            for (const auto& key : cat.orderUpperIds)
+            {
+                auto it = cat.byUpperId.find(key);
+                if (it == cat.byUpperId.end() || !it->second)
+                {
+                    continue;
+                }
+                const auto& p = *it->second;
+                nlohmann::json jp;
+                jp["id"]                   = p.id;
+                jp["display_name"]         = p.display_name;
+                jp["short_badge"]          = p.short_badge;
+                jp["copper_layers"]        = p.copper_layers;
+                jp["nominal_thickness_mm"] = p.nominal_thickness_mm;
+                jp["outer_copper_oz"]      = p.outer_copper_oz;
+                jp["inner_copper_oz"]      = p.inner_copper_oz;
+                jp["hdi_tier"]             = p.hdi_tier;
+                jp["cu"]                   = nlohmann::json::array();
+                for (const auto& c : p.stackup.copper_layers)
+                {
+                    jp["cu"].push_back({{"idx", c.copper_index}, {"name", c.layer_name}, {"mm", c.thickness_mm}, {"plane", c.is_plane_hint}});
+                }
+                jp["diel"] = nlohmann::json::array();
+                for (const auto& d : p.stackup.dielectrics)
+                {
+                    jp["diel"].push_back({{"type", d.type_name}, {"mat", d.material}, {"mm", d.thickness_mm},
+                                          {"er", d.epsilon_r}, {"lt", d.loss_tangent}});
+                }
+                arr.push_back(std::move(jp));
+            }
+        }
+        nlohmann::json doc = {{"version", 1}, {"presets", std::move(arr)}};
+        std::ofstream  ofs(aCachePath, std::ios::binary | std::ios::trunc);
+        if (!ofs)
+        {
+            return false;
+        }
+        ofs << doc.dump(2);
+        return ofs.good();
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+bool LoadJlcpcbLiveCacheFromFile(const std::filesystem::path& aCachePath)
+{
+    if (aCachePath.empty() || !std::filesystem::exists(aCachePath))
+    {
+        return false;
+    }
+    try
+    {
+        std::ifstream ifs(aCachePath, std::ios::binary);
+        if (!ifs)
+        {
+            return false;
+        }
+        nlohmann::json doc = nlohmann::json::parse(ifs);
+        if (!doc.is_object() || !doc.contains("presets") || !doc["presets"].is_array())
+        {
+            return false;
+        }
+        std::vector<JlcpcbStackupPreset> loaded;
+        for (const auto& jp : doc["presets"])
+        {
+            if (!jp.is_object()) continue;
+            JlcpcbStackupPreset p;
+            p.id                   = jp.value("id", std::string());
+            p.display_name         = jp.value("display_name", std::string());
+            p.short_badge          = jp.value("short_badge", std::string());
+            p.copper_layers        = jp.value("copper_layers", 0);
+            p.nominal_thickness_mm = jp.value("nominal_thickness_mm", 1.6);
+            p.outer_copper_oz      = jp.value("outer_copper_oz", 1.0);
+            p.inner_copper_oz      = jp.value("inner_copper_oz", 0.5);
+            p.hdi_tier             = jp.value("hdi_tier", std::string("standard"));
+            if (p.id.empty() || p.copper_layers < 2 || p.copper_layers > 32) continue;
+            p.via_spans                    = BuildDefaultHdiViaSpans(p.copper_layers, p.hdi_tier);
+            p.stackup.copper_layer_count   = p.copper_layers;
+            p.stackup.top_soldermask_mm    = 0.025;
+            p.stackup.bottom_soldermask_mm = 0.025;
+            p.stackup.soldermask_er        = 3.5;
+            if (jp.contains("cu") && jp["cu"].is_array())
+            {
+                for (const auto& c : jp["cu"])
+                {
+                    p.stackup.copper_layers.push_back(
+                        {c.value("idx", 0), c.value("name", std::string()),
+                         c.value("mm", 0.035), c.value("plane", false)});
+                }
+            }
+            if (jp.contains("diel") && jp["diel"].is_array())
+            {
+                for (const auto& d : jp["diel"])
+                {
+                    p.stackup.dielectrics.push_back(
+                        {d.value("type", std::string("prepreg")), d.value("mat", std::string("FR4")),
+                         d.value("mm", 0.10), d.value("er", 4.2), d.value("lt", 0.02)});
+                }
+            }
+            if (static_cast<int>(p.stackup.copper_layers.size()) != p.copper_layers)
+            {
+                p.stackup.copper_layers.clear();
+                p.stackup.dielectrics.clear();
+                p.stackup.NormalizeDefaultIfEmpty(p.copper_layers);
+            }
+            loaded.push_back(std::move(p));
+        }
+        if (!loaded.empty())
+        {
+            auto& cat = LiveCatalog();
+            std::lock_guard<std::mutex> lk(cat.mtx);
+            MergeLivePresetsLocked(cat, loaded);
+        }
+        return !loaded.empty();
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+std::vector<JlcpcbStackupPreset> GetAllJlcpcbStackupPresets()
+{
+    std::vector<JlcpcbStackupPreset>             out;
+    std::unordered_map<std::string, std::size_t> idxByUpperId;
+
+    // Seed with built-in catalog first (preserving canonical default order)
+    for (const auto& p : BuiltInJlcpcbStackupPresets())
+    {
+        const std::string key = ToUpperAscii(p.id);
+        idxByUpperId[key]     = out.size();
+        out.push_back(p);
+    }
+
+    // Overlay live-fetched official stackups (updating existing IDs with fresh factory geometry,
+    // and appending every additional official factory variant!)
+    {
+        auto& cat = LiveCatalog();
+        std::lock_guard<std::mutex> lk(cat.mtx);
+        for (const auto& key : cat.orderUpperIds)
+        {
+            auto it = cat.byUpperId.find(key);
+            if (it == cat.byUpperId.end() || !it->second)
+            {
+                continue;
+            }
+            if (auto ex = idxByUpperId.find(key); ex != idxByUpperId.end())
+            {
+                out[ex->second] = *it->second;
+            }
+            else
+            {
+                idxByUpperId[key] = out.size();
+                out.push_back(*it->second);
+            }
+        }
+    }
+
+    return out;
+}
+
 std::vector<JlcpcbStackupPreset> FilterJlcpcbPresets(int aCopperLayers, double aNominalThicknessMm, double aOuterOz)
 {
     std::vector<JlcpcbStackupPreset> out;
-    for (const auto& p : BuiltInJlcpcbStackupPresets())
+    for (const auto& p : GetAllJlcpcbStackupPresets())
     {
         if (aCopperLayers > 0 && p.copper_layers != aCopperLayers)
             continue;
@@ -985,9 +1909,18 @@ std::vector<JlcpcbStackupPreset> FilterJlcpcbPresets(int aCopperLayers, double a
 
 const JlcpcbStackupPreset* FindJlcpcbPresetById(std::string_view aPresetId)
 {
+    const std::string upper = ToUpperAscii(aPresetId);
+    {
+        auto& cat = LiveCatalog();
+        std::lock_guard<std::mutex> lk(cat.mtx);
+        if (auto it = cat.byUpperId.find(upper); it != cat.byUpperId.end())
+        {
+            return it->second;
+        }
+    }
     for (const auto& p : BuiltInJlcpcbStackupPresets())
     {
-        if (ToUpperAscii(p.id) == ToUpperAscii(aPresetId))
+        if (ToUpperAscii(p.id) == upper)
             return &p;
     }
     return nullptr;
@@ -1000,7 +1933,7 @@ std::string MatchClosestJlcpcbPresetId(const StackupSnapshot& aStackup)
 
     std::string bestId = "CUSTOM";
     double      bestScore = 1e9;
-    for (const auto& p : BuiltInJlcpcbStackupPresets())
+    for (const auto& p : GetAllJlcpcbStackupPresets())
     {
         if (p.copper_layers != aStackup.copper_layer_count)
             continue;

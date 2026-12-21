@@ -188,7 +188,7 @@ void GlobalSymbolListBox::ApplyTheme(bool aDark)
     Refresh(false);
 }
 
-wxCoord GlobalSymbolListBox::OnMeasureItem(size_t) const { return FromDIP(LixteenScaleUiDip(54)); }
+wxCoord GlobalSymbolListBox::OnMeasureItem(size_t) const { return FromDIP(LixteenScaleUiDip(58)); }
 
 void GlobalSymbolListBox::OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aN) const
 {
@@ -281,18 +281,23 @@ void GlobalSymbolListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) 
     wxFont titleFont = GetFont();
     titleFont.SetWeight(wxFONTWEIGHT_BOLD);
     gc->SetFont(titleFont, pal.textPrimary);
+    double t1w = 0.0, t1h = 0.0;
+    gc->GetTextExtent(Wx(rec.display_name), &t1w, &t1h);
+    const double y1    = aRect.y + FromDIP(7);
     const double clipW = (std::max)(24.0, rightCursor - (aRect.x + FromDIP(16) + bw) - FromDIP(6));
-    gc->Clip(aRect.x + FromDIP(16) + bw, aRect.y, clipW, FromDIP(26));
-    gc->DrawText(Wx(rec.display_name), aRect.x + FromDIP(16) + bw, aRect.y + FromDIP(8));
+    gc->Clip(aRect.x + FromDIP(16) + bw, aRect.y + FromDIP(2), clipW, t1h + FromDIP(8));
+    gc->DrawText(Wx(rec.display_name), aRect.x + FromDIP(16) + bw, y1);
     gc->ResetClip();
 
     const wxFont subFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
     gc->SetFont(subFont, pal.textSecondary);
     std::string sub = rec.symbol_id + " · " + std::to_string(rec.pin_count) + "P";
     if (!rec.default_footprint_id.empty()) sub += " · " + StripLibPrefix(rec.default_footprint_id);
-    gc->Clip(aRect.x + FromDIP(16) + bw, aRect.y + FromDIP(27),
-             (std::max)(24.0, static_cast<double>(aRect.width) - bw - FromDIP(26)), FromDIP(22));
-    gc->DrawText(Wx(sub), aRect.x + FromDIP(16) + bw, aRect.y + FromDIP(29));
+    const double y2 = y1 + t1h + FromDIP(4);
+    gc->Clip(aRect.x + FromDIP(16) + bw, y2 - FromDIP(2),
+             (std::max)(24.0, static_cast<double>(aRect.width) - bw - FromDIP(26)),
+             (std::max)(16.0, aRect.GetBottom() - y2 + FromDIP(2)));
+    gc->DrawText(Wx(sub), aRect.x + FromDIP(16) + bw, y2);
     gc->ResetClip();
 }
 
@@ -357,7 +362,7 @@ void FootprintListBox::ApplyTheme(bool aDark)
     Refresh(false);
 }
 
-wxCoord FootprintListBox::OnMeasureItem(size_t) const { return FromDIP(LixteenScaleUiDip(54)); }
+wxCoord FootprintListBox::OnMeasureItem(size_t) const { return FromDIP(LixteenScaleUiDip(58)); }
 
 void FootprintListBox::OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aN) const
 {
@@ -454,9 +459,12 @@ void FootprintListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) con
     wxFont titleFont = GetFont();
     titleFont.SetWeight(wxFONTWEIGHT_BOLD);
     gc->SetFont(titleFont, pal.textPrimary);
+    double t1w = 0.0, t1h = 0.0;
+    gc->GetTextExtent(Wx(rec.standard_code), &t1w, &t1h);
+    const double y1    = aRect.y + FromDIP(7);
     const double clipW = (std::max)(24.0, rightCursor - (aRect.x + FromDIP(16) + bw) - FromDIP(6));
-    gc->Clip(aRect.x + FromDIP(16) + bw, aRect.y, clipW, FromDIP(26));
-    gc->DrawText(Wx(rec.standard_code), aRect.x + FromDIP(16) + bw, aRect.y + FromDIP(8));
+    gc->Clip(aRect.x + FromDIP(16) + bw, aRect.y + FromDIP(2), clipW, t1h + FromDIP(8));
+    gc->DrawText(Wx(rec.standard_code), aRect.x + FromDIP(16) + bw, y1);
     gc->ResetClip();
 
     const wxFont subFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
@@ -467,9 +475,11 @@ void FootprintListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) con
         sub += " · " + FormatMm(rec.body_w_mm) + "×" + FormatMm(rec.body_h_mm) + "mm";
     if (!rec.kicad_fpid.empty() && rec.kicad_fpid != rec.standard_code)
         sub += " · " + rec.kicad_fpid;
-    gc->Clip(aRect.x + FromDIP(16) + bw, aRect.y + FromDIP(27),
-             (std::max)(24.0, static_cast<double>(aRect.width) - bw - FromDIP(24)), FromDIP(22));
-    gc->DrawText(Wx(sub), aRect.x + FromDIP(16) + bw, aRect.y + FromDIP(29));
+    const double y2 = y1 + t1h + FromDIP(4);
+    gc->Clip(aRect.x + FromDIP(16) + bw, y2 - FromDIP(2),
+             (std::max)(24.0, static_cast<double>(aRect.width) - bw - FromDIP(24)),
+             (std::max)(16.0, aRect.GetBottom() - y2 + FromDIP(2)));
+    gc->DrawText(Wx(sub), aRect.x + FromDIP(16) + bw, y2);
     gc->ResetClip();
 }
 
@@ -548,7 +558,7 @@ void PartsListBox::ApplyTheme(bool aDark)
     Refresh(false);
 }
 
-wxCoord PartsListBox::OnMeasureItem(size_t) const { return FromDIP(LixteenScaleUiDip(58)); }
+wxCoord PartsListBox::OnMeasureItem(size_t) const { return FromDIP(LixteenScaleUiDip(62)); }
 
 void PartsListBox::OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aN) const
 {
@@ -637,18 +647,22 @@ void PartsListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) const
     const wxFont titleFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_PRIMARY, wxFONTWEIGHT_BOLD);
     gc->SetFont(titleFont, pal.textPrimary);
     const std::string head = FormatCleanPartDisplayName(p);
+    double h1w = 0.0, h1h = 0.0;
+    gc->GetTextExtent(Wx(head), &h1w, &h1h);
+    const double y1    = aRect.y + FromDIP(7);
     const double clipW = (std::max)(24.0, rightCursor - textLeft - FromDIP(6));
-    gc->Clip(textLeft, aRect.y + FromDIP(4), clipW, FromDIP(24));
-    gc->DrawText(Wx(head), textLeft, aRect.y + FromDIP(7));
+    gc->Clip(textLeft, aRect.y + FromDIP(2), clipW, h1h + FromDIP(8));
+    gc->DrawText(Wx(head), textLeft, y1);
     gc->ResetClip();
 
     // Line 2: [Package] + concise specs + AVL vendor count
+    const double y2 = y1 + h1h + FromDIP(4);
     const std::string pkgTxt = p.package_code.empty() ? StripLibPrefix(p.footprint_id) : p.package_code;
     double pkgW = 0.0;
     if (!pkgTxt.empty())
     {
         DrawPillBadge(*gc, badgeFont, Wx(pkgTxt),
-                      textLeft, aRect.y + FromDIP(31), FromDIP(16),
+                      textLeft, y2, FromDIP(LixteenScaleUiDip(16)),
                       pal.btnCapsuleBg, pal.btnCapsuleBorder, pal.accentSoftFg, FromDIP(5), &pkgW);
         pkgW += FromDIP(6);
     }
@@ -665,9 +679,10 @@ void PartsListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) const
             sub += "含 " + std::to_string(alts.size()) + " 家厂商";
         }
     }
-    gc->Clip(textLeft + pkgW, aRect.y + FromDIP(29),
-             (std::max)(20.0, static_cast<double>(aRect.width) - FromDIP(31) - pkgW - FromDIP(10)), FromDIP(22));
-    gc->DrawText(Wx(sub), textLeft + pkgW, aRect.y + FromDIP(31));
+    gc->Clip(textLeft + pkgW, y2 - FromDIP(2),
+             (std::max)(20.0, static_cast<double>(aRect.width) - FromDIP(31) - pkgW - FromDIP(10)),
+             (std::max)(16.0, aRect.GetBottom() - y2 + FromDIP(2)));
+    gc->DrawText(Wx(sub), textLeft + pkgW, y2);
     gc->ResetClip();
 }
 

@@ -214,7 +214,7 @@ public:
         const int rowH = FromDIP( 23 );
         const int gapY = FromDIP( 4 );
         const int totalH = rows * rowH + std::max( 0, rows - 1 ) * gapY + FromDIP( 2 );
-        SetMinSize( wxSize( FromDIP( 168 ), totalH ) );
+        SetMinSize( wxSize( 0, totalH ) );
 
         Bind( wxEVT_PAINT, &Lixteen3DPresetGrid::OnPaint, this );
         Bind( wxEVT_MOTION, &Lixteen3DPresetGrid::OnMotion, this );
@@ -492,7 +492,13 @@ APPEARANCE_CONTROLS_3D::APPEARANCE_CONTROLS_3D( EDA_3D_VIEWER_FRAME* aParent, wx
     m_layersOuterSizer = new wxBoxSizer( wxVERTICAL );
     m_windowLayers->SetSizer( m_layersOuterSizer );
     m_windowLayers->SetScrollRate( 0, 5 );
+    m_windowLayers->ShowScrollbars( wxSHOW_SB_NEVER, wxSHOW_SB_DEFAULT );
     m_windowLayers->Bind( wxEVT_SET_FOCUS, &APPEARANCE_CONTROLS_3D::OnSetFocus, this );
+    m_windowLayers->Bind( wxEVT_SIZE, [this]( wxSizeEvent& aEvt )
+    {
+        aEvt.Skip();
+        layoutScrolledLayers();
+    } );
 
     m_envOuterSizer = new wxBoxSizer( wxVERTICAL );
 
@@ -573,7 +579,7 @@ APPEARANCE_CONTROLS_3D::~APPEARANCE_CONTROLS_3D()
 wxSize APPEARANCE_CONTROLS_3D::GetBestSize() const
 {
     DPI_SCALING_COMMON dpi( nullptr, m_frame );
-    wxSize      size( 220 * dpi.GetScaleFactor(), 480 * dpi.GetScaleFactor() );
+    wxSize      size( 256 * dpi.GetScaleFactor(), 480 * dpi.GetScaleFactor() );
     return size;
 }
 
@@ -598,6 +604,44 @@ void APPEARANCE_CONTROLS_3D::OnSetFocus( wxFocusEvent& aEvent )
 void APPEARANCE_CONTROLS_3D::OnSize( wxSizeEvent& aEvent )
 {
     aEvent.Skip();
+    layoutScrolledLayers();
+}
+
+
+void APPEARANCE_CONTROLS_3D::layoutScrolledLayers()
+{
+    if( m_inScrollLayout || !m_windowLayers || !m_layersOuterSizer )
+        return;
+
+    const int clientW = m_windowLayers->GetClientSize().x;
+    if( clientW <= 20 )
+        return;
+
+    m_inScrollLayout = true;
+
+    auto applyWidth = [&]( int aWidth )
+    {
+        const int availInnerW = std::max( FromDIP( 110 ), aWidth - FromDIP( 20 ) );
+        if( m_txtFlexRmin && !m_flexRminRaw.IsEmpty() )
+        {
+            m_txtFlexRmin->SetLabel( m_flexRminRaw );
+            m_txtFlexRmin->Wrap( availInnerW );
+        }
+        // Clamp virtual width strictly to the scrolled canvas client width so controls
+        // shrink/align cleanly and are never pushed underneath the vertical scrollbar.
+        m_layersOuterSizer->SetMinSize( wxSize( aWidth, -1 ) );
+        m_windowLayers->FitInside();
+        m_windowLayers->Layout();
+    };
+
+    applyWidth( clientW );
+    // If FitInside() just turned on the vertical scrollbar, client width shrank by scrollbar width;
+    // re-clamp once to the post-scrollbar client width so nothing touches the scrollbar track.
+    const int postW = m_windowLayers->GetClientSize().x;
+    if( postW > 20 && postW != clientW )
+        applyWidth( postW );
+
+    m_inScrollLayout = false;
 }
 
 
@@ -1434,13 +1478,27 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
         auto* flexBox = new wxBoxSizer( wxVERTICAL );
         const wxFont rfFont = LixteenMakeUiFont( wxFONTWEIGHT_NORMAL, -1.0 );
 
+        // Measure 4-CJK-char label width dynamically so "折叠进度" etc. never clip at any DPI/font scale.
+        int flexLblW = FromDIP( 62 );
+        {
+            wxInfoDC mdc( m_windowLayers );
+            mdc.SetFont( rfFont );
+            for( const char* sample : { "板卡模式", "弯折形态", "曲线分段", "折叠进度" } )
+            {
+                int tw = 0, th = 0;
+                mdc.GetTextExtent( wxString::FromUTF8( sample ), &tw, &th );
+                flexLblW = std::max( flexLblW, tw + FromDIP( 6 ) );
+            }
+        }
+
         auto addFlexRow = [&]( const char* aLbl, wxWindow* aCtrl )
         {
             auto* r = new wxBoxSizer( wxHORIZONTAL );
             auto* st = new wxStaticText( m_windowLayers, wxID_ANY, wxString::FromUTF8( aLbl ),
-                                         wxDefaultPosition, FromDIP( wxSize( 62, -1 ) ) );
+                                         wxDefaultPosition, wxSize( flexLblW, -1 ) );
             st->SetFont( rfFont );
             st->SetForegroundColour( uiPal.textSecondary );
+            aCtrl->SetMinSize( wxSize( 0, -1 ) );
             r->Add( st, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 4 ) );
             r->Add( aCtrl, 1, wxEXPAND | wxALIGN_CENTER_VERTICAL );
             flexBox->Add( r, 0, wxEXPAND | wxBOTTOM, FromDIP( 4 ) );
@@ -1452,6 +1510,7 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
         modeChoices.Add( wxString::FromUTF8( "软硬结合板" ) );
         m_chFlexMode = new wxChoice( m_windowLayers, wxID_ANY, wxDefaultPosition, wxDefaultSize, modeChoices );
         m_chFlexMode->SetFont( rfFont );
+        m_chFlexMode->SetToolTip( wxString::FromUTF8( "切换刚性板、纯 FPC 柔性排线或软硬结合板 3D 仿真模式" ) );
         m_chFlexMode->Bind( wxEVT_CHOICE, [this]( wxCommandEvent& )
         {
             if( m_syncingFlexUi ) return;
@@ -1478,12 +1537,13 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
         addFlexRow( "板卡模式", m_chFlexMode );
 
         wxArrayString curveChoices;
-        curveChoices.Add( wxString::FromUTF8( "整段圆弧（自然大弧）" ) );
-        curveChoices.Add( wxString::FromUTF8( "S 型圆弧（平行错层）" ) );
-        curveChoices.Add( wxString::FromUTF8( "U 型自然环（180°）" ) );
-        curveChoices.Add( wxString::FromUTF8( "分段折弯（多段 R）" ) );
+        curveChoices.Add( wxString::FromUTF8( "整段圆弧" ) );
+        curveChoices.Add( wxString::FromUTF8( "S 型双弧" ) );
+        curveChoices.Add( wxString::FromUTF8( "U 型 180° 环" ) );
+        curveChoices.Add( wxString::FromUTF8( "分段折弯" ) );
         m_chFlexCurve = new wxChoice( m_windowLayers, wxID_ANY, wxDefaultPosition, wxDefaultSize, curveChoices );
         m_chFlexCurve->SetFont( rfFont );
+        m_chFlexCurve->SetToolTip( wxString::FromUTF8( "选择软板弯折形态：整段自然大弧 / S 型平行错层 / U 型 180° 环 / 多段折弯" ) );
         m_chFlexCurve->Bind( wxEVT_CHOICE, [this]( wxCommandEvent& )
         {
             if( m_syncingFlexUi ) return;
@@ -1497,12 +1557,13 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
         addFlexRow( "弯折形态", m_chFlexCurve );
 
         wxArrayString subChoices;
-        subChoices.Add( wxString::FromUTF8( "12 段（分段折面）" ) );
-        subChoices.Add( wxString::FromUTF8( "24 段（标准圆弧）" ) );
-        subChoices.Add( wxString::FromUTF8( "36 段（高精度弧）" ) );
-        subChoices.Add( wxString::FromUTF8( "48 段（超顺滑弧）" ) );
+        subChoices.Add( wxString::FromUTF8( "12 段 (折面)" ) );
+        subChoices.Add( wxString::FromUTF8( "24 段 (标准)" ) );
+        subChoices.Add( wxString::FromUTF8( "36 段 (高精)" ) );
+        subChoices.Add( wxString::FromUTF8( "48 段 (顺滑)" ) );
         m_chFlexSubdiv = new wxChoice( m_windowLayers, wxID_ANY, wxDefaultPosition, wxDefaultSize, subChoices );
         m_chFlexSubdiv->SetFont( rfFont );
+        m_chFlexSubdiv->SetToolTip( wxString::FromUTF8( "控制弯折弧面网格细分精度（段数越高圆弧越顺滑）" ) );
         m_chFlexSubdiv->Bind( wxEVT_CHOICE, [this]( wxCommandEvent& )
         {
             if( m_syncingFlexUi ) return;
@@ -1518,12 +1579,21 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
         // Fold slider row
         auto* slRow = new wxBoxSizer( wxHORIZONTAL );
         auto* slLbl = new wxStaticText( m_windowLayers, wxID_ANY, wxString::FromUTF8( "折叠进度" ),
-                                        wxDefaultPosition, FromDIP( wxSize( 54, -1 ) ) );
+                                        wxDefaultPosition, wxSize( flexLblW, -1 ) );
         slLbl->SetFont( rfFont );
         slLbl->SetForegroundColour( uiPal.textSecondary );
         m_slFlexFold = new wxSlider( m_windowLayers, wxID_ANY, 75, 0, 100 );
+        m_slFlexFold->SetMinSize( wxSize( FromDIP( 48 ), -1 ) );
+        int pctW = FromDIP( 36 );
+        {
+            wxInfoDC mdc( m_windowLayers );
+            mdc.SetFont( rfFont );
+            int tw = 0, th = 0;
+            mdc.GetTextExtent( wxS( "100%" ), &tw, &th );
+            pctW = std::max( pctW, tw + FromDIP( 4 ) );
+        }
         m_txtFlexFoldPct = new wxStaticText( m_windowLayers, wxID_ANY, wxS( "75%" ),
-                                             wxDefaultPosition, FromDIP( wxSize( 36, -1 ) ), wxALIGN_RIGHT );
+                                             wxDefaultPosition, wxSize( pctW, -1 ), wxALIGN_RIGHT );
         m_txtFlexFoldPct->SetFont( rfFont );
         m_txtFlexFoldPct->SetForegroundColour( uiPal.textPrimary );
         m_slFlexFold->Bind( wxEVT_SLIDER, [this]( wxCommandEvent& )
@@ -1536,17 +1606,20 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
         slRow->Add( m_txtFlexFoldPct, 0, wxALIGN_CENTER_VERTICAL );
         flexBox->Add( slRow, 0, wxEXPAND | wxBOTTOM, FromDIP( 4 ) );
 
-        // Quick 0% / 100% / Play Animation row
+        // Quick 0% / 100% / Play Animation row (wxBU_EXACTFIT + MinWidth=0 avoids Win32 88px overflow)
         auto* animRow = new wxBoxSizer( wxHORIZONTAL );
         m_btnFlexPlay = new wxButton( m_windowLayers, wxID_ANY, wxString::FromUTF8( "▶ 播放" ),
-                                      wxDefaultPosition, FromDIP( wxSize( -1, 24 ) ) );
+                                      wxDefaultPosition, FromDIP( wxSize( -1, 24 ) ), wxBU_EXACTFIT );
         m_btnFlexPlay->SetFont( rfFont );
+        m_btnFlexPlay->SetMinSize( wxSize( 0, FromDIP( 24 ) ) );
         auto* btnFlat = new wxButton( m_windowLayers, wxID_ANY, wxString::FromUTF8( "展平" ),
-                                      wxDefaultPosition, FromDIP( wxSize( -1, 24 ) ) );
+                                      wxDefaultPosition, FromDIP( wxSize( -1, 24 ) ), wxBU_EXACTFIT );
         btnFlat->SetFont( rfFont );
+        btnFlat->SetMinSize( wxSize( 0, FromDIP( 24 ) ) );
         auto* btnFold = new wxButton( m_windowLayers, wxID_ANY, wxString::FromUTF8( "弯折" ),
-                                      wxDefaultPosition, FromDIP( wxSize( -1, 24 ) ) );
+                                      wxDefaultPosition, FromDIP( wxSize( -1, 24 ) ), wxBU_EXACTFIT );
         btnFold->SetFont( rfFont );
+        btnFold->SetMinSize( wxSize( 0, FromDIP( 24 ) ) );
 
         m_btnFlexPlay->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
         {
@@ -1566,9 +1639,9 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
         btnFlat->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { m_frame->SetBendFoldRatio( 0.0, true ); passOnFocus(); } );
         btnFold->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { m_frame->SetBendFoldRatio( 1.0, true ); passOnFocus(); } );
 
-        animRow->Add( m_btnFlexPlay, 2, wxRIGHT, FromDIP( 4 ) );
-        animRow->Add( btnFlat, 1, wxRIGHT, FromDIP( 4 ) );
-        animRow->Add( btnFold, 1 );
+        animRow->Add( m_btnFlexPlay, 5, wxEXPAND | wxRIGHT, FromDIP( 4 ) );
+        animRow->Add( btnFlat, 3, wxEXPAND | wxRIGHT, FromDIP( 4 ) );
+        animRow->Add( btnFold, 3, wxEXPAND );
         flexBox->Add( animRow, 0, wxEXPAND | wxBOTTOM, FromDIP( 4 ) );
 
         // Animation mode & speed + Export Video row
@@ -1578,6 +1651,7 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
         amChoices.Add( wxString::FromUTF8( "单次 0→100%" ) );
         m_chFlexAnimMode = new wxChoice( m_windowLayers, wxID_ANY, wxDefaultPosition, wxDefaultSize, amChoices );
         m_chFlexAnimMode->SetFont( rfFont );
+        m_chFlexAnimMode->SetMinSize( wxSize( 0, -1 ) );
         m_chFlexAnimMode->SetSelection( 0 );
 
         wxArrayString spChoices;
@@ -1586,6 +1660,7 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
         spChoices.Add( wxS( "1.8x" ) );
         m_chFlexAnimSpeed = new wxChoice( m_windowLayers, wxID_ANY, wxDefaultPosition, wxDefaultSize, spChoices );
         m_chFlexAnimSpeed->SetFont( rfFont );
+        m_chFlexAnimSpeed->SetMinSize( wxSize( 0, -1 ) );
         m_chFlexAnimSpeed->SetSelection( 1 );
 
         auto syncAnimOpt = [this]( wxCommandEvent& )
@@ -1598,14 +1673,16 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
         m_chFlexAnimMode->Bind( wxEVT_CHOICE, syncAnimOpt );
         m_chFlexAnimSpeed->Bind( wxEVT_CHOICE, syncAnimOpt );
 
-        optRow->Add( m_chFlexAnimMode, 3, wxRIGHT, FromDIP( 4 ) );
-        optRow->Add( m_chFlexAnimSpeed, 2 );
+        optRow->Add( m_chFlexAnimMode, 3, wxEXPAND | wxRIGHT, FromDIP( 4 ) );
+        optRow->Add( m_chFlexAnimSpeed, 2, wxEXPAND );
         flexBox->Add( optRow, 0, wxEXPAND | wxBOTTOM, FromDIP( 5 ) );
 
         auto* btnExportVid = new wxButton( m_windowLayers, wxID_ANY,
-                                           wxString::FromUTF8( "导出弯折动画视频 (MP4 / AVI)" ),
-                                           wxDefaultPosition, FromDIP( wxSize( -1, 26 ) ) );
+                                           wxString::FromUTF8( "导出弯折视频 (MP4/AVI)" ),
+                                           wxDefaultPosition, FromDIP( wxSize( -1, 26 ) ), wxBU_EXACTFIT );
         btnExportVid->SetFont( rfFont );
+        btnExportVid->SetMinSize( wxSize( 0, FromDIP( 26 ) ) );
+        btnExportVid->SetToolTip( wxString::FromUTF8( "导出软硬结合板 3D 弯折动画视频 (MP4 / AVI)" ) );
         btnExportVid->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
         {
             m_frame->LaunchExportBendVideoDialog();
@@ -1614,14 +1691,17 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
         flexBox->Add( btnExportVid, 0, wxEXPAND | wxBOTTOM, FromDIP( 5 ) );
 
         // Visibility & Auto-play checkboxes
-        m_cbFlexAutoPlay = new wxCheckBox( m_windowLayers, wxID_ANY, wxString::FromUTF8( "打开 3D 自动播放弯折动画" ) );
-        m_cbFlexStiff    = new wxCheckBox( m_windowLayers, wxID_ANY, wxString::FromUTF8( "显示补强板（PI/FR4/钢片/铝片）" ) );
+        m_cbFlexAutoPlay = new wxCheckBox( m_windowLayers, wxID_ANY, wxString::FromUTF8( "打开 3D 自动播放弯折" ) );
+        m_cbFlexAutoPlay->SetToolTip( wxString::FromUTF8( "打开 3D 预览时自动播放软板弯折动画" ) );
+        m_cbFlexStiff    = new wxCheckBox( m_windowLayers, wxID_ANY, wxString::FromUTF8( "显示补强板 (PI/FR4/金属)" ) );
+        m_cbFlexStiff->SetToolTip( wxString::FromUTF8( "显示 PI / FR4 / 不锈钢片 / 铝片补强板" ) );
         m_cbFlexPsa      = new wxCheckBox( m_windowLayers, wxID_ANY, wxString::FromUTF8( "显示 3M 背胶层 (PSA)" ) );
         m_cbFlexGuide    = new wxCheckBox( m_windowLayers, wxID_ANY, wxString::FromUTF8( "显示弯折区域与中线" ) );
 
         auto bindFlexCb = [&]( wxCheckBox* cb, bool lixteen::pcb::RigidFlexConfig::* mem )
         {
             cb->SetFont( rfFont );
+            cb->SetMinSize( wxSize( 0, -1 ) );
             cb->SetForegroundColour( uiPal.textPrimary );
             cb->Bind( wxEVT_CHECKBOX, [this, cb, mem]( wxCommandEvent& )
             {
@@ -1641,6 +1721,7 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
 
         m_txtFlexRmin = new wxStaticText( m_windowLayers, wxID_ANY, wxEmptyString );
         m_txtFlexRmin->SetFont( rfFont );
+        m_txtFlexRmin->SetMinSize( wxSize( 0, -1 ) );
         m_txtFlexRmin->SetForegroundColour( uiPal.textSecondary );
         flexBox->Add( m_txtFlexRmin, 0, wxEXPAND | wxTOP, FromDIP( 2 ) );
 
@@ -1649,6 +1730,7 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
 
     refreshQuickPresetStrips();
     SyncRigidFlexFoldUi( m_frame->GetAdapter().GetRigidFlexFoldRatio(), m_frame->IsBendAnimationRunning() );
+    layoutScrolledLayers();
     m_sizerOuter->Layout();
 }
 
@@ -1699,14 +1781,22 @@ void APPEARANCE_CONTROLS_3D::SyncRigidFlexFoldUi( double aFoldRatio, bool aAnimR
     if( m_txtFlexRmin )
     {
         if( !active )
-            m_txtFlexRmin->SetLabel( wxString::FromUTF8( "切换到 FPC 或软硬结合板可启用弯折仿真" ) );
+            m_flexRminRaw = wxString::FromUTF8( "切换到 FPC 或软硬结合板可启用弯折仿真" );
         else if( !adapter.HasNonZeroRigidFlexBend() )
-            m_txtFlexRmin->SetLabel( wxString::FromUTF8( "当前：0% 展平态 · 拖动滑块或点播放体验弯折" ) );
+            m_flexRminRaw = wxString::FromUTF8( "当前：0% 展平态 · 拖动滑块或点播放体验弯折" );
         else
-            m_txtFlexRmin->SetLabel( wxString::Format( wxString::FromUTF8( "当前最小曲率半径 Rmin = %.2f mm" ),
-                                                       adapter.GetRigidFlexSolver().MinCurvatureRadiusMm() ) );
+            m_flexRminRaw = wxString::Format( wxString::FromUTF8( "当前最小曲率半径 Rmin = %.2f mm" ),
+                                              adapter.GetRigidFlexSolver().MinCurvatureRadiusMm() );
+        m_txtFlexRmin->SetLabel( m_flexRminRaw );
+        if( m_windowLayers )
+        {
+            const int cw = m_windowLayers->GetClientSize().x;
+            if( cw > FromDIP( 130 ) )
+                m_txtFlexRmin->Wrap( cw - FromDIP( 20 ) );
+        }
     }
     m_syncingFlexUi = false;
+    layoutScrolledLayers();
 }
 
 

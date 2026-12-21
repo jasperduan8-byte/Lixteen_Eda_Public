@@ -41,9 +41,13 @@ std::string InferSymbolCategoryDb(std::string_view symName,
                                   std::string_view descr,
                                   std::string_view defFp);
 std::string NormalizeFootprintFamilyDb(std::string_view rawFam);
-const std::vector<SymbolRecord>&    BuiltinSymbolCatalog();
-const std::vector<FootprintRecord>& BuiltinFootprintCatalog();
-const std::vector<PartRecord>&      BuiltinPartsCatalog();
+const std::vector<SymbolRecord>&        BuiltinSymbolCatalog();
+const std::vector<FootprintRecord>&     BuiltinFootprintCatalog();
+const std::vector<PartRecord>&          BuiltinPartsCatalog();
+
+// Implemented in builtin_passive_catalog.cpp (live-verified multi-brand R/C/L/FB catalog)
+const std::vector<PartRecord>&          BuiltinPassivePartsCatalog();
+const std::vector<PartAlternateRecord>& BuiltinPassiveAlternatesCatalog();
 
 // Implemented in parts_database_io_3d.cpp
 bool TryExtractSubExpr(std::string_view src,

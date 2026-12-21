@@ -271,6 +271,7 @@ struct NativeUpdatePlan
     std::filesystem::path reopen_project;
     std::string           expected_sha256;
     std::string           target_version;
+    int                   target_hotfix_rev = 0;
     DWORD                 wait_pid          = 0;
     bool                  is_installed_mode = true;
 };
@@ -310,6 +311,8 @@ bool ParseNativeUpdatePlanFile(const std::filesystem::path& planPath, NativeUpda
             outPlan.expected_sha256 = ToLowerAsciiL(TrimAsciiL(val));
         else if (key == "target_version")
             outPlan.target_version = TrimAsciiL(val);
+        else if (key == "target_hotfix_rev")
+            outPlan.target_hotfix_rev = std::max(0, std::atoi(val.c_str()));
         else if (key == "wait_pid")
             outPlan.wait_pid = static_cast<DWORD>(std::strtoul(val.c_str(), nullptr, 10));
         else if (key == "is_installed_mode")
@@ -518,6 +521,48 @@ std::string TryReadBuildManifestVersion(const std::filesystem::path& appDir)
     return TrimAsciiL(body.substr(q1 + 1, q2 - (q1 + 1)));
 }
 
+int TryReadBuildManifestHotfixRev(const std::filesystem::path& appDir)
+{
+    std::ifstream ifs(appDir / "BUILD_MANIFEST.json", std::ios::binary);
+    if (!ifs.is_open())
+    {
+        return 0;
+    }
+    std::ostringstream ss;
+    ss << ifs.rdbuf();
+    const std::string body = ss.str();
+    const std::size_t kpos = body.find("\"hotfix_rev\"");
+    if (kpos == std::string::npos)
+    {
+        return 0;
+    }
+    const std::size_t colon = body.find(':', kpos + 12);
+    if (colon == std::string::npos)
+    {
+        return 0;
+    }
+    std::size_t p = colon + 1;
+    while (p < body.size() && (body[p] == ' ' || body[p] == '\t' || body[p] == '\r' || body[p] == '\n'))
+    {
+        ++p;
+    }
+    if (p >= body.size() || !std::isdigit(static_cast<unsigned char>(body[p])))
+    {
+        return 0;
+    }
+    int val = 0;
+    while (p < body.size() && std::isdigit(static_cast<unsigned char>(body[p])))
+    {
+        val = val * 10 + (body[p] - '0');
+        if (val > 1000000)
+        {
+            return 0;
+        }
+        ++p;
+    }
+    return val;
+}
+
 std::string TryReadExeFileVersionStr(const std::filesystem::path& exePath)
 {
     DWORD       dummy = 0;
@@ -629,7 +674,8 @@ int ApplySeamlessUpdateFromPlan(const std::filesystem::path& planPath)
             " parentPid=" + std::to_string(plan.wait_pid) +
             " appDir=" + WideToUtf8L(plan.app_dir.wstring()) +
             " installer=" + WideToUtf8L(plan.installer_path.wstring()) +
-            " targetVer=" + plan.target_version);
+            " targetVer=" + plan.target_version +
+            " targetHotfixRev=" + std::to_string(plan.target_hotfix_rev));
 
     const std::wstring dirPrefixLower = NormalizeDirPrefixLowerW(plan.app_dir.wstring());
     if (plan.wait_pid > 0 || !dirPrefixLower.empty())
@@ -768,11 +814,21 @@ int ApplySeamlessUpdateFromPlan(const std::filesystem::path& planPath)
 
     bool        verMismatch      = false;
     std::string installedVerDesc;
+    std::string expectedVerDesc  = plan.target_version;
+    if (plan.target_hotfix_rev > 0)
+    {
+        expectedVerDesc += " (热补丁 #" + std::to_string(plan.target_hotfix_rev) + ")";
+    }
     if (launched && exitCode == 0 && !plan.target_version.empty())
     {
         const std::string manifestVer = TryReadBuildManifestVersion(plan.app_dir);
         const std::string exeVer      = TryReadExeFileVersionStr(plan.relaunch_exe);
+        const int         actualRev   = TryReadBuildManifestHotfixRev(plan.app_dir);
         installedVerDesc = !manifestVer.empty() ? manifestVer : exeVer;
+        if (plan.target_hotfix_rev > 0 && !installedVerDesc.empty())
+        {
+            installedVerDesc += " (热补丁 #" + std::to_string(actualRev) + ")";
+        }
         if ((!manifestVer.empty() && manifestVer != plan.target_version) ||
             (!exeVer.empty() && exeVer != plan.target_version))
         {
@@ -782,6 +838,14 @@ int ApplySeamlessUpdateFromPlan(const std::filesystem::path& planPath)
                 "VERSION_MISMATCH expected=" + plan.target_version +
                     " manifest=" + manifestVer + " exe=" + exeVer);
         }
+        else if (plan.target_hotfix_rev > 0 && actualRev < plan.target_hotfix_rev)
+        {
+            verMismatch = true;
+            AppendUpdateBootLog(
+                bootLogPath,
+                "HOTFIX_REV_MISMATCH expected=" + std::to_string(plan.target_hotfix_rev) +
+                    " actual=" + std::to_string(actualRev));
+        }
     }
 
     if (!launched || exitCode != 0 || verMismatch)
@@ -790,7 +854,7 @@ int ApplySeamlessUpdateFromPlan(const std::filesystem::path& planPath)
         if (verMismatch)
         {
             msgText =
-                L"更新程序未能将磁盘中的旧版本替换为 v" + Utf8ToWideL(plan.target_version) +
+                L"更新程序未能将磁盘中的旧版本替换为 v" + Utf8ToWideL(expectedVerDesc) +
                 L"（当前仍为 v" + Utf8ToWideL(installedVerDesc) +
                 L"），可能有程序文件正被其他进程占用或需权限授权。\n\n";
         }

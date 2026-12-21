@@ -840,6 +840,13 @@ std::string NormalizeBomBasePackage(std::string_view raw_fp, bool compact_jlcpcb
     // so "0603", "C_0603", "C_0603_HD", "LX_FP_Chip:C_0603", and "Capacitor_SMD:C_0603_1608Metric"
     // all produce the exact same BOM grouping key.
     const std::string low      = ToLowerAscii(baseName);
+    // Combo multi-package solder jumpers mount the larger primary chip SKU in BOM (e.g. 0402_0603 -> 0603)
+    if (low.find("jumper") != std::string::npos)
+    {
+        if (low.find("0805_1206") != std::string::npos) return "1206";
+        if (low.find("0603_0805") != std::string::npos) return "0805";
+        if (low.find("0402_0603") != std::string::npos) return "0603";
+    }
     const std::string chipCode = DetectChipImperialCode(low);
     if (!chipCode.empty() &&
         (low.rfind("r_", 0) == 0 || low.rfind("c_", 0) == 0 || low.rfind("l_", 0) == 0 ||
@@ -996,19 +1003,51 @@ StandardizedFootprintName NormalizeFootprintNameToLixteenStandard(
                         SanitizeToken(rawName), "conn", false);
     }
 
-    // 1b. Polarized SMD Capacitors (Electrolytic & Tantalum Case-A)
+    // 1a. Close-gap 0R / Multi-package Solder Jumper Footprints (preserve dedicated close-gap geometry!)
+    if (low.find("jumper") != std::string::npos || low.rfind("r_jmp", 0) == 0 ||
+        low.rfind("jmp-", 0) == 0 || low.rfind("jmp_", 0) == 0)
+    {
+        if (low.find("0402_0603") != std::string::npos || low.find("0402/0603") != std::string::npos) return finalize(kLxFpChip, "R_Jumper_0402_0603", "chip", true);
+        if (low.find("0603_0805") != std::string::npos || low.find("0603/0805") != std::string::npos) return finalize(kLxFpChip, "R_Jumper_0603_0805", "chip", true);
+        if (low.find("0805_1206") != std::string::npos || low.find("0805/1206") != std::string::npos) return finalize(kLxFpChip, "R_Jumper_0805_1206", "chip", true);
+        if (low.find("0201") != std::string::npos) return finalize(kLxFpChip, "R_Jumper_0201", "chip", true);
+        if (low.find("0402") != std::string::npos) return finalize(kLxFpChip, "R_Jumper_0402", "chip", true);
+        if (low.find("0805") != std::string::npos) return finalize(kLxFpChip, "R_Jumper_0805", "chip", true);
+        if (low.find("1206") != std::string::npos) return finalize(kLxFpChip, "R_Jumper_1206", "chip", true);
+        return finalize(kLxFpChip, "R_Jumper_0603", "chip", true);
+    }
+
+    // 1b. Polarized SMD Capacitors (Electrolytic D4..D10 & Tantalum Case A/B/C/D)
     if (low.find("cp_elec") != std::string::npos ||
         ((hintLow.find("cap") != std::string::npos || low.find("elec") != std::string::npos) &&
-         (low.find("6.3x5.4") != std::string::npos || low.find("6.3*5.4") != std::string::npos ||
+         (low.find("4x5.4") != std::string::npos || low.find("5x5.4") != std::string::npos ||
+          low.find("6.3x5.4") != std::string::npos || low.find("6.3x7.7") != std::string::npos ||
+          low.find("8x10.5") != std::string::npos || low.find("10x10.5") != std::string::npos ||
           low.find("d6.3") != std::string::npos)))
     {
+        if (low.find("10x10") != std::string::npos) return finalize(kLxFpChip, "CP_Elec_10x10.5", "chip", true);
+        if (low.find("8x10") != std::string::npos)  return finalize(kLxFpChip, "CP_Elec_8x10.5", "chip", true);
+        if (low.find("6.3x7.7") != std::string::npos) return finalize(kLxFpChip, "CP_Elec_6.3x7.7", "chip", true);
+        if (low.find("5x5.4") != std::string::npos) return finalize(kLxFpChip, "CP_Elec_5x5.4", "chip", true);
+        if (low.find("4x5.4") != std::string::npos) return finalize(kLxFpChip, "CP_Elec_4x5.4", "chip", true);
         return finalize(kLxFpChip, "CP_Elec_6.3x5.4", "chip", true);
     }
     if (low.find("cp_tant") != std::string::npos ||
         low.find("case-a") != std::string::npos || low.find("case_a") != std::string::npos ||
+        low.find("case-b") != std::string::npos || low.find("case_b") != std::string::npos ||
+        low.find("case-c") != std::string::npos || low.find("case_c") != std::string::npos ||
+        low.find("case-d") != std::string::npos || low.find("case_d") != std::string::npos ||
         ((hintLow.find("cap") != std::string::npos || low.find("tant") != std::string::npos) &&
-         low.find("3216") != std::string::npos && low.find("1206") == std::string::npos))
+         (low.find("3216") != std::string::npos || low.find("3528") != std::string::npos ||
+          low.find("6032") != std::string::npos || low.find("7343") != std::string::npos) &&
+         low.find("1206") == std::string::npos))
     {
+        if (low.find("7343") != std::string::npos || low.find("cased") != std::string::npos || low.find("case-d") != std::string::npos || low.find("case_d") != std::string::npos)
+            return finalize(kLxFpChip, "CP_Tant_CaseD_7343", "chip", true);
+        if (low.find("6032") != std::string::npos || low.find("casec") != std::string::npos || low.find("case-c") != std::string::npos || low.find("case_c") != std::string::npos)
+            return finalize(kLxFpChip, "CP_Tant_CaseC_6032", "chip", true);
+        if (low.find("3528") != std::string::npos || low.find("caseb") != std::string::npos || low.find("case-b") != std::string::npos || low.find("case_b") != std::string::npos)
+            return finalize(kLxFpChip, "CP_Tant_CaseB_3528", "chip", true);
         return finalize(kLxFpChip, "CP_Tant_CaseA_3216", "chip", true);
     }
 
@@ -1068,8 +1107,11 @@ StandardizedFootprintName NormalizeFootprintNameToLixteenStandard(
     {
         double bw = hint_body_w_mm, bh = hint_body_h_mm;
         if (bw <= 0.0 || bh <= 0.0) ParseWxHFromName(low, bw, bh);
+        if (low.find("2016") != std::string::npos || (bw >= 1.8 && bw <= 2.2 && bh >= 1.4 && bh <= 1.8)) return finalize(kLxFpPowerInd, "L_PWR_2016", "power_ind", true);
+        if (low.find("2520") != std::string::npos || (bw >= 2.3 && bw <= 2.7 && bh >= 1.8 && bh <= 2.2)) return finalize(kLxFpPowerInd, "L_PWR_2520", "power_ind", true);
+        if (low.find("3015") != std::string::npos || low.find("3x3") != std::string::npos || (bw >= 2.8 && bw <= 3.3 && bh >= 2.8 && bh <= 3.3)) return finalize(kLxFpPowerInd, "L_PWR_3015", "power_ind", true);
         if (low.find("4020") != std::string::npos || (bw >= 3.8 && bw <= 4.6)) return finalize(kLxFpPowerInd, "L_PWR_4x4x2.0", "power_ind", true);
-        if (low.find("5040") != std::string::npos || low.find("5x5") != std::string::npos) return finalize(kLxFpPowerInd, "L_PWR_5x5x4.0", "power_ind", true);
+        if (low.find("5040") != std::string::npos || low.find("5x5") != std::string::npos) return finalize(kLxFpPowerInd, "L_PWR_5040", "power_ind", true);
         if (low.find("6045") != std::string::npos || (bw >= 5.8 && bw <= 7.0)) return finalize(kLxFpPowerInd, "L_PWR_6.5x6.5x3.0", "power_ind", true);
         if (low.find("1040") != std::string::npos || (bw >= 9.5 && bw <= 11.5)) return finalize(kLxFpPowerInd, "L_PWR_10x10x4.0", "power_ind", true);
         if (bw > 0.0 && bh > 0.0)

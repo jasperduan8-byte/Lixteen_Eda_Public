@@ -230,7 +230,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(44)); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(56)); }
 
     void OnDrawBackground(wxDC& dc, const wxRect& r, size_t n) const override
     {
@@ -266,10 +266,8 @@ protected:
             gc->StrokeLine(cbX + cbSz * 0.44, cbY + cbSz * 0.74, cbX + cbSz * 0.78, cbY + cbSz * 0.28);
         }
 
-        wxFont smFont = GetFont();
-        smFont.SetPointSize(8);
-        wxFont boldFont = smFont;
-        boldFont.SetWeight(wxFONTWEIGHT_BOLD);
+        const wxFont smFont   = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
+        const wxFont boldFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_SECONDARY, wxFONTWEIGHT_BOLD);
 
         const int xKind = r.x + FromDIP(36);
         const int xName = xKind + FromDIP(52);
@@ -277,7 +275,9 @@ protected:
 
         const bool isFp = (it.kind == library::IngestItemKind::Footprint);
         gc->SetFont(boldFont, isFp ? pal.accentBlue : pal.accentViolet);
-        gc->DrawText(Wx(isFp ? "封装" : "器件"), xKind, r.y + FromDIP(12));
+        double kw = 0.0, kh = 0.0;
+        gc->GetTextExtent(Wx(isFp ? "封装" : "器件"), &kw, &kh);
+        gc->DrawText(Wx(isFp ? "封装" : "器件"), xKind, r.y + (r.height - kh) * 0.5);
 
         // Line 1: standardized target name (or targeted standard library replacement arrow)
         const std::string line1 =
@@ -285,8 +285,11 @@ protected:
                 ? (it.original_name + " → " + it.replace_target_id)
                 : it.standardized_name;
         gc->SetFont(boldFont, pal.textPrimary);
-        gc->Clip(xName, r.y, (std::max)(40, xStat - xName - FromDIP(8)), FromDIP(22));
-        gc->DrawText(Wx(line1), xName, r.y + FromDIP(5));
+        double l1w = 0.0, l1h = 0.0;
+        gc->GetTextExtent(Wx(line1), &l1w, &l1h);
+        const double y1 = r.y + FromDIP(6);
+        gc->Clip(xName, r.y + FromDIP(2), (std::max)(40, xStat - xName - FromDIP(8)), l1h + FromDIP(8));
+        gc->DrawText(Wx(line1), xName, y1);
         gc->ResetClip();
 
         // Line 2: original name + pins/3D/category
@@ -294,8 +297,10 @@ protected:
         std::string sub = it.original_name + " · " + std::to_string(it.pin_count) + "P";
         if (isFp && !it.source_3d_path.empty()) sub += " · 含3D";
         else if (!isFp && !it.mapped_footprint_fpid.empty()) sub += " · " + StripLibPrefix(it.mapped_footprint_fpid);
-        gc->Clip(xName, r.y + FromDIP(20), (std::max)(40, xStat - xName - FromDIP(8)), FromDIP(18));
-        gc->DrawText(Wx(sub), xName, r.y + FromDIP(22));
+        const double y2 = y1 + l1h + FromDIP(4);
+        gc->Clip(xName, y2 - FromDIP(2), (std::max)(40, xStat - xName - FromDIP(8)),
+                 (std::max)(16.0, r.GetBottom() - y2 + FromDIP(2)));
+        gc->DrawText(Wx(sub), xName, y2);
         gc->ResetClip();
 
         // Status label on right

@@ -52,6 +52,7 @@ add_library(lixteen_core STATIC
     library/library_quality_auditor.cpp
     library/parts_database.cpp
     library/parts_database_schema_seed.cpp
+    library/builtin_passive_catalog.cpp
     library/parts_database_queries.cpp
     library/parts_database_io_3d.cpp
     library/ipc7351_wizard.cpp

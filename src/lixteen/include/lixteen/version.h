@@ -9,7 +9,7 @@
 #endif
 
 #ifndef LIXTEEN_GENERATED_VERSION_STR
-#define LIXTEEN_GENERATED_VERSION_STR "1.0.20"
+#define LIXTEEN_GENERATED_VERSION_STR "1.0.22"
 #endif
 #ifndef LIXTEEN_GENERATED_VERSION_MAJOR
 #define LIXTEEN_GENERATED_VERSION_MAJOR 1
@@ -18,7 +18,7 @@
 #define LIXTEEN_GENERATED_VERSION_MINOR 0
 #endif
 #ifndef LIXTEEN_GENERATED_VERSION_PATCH
-#define LIXTEEN_GENERATED_VERSION_PATCH 20
+#define LIXTEEN_GENERATED_VERSION_PATCH 22
 #endif
 
 namespace lixteen
@@ -31,8 +31,9 @@ inline constexpr int              kVersionPatch = LIXTEEN_GENERATED_VERSION_PATC
 inline constexpr std::string_view kBaseKiCadVersion = "10.0.6";
 inline constexpr std::string_view kBaseKiCadCommit = "caf7377e9cb6fa1535ec3596dcb8c99bf44a996e";
 inline constexpr std::string_view kReleaseNotes =
-    "• 复杂多层 PCB 加载与 4K 缩放大幅提速：重构覆铜分区三角化与多核 LPT 并行调度，新增 OpenGL VBO 合并上传、4K 高分屏智能抗锯齿与双显卡高性能导出，14 层复杂板载入/DRC 提速近 4 倍、缩放与退场响应更跟手，彻底解决关闭后任务栏图标残留\n"
-    "• 对象抓取点浮层与全框文字拾取：原理图与 PCB 底栏新增「抓取点」快捷浮层（常用/中心/端点/仅栅格预设及独立/联动切换），优化字符包围盒实现任意字母单击直选与左键直接拖拽，并升级 PCB 图框/标题栏设置与属性检查器零闪烁排版\n"
-    "• 离线帮助中心与全局 Sequoia 体验打磨：内置离线交互帮助与文档中心（F1 含核心模块图解与实时自定义快捷键表），修复重载大工程白屏残影、检查器 KPI 截断与原生进度条样式，并优化统一设置中心与云端账号同步体验";
+    "• 原理图智能图幅适配修复：根治「按器件自动适配图幅 (ISO)」与「紧贴器件自定义图幅」重绘漏图元（符号外框/导线/矩形框）及自定义图幅残留 A3 高亮问题\n"
+    "• 画布默认字体与中文回退升级：默认画布字体调整为 Times New Roman、中文回退字体调整为 Sarasa UI SC（桌面 Sequoia 界面保持圆润字体），设置中心支持独立切换中文回退字体\n"
+    "• 3D 软板弯折侧栏自适应与安装体验完善：修复 3D 外观「软板与 3D 弯折仿真」被滚动条遮挡；安装器补齐 PE 文件版本号并广播刷新 Windows 已安装应用列表\n"
+    "• 内置更新器支持同版本热补丁检测：支持基于 BUILD_MANIFEST.json 热补丁修订号（hotfix_rev）识别同版本热补丁更新并完成安装后自动校验";
 
 }  // namespace lixteen

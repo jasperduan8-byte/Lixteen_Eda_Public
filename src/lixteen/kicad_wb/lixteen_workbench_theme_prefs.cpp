@@ -11,13 +11,13 @@ using namespace lixteen::wb::host_detail;
 const std::vector<std::string>& LIXTEEN_WORKBENCH_HOST::SupportedCanvasFonts()
 {
     static const std::vector<std::string> kFonts = {
-        "Resource Han Rounded CN",
+        "Times New Roman",
         "Sarasa UI SC",
+        "Resource Han Rounded CN",
         "Microsoft YaHei",
         "Inter",
         "osifont",
         "Arial",
-        "Times New Roman",
         "KiCad Font",
     };
     return kFonts;
@@ -68,22 +68,24 @@ void LIXTEEN_WORKBENCH_HOST::LoadUiPreferences()
 
     const int         prefsVersion = parsed.value("version", 1);
     const auto&       fonts        = SupportedCanvasFonts();
-    const std::string loadedFont   = parsed.value("canvas_font", std::string("Resource Han Rounded CN"));
+    const std::string loadedFont   = parsed.value("canvas_font", std::string("Times New Roman"));
     if (std::find(fonts.begin(), fonts.end(), loadedFont) != fonts.end())
     {
         m_uiPrefs.canvas_font =
-            (prefsVersion < 7 &&
-             (loadedFont == "Sarasa UI SC" || loadedFont == "Inter" || loadedFont == "Microsoft YaHei"))
-                ? std::string("Resource Han Rounded CN")
+            (prefsVersion < 10 &&
+             (loadedFont == "Resource Han Rounded CN" || loadedFont == "Sarasa UI SC" ||
+              loadedFont == "Inter" || loadedFont == "Microsoft YaHei"))
+                ? std::string("Times New Roman")
                 : loadedFont;
     }
 
-    const std::string loadedFallback = parsed.value("cjk_fallback_font", std::string("Resource Han Rounded CN"));
+    const std::string loadedFallback = parsed.value("cjk_fallback_font", std::string("Sarasa UI SC"));
     if (!loadedFallback.empty())
     {
         m_uiPrefs.cjk_fallback_font =
-            (prefsVersion < 7 && (loadedFallback == "Sarasa UI SC" || loadedFallback == "Microsoft YaHei"))
-                ? std::string("Resource Han Rounded CN")
+            (prefsVersion < 10 &&
+             (loadedFallback == "Resource Han Rounded CN" || loadedFallback == "Microsoft YaHei"))
+                ? std::string("Sarasa UI SC")
                 : loadedFallback;
     }
 
@@ -125,7 +127,7 @@ void LIXTEEN_WORKBENCH_HOST::LoadUiPreferences()
     m_uiPrefs.auto_save_keep_count    = std::clamp(parsed.value("auto_save_keep_count", 10), 1, 100);
     m_uiPrefs.ui_language             = parsed.value("ui_language", std::string("zh_CN"));
     m_uiPrefs.ui_font_family          =
-        (prefsVersion < 7)
+        (prefsVersion < 9)
             ? std::string("Resource Han Rounded CN")
             : parsed.value("ui_font_family", std::string("Resource Han Rounded CN"));
     m_uiPrefs.pcb_copper_pad_conn     = std::clamp(parsed.value("pcb_copper_pad_conn", 1), 0, 2);
@@ -259,7 +261,7 @@ bool LIXTEEN_WORKBENCH_HOST::SaveUiPreferences() const
         snapJsonObj = nlohmann::json::object();
 
     const nlohmann::json obj = {
-        {"version", 8},
+        {"version", 10},
         {"canvas_font", m_uiPrefs.canvas_font},
         {"cjk_fallback_font", m_uiPrefs.cjk_fallback_font},
         {"color_theme", m_uiPrefs.color_theme},
@@ -1356,12 +1358,14 @@ void LIXTEEN_WORKBENCH_HOST::ApplyUiPreferences(bool aPersist)
     const bool               compactChanged = !m_hasAppliedUiTheme || (m_lastAppliedCompactToolbars != m_uiPrefs.compact_toolbars);
     const bool               fontOrBadgeChanged = !m_hasAppliedUiTheme ||
                                     (m_lastAppliedCanvasFont != m_uiPrefs.canvas_font) ||
+                                    (m_lastAppliedCjkFallbackFont != m_uiPrefs.cjk_fallback_font) ||
                                     (m_lastAppliedBadge != m_uiPrefs.show_footprint_badge);
     const LIXTEEN_GRAPHICS_PERF_MODE curGfxMode = GetGraphicsPerfMode();
     const bool               gfxModeChanged = !m_hasAppliedUiTheme ||
                                     (m_lastAppliedGfxPerfMode != curGfxMode);
 
     LixteenSetActiveThemeMode(curMode);
+    LixteenSetUiFontPt(m_uiPrefs.ui_font_pt);
     LixteenSetGraphicsPerfMode(curGfxMode);
     const LIXTEEN_EFFECTIVE_GRAPHICS_PROFILE effGfx = LixteenGetEffectiveGraphicsProfile();
     if (themeChanged)
@@ -1382,10 +1386,11 @@ void LIXTEEN_WORKBENCH_HOST::ApplyUiPreferences(bool aPersist)
             common->m_Appearance.icon_theme = m_uiPrefs.dark_ui ? ICON_THEME::DARK : ICON_THEME::LIGHT;
             common->m_Graphics.canvas_type  = effGfx.canvasType;
             common->m_Graphics.aa_mode      = effGfx.aa2dMode;
-            common->m_Input.drag_right        = m_uiPrefs.ad_right_drag_pan ? MOUSE_DRAG_ACTION::PAN
-                                                                            : MOUSE_DRAG_ACTION::NONE;
-            // In AD/Allegro/PADS/EasyEDA profiles, hotkeys activate tools and wait for click instead of dropping phantom points
-            common->m_Input.immediate_actions = (m_uiPrefs.hotkey_profile == "kicad");
+            if (common->m_Input.drag_right != MOUSE_DRAG_ACTION::ZOOM)
+            {
+                common->m_Input.drag_right = m_uiPrefs.ad_right_drag_pan ? MOUSE_DRAG_ACTION::PAN
+                                                                         : MOUSE_DRAG_ACTION::NONE;
+            }
             if (!m_uiPrefs.ergonomic_zoom_v1)
             {
                 common->m_Input.center_on_zoom    = false;
@@ -1628,7 +1633,7 @@ void LIXTEEN_WORKBENCH_HOST::ApplyUiPreferences(bool aPersist)
                         flushPlayerThemeIfNeeded(pl);
                     }
                 }
-                else if (fontOrBadgeChanged && pl == activePl)
+                if (fontOrBadgeChanged)
                 {
                     std::string prefsPayload = "LIXTEEN_SYNC_PREFS";
                     m_managerFrame->Kiway().ExpressMail(
@@ -1710,6 +1715,7 @@ void LIXTEEN_WORKBENCH_HOST::ApplyUiPreferences(bool aPersist)
     m_lastAppliedThemeMode       = curMode;
     m_lastAppliedCompactToolbars = m_uiPrefs.compact_toolbars;
     m_lastAppliedCanvasFont      = m_uiPrefs.canvas_font;
+    m_lastAppliedCjkFallbackFont = m_uiPrefs.cjk_fallback_font;
     m_lastAppliedBadge           = m_uiPrefs.show_footprint_badge;
     m_lastAppliedGfxPerfMode     = curGfxMode;
 

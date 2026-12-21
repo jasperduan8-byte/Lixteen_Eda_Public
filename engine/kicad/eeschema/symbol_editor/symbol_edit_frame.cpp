@@ -33,6 +33,7 @@
 #include <eeschema_settings.h>
 #include <env_paths.h>
 #include <gal/graphics_abstraction_layer.h>
+#include <font/font.h>
 #include <kidialog.h>
 #include <kiface_base.h>
 #include <kiplatform/app.h>
@@ -357,7 +358,7 @@ void SYMBOL_EDIT_FRAME::LoadSettings( APP_SETTINGS_BASE* aCfg )
     GetRenderSettings()->m_ShowHiddenPins = m_settings->m_ShowHiddenPins;
     GetRenderSettings()->m_ShowHiddenFields = m_settings->m_ShowHiddenFields;
     GetRenderSettings()->m_ShowPinAltIcons = m_settings->m_ShowPinAltIcons;
-    GetRenderSettings()->SetDefaultFont( wxEmptyString );
+    GetRenderSettings()->SetDefaultFont( KIFONT::FONT::GetPreferredDefaultFontName() );
 }
 
 

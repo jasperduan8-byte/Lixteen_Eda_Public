@@ -596,7 +596,7 @@ void PDF_OUTLINE_FONT_MANAGER::EncodeString( const wxString& aText, KIFONT::OUTL
             }
             if( !fallbackFont )
             {
-                for( const wxString& cand : { wxS( "Resource Han Rounded CN" ), wxS( "Sarasa UI SC" ) } )
+                for( const wxString& cand : { wxS( "Sarasa UI SC" ), wxS( "Resource Han Rounded CN" ) } )
                 {
                     if( KIFONT::FONT* sf = KIFONT::FONT::GetFont( cand, aFont->IsBold(), aFont->IsItalic() ) )
                     {

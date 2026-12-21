@@ -158,7 +158,7 @@ LIXTEEN_HELP_CENTER_DIALOG::LIXTEEN_HELP_CENTER_DIALOG(wxWindow*               a
                                    [this]() { NavigateToSection("quickstart"); });
     m_shortcutsBtn  = addHeaderBtn("快捷键速查", MacIconId::CommandKey, MacButtonVariant::Capsule,
                                    [this]() { NavigateToSection("hotkeys"); });
-    m_customKeysBtn = addHeaderBtn("自定义快捷键", MacIconId::Properties, MacButtonVariant::TintedAccent,
+    m_customKeysBtn = addHeaderBtn("自定义快捷键", MacIconId::Properties, MacButtonVariant::Capsule,
                                    [this]() { dispatchHostAction("open_hotkeys"); });
     m_settingsBtn   = addHeaderBtn("设置中心", MacIconId::SettingsGear, MacButtonVariant::Capsule,
                                    [this]() { dispatchHostAction("open_settings"); });

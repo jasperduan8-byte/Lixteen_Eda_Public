@@ -210,8 +210,31 @@ struct ImpedanceDrcFinding
     std::string detail;
 };
 
-// JLCPCB & High-Layer HDI (2..32L) Preset Catalog
+struct JlcpcbLiveRefreshResult
+{
+    bool                             ok            = false;
+    int                              fetched_count = 0;
+    std::string                      source_label;
+    std::string                      error_message;
+    std::vector<JlcpcbStackupPreset> presets;
+};
+
+// JLCPCB & High-Layer HDI (2..32L) Preset Catalog + Live Official Refresh
 LIXTEEN_PCB_API const std::vector<JlcpcbStackupPreset>& BuiltInJlcpcbStackupPresets();
+LIXTEEN_PCB_API std::vector<int> SupportedJlcpcbLayerCounts();
+LIXTEEN_PCB_API std::vector<double> SupportedJlcpcbThicknessesForLayers(int aCopperLayers);
+LIXTEEN_PCB_API std::vector<JlcpcbStackupPreset> GetAllJlcpcbStackupPresets();
+LIXTEEN_PCB_API std::vector<JlcpcbStackupPreset> ParseJlcpcbImpedanceTemplateJson(
+    std::string_view aJsonText,
+    int              aFallbackLayers = 0);
+LIXTEEN_PCB_API JlcpcbLiveRefreshResult FetchLiveJlcpcbStackups(
+    int    aCopperLayers,
+    double aNominalThicknessMm,
+    double aOuterOz   = 1.0,
+    double aInnerOz   = 0.5,
+    int    aTimeoutMs = 6000);
+LIXTEEN_PCB_API bool LoadJlcpcbLiveCacheFromFile(const std::filesystem::path& aCachePath);
+LIXTEEN_PCB_API bool SaveJlcpcbLiveCacheToFile(const std::filesystem::path& aCachePath);
 LIXTEEN_PCB_API std::vector<HdiViaSpanPreset> BuildDefaultHdiViaSpans(
     int              aCopperLayers,
     std::string_view aHdiMode = "standard");

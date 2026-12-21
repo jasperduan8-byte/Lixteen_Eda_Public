@@ -22,6 +22,8 @@
 #define _APPEARANCE_CONTROLS_H
 
 #include <array>
+#include <atomic>
+#include <memory>
 #include <vector>
 
 #include <board.h>
@@ -42,6 +44,12 @@ class WX_COLLAPSIBLE_PANE;
 class wxStaticLine;
 class wxSlider;
 class wxRadioButton;
+class LixteenNetColorDotSwatch;
+class LixteenMiniSegmentedControl;
+class LixteenMiniActionButton;
+class LixteenNetAutocompletePopup;
+class LixteenVirtualNetList;
+struct LixteenNetSuggestion;
 
 using KIGFX::COLOR4D;
 
@@ -160,12 +168,14 @@ public:
         bool     spacer;
 
         wxPanel*        ctl_panel;
-        INDICATOR_ICON* ctl_indicator;
-        BITMAP_TOGGLE*  ctl_visibility;
-        COLOR_SWATCH*   ctl_color;
-        wxStaticText*   ctl_text;
-        wxSlider*       ctl_opacity;
-        wxStaticText*   ctl_opacity_pct;
+        INDICATOR_ICON*           ctl_indicator;
+        BITMAP_TOGGLE*            ctl_visibility;
+        COLOR_SWATCH*             ctl_color;
+        LixteenNetColorDotSwatch* ctl_dot_swatch;
+        wxStaticText*             ctl_text;
+        wxStaticText*             ctl_count;
+        wxSlider*                 ctl_opacity;
+        wxStaticText*             ctl_opacity_pct;
 
         APPEARANCE_SETTING( const wxString& aLabel, int aId,
                             const wxString& aTooltip = wxEmptyString,
@@ -182,7 +192,9 @@ public:
                 ctl_indicator( nullptr ),
                 ctl_visibility( nullptr ),
                 ctl_color( nullptr ),
+                ctl_dot_swatch( nullptr ),
                 ctl_text( nullptr ),
+                ctl_count( nullptr ),
                 ctl_opacity( nullptr ),
                 ctl_opacity_pct( nullptr )
         {
@@ -198,7 +210,9 @@ public:
                 ctl_indicator( nullptr ),
                 ctl_visibility( nullptr ),
                 ctl_color( nullptr ),
+                ctl_dot_swatch( nullptr ),
                 ctl_text( nullptr ),
+                ctl_count( nullptr ),
                 ctl_opacity( nullptr ),
                 ctl_opacity_pct( nullptr )
         {
@@ -489,7 +503,21 @@ private:
     wxBoxSizer* m_objectsOuterSizer;
 
     void selectTabInternal( int aTab );
-    void promptCreateNewNetclass();
+    void setupModernNetsUi();
+    void setupCompactFooterPresetsUi();
+    void syncNetsListFromBoard();
+    void applyNetFilterAndMeta( bool aUpdateAutocomplete = false );
+    void syncNetSelectionBar();
+    void applyBatchNetColor( const std::vector<int>& aNetCodes, const COLOR4D& aColor );
+    void applyBatchNetVisibility( const std::vector<int>& aNetCodes, bool aVisible, bool aOnlyThese = false );
+    void assignNetsToExistingNetclass( const std::vector<wxString>& aNetNames, const wxString& aNetclassName );
+    void showNetsBatchContextMenu( const wxPoint& aScreenPos );
+    void applyNetclassColorDirect( const wxString& aNetclassName, const COLOR4D& aColor );
+    void applyNetColorModeIndex( int aIdx );
+    void applyRatsnestModeIndex( int aIdx );
+    void dismissNetAutocompletePopup();
+    void updateModernNetsTheme();
+    void promptCreateNewNetclass( const std::vector<wxString>& aPreselectedNets = {} );
     void promptManageNetclassMembers( const wxString& aNetclassName );
 
     // Custom Sequoia segmented tab header & page host (replaces cramped Win32 wxNotebook tabs)
@@ -497,6 +525,33 @@ private:
     wxPanel*       m_pagesHost      = nullptr;
     int            m_activeTabIndex = 0;
     BITMAP_BUTTON* m_btnAddNetClass = nullptr;
+
+    // Modern Sequoia Nets & Netclasses widgets (replaces checkerboard grid + adds search/autocomplete/batch)
+    wxStaticText*                m_netCountPill          = nullptr;
+    LixteenMiniActionButton*     m_btnNetOnlyColored     = nullptr;
+    wxPanel*                     m_netSearchShell        = nullptr;
+    wxTextCtrl*                  m_netSearchCtrl         = nullptr;
+    LixteenMiniActionButton*     m_btnNetSearchClear     = nullptr;
+    wxPanel*                     m_netFilterMetaRow      = nullptr;
+    wxStaticText*                m_netFilterMetaLabel    = nullptr;
+    LixteenMiniActionButton*     m_btnSelectAllFiltered  = nullptr;
+    LixteenVirtualNetList*       m_netListView           = nullptr;
+    LixteenNetAutocompletePopup* m_netAutocompletePopup  = nullptr;
+    wxPanel*                     m_netSelActionBar       = nullptr;
+    wxStaticText*                m_netSelCountLabel      = nullptr;
+    LixteenMiniActionButton*     m_btnBatchCreateClass   = nullptr;
+    LixteenMiniActionButton*     m_btnBatchColor         = nullptr;
+    LixteenMiniActionButton*     m_btnBatchClearSel      = nullptr;
+    wxStaticText*                m_netclassCountPill     = nullptr;
+    LixteenMiniSegmentedControl* m_segNetColorMode       = nullptr;
+    LixteenMiniSegmentedControl* m_segRatsnestMode       = nullptr;
+    wxPanel*                     m_footerPresetsCard     = nullptr;
+    wxString                     m_activeNetclassFilter;
+    bool                         m_onlyColoredNets       = false;
+    bool                         m_suppressNetSearchEvt  = false;
+    bool                         m_suppressNetFocusPopup = false;
+    bool                         m_netsSplitterInited    = false;
+    std::shared_ptr<std::atomic<bool>> m_alive           = std::make_shared<std::atomic<bool>>( true );
 
     // Unified PCB object transparency action controls (under "铜箔与走线图元")
     wxPanel*      m_opacityActionPanel        = nullptr;
@@ -571,7 +626,13 @@ private:
         ID_HIDE_ALL_NON_COPPER,
         ID_SHOW_ALL_NON_COPPER,
         ID_MANAGE_NETCLASS_NETS,
-        ID_LAST_VALUE
+        ID_CREATE_NETCLASS_FROM_SEL,
+        ID_SELECT_SAME_PREFIX_NETS,
+        ID_SHOW_SELECTED_NETS,
+        ID_HIDE_SELECTED_NETS,
+        ID_ONLY_SHOW_SELECTED_NETS,
+        ID_LAST_VALUE,
+        ID_JOIN_NETCLASS_BASE = ID_LAST_VALUE + 64
     };
 
     bool m_togglingNetclassRatsnestVisibility;

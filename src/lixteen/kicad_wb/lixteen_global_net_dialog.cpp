@@ -269,7 +269,7 @@ public:
     }
 
 protected:
-    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(52)); }
+    wxCoord OnMeasureItem(size_t) const override { return FromDIP(LixteenScaleUiDip(58)); }
 
     void OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aN) const override
     {
@@ -398,8 +398,11 @@ protected:
         const double nameW = std::max(32.0, pageX - nameX - FromDIP(6));
         const wxString netDraw =
             FitWxTextEndEllipsis(*gc, wxString::FromUTF8(occ.net_name), nameW);
-        gc->Clip(nameX, aRect.y + FromDIP(3), nameW, FromDIP(LixteenScaleUiDip(22)));
-        gc->DrawText(netDraw, nameX, aRect.y + FromDIP(6));
+        double nw1 = 0.0, nh1 = 0.0;
+        gc->GetTextExtent(netDraw, &nw1, &nh1);
+        const double y1 = aRect.y + FromDIP(6);
+        gc->Clip(nameX, aRect.y + FromDIP(2), nameW, nh1 + FromDIP(8));
+        gc->DrawText(netDraw, nameX, y1);
         gc->ResetClip();
 
         // Bottom line: primary detail (e.g. U1.23 (PMID)) + optional merged-tag + coordinates
@@ -429,9 +432,9 @@ protected:
         std::snprintf(coordBuf, sizeof(coordBuf), " · (%.1f, %.1f mm)", occ.x_mm, occ.y_mm);
 
         const double subX = aRect.x + FromDIP(10);
-        const double subY = aRect.y + FromDIP(28);
+        const double subY = y1 + nh1 + FromDIP(4);
         const double subW = std::max(40.0, static_cast<double>(aRect.width - FromDIP(18)));
-        gc->Clip(subX, aRect.y + FromDIP(25), subW, FromDIP(20));
+        gc->Clip(subX, subY - FromDIP(2), subW, std::max(16.0, aRect.GetBottom() - subY + FromDIP(2)));
 
         double cursorX = subX;
         double remW    = subW;
@@ -693,7 +696,7 @@ LIXTEEN_GLOBAL_NET_SEARCH_PANE::LIXTEEN_GLOBAL_NET_SEARCH_PANE(
         btnRow->Add(m_jumpBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
 
         m_highlightNetBtn = new MacToolbarButton(this, wxID_ANY, wxString::FromUTF8("高亮"),
-                                                 MacIconId::HighlightNet, MacButtonVariant::TintedAccent);
+                                                 MacIconId::HighlightNet, MacButtonVariant::Capsule);
         m_highlightNetBtn->SetMinHeightDip(26);
         m_highlightNetBtn->SetToolTip(wxString::FromUTF8("按需高亮该网络全部电气连线并同步对侧"));
         m_highlightNetBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { highlightSelectedNet(); });

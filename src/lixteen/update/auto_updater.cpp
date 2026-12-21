@@ -811,6 +811,130 @@ int CompareSemVer(const SemVer& aA, const SemVer& aB)
     return ComparePreReleaseStrings(aA.prerelease, aB.prerelease);
 }
 
+std::string FormatUpdateReleaseKey(std::string_view aVersion, int aHotfixRev)
+{
+    std::string ver = TrimAscii(aVersion);
+    if (!ver.empty() && (ver.front() == 'v' || ver.front() == 'V'))
+    {
+        ver.erase(ver.begin());
+    }
+    if (ver.empty())
+    {
+        return {};
+    }
+    if (aHotfixRev > 0)
+    {
+        return ver + "+r" + std::to_string(aHotfixRev);
+    }
+    return ver;
+}
+
+bool IsRemoteUpdateNewer(std::string_view aCurrentVersion,
+                         int              aCurrentHotfixRev,
+                         std::string_view aRemoteVersion,
+                         int              aRemoteHotfixRev,
+                         bool*            aOutIsHotfix)
+{
+    if (aOutIsHotfix)
+    {
+        *aOutIsHotfix = false;
+    }
+    const SemVer curVer    = ParseSemVer(aCurrentVersion);
+    const SemVer remoteVer = ParseSemVer(aRemoteVersion);
+    if (!curVer.valid || !remoteVer.valid)
+    {
+        return false;
+    }
+
+    const int cmp = CompareSemVer(remoteVer, curVer);
+    if (cmp > 0)
+    {
+        return true;
+    }
+    if (cmp == 0 && std::max(0, aRemoteHotfixRev) > std::max(0, aCurrentHotfixRev))
+    {
+        if (aOutIsHotfix)
+        {
+            *aOutIsHotfix = true;
+        }
+        return true;
+    }
+    return false;
+}
+
+int ReadInstalledHotfixRev(const std::filesystem::path& aAppDir,
+                           std::string_view             aExpectedVersion)
+{
+    std::error_code ec;
+    if (aAppDir.empty())
+    {
+        return 0;
+    }
+    const std::filesystem::path manifestPath = aAppDir / "BUILD_MANIFEST.json";
+    if (!std::filesystem::is_regular_file(manifestPath, ec))
+    {
+        return 0;
+    }
+    std::ifstream ifs(manifestPath, std::ios::binary);
+    if (!ifs.is_open())
+    {
+        return 0;
+    }
+    const auto j = nlohmann::json::parse(ifs, nullptr, false);
+    if (j.is_discarded() || !j.is_object())
+    {
+        return 0;
+    }
+
+    if (!aExpectedVersion.empty())
+    {
+        const SemVer expectedVer = ParseSemVer(aExpectedVersion);
+        const SemVer fileVer     = ParseSemVer(j.value("version", std::string()));
+        if (!expectedVer.valid || !fileVer.valid || CompareSemVer(fileVer, expectedVer) != 0)
+        {
+            return 0;
+        }
+    }
+
+    if (j.contains("hotfix_rev") && j["hotfix_rev"].is_number_integer())
+    {
+        const auto rev = j["hotfix_rev"].get<std::int64_t>();
+        if (rev > 0 && rev <= 1000000LL)
+        {
+            return static_cast<int>(rev);
+        }
+    }
+    return 0;
+}
+
+int DetectCurrentProcessHotfixRev(std::string_view aExpectedVersion)
+{
+#ifdef _WIN32
+    std::wstring selfPath(1024, L'\0');
+    const DWORD  len =
+        ::GetModuleFileNameW(nullptr, selfPath.data(), static_cast<DWORD>(selfPath.size()));
+    if (len > 0 && len < selfPath.size())
+    {
+        selfPath.resize(len);
+        const std::filesystem::path exeDir = std::filesystem::path(selfPath).parent_path();
+        std::error_code             ec;
+        if (std::filesystem::is_regular_file(exeDir / "BUILD_MANIFEST.json", ec))
+        {
+            return ReadInstalledHotfixRev(exeDir, aExpectedVersion);
+        }
+        const std::filesystem::path parentDir = exeDir.parent_path();
+        if (!parentDir.empty() &&
+            std::filesystem::is_regular_file(parentDir / "BUILD_MANIFEST.json", ec))
+        {
+            return ReadInstalledHotfixRev(parentDir, aExpectedVersion);
+        }
+    }
+#else
+    (void)aExpectedVersion;
+#endif
+    return 0;
+}
+
 std::string ResolveUpdateManifestUrl(std::string_view aOverrideUrl)
 {
     const std::string trimmed = TrimAscii(aOverrideUrl);
@@ -903,6 +1027,16 @@ bool ParseUpdateManifestJson(std::string_view aJsonText,
     }
 
     m.notes        = j.value("notes", std::string());
+    m.hotfix_notes = j.value("hotfix_notes", std::string());
+    m.build_id     = TrimAscii(j.value("build_id", std::string()));
+    if (j.contains("hotfix_rev") && j["hotfix_rev"].is_number_integer())
+    {
+        const auto rev = j["hotfix_rev"].get<std::int64_t>();
+        if (rev > 0 && rev <= 1000000LL)
+        {
+            m.hotfix_rev = static_cast<int>(rev);
+        }
+    }
     m.published_at = TrimAscii(j.value("published_at", std::string()));
     m.channel      = TrimAscii(j.value("channel", std::string("stable")));
 
@@ -1023,10 +1157,12 @@ std::string ComputeFileSha256Hex(const std::filesystem::path& aFilePath,
 
 UpdateCheckResult CheckForUpdates(std::string_view aCurrentVersion,
                                   std::string_view aManifestUrlOverride,
-                                  int              aTimeoutMs)
+                                  int              aTimeoutMs,
+                                  int              aCurrentHotfixRev)
 {
     UpdateCheckResult res;
     res.current_version       = TrimAscii(aCurrentVersion);
+    res.current_hotfix_rev    = std::max(0, aCurrentHotfixRev);
     res.resolved_manifest_url = ResolveUpdateManifestUrl(aManifestUrlOverride);
 
     std::string urlErr;
@@ -1098,10 +1234,12 @@ UpdateCheckResult CheckForUpdates(std::string_view aCurrentVersion,
         return res;
     }
 
-    const SemVer curVer    = ParseSemVer(res.current_version);
-    const SemVer remoteVer = ParseSemVer(res.manifest.version);
-    res.ok                 = true;
-    res.update_available   = curVer.valid && remoteVer.valid && (CompareSemVer(remoteVer, curVer) > 0);
+    res.ok               = true;
+    res.update_available = IsRemoteUpdateNewer(res.current_version,
+                                               res.current_hotfix_rev,
+                                               res.manifest.version,
+                                               res.manifest.hotfix_rev,
+                                               &res.is_hotfix);
     return res;
 }
 
@@ -1109,6 +1247,11 @@ std::filesystem::path ResolveCachedInstallerPath(const UpdateManifest&        aM
                                                  const std::filesystem::path& aCacheDir)
 {
     const std::string safeVer = SanitizeVersionForFileName(aManifest.version);
+    if (aManifest.hotfix_rev > 0)
+    {
+        return aCacheDir /
+               ("LixteenEDA-Setup-" + safeVer + "-r" + std::to_string(aManifest.hotfix_rev) + ".exe");
+    }
     return aCacheDir / ("LixteenEDA-Setup-" + safeVer + ".exe");
 }
 
@@ -2028,6 +2171,7 @@ std::string BuildUpdatePlanFileText(const UpdateInstallPlan& aPlan)
     oss << "reopen_project=" << EscapePlanValue(WideToUtf8(aPlan.reopen_project.wstring())) << "\n";
     oss << "expected_sha256=" << EscapePlanValue(ToLowerAscii(TrimAscii(aPlan.expected_sha256))) << "\n";
     oss << "target_version=" << EscapePlanValue(TrimAscii(aPlan.target_version)) << "\n";
+    oss << "target_hotfix_rev=" << std::max(0, aPlan.target_hotfix_rev) << "\n";
     oss << "wait_pid=" << aPlan.wait_pid << "\n";
     oss << "is_installed_mode=" << (aPlan.is_installed_mode ? "1" : "0") << "\n";
     return oss.str();
@@ -2134,6 +2278,7 @@ std::string BuildUpdateBootstrapPowerShellScript(const UpdateInstallPlan& aPlan)
         << "'\n";
     oss << "$targetVersion = '" << EscapePowerShellSingleQuoted(TrimAscii(aPlan.target_version))
         << "'\n";
+    oss << "$targetHotfixRev = " << std::max(0, aPlan.target_hotfix_rev) << "\n";
     oss << "$portableMode = " << (aPlan.is_installed_mode ? "$false" : "$true") << "\n";
     oss << "$bootLogPath = $logPath + '.bootstrap.log'\n\n";
 
@@ -2247,17 +2392,22 @@ std::string BuildUpdateBootstrapPowerShellScript(const UpdateInstallPlan& aPlan)
 
     oss << "$verMismatch = $false\n";
     oss << "$actualInstalledVer = ''\n";
+    oss << "$actualInstalledHotfixRev = 0\n";
     oss << "if ($exitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($targetVersion)) {\n";
     oss << "    $manifestJsonPath = Join-Path $appDir 'BUILD_MANIFEST.json'\n";
     oss << "    if (Test-Path -LiteralPath $manifestJsonPath) {\n";
     oss << "        try {\n";
     oss << "            $mObj = Get-Content -LiteralPath $manifestJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json\n";
     oss << "            if ($mObj -and $mObj.version) { $actualInstalledVer = [string]$mObj.version }\n";
+    oss << "            if ($mObj -and $null -ne $mObj.hotfix_rev) { $actualInstalledHotfixRev = [int]$mObj.hotfix_rev }\n";
     oss << "        } catch {}\n";
     oss << "    }\n";
     oss << "    if (-not [string]::IsNullOrWhiteSpace($actualInstalledVer) -and $actualInstalledVer -ne $targetVersion) {\n";
     oss << "        $verMismatch = $true\n";
     oss << "        Write-BootLog ('VERSION_MISMATCH expected=' + $targetVersion + ' actual=' + $actualInstalledVer)\n";
+    oss << "    } elseif ($targetHotfixRev -gt 0 -and $actualInstalledHotfixRev -lt $targetHotfixRev) {\n";
+    oss << "        $verMismatch = $true\n";
+    oss << "        Write-BootLog ('HOTFIX_REV_MISMATCH expected=' + $targetHotfixRev + ' actual=' + $actualInstalledHotfixRev)\n";
     oss << "    }\n";
     oss << "}\n\n";
 

@@ -199,7 +199,7 @@ EESCHEMA_SETTINGS::EESCHEMA_SETTINGS() :
             &m_Appearance.print_sheet_reference, true ) );
 
     m_params.emplace_back( new PARAM<wxString>( "appearance.default_font",
-            &m_Appearance.default_font, "Inter" ) );
+            &m_Appearance.default_font, "Times New Roman" ) );
 
     m_params.emplace_back( new PARAM<bool>( "appearance.show_hidden_pins",
             &m_Appearance.show_hidden_pins, false ) );

@@ -28,6 +28,8 @@
 
 #include <panel_assign_component_classes_base.h>
 
+#include <atomic>
+#include <memory>
 #include <unordered_set>
 #include <vector>
 
@@ -36,9 +38,10 @@
 #include <project/component_class_settings.h>
 
 class wxButton;
+class wxComboBox;
 class wxGrid;
-class wxListBox;
 class wxPanel;
+class wxSizerItem;
 class wxStaticText;
 class wxTextCtrl;
 
@@ -94,6 +97,18 @@ public:
     /// Validates that all assignment rules can compile successfully
     bool Validate() override;
 
+    /// Synchronizes light / dark / eyecare colors across cards, diagrams, grids and rules
+    void ApplyThemeColors( bool aDark );
+
+    /// Number of active custom component class assignment cards
+    size_t GetAssignmentCount() const { return m_assignments.size(); }
+
+    /// Helper for automated UI verification: creates a sample assignment from the browser
+    bool CreateSampleAssignmentForAutotest();
+
+    /// Refreshes assignment scroll viewport after adding/removing conditions inside a rule card
+    void RefreshAssignmentsScrollRange();
+
 private:
     /// Adds a new component class assignment rule
     PANEL_COMPONENT_CLASS_ASSIGNMENT* addAssignment();
@@ -101,8 +116,14 @@ private:
     /// Scrolls the panel to specified assignment rule
     void scrollToAssignment( const PANEL_COMPONENT_CLASS_ASSIGNMENT* aAssignment ) const;
 
+    void rebuildSequoiaLayout();
+    void updateAssignmentsLayout();
+    void styleAssignmentCard( PANEL_COMPONENT_CLASS_ASSIGNMENT* aCard );
     void buildBoardSheetsAndComponentsBrowser();
+    void refreshSheetsGrid();
     void refreshComponentsBrowserGrid();
+    void adjustSheetsGridColumns();
+    void adjustBrowserGridColumns();
     void createClassFromSelectedSheet();
     void createClassFromSelectedComponents();
 
@@ -130,6 +151,14 @@ private:
     /// The list of all currently present component class assignments
     wxBoxSizer* m_assignmentsList;
 
+    // Top overview + assignments container
+    wxPanel*      m_topCard              = nullptr;
+    wxPanel*      m_diagramPanel         = nullptr;
+    wxPanel*      m_assignmentsCard      = nullptr;
+    wxSizerItem*  m_assignmentsCardItem  = nullptr;
+    wxStaticText* m_assignmentsCountLbl  = nullptr;
+    wxPanel*      m_emptyStatePanel      = nullptr;
+
     // Live Board Sheets & Footprints Browser
     struct BrowserFpRow
     {
@@ -139,14 +168,22 @@ private:
         wxString sheet;
         int      padCount = 0;
     };
-    wxPanel*                  m_browserCard       = nullptr;
-    wxListBox*                m_sheetsListBox     = nullptr;
-    wxTextCtrl*               m_fpSearchCtrl      = nullptr;
-    wxTextCtrl*               m_targetClassCtrl   = nullptr;
-    wxStaticText*             m_browserCountLbl   = nullptr;
-    wxGrid*                   m_fpBrowserGrid     = nullptr;
-    std::vector<wxString>     m_sheetFilterKeys;
-    std::vector<BrowserFpRow> m_allFpRows;
+    wxPanel*                               m_browserCard       = nullptr;
+    wxTextCtrl*                            m_sheetSearchCtrl   = nullptr;
+    wxGrid*                                m_sheetsGrid        = nullptr;
+    wxButton*                              m_btnAddSheetCls    = nullptr;
+    wxTextCtrl*                            m_fpSearchCtrl      = nullptr;
+    wxComboBox*                            m_targetClassCombo  = nullptr;
+    wxButton*                              m_btnAddSelFps      = nullptr;
+    wxStaticText*                          m_browserCountLbl   = nullptr;
+    wxGrid*                                m_fpBrowserGrid     = nullptr;
+    std::vector<std::pair<wxString, int>>  m_allSheetCounts;
+    std::vector<wxString>                  m_visibleSheetKeys;
+    wxString                               m_selectedSheetKey;
+    bool                                   m_updatingSheetsSel = false;
+    bool                                   m_adjustingGridCols = false;
+    std::vector<BrowserFpRow>              m_allFpRows;
+    std::shared_ptr<std::atomic<bool>>     m_alive = std::make_shared<std::atomic<bool>>( true );
 };
 
 

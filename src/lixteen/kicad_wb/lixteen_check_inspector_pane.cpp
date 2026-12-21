@@ -692,7 +692,7 @@ protected:
         {
             return FromDIP(LixteenScaleUiDip(32));
         }
-        return FromDIP(LixteenScaleUiDip(50));
+        return FromDIP(LixteenScaleUiDip(56));
     }
 
     void OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aN) const override
@@ -923,10 +923,9 @@ LIXTEEN_CHECK_INSPECTOR_PANE::LIXTEEN_CHECK_INSPECTOR_PANE(
 
     m_runBothBtn = new MacToolbarButton(
         this, wxID_ANY, wxString::FromUTF8("ERC+DRC"),
-        MacIconId::RuleCheck, MacButtonVariant::TintedAccent);
+        MacIconId::RuleCheck, MacButtonVariant::Capsule);
     m_runBothBtn->SetUseParentBg(true);
     m_runBothBtn->SetMinHeightDip(26);
-    m_runBothBtn->SetSemanticTint(MacSemanticTint::Green);
     m_runBothBtn->SetToolTip(wxString::FromUTF8("运行原理图 ERC + PCB DRC 联合检查 (F7)"));
     m_runBothBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
     {
@@ -1007,10 +1006,9 @@ LIXTEEN_CHECK_INSPECTOR_PANE::LIXTEEN_CHECK_INSPECTOR_PANE(
 
     m_aiCheckBtn = new MacToolbarButton(
         this, wxID_ANY, wxString::FromUTF8("AI审查"),
-        MacIconId::AiSparkles, MacButtonVariant::TintedAccent);
+        MacIconId::AiSparkles, MacButtonVariant::Capsule);
     m_aiCheckBtn->SetUseParentBg(true);
     m_aiCheckBtn->SetMinHeightDip(25);
-    m_aiCheckBtn->SetSemanticTint(MacSemanticTint::Violet);
     m_aiCheckBtn->SetToolTip(wxString::FromUTF8("执行大模型硬件设计规范审查 (Ctrl+Shift+A)"));
     m_aiCheckBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
     {
@@ -1359,9 +1357,9 @@ void LIXTEEN_CHECK_INSPECTOR_PANE::SetAiReviewRunning(bool aRunning, const wxStr
     if (m_aiCheckBtn)
     {
         m_aiCheckBtn->SetVariant(aRunning ? MacButtonVariant::DangerSoft
-                                          : MacButtonVariant::TintedAccent);
+                                          : MacButtonVariant::Capsule);
         m_aiCheckBtn->SetSemanticTint(aRunning ? MacSemanticTint::Red
-                                               : MacSemanticTint::Violet);
+                                               : MacSemanticTint::None);
     }
     updateActionStates();
     updateResponsiveWidthLayout(GetClientSize().x, true);

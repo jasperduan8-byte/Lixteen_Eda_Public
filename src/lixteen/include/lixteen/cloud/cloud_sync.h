@@ -34,11 +34,16 @@ struct CloudSyncScopeFlags
     bool ai_prompts   = true;  ///< AI quick commands, default model/effort, custom .md prompts (NO keys)
 };
 
+inline constexpr int         kEdaSyncDefaultAutoPushMin   = 60;  // Default: 1 hour periodic cloud backup
+inline constexpr int         kEdaSyncMinAutoPushMin       = 15;
+inline constexpr int         kEdaSyncMaxAutoPushMin       = 1440;
+
 struct CloudSyncSettings
 {
-    bool                    auto_sync_enabled            = true;
-    bool                    sync_on_startup              = true;
-    bool                    auto_push_on_change          = true;
+    bool                    auto_sync_enabled            = true;   ///< Periodic local->cloud auto-backup enabled
+    int                     auto_push_interval_min       = kEdaSyncDefaultAutoPushMin; ///< Default 60 min (1 hour)
+    bool                    sync_on_startup              = false;  ///< Deprecated/disabled: cloud->local pull is manual only
+    bool                    auto_push_on_change          = false;  ///< Deprecated/disabled: Save & Apply never triggers immediate cloud sync
     CloudSyncEncryptionMode encryption_mode              = CloudSyncEncryptionMode::AccountTls;
     bool                    remember_passphrase_in_vault = true;
     CloudSyncScopeFlags     scopes;
@@ -48,6 +53,7 @@ struct CloudSyncSettings
     std::string             last_synced_at_iso;
     std::string             last_synced_fingerprint;
     std::string             last_synced_payload_sha256;
+    std::string             last_synced_content_hash;    ///< Timestamp-free content digest for skip-unchanged periodic backup
 };
 
 struct EdaCustomPromptFile
@@ -159,6 +165,7 @@ bool           IsSafeCustomPromptFilename(std::string_view filename);
 EdaSyncPayload SanitizeEdaSyncPayload(const EdaSyncPayload& payload);
 
 std::string SerializeEdaSyncPayloadJson(const EdaSyncPayload& payload);
+std::string ComputeEdaSyncPayloadContentHash(const EdaSyncPayload& payload);
 bool        ParseEdaSyncPayloadJson(std::string_view raw_json,
                                     EdaSyncPayload&  out_payload,
                                     std::string*     err_out = nullptr);
@@ -212,6 +219,7 @@ CloudSyncOpResult PullEdaSyncOnline(std::string_view sync_url,
 // Local sync metadata & preferences persistence (zero secrets)
 // -----------------------------------------------------------------------------
 
+int               ClampCloudAutoPushIntervalMin(int minutes);
 std::string       DefaultCloudDeviceLabel();
 CloudSyncSettings LoadCloudSyncSettings(const std::filesystem::path& user_settings_dir);
 bool              SaveCloudSyncSettings(const std::filesystem::path& user_settings_dir,

@@ -404,7 +404,7 @@ public:
 protected:
     wxCoord OnMeasureItem(size_t) const override
     {
-        return FromDIP(46);
+        return FromDIP(LixteenScaleUiDip(56));
     }
 
     void OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t) const override
@@ -566,7 +566,7 @@ protected:
         const wxString subTxt = wxControl::Ellipsize(
             wxString::FromUTF8(subStr), aDc, wxELLIPSIZE_END, textAvailW);
         gc->SetFont(df, pal.textSecondary);
-        gc->DrawText(subTxt, curX, aRect.y + FromDIP(24));
+        gc->DrawText(subTxt, curX, aRect.y + FromDIP(6) + tth + FromDIP(3));
 
         // Micro action pills: [↺ 默认] and [✕]
         if (!resetRc.IsEmpty())

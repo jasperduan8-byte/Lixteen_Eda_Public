@@ -35,7 +35,10 @@
 #include "stackup_predefined_prms.h"
 #include "dielectric_material.h"
 #include <lixteen/pcb/stackup_impedance.h>
+#include <atomic>
+#include <cstdint>
 #include <functional>
+#include <unordered_set>
 
 class wxBitmapComboBox;
 class PANEL_SETUP_LAYERS;
@@ -279,19 +282,32 @@ private:
     void refreshJlcpcbDropdownsForSelection( bool aSelectDefaultForLayers );
     void updateJlcpcbSummaryLabel();
     void notifyLiveStackupChanged();
+    void triggerJlcpcbLiveRefresh( bool aForceRefresh );
+    void resizeJlcpcbControlsForDpi();
+    void updateJlcpcbLiveBadgeSize();
+    int  selectedJlcLayerCount() const;
+    void selectJlcLayerCount( int aCopperLayers );
 
-    wxPanel*     m_jlcCard            = nullptr;
-    wxChoice*    m_jlcLayersChoice    = nullptr;
-    wxChoice*    m_jlcThicknessChoice = nullptr;
-    wxChoice*    m_jlcCopperOzChoice  = nullptr;
-    wxChoice*    m_jlcPresetChoice    = nullptr;
-    wxButton*    m_jlcApplyBtn        = nullptr;
-    wxStaticText* m_jlcSummaryText    = nullptr;
-    wxCheckBox*  m_jlcAutoRecalcCb    = nullptr;
+    wxPanel*                m_jlcCard            = nullptr;
+    wxPanel*                m_jlcLiveBadge       = nullptr;
+    wxPanel*                m_jlcSpecStrip       = nullptr;
+    wxChoice*               m_jlcLayersChoice    = nullptr;
+    wxChoice*               m_jlcThicknessChoice = nullptr;
+    wxChoice*               m_jlcCopperOzChoice  = nullptr;
+    wxChoice*               m_jlcPresetChoice    = nullptr;
+    wxButton*               m_jlcApplyBtn        = nullptr;
+    wxButton*               m_jlcRefreshBtn      = nullptr;
+    wxStaticText*           m_jlcSummaryText     = nullptr;
+    wxStaticText*           m_jlcSyncStatusText  = nullptr;
+    wxCheckBox*             m_jlcAutoRecalcCb    = nullptr;
+    wxString                m_jlcLiveBadgeText;
+    std::vector<int>        m_jlcLayerCounts;
     std::vector<std::string> m_jlcPresetIds;
-    std::string  m_activePresetId     = "CUSTOM";
-    bool         m_autoRecalcBoundNets = true;
-    std::function<void()> m_onStackupChangedCb;
+    std::string             m_activePresetId     = "CUSTOM";
+    bool                    m_autoRecalcBoundNets = true;
+    std::atomic<uint64_t>   m_jlcRefreshGen{ 0 };
+    std::unordered_set<std::string> m_jlcSyncedKeys;
+    std::function<void()>   m_onStackupChangedCb;
 };
 
 #endif      // #ifndef PANEL_SETUP_BOARD_STACKUP_H

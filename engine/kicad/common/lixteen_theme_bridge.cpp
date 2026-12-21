@@ -297,11 +297,14 @@ void SyncSingleHwndTheme( HWND aHwnd, const LIXTEEN_UI_PALETTE& aPal )
     }
 
     static const ATOM s_themePropAtom = ::GlobalAddAtomW( L"LixteenAppliedThemeMode" );
+    static const ATOM s_subPropAtom   = ::GlobalAddAtomW( L"LixteenAppleSubclassed" );
     const INT_PTR     modeVal         = static_cast<INT_PTR>( static_cast<int>( aPal.mode ) + 1 );
     const bool        cached          = s_themePropAtom != 0
                                         && ( reinterpret_cast<INT_PTR>( ::GetPropW(
                                                  aHwnd, MAKEINTATOM( s_themePropAtom ) ) )
                                              == modeVal );
+    const bool        subCached       = s_subPropAtom != 0
+                                        && ( ::GetPropW( aHwnd, MAKEINTATOM( s_subPropAtom ) ) != nullptr );
 
     wchar_t cls[64]{};
     if( ::GetClassNameW( aHwnd, cls, 64 ) <= 0 )
@@ -325,6 +328,11 @@ void SyncSingleHwndTheme( HWND aHwnd, const LIXTEEN_UI_PALETTE& aPal )
     if( cached && ::_wcsicmp( cls, L"SysTreeView32" ) != 0 &&
         ::_wcsicmp( cls, L"SysListView32" ) != 0 && ::_wcsicmp( cls, L"msctls_updown32" ) != 0 )
     {
+        // Fast O(1) exit when both theme mode AND Apple subclass were already applied!
+        if( subCached )
+        {
+            return;
+        }
         if( ::_wcsicmp( cls, L"Edit" ) == 0 || ::_wcsicmp( cls, L"RICHEDIT50W" ) == 0 )
         {
             lixteen::theme_detail::InstallAppleEditSubclass( aHwnd );
@@ -356,6 +364,10 @@ void SyncSingleHwndTheme( HWND aHwnd, const LIXTEEN_UI_PALETTE& aPal )
             lixteen::theme_detail::InstallAppleProgressBarSubclass( aHwnd );
             ::InvalidateRect( aHwnd, nullptr, FALSE );
         }
+        if( s_subPropAtom != 0 )
+        {
+            ::SetPropW( aHwnd, MAKEINTATOM( s_subPropAtom ), reinterpret_cast<HANDLE>( static_cast<INT_PTR>( 1 ) ) );
+        }
         return;
     }
 
@@ -364,6 +376,10 @@ void SyncSingleHwndTheme( HWND aHwnd, const LIXTEEN_UI_PALETTE& aPal )
         if( s_themePropAtom != 0 )
         {
             ::SetPropW( aHwnd, MAKEINTATOM( s_themePropAtom ), reinterpret_cast<HANDLE>( modeVal ) );
+        }
+        if( s_subPropAtom != 0 )
+        {
+            ::SetPropW( aHwnd, MAKEINTATOM( s_subPropAtom ), reinterpret_cast<HANDLE>( static_cast<INT_PTR>( 1 ) ) );
         }
     };
 
@@ -415,6 +431,14 @@ void SyncSingleHwndTheme( HWND aHwnd, const LIXTEEN_UI_PALETTE& aPal )
         ListView_SetBkColor( aHwnd, ToColorRef( aPal.surfaceBg ) );
         ListView_SetTextBkColor( aHwnd, ToColorRef( aPal.surfaceBg ) );
         ListView_SetTextColor( aHwnd, ToColorRef( aPal.textPrimary ) );
+        ::SendMessageW( aHwnd, WM_THEMECHANGED, 0, 0 );
+        ::InvalidateRect( aHwnd, nullptr, TRUE );
+        markApplied();
+    }
+    else if( ::_wcsicmp( cls, L"ListBox" ) == 0 )
+    {
+        allow( isDark );
+        ::SetWindowTheme( aHwnd, isDark ? L"DarkMode_Explorer" : L"Explorer", nullptr );
         ::SendMessageW( aHwnd, WM_THEMECHANGED, 0, 0 );
         ::InvalidateRect( aHwnd, nullptr, TRUE );
         markApplied();

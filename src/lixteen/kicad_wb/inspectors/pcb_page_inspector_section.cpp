@@ -197,6 +197,7 @@ struct PcbPageInspectorSection::Impl
                 else if (pType == "A0") idx = 4;
             }
             if (idx >= 0) isoSeg->SetSelectedIndex(idx);
+            else isoSeg->ClearSelection();
         }
         if (oriSeg) oriSeg->SetSelectedIndex(portrait ? 1 : 0);
 
@@ -482,7 +483,7 @@ PcbPageInspectorSection::PcbPageInspectorSection(wxWindow*               aParent
 
     m_impl->autoFitIsoBtn = new MacToolbarButton(m_impl->sizeCard, wxID_ANY,
                                                  wxString::FromUTF8("按板卡自动适配图幅 (ISO)"),
-                                                 MacIconId::Refresh, MacButtonVariant::TintedAccent);
+                                                 MacIconId::Refresh, MacButtonVariant::Capsule);
     m_impl->autoFitIsoBtn->SetMinHeightDip(26);
     m_impl->autoFitIsoBtn->SetToolTip(wxString::FromUTF8("按当前 PCB 板框测算最小不压框标准图幅 (A4~A0)"));
     m_impl->autoFitIsoBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
