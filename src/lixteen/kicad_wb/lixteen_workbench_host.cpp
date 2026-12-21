@@ -630,6 +630,12 @@ void LIXTEEN_WORKBENCH_HOST::PrepareForWindowDestroy()
     stopTimer(m_cloudAutoPushTimer);
     stopTimer(m_menubarIconRefreshTimer);
     stopTimer(m_layoutSaveTimer);
+    stopTimer(m_prefsSaveTimer);
+    if (m_prefsSaveDirty)
+    {
+        m_prefsSaveDirty = false;
+        writeUiPreferencesNow();
+    }
 
     LixteenDismissAllFloatingOverlays();
 
@@ -723,6 +729,12 @@ LIXTEEN_WORKBENCH_HOST::~LIXTEEN_WORKBENCH_HOST()
     {
         m_agentChatThread.join();
     }
+    if (m_periodicUpdateTimer)
+    {
+        m_periodicUpdateTimer->Stop();
+        m_periodicUpdateTimer.reset();
+    }
+    LixteenSetPendingUpdateBadge(nullptr, false);
     if (m_startupUpdateThread.joinable())
     {
         if (m_startupUpdateGuard && !m_startupUpdateGuard->done.load())
@@ -769,6 +781,12 @@ LIXTEEN_WORKBENCH_HOST::~LIXTEEN_WORKBENCH_HOST()
         m_layoutSaveTimer->Stop();
         delete m_layoutSaveTimer;
         m_layoutSaveTimer = nullptr;
+    }
+    if (m_prefsSaveTimer)
+    {
+        m_prefsSaveTimer->Stop();
+        delete m_prefsSaveTimer;
+        m_prefsSaveTimer = nullptr;
     }
     if (m_pendingCommonSave && PgmOrNull())
     {
@@ -996,16 +1014,27 @@ bool LIXTEEN_WORKBENCH_HOST::SetSplitMode(lixteen::wb::WorkbenchSplitMode aMode,
         {
             return;
         }
+        ScopedLayoutSaveSuppress suppressGuard(m_suppressLayoutSave);
         if (KIWAY_PLAYER* schPl = m_managerFrame->Kiway().Player(FRAME_SCH, false))
         {
+            if (!m_splitPaneSnap.schPropWasLeftHosted && m_leftHostedExtras.count("sch:Properties") > 0)
+            {
+                restoreLeftHostedExtraPane("sch:Properties");
+            }
             wxAuiManager& aui = schPl->GetAuiManager();
             bool changed = false;
-            if (wxAuiPaneInfo& p = aui.GetPane(EDA_DRAW_FRAME::PropertiesPaneName()); p.IsOk() && p.IsShown() != m_splitPaneSnap.schPropShown)
+            if (!m_splitPaneSnap.schPropWasLeftHosted)
             {
-                p.Show(m_splitPaneSnap.schPropShown);
-                changed = true;
+                if (wxAuiPaneInfo& p = aui.GetPane(EDA_DRAW_FRAME::PropertiesPaneName());
+                    p.IsOk() && p.IsShown() != m_splitPaneSnap.schPropShown)
+                {
+                    p.Show(m_splitPaneSnap.schPropShown);
+                    changed = true;
+                }
             }
-            if (wxAuiPaneInfo& sf = aui.GetPane(wxS("SelectionFilter")); sf.IsOk() && sf.IsShown() != m_splitPaneSnap.schFilterShown)
+            if (wxAuiPaneInfo& sf = aui.GetPane(wxS("SelectionFilter"));
+                sf.IsOk() && m_leftHostedExtras.count("sch:SelectionFilter") == 0 &&
+                sf.IsShown() != m_splitPaneSnap.schFilterShown)
             {
                 sf.Show(m_splitPaneSnap.schFilterShown);
                 changed = true;
@@ -1017,22 +1046,36 @@ bool LIXTEEN_WORKBENCH_HOST::SetSplitMode(lixteen::wb::WorkbenchSplitMode aMode,
         }
         if (KIWAY_PLAYER* pcbPl = m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
         {
+            if (m_splitPaneSnap.pcbPropWasLeftHosted && m_leftHostedExtras.count("pcb:Properties") == 0)
+            {
+                MovePaneToLeftSingleTab("pcb:Properties", m_splitPaneSnap.pcbPropShown);
+            }
             wxAuiManager& aui = pcbPl->GetAuiManager();
             bool changed = false;
-            if (wxAuiPaneInfo& p = aui.GetPane(EDA_DRAW_FRAME::PropertiesPaneName()); p.IsOk() && p.IsShown() != m_splitPaneSnap.pcbPropShown)
+            if (!m_splitPaneSnap.pcbPropWasLeftHosted)
             {
-                p.Show(m_splitPaneSnap.pcbPropShown);
-                changed = true;
+                if (wxAuiPaneInfo& p = aui.GetPane(EDA_DRAW_FRAME::PropertiesPaneName());
+                    p.IsOk() && p.IsShown() != m_splitPaneSnap.pcbPropShown)
+                {
+                    p.Show(m_splitPaneSnap.pcbPropShown);
+                    changed = true;
+                }
             }
-            if (wxAuiPaneInfo& sf = aui.GetPane(wxS("SelectionFilter")); sf.IsOk() && sf.IsShown() != m_splitPaneSnap.pcbFilterShown)
+            if (wxAuiPaneInfo& sf = aui.GetPane(wxS("SelectionFilter"));
+                sf.IsOk() && m_leftHostedExtras.count("pcb:SelectionFilter") == 0 &&
+                sf.IsShown() != m_splitPaneSnap.pcbFilterShown)
             {
                 sf.Show(m_splitPaneSnap.pcbFilterShown);
                 changed = true;
             }
-            if (wxAuiPaneInfo& lm = aui.GetPane(wxS("LayersManager")); lm.IsOk() && lm.IsShown() != m_splitPaneSnap.pcbLayersShown)
+            if (!m_splitPaneSnap.pcbLayersWasLeftHosted && m_leftHostedExtras.count("pcb:LayersManager") == 0)
             {
-                lm.Show(m_splitPaneSnap.pcbLayersShown);
-                changed = true;
+                if (wxAuiPaneInfo& lm = aui.GetPane(wxS("LayersManager"));
+                    lm.IsOk() && lm.IsShown() != m_splitPaneSnap.pcbLayersShown)
+                {
+                    lm.Show(m_splitPaneSnap.pcbLayersShown);
+                    changed = true;
+                }
             }
             if (changed)
             {
@@ -1087,65 +1130,64 @@ bool LIXTEEN_WORKBENCH_HOST::SetSplitMode(lixteen::wb::WorkbenchSplitMode aMode,
         m_workspaceStage->SetSplitMode(aMode);
     }
 
-    // Scheme A1: Snapshot pre-split dock visibility, then eliminate the awkward middle sidebar
-    // (collapse left Schematic Properties + SelectionFilter) and collapse duplicate PCB SelectionFilter
-    // & LayersManager so both canvases sit flush side-by-side with at most 1 collapsible right inspector.
+    // Auto-merge sidebars during Split Mode so the center seam between Schematic & PCB stays
+    // 100% open canvas:
+    //  - Left editor Properties ("sch:Properties") -> automatically merged into Left Single Dock
+    //  - Right editor Properties ("pcb:Properties") -> docked cleanly on the Right side
+    //  - Exiting Split Mode restores the exact pre-split dock placement and visibility.
     {
+        ScopedLayoutSaveSuppress suppressGuard(m_suppressLayoutSave);
         KIWAY_PLAYER* schPl = m_managerFrame->Kiway().Player(FRAME_SCH, false);
         KIWAY_PLAYER* pcbPl = m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false);
         if (!m_splitPaneSnap.valid)
         {
-            if (schPl)
-            {
-                wxAuiManager& sAui = schPl->GetAuiManager();
-                if (const wxAuiPaneInfo& p = sAui.GetPane(EDA_DRAW_FRAME::PropertiesPaneName()); p.IsOk())
-                    m_splitPaneSnap.schPropShown = p.IsShown();
-                if (const wxAuiPaneInfo& sf = sAui.GetPane(wxS("SelectionFilter")); sf.IsOk())
-                    m_splitPaneSnap.schFilterShown = sf.IsShown();
-            }
-            if (pcbPl)
-            {
-                wxAuiManager& pAui = pcbPl->GetAuiManager();
-                if (const wxAuiPaneInfo& p = pAui.GetPane(EDA_DRAW_FRAME::PropertiesPaneName()); p.IsOk())
-                    m_splitPaneSnap.pcbPropShown = p.IsShown();
-                if (const wxAuiPaneInfo& sf = pAui.GetPane(wxS("SelectionFilter")); sf.IsOk())
-                    m_splitPaneSnap.pcbFilterShown = sf.IsShown();
-                if (const wxAuiPaneInfo& lm = pAui.GetPane(wxS("LayersManager")); lm.IsOk())
-                    m_splitPaneSnap.pcbLayersShown = lm.IsShown();
-            }
-            m_splitPaneSnap.valid = true;
+            m_splitPaneSnap.schPropWasLeftHosted   = (m_leftHostedExtras.count("sch:Properties") > 0);
+            m_splitPaneSnap.pcbPropWasLeftHosted   = (m_leftHostedExtras.count("pcb:Properties") > 0);
+            m_splitPaneSnap.pcbLayersWasLeftHosted = (m_leftHostedExtras.count("pcb:LayersManager") > 0);
+            m_splitPaneSnap.schPropShown           = IsWorkbenchPaneShown("sch:Properties");
+            m_splitPaneSnap.schFilterShown         = IsWorkbenchPaneShown("sch:SelectionFilter");
+            m_splitPaneSnap.pcbPropShown           = IsWorkbenchPaneShown("pcb:Properties");
+            m_splitPaneSnap.pcbFilterShown         = IsWorkbenchPaneShown("pcb:SelectionFilter");
+            m_splitPaneSnap.pcbLayersShown         = IsWorkbenchPaneShown("pcb:LayersManager");
+            m_splitPaneSnap.valid                  = true;
         }
+
+        syncLeftDockDocumentScopes(ActiveDocumentKind());
 
         if (schPl)
         {
+            // Merge left Schematic Properties cleanly into the Left Single Dock (activate only if
+            // Left Dock is already visible and Schematic Properties was shown).
+            const bool activateSchPropInLeft =
+                m_splitPaneSnap.schPropShown && m_managerFrame->ProjectTreePaneShown();
+            MovePaneToLeftSingleTab("sch:Properties", activateSchPropInLeft);
+
             wxAuiManager& sAui = schPl->GetAuiManager();
-            bool changed = false;
-            if (wxAuiPaneInfo& p = sAui.GetPane(EDA_DRAW_FRAME::PropertiesPaneName()); p.IsOk() && p.IsShown())
-            {
-                p.Show(false);
-                changed = true;
-            }
-            if (wxAuiPaneInfo& sf = sAui.GetPane(wxS("SelectionFilter")); sf.IsOk() && sf.IsShown())
+            if (wxAuiPaneInfo& sf = sAui.GetPane(wxS("SelectionFilter"));
+                sf.IsOk() && m_leftHostedExtras.count("sch:SelectionFilter") == 0 && sf.IsShown())
             {
                 sf.Show(false);
-                changed = true;
-            }
-            if (changed)
-            {
                 sAui.Update();
             }
         }
 
         if (wantPcbSide && pcbPl)
         {
+            // Ensure right PCB Properties sits on the far Right dock (not split onto Left dock).
+            if (m_leftHostedExtras.count("pcb:Properties") > 0)
+            {
+                MovePaneToRightStacked("pcb:Properties", true);
+            }
             wxAuiManager& pAui = pcbPl->GetAuiManager();
             bool changed = false;
-            if (wxAuiPaneInfo& sf = pAui.GetPane(wxS("SelectionFilter")); sf.IsOk() && sf.IsShown())
+            if (wxAuiPaneInfo& sf = pAui.GetPane(wxS("SelectionFilter"));
+                sf.IsOk() && m_leftHostedExtras.count("pcb:SelectionFilter") == 0 && sf.IsShown())
             {
                 sf.Show(false);
                 changed = true;
             }
-            if (wxAuiPaneInfo& lm = pAui.GetPane(wxS("LayersManager")); lm.IsOk() && lm.IsShown())
+            if (wxAuiPaneInfo& lm = pAui.GetPane(wxS("LayersManager"));
+                lm.IsOk() && m_leftHostedExtras.count("pcb:LayersManager") == 0 && lm.IsShown())
             {
                 lm.Show(false);
                 changed = true;
@@ -1153,7 +1195,6 @@ bool LIXTEEN_WORKBENCH_HOST::SetSplitMode(lixteen::wb::WorkbenchSplitMode aMode,
             bool propShownNow = false;
             if (wxAuiPaneInfo& p = pAui.GetPane(EDA_DRAW_FRAME::PropertiesPaneName()); p.IsOk())
             {
-                // Keep a single clean collapsible Properties pane on the far right (Scheme A1)
                 if (!p.IsShown())
                 {
                     p.Show(true);
@@ -1235,7 +1276,8 @@ void LIXTEEN_WORKBENCH_HOST::syncLeftDockDocumentScopes(lixteen::workbench::Docu
     const bool allowPcb =
         (aTargetKind == lixteen::workbench::DocumentKind::Pcb) ||
         (m_splitMode == lixteen::wb::WorkbenchSplitMode::SchPcbHorizontal) ||
-        (m_splitMode == lixteen::wb::WorkbenchSplitMode::SchPcbVertical);
+        (m_splitMode == lixteen::wb::WorkbenchSplitMode::SchPcbVertical) ||
+        (m_splitMode == lixteen::wb::WorkbenchSplitMode::TripleSchSchPcb);
     leftHost->SetVisibleDocumentScopes(allowSch, allowPcb);
     m_managerFrame->SyncLeftDockCaption();
 }
@@ -1528,7 +1570,7 @@ void LIXTEEN_WORKBENCH_HOST::EmbedPlayer(KIWAY_PLAYER* aPlayer, FRAME_T aFrameTy
     LixteenApplyWindowChromeTheme(aPlayer);
     LixteenSyncMswControlSubtree(aPlayer);
 
-    aPlayer->Bind(wxEVT_AUI_RENDER, [this, aPlayer](wxAuiManagerEvent& aEvt)
+    aPlayer->Bind(wxEVT_AUI_PANE_CLOSE, [this, aPlayer](wxAuiManagerEvent& aEvt)
     {
         aEvt.Skip();
         if (m_uiLayoutInitialized && !m_suppressLayoutSave && !m_inTabSwitch &&
@@ -1761,7 +1803,18 @@ void LIXTEEN_WORKBENCH_HOST::DetachPlayer(KIWAY_PLAYER* aPlayer, FRAME_T aFrameT
             const int idx = findTabIndex(tab);
             if (idx != wxNOT_FOUND)
             {
+                const bool prevInSwitch = m_inTabSwitch;
+                if (IsProjectSwitchInProgress())
+                {
+                    // Suppress wxAuiNotebook auto-selecting Welcome page 0 during cross-project switch!
+                    m_inTabSwitch = true;
+                }
                 m_notebook->DeletePage(static_cast<size_t>(idx));
+                m_inTabSwitch = prevInSwitch;
+                if (IsProjectSwitchInProgress() && m_welcomePanel && m_welcomePanel->IsShown())
+                {
+                    m_welcomePanel->Show(false);
+                }
             }
         }
     }
@@ -1784,7 +1837,8 @@ void LIXTEEN_WORKBENCH_HOST::DetachPlayer(KIWAY_PLAYER* aPlayer, FRAME_T aFrameT
         active.last_doc_kind = ActiveDocumentKind();
     }
 
-    if (m_managerFrame && !m_managerFrame->IsClosing() && !m_appClosing)
+    if (m_managerFrame && !m_managerFrame->IsClosing() && !m_appClosing &&
+        !IsProjectSwitchInProgress())
     {
         if (m_toolbar)
         {
@@ -2388,6 +2442,25 @@ void LIXTEEN_WORKBENCH_HOST::FlushUiBeforeBlockingLoad()
         return;
     }
 
+    // During a seamless cross-project switch, keep the captured previous-editor curtain on top
+    // and NEVER force-repaint the hidden Welcome page underneath!
+    if (IsProjectSwitchInProgress())
+    {
+        if (wxWindow* curtain = m_switchCurtainPanel.get(); curtain && curtain->IsShown())
+        {
+#ifdef __WXMSW__
+            if (HWND ch = static_cast<HWND>(curtain->GetHWND()))
+            {
+                ::RedrawWindow(ch, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+            }
+#else
+            curtain->Refresh(false);
+            curtain->Update();
+#endif
+        }
+        return;
+    }
+
     m_managerFrame->Layout();
     m_managerFrame->Refresh(true);
     m_managerFrame->Update();
@@ -2402,7 +2475,7 @@ void LIXTEEN_WORKBENCH_HOST::FlushUiBeforeBlockingLoad()
 
 void LIXTEEN_WORKBENCH_HOST::OnNotebookPageChanged()
 {
-    if (!m_notebook || m_inTabSwitch)
+    if (!m_notebook || m_inTabSwitch || IsProjectSwitchInProgress())
     {
         return;
     }
@@ -2541,12 +2614,11 @@ bool LIXTEEN_WORKBENCH_HOST::SwitchToDocumentKind(lixteen::workbench::DocumentKi
     if (aKind == lixteen::workbench::DocumentKind::Welcome)
     {
         if (m_partsStudioDlg)
-    {
-        m_partsStudioDlg->Destroy();
-        m_partsStudioDlg = nullptr;
-    }
-    m_propLibDockHosts.clear();
-    if (m_splitMode != lixteen::wb::WorkbenchSplitMode::Single)
+        {
+            m_partsStudioDlg->Destroy();
+            m_partsStudioDlg = nullptr;
+        }
+        if (m_splitMode != lixteen::wb::WorkbenchSplitMode::Single)
         {
             SetSplitMode(lixteen::wb::WorkbenchSplitMode::Single);
         }
@@ -3095,7 +3167,6 @@ void LIXTEEN_WORKBENCH_HOST::SyncAllPlayerTitles()
             UpdatePlayerTitle(player, ft, player->GetTitle());
         }
     }
-    RefreshEditorBottomStrips(true);
 }
 
 bool LIXTEEN_WORKBENCH_HOST::IsAgentPaneShown() const
@@ -3466,7 +3537,7 @@ void LIXTEEN_WORKBENCH_HOST::ToggleActiveSelectionFilter()
     SetWorkbenchPaneShown(sfKey, nextShow);
     if (nextShow)
     {
-        syncEmbeddedPlayerTheme(pl, m_uiPrefs.dark_ui);
+        flushPlayerThemeIfNeeded(pl);
     }
     if (LIXTEEN_EDITOR_TAB_PANEL* tab = FindTabByFrameType(pl->GetFrameType()))
     {

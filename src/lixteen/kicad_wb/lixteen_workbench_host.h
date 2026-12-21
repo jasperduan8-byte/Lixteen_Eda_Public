@@ -204,6 +204,8 @@ struct LixteenUiPreferences
     bool        ergonomic_zoom_v1     = false;
     bool        net_search_dock_left  = false;
     std::string graphics_perf_mode    = "auto";
+    int         custom_canvas_type    = 1;     // 1=OpenGL, 2=Cairo (used when graphics_perf_mode=="custom")
+    int         custom_aa_mode        = 2;     // 0=None, 1=Fast, 2=HighQuality
     std::string skipped_update_version;
     std::string pane_layouts_json     = "{}";
     std::vector<LixteenAiQuickCommand> ai_quick_commands;
@@ -586,6 +588,11 @@ public:
     void ShowAboutLixteenDialog();
     void ShowUpdateDialog(bool aManualTrigger = true);
     void StartStartupUpdateCheck();
+    void SyncUpdateNotificationBadge();
+    bool HasPendingUpdateBadge() const
+    {
+        return m_pendingUpdateBadgeActive;
+    }
     bool IsPendingUpdateRestart() const
     {
         return m_pendingUpdateRestart;
@@ -807,7 +814,7 @@ public:
     const LixteenUiPreferences& GetUiPreferences() const { return m_uiPrefs; }
     LixteenUiPreferences&       MutableUiPreferences() { return m_uiPrefs; }
     void LoadUiPreferences();
-    bool SaveUiPreferences() const;
+    bool SaveUiPreferences(bool aImmediate = false) const;
     void ApplyUiPreferences(bool aPersist = true);
     void SetCanvasFont(const std::string& aFontName);
     void SetWorkbenchThemeMode(LIXTEEN_THEME_MODE aMode);
@@ -916,6 +923,8 @@ public:
         bool                               merge_into_active_project = false;
         bool                               backup_existing_on_merge  = true;
         bool                               open_editors              = false;
+        bool                               exclude_schematic         = false;
+        bool                               exclude_pcb               = false;
     };
 
     ManagedImportResult ImportExternalDesign(
@@ -1030,12 +1039,15 @@ private:
 
     struct SplitPaneSnapshot
     {
-        bool valid          = false;
-        bool schPropShown   = true;
-        bool schFilterShown = false;
-        bool pcbPropShown   = true;
-        bool pcbFilterShown = false;
-        bool pcbLayersShown = false;
+        bool valid                  = false;
+        bool schPropShown           = true;
+        bool schPropWasLeftHosted   = false;
+        bool schFilterShown         = false;
+        bool pcbPropShown           = true;
+        bool pcbPropWasLeftHosted   = false;
+        bool pcbFilterShown         = false;
+        bool pcbLayersShown         = false;
+        bool pcbLayersWasLeftHosted = false;
     };
 
     KICAD_MANAGER_FRAME*                   m_managerFrame = nullptr;
@@ -1100,6 +1112,9 @@ private:
     bool                                           m_suppressLayoutSave = false;
     bool                                           m_layoutSaveDirty = false;
     wxTimer*                                       m_layoutSaveTimer = nullptr;
+    mutable wxTimer*                               m_prefsSaveTimer  = nullptr;
+    mutable bool                                   m_prefsSaveDirty  = false;
+    bool                                           writeUiPreferencesNow() const;
     std::unordered_set<KIWAY_PLAYER*>              m_playerCustomLayoutChecked;
     std::optional<bool>                            m_welcomeExplorerDarkSynced;
     bool                                           m_uiPrefsChangedSinceLast = false;
@@ -1131,6 +1146,8 @@ private:
     std::string                                    m_lastAppliedCjkFallbackFont;
     bool                                           m_lastAppliedBadge = true;
     LIXTEEN_GRAPHICS_PERF_MODE                     m_lastAppliedGfxPerfMode = LIXTEEN_GRAPHICS_PERF_MODE::AUTO;
+    int                                            m_lastAppliedCanvasType  = -1;
+    int                                            m_lastAppliedAaMode      = -1;
     std::unordered_map<KIWAY_PLAYER*, LIXTEEN_THEME_MODE> m_playerSyncedTheme;
     std::unordered_map<KIWAY_PLAYER*, bool>        m_playerChromeCompactSynced;
     struct PendingCrossProbeMail
@@ -1161,6 +1178,13 @@ private:
     std::shared_ptr<StartupUpdateGuard>                         m_startupUpdateGuard;
     std::thread                                                 m_startupUpdateThread;
     std::unique_ptr<lixteen::update::UpdateCheckResult>         m_deferredStartupUpdate;
+    bool                                                        m_pendingUpdateBadgeActive = false;
+    bool                                                        m_pendingUpdateIsHotfix    = false;
+    int                                                         m_pendingUpdateHotfixRev   = 0;
+    std::string                                                 m_pendingUpdateVersion;
+    std::unique_ptr<wxTimer>                                    m_periodicUpdateTimer;
+    void startBackgroundUpdateCheck(bool aShowModalIfFound);
+    void applyUpdateCheckBadgeState(const lixteen::update::UpdateCheckResult& aResult);
     void showUpdateDialogWithCheck(const lixteen::update::UpdateCheckResult* aPreloaded = nullptr);
     std::string                                                 m_quickFindQuery;
     std::vector<lixteen::wb::SpotlightCommandItem>              m_quickFindHits;
@@ -1170,6 +1194,10 @@ private:
     std::filesystem::path                                       m_sessionStagingDir;
     int                                                         m_activeWorkspaceIdx          = -1;
     int                                                         m_projectSwitchDepth          = 0;
+    int                                                         m_seamlessCurtainDepth        = 0;
+    wxWeakRef<wxWindow>                                         m_switchCurtainPanel;
+    void beginSeamlessSwitchCurtain(const std::string& aTargetLabelUtf8);
+    void endSeamlessSwitchCurtain();
     bool                                                        m_suppressAutoActivateOnClose  = false;
     bool                                                        m_closingSheetGuard            = false;
     int                                                         m_suppressRecordOpenSheetDepth = 0;
@@ -1219,6 +1247,7 @@ private:
         wxAuiManager*       originalAui = nullptr;
         wxString            originalPaneName;
         wxWeakRef<wxWindow> window;
+        wxWeakRef<wxWindow> placeholder;
     };
     std::unordered_map<std::string, LeftHostedExtraPane>     m_leftHostedExtras;
     std::unordered_map<std::string, LixteenPaneDockTarget>   m_lastNonFloatDock;

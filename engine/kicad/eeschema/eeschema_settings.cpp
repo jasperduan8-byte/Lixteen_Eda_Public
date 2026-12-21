@@ -687,6 +687,52 @@ EESCHEMA_SETTINGS::EESCHEMA_SETTINGS() :
 }
 
 
+void EESCHEMA_SETTINGS::SanitizeDrawingMilFields()
+{
+    auto healPositiveMils = []( int& aVal, int aMin, int aMax, int aCorruptedFloor, int aDefault ) -> bool
+    {
+        const int orig = aVal;
+        int       v    = aVal;
+        while( v > aMax * 2 )
+            v = KiROUND( static_cast<double>( v ) / 254.0 );
+        if( aCorruptedFloor > 0 && v <= aCorruptedFloor )
+            v = aDefault;
+        v = std::clamp( v, aMin, aMax );
+        aVal = v;
+        return aVal != orig;
+    };
+
+    auto healSignedMils = []( int& aVal, int aAbsMax ) -> bool
+    {
+        const int orig = aVal;
+        int       v    = aVal;
+        while( std::abs( v ) > aAbsMax * 2 )
+            v = KiROUND( static_cast<double>( v ) / 254.0 );
+        v = std::clamp( v, -aAbsMax, aAbsMax );
+        aVal = v;
+        return aVal != orig;
+    };
+
+    // Heal eeschema.json fields that were previously scaled by schIUScale.MilsToIU (x254)
+    // or truncated to floor values via schIUScale.IUToMils (/254 -> 0 -> clamped floor).
+    healPositiveMils( m_Drawing.default_text_size, 15, 250, 12, DEFAULT_TEXT_SIZE );
+    healPositiveMils( m_Drawing.default_wire_thickness, 1, 100, 1, DEFAULT_WIRE_WIDTH_MILS );
+    healPositiveMils( m_Drawing.default_bus_thickness, 2, 150, 2, DEFAULT_BUS_WIDTH_MILS );
+    healPositiveMils( m_Drawing.default_line_thickness, 1, 150, 0, DEFAULT_LINE_WIDTH_MILS );
+    healPositiveMils( m_Drawing.default_junction_size, 0, 200, 0, DEFAULT_JUNCTION_DIAM );
+    healPositiveMils( m_Drawing.pin_symbol_size, 0, 150, 0, DEFAULT_TEXT_SIZE / 2 );
+    healSignedMils( m_Drawing.default_repeat_offset_x, 2000 );
+    healSignedMils( m_Drawing.default_repeat_offset_y, 2000 );
+}
+
+
+void EESCHEMA_SETTINGS::Load()
+{
+    APP_SETTINGS_BASE::Load();
+    SanitizeDrawingMilFields();
+}
+
+
 bool EESCHEMA_SETTINGS::MigrateFromLegacy( wxConfigBase* aCfg )
 {
     bool ret = APP_SETTINGS_BASE::MigrateFromLegacy( aCfg );

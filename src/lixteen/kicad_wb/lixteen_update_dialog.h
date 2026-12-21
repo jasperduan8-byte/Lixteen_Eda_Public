@@ -37,7 +37,8 @@ public:
         std::string manifest_url_override;
         std::filesystem::path cache_dir;
         std::optional<lixteen::update::UpdateCheckResult> initial_check;
-        std::function<void(const std::string& version)>               on_skip_version;
+        std::function<void(const lixteen::update::UpdateCheckResult&)> on_check_completed;
+        std::function<void(const std::string& version)>                on_skip_version;
         std::function<bool(const lixteen::update::UpdateManifest&,
                            const std::filesystem::path& installerPath,
                            std::string* outErr)>                    on_apply_update_and_restart;

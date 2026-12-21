@@ -108,8 +108,7 @@ inline void StrokePts(wxGraphicsContext& aGc, std::initializer_list<wxPoint2DDou
     {
         return;
     }
-    std::vector<wxPoint2DDouble> pts(aPts);
-    aGc.StrokeLines(pts.size(), pts.data());
+    aGc.StrokeLines(aPts.size(), aPts.begin());
 }
 
 inline void ResolveSemanticTintColours(const MacThemePalette& aPal,

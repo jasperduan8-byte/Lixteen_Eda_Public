@@ -1175,6 +1175,9 @@ void KICAD_MANAGER_FRAME::doReCreateMenuBar()
 
     SetMenuBar( menuBar );
     delete oldMenuBar;
+
+    if( m_lixteenHost )
+        m_lixteenHost->SyncUpdateNotificationBadge();
 }
 
 

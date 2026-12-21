@@ -5,6 +5,7 @@
 #include <paths.h>
 #include <wx/choicdlg.h>
 #include <wx/dcbuffer.h>
+#include <wx/dcscreen.h>
 #include <wx/dirdlg.h>
 #include <wx/graphics.h>
 #include <wx/utils.h>
@@ -14,6 +15,97 @@ using lixteen::wb::Wx;
 
 namespace
 {
+class SeamlessSwitchCurtainPanel final : public wxPanel
+{
+public:
+    SeamlessSwitchCurtainPanel(wxWindow* aParent,
+                               const wxRect& aRect,
+                               wxBitmap aSnapshot,
+                               const wxString& aLabel)
+        : wxPanel(aParent, wxID_ANY, aRect.GetPosition(), aRect.GetSize(), wxNO_BORDER)
+        , m_snapshot(std::move(aSnapshot))
+        , m_label(aLabel)
+    {
+        SetName(wxS("LixteenSkipTheme"));
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        Bind(wxEVT_PAINT, &SeamlessSwitchCurtainPanel::onPaint, this);
+        Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
+    }
+
+private:
+    void onPaint(wxPaintEvent&)
+    {
+        wxAutoBufferedPaintDC dc(this);
+        const wxSize          sz  = GetClientSize();
+        const lixteen::wb::MacThemePalette pal =
+            lixteen::wb::GetMacPalette(LixteenGetActiveThemeMode());
+        if (m_snapshot.IsOk())
+        {
+            dc.DrawBitmap(m_snapshot, 0, 0, false);
+        }
+        else
+        {
+            dc.SetBackground(wxBrush(pal.surfaceBg));
+            dc.Clear();
+        }
+
+        if (sz.x < 120 || sz.y < 60 || m_label.IsEmpty())
+        {
+            return;
+        }
+
+        const wxFont f = LixteenMakeUiFont(wxFONTWEIGHT_SEMIBOLD, -0.5);
+        dc.SetFont(f);
+        int tw = 0, th = 0;
+        dc.GetTextExtent(m_label, &tw, &th);
+        const int padX  = FromDIP(16);
+        const int padY  = FromDIP(7);
+        const int dotD  = FromDIP(7);
+        const int dotG  = FromDIP(8);
+        const int pillW = std::min(sz.x - FromDIP(32), tw + dotD + dotG + padX * 2);
+        const int pillH = std::max(FromDIP(30), th + padY * 2);
+        const int px    = (sz.x - pillW) / 2;
+        const int py    = FromDIP(18);
+
+        {
+            std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+            if (gc)
+            {
+                gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
+                const wxColour shadowCol(0, 0, 0, pal.dark ? 90 : 32);
+                const wxColour bgCol = pal.dark
+                                           ? wxColour(36, 38, 44, 236)
+                                           : wxColour(255, 255, 255, 240);
+                const wxColour rimCol = pal.dark
+                                            ? wxColour(78, 82, 92, 220)
+                                            : wxColour(206, 212, 222, 235);
+                gc->SetPen(*wxTRANSPARENT_PEN);
+                gc->SetBrush(gc->CreateBrush(wxBrush(shadowCol)));
+                gc->DrawRoundedRectangle(px, py + FromDIP(2), pillW, pillH, pillH * 0.5);
+
+                gc->SetBrush(gc->CreateBrush(wxBrush(bgCol)));
+                gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(rimCol, 1.0)));
+                gc->DrawRoundedRectangle(px + 0.5, py + 0.5, pillW - 1.0, pillH - 1.0, pillH * 0.5);
+
+                gc->SetPen(*wxTRANSPARENT_PEN);
+                gc->SetBrush(gc->CreateBrush(wxBrush(pal.accent)));
+                gc->DrawEllipse(px + padX, py + (pillH - dotD) * 0.5, dotD, dotD);
+            }
+        }
+
+        dc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
+        dc.SetFont(f);
+        dc.SetTextForeground(pal.textPrimary);
+        const int textX   = px + padX + dotD + dotG;
+        const int maxTxtW = std::max(24, pillW - padX * 2 - dotD - dotG);
+        const wxString fit = wxControl::Ellipsize(m_label, dc, wxELLIPSIZE_END, maxTxtW);
+        dc.DrawText(fit, textX, py + (pillH - th) / 2);
+    }
+
+    wxBitmap m_snapshot;
+    wxString m_label;
+};
+
 int NaturalCompareUtf8FileNames(std::string_view aLeft, std::string_view aRight)
 {
     size_t i = 0;
@@ -1102,6 +1194,107 @@ void LIXTEEN_WORKBENCH_HOST::OnActiveProjectClosed(const std::filesystem::path& 
     RefreshWelcomePanel();
 }
 
+void LIXTEEN_WORKBENCH_HOST::beginSeamlessSwitchCurtain(const std::string& aTargetLabelUtf8)
+{
+    ++m_seamlessCurtainDepth;
+    ++m_projectSwitchDepth;
+    if (m_seamlessCurtainDepth != 1)
+    {
+        return;
+    }
+    if (!m_notebook || !m_managerFrame || m_managerFrame->IsBeingDeleted() || m_appClosing ||
+        !m_managerFrame->IsShown() || m_managerFrame->IsIconized())
+    {
+        return;
+    }
+    // Only engage the seamless canvas curtain when switching AWAY from an active editor
+    // (never needed if already sitting on the Welcome page).
+    if (ActiveDocumentKind() == lixteen::workbench::DocumentKind::Welcome)
+    {
+        return;
+    }
+
+    wxWindow*    slotParent = m_notebook->GetParent();
+    const wxRect nbRect     = m_notebook->GetRect();
+    if (!slotParent || nbRect.width < 40 || nbRect.height < 40)
+    {
+        return;
+    }
+
+    wxBitmap snapshot(nbRect.width, nbRect.height, 24);
+    if (snapshot.IsOk())
+    {
+        const wxPoint scrPos = slotParent->ClientToScreen(nbRect.GetPosition());
+        wxScreenDC    screenDc;
+        wxMemoryDC    memDc(snapshot);
+        memDc.Blit(0, 0, nbRect.width, nbRect.height, &screenDc, scrPos.x, scrPos.y);
+        memDc.SelectObject(wxNullBitmap);
+    }
+
+    const wxString pillText = aTargetLabelUtf8.empty()
+                                  ? wxString::FromUTF8("正在切换工程视图…")
+                                  : wxString::FromUTF8("正在切换至 " + aTargetLabelUtf8 + "…");
+
+    auto* curtain = new SeamlessSwitchCurtainPanel(slotParent, nbRect, std::move(snapshot), pillText);
+    m_switchCurtainPanel = curtain;
+    curtain->Show();
+    curtain->Raise();
+#ifdef __WXMSW__
+    if (HWND ch = static_cast<HWND>(curtain->GetHWND()))
+    {
+        ::SetWindowPos(ch, HWND_TOP, nbRect.x, nbRect.y, nbRect.width, nbRect.height,
+                       SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        ::RedrawWindow(ch, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+#else
+    curtain->Refresh(false);
+    curtain->Update();
+#endif
+}
+
+void LIXTEEN_WORKBENCH_HOST::endSeamlessSwitchCurtain()
+{
+    if (m_seamlessCurtainDepth > 0)
+    {
+        --m_seamlessCurtainDepth;
+    }
+    if (m_projectSwitchDepth > 0)
+    {
+        --m_projectSwitchDepth;
+    }
+    if (m_seamlessCurtainDepth > 0)
+    {
+        return;
+    }
+
+    if (wxWindow* curtain = m_switchCurtainPanel.get())
+    {
+        m_switchCurtainPanel = nullptr;
+        curtain->Hide();
+        curtain->Destroy();
+    }
+
+    if (m_managerFrame && !m_managerFrame->IsBeingDeleted() && !m_appClosing)
+    {
+        if (ActiveDocumentKind() == lixteen::workbench::DocumentKind::Welcome &&
+            m_welcomePanel && !m_welcomePanel->IsShown())
+        {
+            (void)SwitchToDocumentKind(lixteen::workbench::DocumentKind::Welcome);
+        }
+        else
+        {
+            SyncActiveTabLayout(false);
+            if (KIWAY_PLAYER* pl = ActivePlayer())
+            {
+                if (wxWindow* canvas = pl->GetToolCanvas())
+                {
+                    canvas->Refresh(false);
+                }
+            }
+        }
+    }
+}
+
 bool LIXTEEN_WORKBENCH_HOST::SwitchToWorkspaceProject(const std::filesystem::path& aProjectFile,
                                                       bool aRestoreLastDoc)
 {
@@ -1163,20 +1356,21 @@ bool LIXTEEN_WORKBENCH_HOST::SwitchToWorkspaceProject(const std::filesystem::pat
         return true;
     }
 
+    const auto prevDocKind = ActiveDocumentKind();
     SnapshotActiveWorkspaceProject();
 
-    struct SwitchDepthGuard
+    struct ScopedSeamlessGuard
     {
-        int& depth;
-        explicit SwitchDepthGuard(int& d) : depth(d) { ++depth; }
-        ~SwitchDepthGuard()
+        LIXTEEN_WORKBENCH_HOST* host = nullptr;
+        ScopedSeamlessGuard(LIXTEEN_WORKBENCH_HOST* aHost, const std::string& aLabel) : host(aHost)
         {
-            if (depth > 0)
-            {
-                --depth;
-            }
+            if (host) host->beginSeamlessSwitchCurtain(aLabel);
         }
-    } guard(m_projectSwitchDepth);
+        ~ScopedSeamlessGuard()
+        {
+            if (host) host->endSeamlessSwitchCurtain();
+        }
+    } seamlessGuard(this, PathToUtf8(aProjectFile.stem()));
 
     if (!m_managerFrame->LoadProject(wxFileName(PathToWx(aProjectFile))))
     {
@@ -1189,11 +1383,11 @@ bool LIXTEEN_WORKBENCH_HOST::SwitchToWorkspaceProject(const std::filesystem::pat
     {
         const LixteenWorkspaceProjectEntry copy =
             m_workspaceProjects[static_cast<size_t>(newIdx)];
-        // Scheme L1: restore ONLY documents that the user actually had open in this project.
+        bool restoredDoc = false;
         if (copy.last_doc_kind == lixteen::workbench::DocumentKind::Pcb &&
             copy.pcb_open && !copy.pcb_files.empty())
         {
-            (void)OpenWorkspacePcb(copy.project_file, copy.pcb_files.front());
+            restoredDoc = OpenWorkspacePcb(copy.project_file, copy.pcb_files.front());
         }
         else if (!copy.open_schematic_files.empty())
         {
@@ -1204,18 +1398,37 @@ bool LIXTEEN_WORKBENCH_HOST::SwitchToWorkspaceProject(const std::filesystem::pat
                     : copy.open_schematic_files.front();
             if (std::filesystem::exists(targetSch, ec))
             {
-                (void)OpenWorkspaceSchematicSheet(copy.project_file, targetSch);
-            }
-            else
-            {
-                (void)SwitchToDocumentKind(lixteen::workbench::DocumentKind::Welcome);
+                restoredDoc = OpenWorkspaceSchematicSheet(copy.project_file, targetSch);
             }
         }
         else if (copy.pcb_open && !copy.pcb_files.empty())
         {
-            (void)OpenWorkspacePcb(copy.project_file, copy.pcb_files.front());
+            restoredDoc = OpenWorkspacePcb(copy.project_file, copy.pcb_files.front());
         }
-        else
+
+        // Altium-style seamless continuity: when switching projects directly from an active
+        // Schematic/PCB editor and the target project has no remembered tab yet, open its
+        // matching PCB or root Schematic seamlessly instead of bouncing back to Welcome!
+        if (!restoredDoc && prevDocKind != lixteen::workbench::DocumentKind::Welcome)
+        {
+            if (prevDocKind == lixteen::workbench::DocumentKind::Pcb &&
+                !copy.pcb_files.empty() && std::filesystem::exists(copy.pcb_files.front(), ec))
+            {
+                restoredDoc = OpenWorkspacePcb(copy.project_file, copy.pcb_files.front());
+            }
+            else if (!copy.schematic_files.empty() &&
+                     std::filesystem::exists(copy.schematic_files.front(), ec))
+            {
+                restoredDoc = OpenWorkspaceSchematicSheet(copy.project_file, copy.schematic_files.front());
+            }
+            else if (!copy.pcb_files.empty() &&
+                     std::filesystem::exists(copy.pcb_files.front(), ec))
+            {
+                restoredDoc = OpenWorkspacePcb(copy.project_file, copy.pcb_files.front());
+            }
+        }
+
+        if (!restoredDoc)
         {
             (void)SwitchToDocumentKind(lixteen::workbench::DocumentKind::Welcome);
         }
@@ -1250,8 +1463,24 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspaceSchematicSheet(const std::filesystem::
 
     const std::string targetKey = NormalizeWorkspacePathKey(aProjectFile);
     const auto*       curActive = ActiveWorkspaceProject();
-    if (!curActive || !m_managerFrame->IsProjectActive() ||
-        NormalizeWorkspacePathKey(curActive->project_file) != targetKey)
+    const bool        crossProj = !curActive || !m_managerFrame->IsProjectActive() ||
+                                  NormalizeWorkspacePathKey(curActive->project_file) != targetKey;
+
+    struct ScopedSeamlessGuard
+    {
+        LIXTEEN_WORKBENCH_HOST* host = nullptr;
+        ScopedSeamlessGuard(LIXTEEN_WORKBENCH_HOST* aHost, bool aActive, const std::string& aLabel)
+            : host(aActive ? aHost : nullptr)
+        {
+            if (host) host->beginSeamlessSwitchCurtain(aLabel);
+        }
+        ~ScopedSeamlessGuard()
+        {
+            if (host) host->endSeamlessSwitchCurtain();
+        }
+    } seamlessGuard(this, crossProj, PathToUtf8(aSheetPath.filename()));
+
+    if (crossProj)
     {
         if (!SwitchToWorkspaceProject(aProjectFile, false))
         {
@@ -1290,8 +1519,26 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspacePcb(const std::filesystem::path& aProj
 
     const std::string targetKey = NormalizeWorkspacePathKey(aProjectFile);
     const auto*       curActive = ActiveWorkspaceProject();
-    if (!curActive || !m_managerFrame->IsProjectActive() ||
-        NormalizeWorkspacePathKey(curActive->project_file) != targetKey)
+    const bool        crossProj = !curActive || !m_managerFrame->IsProjectActive() ||
+                                  NormalizeWorkspacePathKey(curActive->project_file) != targetKey;
+    const std::string targetLbl =
+        PathToUtf8((aPcbPath.empty() ? aProjectFile : aPcbPath).filename());
+
+    struct ScopedSeamlessGuard
+    {
+        LIXTEEN_WORKBENCH_HOST* host = nullptr;
+        ScopedSeamlessGuard(LIXTEEN_WORKBENCH_HOST* aHost, bool aActive, const std::string& aLabel)
+            : host(aActive ? aHost : nullptr)
+        {
+            if (host) host->beginSeamlessSwitchCurtain(aLabel);
+        }
+        ~ScopedSeamlessGuard()
+        {
+            if (host) host->endSeamlessSwitchCurtain();
+        }
+    } seamlessGuard(this, crossProj, targetLbl);
+
+    if (crossProj)
     {
         if (!SwitchToWorkspaceProject(aProjectFile, false))
         {

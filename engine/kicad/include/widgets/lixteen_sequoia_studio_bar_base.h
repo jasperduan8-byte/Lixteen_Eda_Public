@@ -149,6 +149,9 @@ public:
         m_pollTimer.Stop();
     }
 
+    bool AcceptsFocus() const override { return false; }
+    bool AcceptsFocusFromKeyboard() const override { return false; }
+
     int GetPreferredHeightPx() const
     {
         return FromDIP( LixteenScaleUiDip( 68 ) );

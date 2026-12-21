@@ -39,6 +39,24 @@
 
 namespace KIFONT
 {
+class OUTLINE_FONT;
+
+/**
+ * World-space placement and optical EM metrics for an orthogonal (0/90/180/270 deg) outline glyph.
+ */
+struct HintedGlyphQuadDesc
+{
+    const OUTLINE_FONT* font         = nullptr;
+    uint32_t            glyphIndex   = 0;
+    uint8_t             rotQuarter   = 0; ///< 0=0 deg, 1=90 deg, 2=180 deg, 3=270 deg
+    bool                mirrored     = false;
+    bool                supersub     = false;
+    double              worldAnchorX = 0.0;
+    double              worldAnchorY = 0.0;
+    double              worldCapH    = 0.0;
+    double              worldEmW     = 0.0;
+    double              worldEmH     = 0.0;
+};
 
 
 class GAL_API GLYPH
@@ -68,12 +86,43 @@ public:
     {}
 
     OUTLINE_GLYPH( const OUTLINE_GLYPH& aGlyph ) :
-            SHAPE_POLY_SET( aGlyph )
+            SHAPE_POLY_SET( aGlyph ),
+            m_hintedMeta( aGlyph.m_hintedMeta ),
+            m_hintedRefPt0( aGlyph.m_hintedRefPt0 ),
+            m_hasHintedMeta( aGlyph.m_hasHintedMeta )
     {}
 
     OUTLINE_GLYPH( const SHAPE_POLY_SET& aPoly ) :
             SHAPE_POLY_SET( aPoly )
     {}
+
+    void SetHintedMeta( const HintedGlyphQuadDesc& aDesc )
+    {
+        if( !aDesc.font || OutlineCount() <= 0 || COutline( 0 ).PointCount() < 1 )
+        {
+            m_hasHintedMeta = false;
+            return;
+        }
+
+        m_hintedMeta    = aDesc;
+        m_hintedRefPt0  = COutline( 0 ).CPoint( 0 );
+        m_hasHintedMeta = true;
+    }
+
+    bool GetHintedMeta( HintedGlyphQuadDesc& aOutDesc ) const
+    {
+        if( !m_hasHintedMeta || !m_hintedMeta.font || OutlineCount() <= 0
+            || COutline( 0 ).PointCount() < 1 )
+        {
+            return false;
+        }
+
+        aOutDesc = m_hintedMeta;
+        const VECTOR2I moveDelta = COutline( 0 ).CPoint( 0 ) - m_hintedRefPt0;
+        aOutDesc.worldAnchorX += static_cast<double>( moveDelta.x );
+        aOutDesc.worldAnchorY += static_cast<double>( moveDelta.y );
+        return true;
+    }
 
     bool IsOutline() const override { return true; }
 
@@ -96,6 +145,11 @@ public:
      * (See GetTriangulationData() above for more info.)
      */
     void CacheTriangulation( std::vector<std::unique_ptr<SHAPE_POLY_SET::TRIANGULATED_POLYGON>>& aHintData );
+
+private:
+    HintedGlyphQuadDesc m_hintedMeta;
+    VECTOR2I            m_hintedRefPt0  = { 0, 0 };
+    bool                m_hasHintedMeta = false;
 };
 
 

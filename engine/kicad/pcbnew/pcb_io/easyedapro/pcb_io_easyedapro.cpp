@@ -48,6 +48,24 @@
 #include <core/map_helpers.h>
 
 
+namespace
+{
+
+bool IsEasyEdaProArchiveExt( const wxString& aExt, bool aAllowLibArchive = false )
+{
+    const wxString low = aExt.Lower();
+    if( low == wxS( "epro" ) || low == wxS( "eprj" ) || low == wxS( "epro2" ) || low == wxS( "zip" ) )
+        return true;
+
+    if( aAllowLibArchive && low == wxS( "elibz" ) )
+        return true;
+
+    return false;
+}
+
+} // namespace
+
+
 struct PCB_IO_EASYEDAPRO::PRJ_DATA
 {
     std::map<wxString, std::unique_ptr<FOOTPRINT>>                  m_Footprints;
@@ -70,11 +88,13 @@ PCB_IO_EASYEDAPRO::~PCB_IO_EASYEDAPRO()
 
 bool PCB_IO_EASYEDAPRO::CanReadBoard( const wxString& aFileName ) const
 {
-    if( aFileName.Lower().EndsWith( wxS( ".epro" ) ) )
+    const wxString ext = wxFileName( aFileName ).GetExt().Lower();
+
+    if( ext == wxS( "epro" ) || ext == wxS( "eprj" ) || ext == wxS( "epro2" ) )
     {
         return true;
     }
-    else if( aFileName.Lower().EndsWith( wxS( ".zip" ) ) )
+    else if( ext == wxS( "zip" ) )
     {
         std::shared_ptr<wxZipEntry> entry;
         wxFFileInputStream          in( aFileName );
@@ -85,10 +105,13 @@ bool PCB_IO_EASYEDAPRO::CanReadBoard( const wxString& aFileName ) const
 
         while( entry.reset( zip.GetNextEntry() ), entry.get() != NULL )
         {
-            wxString name = entry->GetName();
+            const wxString name = entry->GetName().Lower();
 
-            if( name == wxS( "project.json" ) )
+            if( name == wxS( "project.json" ) || name.EndsWith( wxS( "/project.json" ) )
+                || name.EndsWith( wxS( "\\project.json" ) ) )
+            {
                 return true;
+            }
         }
 
         return false;
@@ -125,7 +148,7 @@ BOARD* PCB_IO_EASYEDAPRO::LoadBoard( const wxString& aFileName, BOARD* aAppendTo
     wxFileName fname( aFileName );
     wxString   fpLibName = EASYEDAPRO::ShortenLibName( fname.GetName() );
 
-    if( fname.GetExt() == wxS( "epro" ) || fname.GetExt() == wxS( "zip" ) )
+    if( IsEasyEdaProArchiveExt( fname.GetExt(), false ) )
     {
         nlohmann::json project = EASYEDAPRO::ReadProjectOrDeviceFile( aFileName );
 
@@ -163,7 +186,7 @@ BOARD* PCB_IO_EASYEDAPRO::LoadBoard( const wxString& aFileName, BOARD* aAppendTo
 
         auto cb = [&]( const wxString& name, const wxString& pcbUuid, wxInputStream& zip ) -> bool
         {
-            if( !name.EndsWith( wxS( ".epcb" ) ) )
+            if( !name.Lower().EndsWith( wxS( ".epcb" ) ) )
                 EASY_IT_CONTINUE;
 
             if( pcbUuid != pcbToLoad )
@@ -267,7 +290,7 @@ void PCB_IO_EASYEDAPRO::FootprintEnumerate( wxArrayString&  aFootprintNames,
 {
     wxFileName fname( aLibraryPath );
 
-    if( fname.GetExt() == wxS( "efoo" ) )
+    if( fname.GetExt().CmpNoCase( wxS( "efoo" ) ) == 0 || fname.GetExt().CmpNoCase( wxS( "efp" ) ) == 0 )
     {
         wxFFileInputStream ffis( aLibraryPath );
         wxTextInputStream  txt( ffis, wxS( " " ), wxConvUTF8 );
@@ -286,8 +309,7 @@ void PCB_IO_EASYEDAPRO::FootprintEnumerate( wxArrayString&  aFootprintNames,
             }
         }
     }
-    else if( fname.GetExt() == wxS( "elibz" ) || fname.GetExt() == wxS( "epro" )
-             || fname.GetExt() == wxS( "zip" ) )
+    else if( IsEasyEdaProArchiveExt( fname.GetExt(), true ) )
     {
         nlohmann::json project = EASYEDAPRO::ReadProjectOrDeviceFile( aLibraryPath );
         std::map<wxString, nlohmann::json> footprintMap = project.at( "footprints" );
@@ -323,15 +345,16 @@ void PCB_IO_EASYEDAPRO::LoadAllDataFromProject( const wxString&       aProjectPa
 
     auto cb = [&]( const wxString& name, const wxString& baseName, wxInputStream& zip ) -> bool
     {
-        if( !name.EndsWith( wxS( ".efoo" ) ) && !name.EndsWith( wxS( ".eblob" ) )
-            && !name.EndsWith( wxS( ".ecop" ) ) )
+        const wxString nameLower = name.Lower();
+        if( !nameLower.EndsWith( wxS( ".efoo" ) ) && !nameLower.EndsWith( wxS( ".eblob" ) )
+            && !nameLower.EndsWith( wxS( ".ecop" ) ) )
         {
             EASY_IT_CONTINUE;
         }
 
         std::vector<nlohmann::json> lines = EASYEDAPRO::ParseJsonLines( zip, name );
 
-        if( name.EndsWith( wxS( ".efoo" ) ) )
+        if( nameLower.EndsWith( wxS( ".efoo" ) ) )
         {
             nlohmann::json fpData = aProject.at( "footprints" ).at( baseName );
             wxString       fpTitle = fpData.at( "title" );
@@ -346,7 +369,7 @@ void PCB_IO_EASYEDAPRO::LoadAllDataFromProject( const wxString&       aProjectPa
 
             m_projectData->m_Footprints.emplace( baseName, footprint );
         }
-        else if( name.EndsWith( wxS( ".eblob" ) ) )
+        else if( nameLower.EndsWith( wxS( ".eblob" ) ) )
         {
             for( const nlohmann::json& line : lines )
             {
@@ -357,7 +380,7 @@ void PCB_IO_EASYEDAPRO::LoadAllDataFromProject( const wxString&       aProjectPa
                 }
             }
         }
-        else if( name.EndsWith( wxS( ".ecop" ) ) && EASYEDAPRO::IMPORT_POURED_ECOP )
+        else if( nameLower.EndsWith( wxS( ".ecop" ) ) && EASYEDAPRO::IMPORT_POURED_ECOP )
         {
             for( const nlohmann::json& line : lines )
             {
@@ -389,7 +412,7 @@ FOOTPRINT* PCB_IO_EASYEDAPRO::FootprintLoad( const wxString& aLibraryPath,
 
     wxFileName libFname( aLibraryPath );
 
-    if( libFname.GetExt() == wxS( "efoo" ) )
+    if( libFname.GetExt().CmpNoCase( wxS( "efoo" ) ) == 0 || libFname.GetExt().CmpNoCase( wxS( "efp" ) ) == 0 )
     {
         wxFFileInputStream ffis( aLibraryPath );
         wxTextInputStream  txt( ffis, wxS( " " ), wxConvUTF8 );
@@ -423,8 +446,7 @@ FOOTPRINT* PCB_IO_EASYEDAPRO::FootprintLoad( const wxString& aLibraryPath,
         footprint->Value().SetVisible( true );
         footprint->AutoPositionFields();
     }
-    else if( libFname.GetExt() == wxS( "elibz" ) || libFname.GetExt() == wxS( "epro" )
-             || libFname.GetExt() == wxS( "zip" ) )
+    else if( IsEasyEdaProArchiveExt( libFname.GetExt(), true ) )
     {
         nlohmann::json project = EASYEDAPRO::ReadProjectOrDeviceFile( aLibraryPath );
 
@@ -455,7 +477,7 @@ FOOTPRINT* PCB_IO_EASYEDAPRO::FootprintLoad( const wxString& aLibraryPath,
 
         auto cb = [&]( const wxString& name, const wxString& baseName, wxInputStream& zip ) -> bool
         {
-            if( !name.EndsWith( wxS( ".efoo" ) ) )
+            if( !name.Lower().EndsWith( wxS( ".efoo" ) ) )
                 EASY_IT_CONTINUE;
 
             if( baseName != fpUuid )

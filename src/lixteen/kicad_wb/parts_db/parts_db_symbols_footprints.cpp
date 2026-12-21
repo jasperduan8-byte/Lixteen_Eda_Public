@@ -299,42 +299,55 @@ void LIXTEEN_PARTS_DB_DIALOG::createNewPartReusingSymbol(const library::SymbolRe
 void LIXTEEN_PARTS_DB_DIALOG::rebuildFootprintDynamicFacets()
 {
     if (!m_host || !m_fpFacetRowPanel || !m_fpFacetRowSizer) return;
-    SafeClearSizer(m_fpFacetRowSizer);
-    m_fpHintPinBtn = nullptr;
 
-    const MacThemePalette pal = GetMacPalette(m_dark);
+    constexpr std::size_t kMaxFpDynFacets = 6;
+    const MacThemePalette pal             = GetMacPalette(m_dark);
 
-    // Family dropdown
+    struct FamOpt { const char* id; const char* lbl; };
+    static const FamOpt kFams[] = {
+        {"", "全部封装族"}, {"chip", "片式阻容感"}, {"power_ind", "功率电感"},
+        {"sot_sod", "SOT / 分立"}, {"soic_tssop", "SOP / TSSOP"},
+        {"qfn_qfp", "QFN / QFP / BGA"}, {"connector", "连接器"}, {"crystal_sw", "晶振 / 按键"}
+    };
+
+    wxWindowUpdateLocker locker(m_fpFacetRowPanel);
+    bool                 layoutDirty = false;
+
+    // Create persistent facet controls once (zero HWND destruction/creation on subsequent searches!)
+    if (!m_fpFamilyBtn)
     {
-        struct FamOpt { const char* id; const char* lbl; };
-        static const FamOpt kFams[] = {
-            {"", "全部封装族"}, {"chip", "片式阻容感"}, {"power_ind", "功率电感"},
-            {"sot_sod", "SOT / 分立"}, {"soic_tssop", "SOP / TSSOP"},
-            {"qfn_qfp", "QFN / QFP / BGA"}, {"connector", "连接器"}, {"crystal_sw", "晶振 / 按键"}
-        };
-        std::string curLbl = "封装族: 全部";
-        for (const auto& f : kFams)
-            if (m_fpFamily == f.id && f.id[0] != '\0') curLbl = std::string("封装族: ") + f.lbl;
-        auto* btn = new MacToolbarButton(m_fpFacetRowPanel, wxID_ANY, Wx(curLbl),
-                                         MacIconId::None, MacButtonVariant::Capsule);
-        btn->SetHasDropdown(true);
-        btn->SetMinHeightDip(24);
-        btn->SetBackgroundColour(pal.chromeBg);
-        btn->ApplyTheme(m_dark);
-        btn->SetActive(!m_fpFamily.empty());
-        wxWeakRef<MacToolbarButton> weakBtn(btn);
-        btn->Bind(wxEVT_BUTTON, [this, weakBtn](wxCommandEvent&) {
-            if (!weakBtn || IsBeingDeleted()) return;
+        layoutDirty = true;
+
+        m_fpCompKindBtn = new MacToolbarButton(m_fpFacetRowPanel, wxID_ANY, wxEmptyString,
+                                               MacIconId::None, MacButtonVariant::Capsule);
+        m_fpCompKindBtn->SetMinHeightDip(24);
+        m_fpCompKindBtn->SetToolTip(Wx("当前按器件类型仅显示匹配的封装；点击可切换显示全部封装库"));
+        m_fpCompKindBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            m_fpCompFilter.strict_enabled = !m_fpCompFilter.strict_enabled;
+            PostToUiIfAlive(m_uiAlive, this, [](LIXTEEN_PARTS_DB_DIALOG* self) {
+                self->rebuildFootprintDynamicFacets();
+                self->rebuildFootprintList();
+            });
+        });
+        m_fpFacetRowSizer->Add(m_fpCompKindBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
+
+        m_fpFamilyBtn = new MacToolbarButton(m_fpFacetRowPanel, wxID_ANY, Wx("封装族: 全部"),
+                                             MacIconId::None, MacButtonVariant::Capsule);
+        m_fpFamilyBtn->SetHasDropdown(true);
+        m_fpFamilyBtn->SetMinHeightDip(24);
+        wxWeakRef<MacToolbarButton> weakFam(m_fpFamilyBtn);
+        m_fpFamilyBtn->Bind(wxEVT_BUTTON, [this, weakFam](wxCommandEvent&) {
+            if (!weakFam || IsBeingDeleted()) return;
             std::vector<LixteenMenuEntry> items;
             for (const auto& f : kFams)
             {
                 LixteenMenuEntry e;
-                e.label     = Wx(f.lbl);
-                e.checkable = true;
-                e.radio     = true;
-                e.checked   = (m_fpFamily == f.id);
+                e.label           = Wx(f.lbl);
+                e.checkable       = true;
+                e.radio           = true;
+                e.checked         = (m_fpFamily == f.id);
                 std::string famId = f.id;
-                e.action    = [this, famId]() {
+                e.action          = [this, famId]() {
                     m_fpFamily = famId;
                     PostToUiIfAlive(m_uiAlive, this, [](LIXTEEN_PARTS_DB_DIALOG* self) {
                         self->rebuildFootprintDynamicFacets();
@@ -343,70 +356,31 @@ void LIXTEEN_PARTS_DB_DIALOG::rebuildFootprintDynamicFacets()
                 };
                 items.push_back(std::move(e));
             }
-            ShowLixteenPopupMenu(weakBtn.get(), items, wxPoint(0, weakBtn->GetSize().y + 2));
+            ShowLixteenPopupMenu(weakFam.get(), items, wxPoint(0, weakFam->GetSize().y + 2));
         });
-        m_fpFacetRowSizer->Add(btn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
-    }
+        m_fpFacetRowSizer->Add(m_fpFamilyBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
 
-    // Dynamic facets from DB (pin_count, pitch_mm, height_mm, has_3d)
-    library::FootprintFilterQuery scopeQ;
-    scopeQ.package_family = m_fpFamily;
-    scopeQ.search_query   = m_fpQuery;
-    scopeQ.global_only    = (m_mode == Mode::Studio);
-    const auto facets     = m_host->GetPartsDatabase().ComputeFootprintFacets(scopeQ);
-
-    for (const auto& fg : facets)
-    {
-        if (fg.key == "mount_type" || fg.key == "density_tier" || fg.options.empty()) continue;
-
-        std::string activeLbl;
-        bool        isAct = false;
-        if (fg.key == "pin_count" && m_fpPinMin > 0)
+        m_fpDynFacetBtns.clear();
+        m_fpDynFacetBtns.reserve(kMaxFpDynFacets);
+        for (std::size_t slotIdx = 0; slotIdx < kMaxFpDynFacets; ++slotIdx)
         {
-            activeLbl = (m_fpPinMin == m_fpPinMax) ? (std::to_string(m_fpPinMin) + "P")
-                                                   : (std::to_string(m_fpPinMin) + "-" + std::to_string(m_fpPinMax) + "P");
-            isAct = true;
-        }
-        else if (fg.key == "pitch_mm" && m_fpPitchMm > 0.01)
-        {
-            activeLbl = FormatMm(m_fpPitchMm) + "mm";
-            isAct = true;
-        }
-        else if (fg.key == "height_mm" && m_fpMaxHeightMm > 0.01)
-        {
-            activeLbl = "≤" + FormatMm(m_fpMaxHeightMm) + "mm";
-            isAct = true;
-        }
-        else if (fg.key == "has_3d" && m_fpHas3dOnly)
-        {
-            activeLbl = "含3D";
-            isAct = true;
-        }
-
-        auto* btn = new MacToolbarButton(m_fpFacetRowPanel, wxID_ANY,
-                                         Wx(isAct ? (fg.label + ": " + activeLbl) : fg.label),
-                                         MacIconId::None, MacButtonVariant::Capsule);
-        btn->SetHasDropdown(fg.key != "has_3d");
-        btn->SetMinHeightDip(24);
-        btn->SetBackgroundColour(pal.chromeBg);
-        btn->ApplyTheme(m_dark);
-        btn->SetActive(isAct);
-
-        if (fg.key == "has_3d")
-        {
-            btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-                m_fpHas3dOnly = !m_fpHas3dOnly;
-                PostToUiIfAlive(m_uiAlive, this, [](LIXTEEN_PARTS_DB_DIALOG* self) {
-                    self->rebuildFootprintDynamicFacets();
-                    self->rebuildFootprintList();
-                });
-            });
-        }
-        else
-        {
+            auto* btn = new MacToolbarButton(m_fpFacetRowPanel, wxID_ANY, wxEmptyString,
+                                             MacIconId::None, MacButtonVariant::Capsule);
+            btn->SetMinHeightDip(24);
+            btn->Hide();
             wxWeakRef<MacToolbarButton> weakBtn(btn);
-            btn->Bind(wxEVT_BUTTON, [this, weakBtn, fg](wxCommandEvent&) {
-                if (!weakBtn || IsBeingDeleted()) return;
+            btn->Bind(wxEVT_BUTTON, [this, weakBtn, slotIdx](wxCommandEvent&) {
+                if (!weakBtn || IsBeingDeleted() || slotIdx >= m_fpActiveFacets.size()) return;
+                const auto fg = m_fpActiveFacets[slotIdx];
+                if (fg.key == "has_3d")
+                {
+                    m_fpHas3dOnly = !m_fpHas3dOnly;
+                    PostToUiIfAlive(m_uiAlive, this, [](LIXTEEN_PARTS_DB_DIALOG* self) {
+                        self->rebuildFootprintDynamicFacets();
+                        self->rebuildFootprintList();
+                    });
+                    return;
+                }
                 std::vector<LixteenMenuEntry> items;
                 auto addChoice = [&](const std::string& val, const std::string& lbl, const std::string& hint, bool isSel) {
                     LixteenMenuEntry e;
@@ -447,57 +421,173 @@ void LIXTEEN_PARTS_DB_DIALOG::rebuildFootprintDynamicFacets()
                 }
                 ShowLixteenPopupMenu(weakBtn.get(), items, wxPoint(0, weakBtn->GetSize().y + 2));
             });
+            m_fpFacetRowSizer->Add(btn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
+            m_fpDynFacetBtns.push_back(btn);
         }
-        m_fpFacetRowSizer->Add(btn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
-    }
 
-    if (m_hintPinCount > 0)
-    {
-        m_fpHintPinBtn = new MacToolbarButton(m_fpFacetRowPanel, wxID_ANY,
-                                              Wx("匹配 " + std::to_string(m_hintPinCount) + "P"),
+        m_fpHintPinBtn = new MacToolbarButton(m_fpFacetRowPanel, wxID_ANY, wxEmptyString,
                                               MacIconId::None, MacButtonVariant::TintedAccent);
         m_fpHintPinBtn->SetMinHeightDip(24);
-        m_fpHintPinBtn->SetBackgroundColour(pal.chromeBg);
-        m_fpHintPinBtn->ApplyTheme(m_dark);
-        m_fpHintPinBtn->SetActive(m_fpPinMin == m_hintPinCount && m_fpPinMax == m_hintPinCount);
+        m_fpHintPinBtn->Hide();
         m_fpHintPinBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-            m_fpPinMin = m_hintPinCount;
-            m_fpPinMax = m_hintPinCount;
+            if (m_hintPinCount <= 0) return;
+            if (m_fpPinMin == m_hintPinCount && m_fpPinMax == m_hintPinCount)
+            {
+                m_fpPinMin = 0;
+                m_fpPinMax = 0;
+            }
+            else
+            {
+                m_fpPinMin = m_hintPinCount;
+                m_fpPinMax = m_hintPinCount;
+            }
             PostToUiIfAlive(m_uiAlive, this, [](LIXTEEN_PARTS_DB_DIALOG* self) {
                 self->rebuildFootprintDynamicFacets();
                 self->rebuildFootprintList();
             });
         });
-        m_fpFacetRowSizer->Add(m_fpHintPinBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
+        m_fpFacetRowSizer->Add(m_fpHintPinBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(5));
+
+        m_fpResetBtn = new MacToolbarButton(m_fpFacetRowPanel, wxID_ANY, Wx("重置"),
+                                            MacIconId::None, MacButtonVariant::Ghost);
+        m_fpResetBtn->SetMinHeightDip(24);
+        m_fpResetBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            PostToUiIfAlive(m_uiAlive, this, [](LIXTEEN_PARTS_DB_DIALOG* self) {
+                self->m_searchDebounceTimer.Stop();
+                self->m_pendingSearchMask &= ~1u;
+                self->m_fpQuery.clear();
+                self->m_fpMount.clear();
+                self->m_fpFamily.clear();
+                self->m_fpDensity     = "N";
+                self->m_fpPinMin      = 0;
+                self->m_fpPinMax      = 0;
+                self->m_fpPitchMm     = 0.0;
+                self->m_fpMaxHeightMm = 0.0;
+                self->m_fpHas3dOnly   = false;
+                if (!self->m_fpCompFilter.component_kind.empty())
+                {
+                    self->m_fpCompFilter.strict_enabled = true;
+                }
+                if (self->m_fpSearchCtrl) self->m_fpSearchCtrl->ChangeValue(wxEmptyString);
+                if (self->m_fpMountSeg) self->m_fpMountSeg->SetSelectedIndex(0);
+                if (self->m_fpDensitySeg) self->m_fpDensitySeg->SetSelectedIndex(0);
+                self->rebuildFootprintDynamicFacets();
+                self->rebuildFootprintList();
+            });
+        });
+        m_fpFacetRowSizer->Add(m_fpResetBtn, 0, wxALIGN_CENTER_VERTICAL | wxBOTTOM, FromDIP(4));
     }
 
-    auto* fpReset = new MacToolbarButton(m_fpFacetRowPanel, wxID_ANY, Wx("重置"),
-                                         MacIconId::None, MacButtonVariant::Ghost);
-    fpReset->SetMinHeightDip(24);
-    fpReset->SetBackgroundColour(pal.chromeBg);
-    fpReset->ApplyTheme(m_dark);
-    fpReset->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-        PostToUiIfAlive(m_uiAlive, this, [](LIXTEEN_PARTS_DB_DIALOG* self) {
-            self->m_fpQuery.clear();
-            self->m_fpMount.clear();
-            self->m_fpFamily.clear();
-            self->m_fpDensity     = "N";
-            self->m_fpPinMin      = 0;
-            self->m_fpPinMax      = 0;
-            self->m_fpPitchMm     = 0.0;
-            self->m_fpMaxHeightMm = 0.0;
-            self->m_fpHas3dOnly   = false;
-            if (self->m_fpSearchCtrl) self->m_fpSearchCtrl->ChangeValue(wxEmptyString);
-            if (self->m_fpMountSeg) self->m_fpMountSeg->SetSelectedIndex(0);
-            if (self->m_fpDensitySeg) self->m_fpDensitySeg->SetSelectedIndex(0);
-            self->rebuildFootprintDynamicFacets();
-            self->rebuildFootprintList();
-        });
-    });
-    m_fpFacetRowSizer->Add(fpReset, 0, wxALIGN_CENTER_VERTICAL);
+    auto syncBtnState = [&](MacToolbarButton* btn, bool show, const wxString& wantLbl, bool active, bool hasDrop) {
+        if (!btn) return;
+        if (btn->IsShown() != show)
+        {
+            btn->Show(show);
+            layoutDirty = true;
+        }
+        if (!show) return;
+        if (btn->GetLabel() != wantLbl)
+        {
+            btn->SetLabel(wantLbl);
+            layoutDirty = true;
+        }
+        btn->SetHasDropdown(hasDrop);
+        btn->SetBackgroundColour(pal.chromeBg);
+        btn->SetActive(active);
+        btn->ApplyTheme(m_dark);
+    };
 
-    m_fpFacetRowPanel->Layout();
-    if (m_globalFpPanel) m_globalFpPanel->Layout();
+    // 1. Strict Component-Type Capsule Toggle (e.g. "仅电容封装 (C1)")
+    {
+        const std::string kindZh = library::FootprintComponentKindLabelZh(m_fpCompFilter.component_kind);
+        const bool        showCk = !kindZh.empty();
+        wxString          ckLbl;
+        if (showCk)
+        {
+            std::string txt = "仅" + kindZh;
+            if (!m_fpCompFilter.ref.empty()) txt += " (" + m_fpCompFilter.ref + ")";
+            ckLbl = Wx(txt);
+        }
+        syncBtnState(m_fpCompKindBtn, showCk, ckLbl, m_fpCompFilter.strict_enabled, false);
+    }
+
+    // 2. Family dropdown
+    {
+        std::string curLbl = "封装族: 全部";
+        for (const auto& f : kFams)
+            if (m_fpFamily == f.id && f.id[0] != '\0') curLbl = std::string("封装族: ") + f.lbl;
+        syncBtnState(m_fpFamilyBtn, true, Wx(curLbl), !m_fpFamily.empty(), true);
+    }
+
+    // 3. Dynamic facets from DB (pin_count, pitch_mm, height_mm, has_3d)
+    library::FootprintFilterQuery scopeQ;
+    scopeQ.package_family = m_fpFamily;
+    scopeQ.search_query   = m_fpQuery;
+    scopeQ.global_only    = (m_mode == Mode::Studio);
+    scopeQ.comp_filter    = m_fpCompFilter;
+    const auto facets     = m_host->GetPartsDatabase().ComputeFootprintFacets(scopeQ);
+
+    m_fpActiveFacets.clear();
+    for (const auto& fg : facets)
+    {
+        if (fg.key == "mount_type" || fg.key == "density_tier" || fg.options.empty()) continue;
+        if (m_fpActiveFacets.size() < m_fpDynFacetBtns.size())
+        {
+            m_fpActiveFacets.push_back(fg);
+        }
+    }
+
+    for (std::size_t i = 0; i < m_fpDynFacetBtns.size(); ++i)
+    {
+        if (i >= m_fpActiveFacets.size())
+        {
+            syncBtnState(m_fpDynFacetBtns[i], false, wxEmptyString, false, false);
+            continue;
+        }
+        const auto& fg = m_fpActiveFacets[i];
+        std::string activeLbl;
+        bool        isAct = false;
+        if (fg.key == "pin_count" && m_fpPinMin > 0)
+        {
+            activeLbl = (m_fpPinMin == m_fpPinMax) ? (std::to_string(m_fpPinMin) + "P")
+                                                   : (std::to_string(m_fpPinMin) + "-" + std::to_string(m_fpPinMax) + "P");
+            isAct = true;
+        }
+        else if (fg.key == "pitch_mm" && m_fpPitchMm > 0.01)
+        {
+            activeLbl = FormatMm(m_fpPitchMm) + "mm";
+            isAct = true;
+        }
+        else if (fg.key == "height_mm" && m_fpMaxHeightMm > 0.01)
+        {
+            activeLbl = "≤" + FormatMm(m_fpMaxHeightMm) + "mm";
+            isAct = true;
+        }
+        else if (fg.key == "has_3d" && m_fpHas3dOnly)
+        {
+            activeLbl = "含3D";
+            isAct = true;
+        }
+        syncBtnState(m_fpDynFacetBtns[i],
+                     true,
+                     Wx(isAct ? (fg.label + ": " + activeLbl) : fg.label),
+                     isAct,
+                     fg.key != "has_3d");
+    }
+
+    // 4. Hint pin quick filter + Reset
+    syncBtnState(m_fpHintPinBtn,
+                 m_hintPinCount > 0,
+                 m_hintPinCount > 0 ? Wx("匹配 " + std::to_string(m_hintPinCount) + "P") : wxString(),
+                 m_hintPinCount > 0 && m_fpPinMin == m_hintPinCount && m_fpPinMax == m_hintPinCount,
+                 false);
+    syncBtnState(m_fpResetBtn, true, Wx("重置"), false, false);
+
+    if (layoutDirty)
+    {
+        m_fpFacetRowPanel->Layout();
+        if (m_globalFpPanel) m_globalFpPanel->Layout();
+    }
 }
 
 void LIXTEEN_PARTS_DB_DIALOG::rebuildFootprintList()
@@ -515,6 +605,7 @@ void LIXTEEN_PARTS_DB_DIALOG::rebuildFootprintList()
     q.has_3d_only    = m_fpHas3dOnly;
     q.sort_mode      = m_fpSortMode;
     q.global_only    = (m_mode == Mode::Studio);
+    q.comp_filter    = m_fpCompFilter;
     m_filteredFootprints = m_host->GetPartsDatabase().QueryFootprints(q);
 
     if (m_fpListBox)
@@ -657,9 +748,19 @@ void LIXTEEN_PARTS_DB_DIALOG::updateFootprintInspectorForRecord(const library::F
 
 void LIXTEEN_PARTS_DB_DIALOG::applySelectedFootprintOrPick()
 {
-    if (!m_host || m_selectedFpId.empty()) return;
-    std::string resolvedFpid = m_host->ProvisionDatabaseFootprintForActiveProject(m_selectedFpId);
-    if (resolvedFpid.empty()) resolvedFpid = m_selectedFpId;
+    if (!m_host) return;
+    std::string targetFpId = m_selectedFpId;
+    if (m_mode == Mode::FootprintPicker && m_activeTab == 1 && !m_selectedPartId.empty())
+    {
+        if (const auto* p = m_host->GetPartsDatabase().FindPart(m_selectedPartId);
+            p && !p->footprint_id.empty())
+        {
+            targetFpId = p->footprint_id;
+        }
+    }
+    if (targetFpId.empty()) return;
+    std::string resolvedFpid = m_host->ProvisionDatabaseFootprintForActiveProject(targetFpId);
+    if (resolvedFpid.empty()) resolvedFpid = targetFpId;
 
     if (m_mode == Mode::FootprintPicker)
     {

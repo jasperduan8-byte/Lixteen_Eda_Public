@@ -655,7 +655,10 @@ void FootprintPreviewCanvas::SetData(const library::FootprintRecord*          aR
     m_pan2DX = 0.0;
     m_pan2DY = 0.0;
     m_highlightPadNum.clear();
-    loadExternal3dMeshIfNeeded();
+    if (m_view3D)
+    {
+        loadExternal3dMeshIfNeeded();
+    }
     Refresh(false);
 }
 
@@ -671,6 +674,10 @@ void FootprintPreviewCanvas::SetView3D(bool aEnable3D)
     if (m_view3D != aEnable3D)
     {
         m_view3D = aEnable3D;
+        if (m_view3D)
+        {
+            loadExternal3dMeshIfNeeded();
+        }
         SetCursor(m_view3D ? wxCursor(wxCURSOR_SIZING) : wxNullCursor);
         Refresh(false);
     }

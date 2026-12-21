@@ -225,25 +225,29 @@ MultiPinAutoConnectPlan PlanMultiPinAutoConnect(
 // ============================================================================
 struct SmartFieldTidyInput
 {
-    SchBoxI              body_box;
+    SchBoxI                body_box;
+    bool                   has_core_box  = false;
+    SchBoxI                core_box{};
     std::vector<SchPointI> pin_positions;
-    int64_t              ref_width_iu  = 60000;
-    int64_t              ref_height_iu = 16000;
-    int64_t              val_width_iu  = 70000;
-    int64_t              val_height_iu = 16000;
-    int64_t              margin_iu     = 12700;  // 50 mil
-    int64_t              line_gap_iu   = 19050;  // 75 mil
-    int64_t              grid_step_iu  = 12700;  // 50 mil
-    std::vector<SchBoxI> obstacle_boxes;
+    int64_t                ref_width_iu  = 60000;
+    int64_t                ref_height_iu = 16000;
+    int64_t                val_width_iu  = 70000;
+    int64_t                val_height_iu = 16000;
+    int64_t                margin_iu     = 12700;  // 50 mil
+    int64_t                line_gap_iu   = 19050;  // 75 mil
+    int64_t                grid_step_iu  = 12700;  // 50 mil
+    std::vector<SchBoxI>   obstacle_boxes;
 };
 
 struct SmartFieldTidyResult
 {
     SchPointI ref_pos;
     SchPointI val_pos;
-    int       horiz_justify = 0;  // -1 left, 0 center, +1 right
-    int       angle_deg     = 0;  // Always 0° horizontal readable
-    int64_t   collision_score = 0;
+    int       horiz_justify     = 0;  // -1 left, 0 center, +1 right (shared legacy field)
+    int       ref_horiz_justify = 0;  // -1 left, 0 center, +1 right
+    int       val_horiz_justify = 0;  // -1 left, 0 center, +1 right
+    int       angle_deg         = 0;  // Always 0° horizontal readable
+    int64_t   collision_score   = 0;
 };
 
 SmartFieldTidyResult PlanSmartFieldAutoTidy(const SmartFieldTidyInput& aInput);

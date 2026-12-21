@@ -122,9 +122,9 @@ static SchThemePalette GetSchPalette( bool /*aDark*/ )
     return p;
 }
 
-static void ApplyMswControlTheme( wxWindow* aCtrl, bool /*aDark*/ )
+static void ApplyMswControlTheme( wxWindow* /*aCtrl*/, bool /*aDark*/ )
 {
-    LixteenSyncMswControlSubtree( aCtrl );
+    // Covered once at page root by LixteenSyncMswControlSubtree( aPage ) to avoid O(N*depth) walks.
 }
 
 struct ErcPresetSpec
@@ -1539,9 +1539,6 @@ void DIALOG_SCHEMATIC_SETUP::NotifySidebarItemClicked( size_t aTreebookIdx )
     }
 
     m_treebook->SetSelection( aTreebookIdx );
-    applyThemeToResolvedPage( m_treebook->ResolvePage( aTreebookIdx ) );
-    syncHeaderAndSidebar( aTreebookIdx );
-    refreshSummaryBadge();
 }
 
 

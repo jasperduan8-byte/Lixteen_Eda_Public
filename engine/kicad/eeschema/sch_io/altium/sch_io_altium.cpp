@@ -23,6 +23,8 @@
  */
 
 #include <algorithm>
+#include <cctype>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -515,6 +517,35 @@ SCH_SHEET* SCH_IO_ALTIUM::LoadSchematicFile( const wxString& aFileName, SCHEMATI
     wxFileName fileName( aFileName );
     fileName.SetExt( FILEEXT::KiCadSchematicFileExtension );
     m_schematic = aSchematic;
+
+    if( !aAppendToMe )
+    {
+        m_projectDir.Clear();
+        m_projectSchFiles.clear();
+
+        if( aProperties )
+        {
+            if( aProperties->count( "project_file" ) )
+            {
+                wxFileName prjFn( aProperties->at( "project_file" ).wx_str() );
+                prjFn.Normalize( wxPATH_NORM_DOTS | wxPATH_NORM_ABSOLUTE );
+                m_projectDir = prjFn.GetPath();
+            }
+
+            for( const auto& [key, filestring] : *aProperties )
+            {
+                if( key.size() >= 4 && key.starts_with( "sch" )
+                    && std::isdigit( static_cast<unsigned char>( key[3] ) ) )
+                {
+                    wxFileName fn( filestring.wx_str() );
+                    fn.Normalize( wxPATH_NORM_DOTS | wxPATH_NORM_ABSOLUTE );
+
+                    if( fn.IsOk() )
+                        m_projectSchFiles.push_back( fn );
+                }
+            }
+        }
+    }
 
     // Collect the font substitution warnings (RAII - automatically reset on scope exit)
     FONTCONFIG_REPORTER_SCOPE fontconfigScope( &LOAD_INFO_REPORTER::GetInstance() );
@@ -1148,48 +1179,47 @@ wxFileName SCH_IO_ALTIUM::ResolveSheetFileName( const wxString& aParentPath,
                                                 const wxString& aSheetFileName ) const
 {
     wxString normalizedSheet = aSheetFileName;
+    normalizedSheet.Trim( true ).Trim( false );
+
+    if( normalizedSheet.length() >= 2
+        && ( ( normalizedSheet.StartsWith( wxT( "\"" ) ) && normalizedSheet.EndsWith( wxT( "\"" ) ) )
+             || ( normalizedSheet.StartsWith( wxT( "'" ) ) && normalizedSheet.EndsWith( wxT( "'" ) ) ) ) )
+    {
+        normalizedSheet = normalizedSheet.Mid( 1, normalizedSheet.length() - 2 ).Trim( true ).Trim( false );
+    }
+
+    if( normalizedSheet.StartsWith( wxT( "\\\\" ) ) || normalizedSheet.StartsWith( wxT( "//" ) ) )
+        return wxFileName( normalizedSheet );
+
     normalizedSheet.Replace( wxT( "\\" ), wxFileName::GetPathSeparator() );
     normalizedSheet.Replace( wxT( "/" ), wxFileName::GetPathSeparator() );
 
-    wxFileName loadAltiumFileName( aParentPath, normalizedSheet );
-    loadAltiumFileName.Normalize( wxPATH_NORM_DOTS );
+    const wxString sepStr( wxFileName::GetPathSeparator() );
+    if( normalizedSheet.StartsWith( sepStr ) && !normalizedSheet.StartsWith( sepStr + sepStr ) )
+        normalizedSheet = normalizedSheet.Mid( sepStr.length() );
 
-    if( loadAltiumFileName.IsFileReadable() )
-        return loadAltiumFileName;
-
-    if( !loadAltiumFileName.HasExt() )
+    auto tryDirectFromBase = [&]( const wxString& aBaseDir, wxFileName& aOut ) -> bool
     {
-        wxFileName withExt( loadAltiumFileName );
-        withExt.SetExt( wxT( "SchDoc" ) );
-
-        if( withExt.IsFileReadable() )
-            return withExt;
-    }
-
-    wxFileName sheetFn( normalizedSheet );
-    const wxString targetFullName = sheetFn.GetFullName();
-    const wxString targetStem     = sheetFn.GetName();
-    bool           extensionless  = !sheetFn.HasExt();
-
-    auto matchInDir = [&]( const wxString& dirPath, wxFileName& outMatch ) -> bool
-    {
-        if( dirPath.empty() || !wxDir::Exists( dirPath ) )
+        if( aBaseDir.IsEmpty() )
             return false;
 
-        wxArrayString files;
-        wxDir::GetAllFiles( dirPath, &files, wxEmptyString, wxDIR_FILES | wxDIR_HIDDEN );
+        wxFileName direct( aBaseDir, normalizedSheet );
+        direct.Normalize( wxPATH_NORM_DOTS );
 
-        for( const wxString& candidate : files )
+        if( direct.IsFileReadable() )
         {
-            wxFileName candidateFname( candidate );
+            aOut = direct;
+            return true;
+        }
 
-            if( candidateFname.GetFullName().IsSameAs( targetFullName, false )
-                || ( extensionless
-                     && !targetStem.empty()
-                     && candidateFname.GetName().IsSameAs( targetStem, false )
-                     && candidateFname.GetExt().IsSameAs( wxT( "SchDoc" ), false ) ) )
+        if( !direct.HasExt() )
+        {
+            wxFileName withExt( direct );
+            withExt.SetExt( wxT( "SchDoc" ) );
+
+            if( withExt.IsFileReadable() )
             {
-                outMatch = candidateFname;
+                aOut = withExt;
                 return true;
             }
         }
@@ -1197,54 +1227,236 @@ wxFileName SCH_IO_ALTIUM::ResolveSheetFileName( const wxString& aParentPath,
         return false;
     };
 
+    wxFileName loadAltiumFileName( aParentPath, normalizedSheet );
+    loadAltiumFileName.Normalize( wxPATH_NORM_DOTS );
+
+    wxFileName directMatch;
+    if( tryDirectFromBase( aParentPath, directMatch ) )
+        return directMatch;
+
+    if( !m_projectDir.IsEmpty() && m_projectDir.CmpNoCase( aParentPath ) != 0
+        && tryDirectFromBase( m_projectDir, directMatch ) )
+    {
+        return directMatch;
+    }
+
+    wxFileName     sheetFn( normalizedSheet );
+    const wxString targetFullName = sheetFn.GetFullName();
+    const wxString targetStem     = sheetFn.GetName();
+    const bool     extensionless  = !sheetFn.HasExt();
+
+    wxArrayString wantedDirs;
+    for( const wxString& seg : sheetFn.GetDirs() )
+    {
+        if( !seg.IsEmpty() && seg != wxT( "." ) && seg != wxT( ".." ) )
+            wantedDirs.Add( seg );
+    }
+
+    auto matchesTargetName = [&]( const wxFileName& aCand ) -> bool
+    {
+        if( !targetFullName.IsEmpty() && aCand.GetFullName().IsSameAs( targetFullName, false ) )
+            return true;
+
+        if( extensionless && !targetStem.empty() && aCand.GetName().IsSameAs( targetStem, false )
+            && aCand.GetExt().IsSameAs( wxT( "SchDoc" ), false ) )
+        {
+            return true;
+        }
+
+        return false;
+    };
+
+    auto scoreCandidate = [&]( const wxFileName& aCand ) -> int
+    {
+        const wxArrayString candDirs = aCand.GetDirs();
+        size_t              suffix   = 0;
+
+        while( suffix < wantedDirs.GetCount() && suffix < candDirs.GetCount()
+               && wantedDirs[wantedDirs.GetCount() - 1 - suffix].IsSameAs(
+                       candDirs[candDirs.GetCount() - 1 - suffix], false ) )
+        {
+            ++suffix;
+        }
+
+        int      score     = static_cast<int>( suffix ) * 100;
+        wxString candLower = aCand.GetFullPath().Lower();
+
+        if( !aParentPath.IsEmpty() && candLower.StartsWith( aParentPath.Lower() ) )
+            score += 25;
+
+        if( !m_projectDir.IsEmpty() && candLower.StartsWith( m_projectDir.Lower() ) )
+            score += 10;
+
+        return score;
+    };
+
+    // 1. Match against pre-resolved project schematic list (m_projectSchFiles) first!
+    if( !m_projectSchFiles.empty() )
+    {
+        int        bestScore = -1;
+        wxFileName bestFn;
+
+        for( const wxFileName& candFn : m_projectSchFiles )
+        {
+            if( !matchesTargetName( candFn ) || !candFn.IsFileReadable() )
+                continue;
+
+            const int sc = scoreCandidate( candFn );
+            if( sc > bestScore )
+            {
+                bestScore = sc;
+                bestFn    = candFn;
+            }
+        }
+
+        if( bestScore >= 0 && bestFn.IsOk() )
+            return bestFn;
+    }
+
+    // 2. Recursive directory & subdirectory fallback (skipping History / __Previews / Backup / .git / *_lixteen_kicad*)
+    auto shouldSkipSubdir = []( const wxString& aDirName ) -> bool
+    {
+        const wxString low = aDirName.Lower();
+        if( low.IsEmpty() || low.StartsWith( wxS( "." ) ) )
+            return true;
+
+        if( low.Contains( wxS( "_lixteen_kicad" ) ) || low.EndsWith( wxS( ".pretty" ) )
+            || low.EndsWith( wxS( ".3dshapes" ) ) )
+        {
+            return true;
+        }
+
+        return low == wxS( "history" ) || low == wxS( "__previews" ) || low == wxS( "__history" )
+               || low == wxS( "__macosx" ) || low == wxS( "__pycache__" )
+               || low == wxS( "backup" ) || low == wxS( "backups" )
+               || low == wxS( "auto_backups" ) || low == wxS( "autosave" )
+               || low == wxS( "node_modules" ) || low == wxS( "gerber" ) || low == wxS( "gerbers" )
+               || low == wxS( "cam" ) || low == wxS( "build" ) || low == wxS( "objects" )
+               || low == wxS( "listings" ) || low.StartsWith( wxS( "project outputs" ) )
+               || low.StartsWith( wxS( "project logs" ) );
+    };
+
+    auto matchInSubtree = [&]( const wxString& aRootDir, int aMaxDepth, wxFileName& aOutMatch ) -> bool
+    {
+        if( aRootDir.IsEmpty() || !wxDir::Exists( aRootDir ) )
+            return false;
+
+        int        bestScore    = -1;
+        wxFileName bestCand;
+        size_t     visitedCount = 0;
+
+        std::function<void( const wxString&, int )> walk = [&]( const wxString& curDir, int depth )
+        {
+            if( depth > aMaxDepth || visitedCount >= 4096 )
+                return;
+
+            wxDir dir( curDir );
+            if( !dir.IsOpened() )
+                return;
+
+            wxString entry;
+            bool     cont = dir.GetFirst( &entry, wxEmptyString, wxDIR_FILES | wxDIR_HIDDEN );
+            while( cont && visitedCount < 4096 )
+            {
+                ++visitedCount;
+                wxFileName cand( curDir, entry );
+                if( matchesTargetName( cand ) && cand.IsFileReadable() )
+                {
+                    const int sc = scoreCandidate( cand );
+                    if( sc > bestScore )
+                    {
+                        bestScore = sc;
+                        bestCand  = cand;
+                    }
+                }
+                cont = dir.GetNext( &entry );
+            }
+
+            if( depth >= aMaxDepth || visitedCount >= 4096 )
+                return;
+
+            wxArrayString subdirs;
+            cont = dir.GetFirst( &entry, wxEmptyString, wxDIR_DIRS | wxDIR_HIDDEN );
+            while( cont )
+            {
+                if( !shouldSkipSubdir( entry ) )
+                    subdirs.Add( entry );
+                cont = dir.GetNext( &entry );
+            }
+            subdirs.Sort();
+
+            for( const wxString& sub : subdirs )
+            {
+                if( visitedCount >= 4096 )
+                    break;
+                wxFileName subFn = wxFileName::DirName( curDir );
+                subFn.AppendDir( sub );
+                walk( subFn.GetPath( wxPATH_GET_VOLUME ), depth + 1 );
+            }
+        };
+
+        walk( aRootDir, 0 );
+
+        if( bestScore >= 0 && bestCand.IsOk() )
+        {
+            aOutMatch = bestCand;
+            return true;
+        }
+        return false;
+    };
+
     wxFileName resolved;
 
-    if( matchInDir( aParentPath, resolved ) )
+    if( matchInSubtree( aParentPath, 4, resolved ) )
         return resolved;
 
-    // Cross-directory project fallback: when subsheets sit in sibling folders under the
-    // project root (e.g. SCH/Main.SchDoc referencing ../SCH_Sub/Power.SchDoc or moved Power.SchDoc),
-    // search one safe parent level above aParentPath.
+    if( !m_projectDir.IsEmpty() && m_projectDir.CmpNoCase( aParentPath ) != 0
+        && matchInSubtree( m_projectDir, 4, resolved ) )
+    {
+        return resolved;
+    }
+
+    // 3. Cross-directory sibling fallback: search one safe parent level above aParentPath
     wxFileName parentDirFn = wxFileName::DirName( aParentPath );
     parentDirFn.Normalize( wxPATH_NORM_DOTS );
 
     if( parentDirFn.GetDirCount() >= 2 )
     {
         parentDirFn.RemoveLastDir();
-        const wxArrayString dirs = parentDirFn.GetDirs();
-        const wxString lastDirLower = dirs.IsEmpty() ? wxString() : dirs.Last().Lower();
+        const wxArrayString dirs         = parentDirFn.GetDirs();
+        const wxString      lastDirLower = dirs.IsEmpty() ? wxString() : dirs.Last().Lower();
+        const wxString      prevDirLower =
+                ( dirs.GetCount() >= 2 ) ? dirs[dirs.GetCount() - 2].Lower() : wxString();
 
-        const bool unsafeParent = lastDirLower.empty()
-                                  || lastDirLower == wxS( "desktop" )
-                                  || lastDirLower == wxS( "downloads" )
-                                  || lastDirLower == wxS( "documents" )
-                                  || lastDirLower == wxS( "temp" )
-                                  || lastDirLower == wxS( "tmp" )
-                                  || lastDirLower == wxS( "users" )
-                                  || lastDirLower == wxS( "appdata" )
-                                  || lastDirLower == wxS( "桌面" )
-                                  || lastDirLower == wxS( "下载" )
-                                  || lastDirLower == wxS( "文档" );
+        const wxString grandPath = parentDirFn.GetPath( wxPATH_GET_VOLUME );
+        wxFileName     sysTmpFn  = wxFileName::DirName( wxFileName::GetTempDir() );
+        sysTmpFn.Normalize( wxPATH_NORM_DOTS );
+        const bool isSysTmp = ( grandPath.CmpNoCase( sysTmpFn.GetPath( wxPATH_GET_VOLUME ) ) == 0 );
+
+        const bool isShellTop =
+                ( lastDirLower == wxS( "desktop" ) || lastDirLower == wxS( "downloads" )
+                  || lastDirLower == wxS( "documents" ) || lastDirLower == wxString::FromUTF8( "桌面" )
+                  || lastDirLower == wxString::FromUTF8( "下载" )
+                  || lastDirLower == wxString::FromUTF8( "文档" ) )
+                && ( dirs.GetCount() <= 1 || prevDirLower == wxS( "users" )
+                     || prevDirLower.StartsWith( wxS( "onedrive" ) )
+                     || ( dirs.GetCount() == 3 && dirs[0].Lower() == wxS( "users" ) ) );
+
+        const bool unsafeParent =
+                lastDirLower.empty() || isSysTmp || isShellTop || lastDirLower == wxS( "users" )
+                || prevDirLower == wxS( "users" ) || lastDirLower == wxS( "appdata" )
+                || lastDirLower == wxS( "windows" ) || lastDirLower == wxS( "program files" )
+                || lastDirLower == wxS( "program files (x86)" ) || lastDirLower == wxS( "programdata" )
+                || ( ( lastDirLower == wxS( "temp" ) || lastDirLower == wxS( "tmp" ) )
+                     && ( dirs.GetCount() <= 1 || prevDirLower == wxS( "local" )
+                          || prevDirLower == wxS( "windows" ) || prevDirLower == wxS( "var" ) ) );
 
         if( !unsafeParent )
         {
-            const wxString grandPath = parentDirFn.GetPath( wxPATH_GET_VOLUME );
-            wxFileName directSibling( grandPath, normalizedSheet );
-            directSibling.Normalize( wxPATH_NORM_DOTS );
+            if( tryDirectFromBase( grandPath, directMatch ) )
+                return directMatch;
 
-            if( directSibling.IsFileReadable() )
-                return directSibling;
-
-            if( !directSibling.HasExt() )
-            {
-                wxFileName withExt( directSibling );
-                withExt.SetExt( wxT( "SchDoc" ) );
-
-                if( withExt.IsFileReadable() )
-                    return withExt;
-            }
-
-            if( matchInDir( grandPath, resolved ) )
+            if( matchInSubtree( grandPath, 3, resolved ) )
                 return resolved;
         }
     }
@@ -1412,15 +1624,34 @@ void SCH_IO_ALTIUM::ParseAltiumSch( const wxString& aFileName )
             continue;
         }
 
+        wxFileName projectFileName = loadAltiumFileName;
+        projectFileName.SetPath( m_schematic->Project().GetProjectPath() );
+        projectFileName.SetExt( FILEEXT::KiCadSchematicFileExtension );
+
         m_rootSheet->SearchHierarchy( loadAltiumFileName.GetFullPath(), &loadedScreen );
+
+        if( !loadedScreen )
+            m_rootSheet->SearchHierarchy( projectFileName.GetFullPath(), &loadedScreen );
+
+        if( !loadedScreen )
+        {
+            SCH_SCREENS allScreens( m_rootSheet );
+
+            for( SCH_SCREEN* scr = allScreens.GetFirst(); scr; scr = allScreens.GetNext() )
+            {
+                wxFileName scrFn( scr->GetFileName() );
+
+                if( scrFn.GetName().IsSameAs( loadAltiumFileName.GetName(), false ) )
+                {
+                    loadedScreen = scr;
+                    break;
+                }
+            }
+        }
 
         if( loadedScreen )
         {
             sheet->SetScreen( loadedScreen );
-
-            wxFileName projectFileName = loadAltiumFileName;
-            projectFileName.SetPath( m_schematic->Project().GetProjectPath() );
-            projectFileName.SetExt( FILEEXT::KiCadSchematicFileExtension );
             sheet->SetFileName( projectFileName.GetFullName() );
 
             // Do not need to load the sub-sheets - this has already been done.
@@ -1462,9 +1693,6 @@ void SCH_IO_ALTIUM::ParseAltiumSch( const wxString& aFileName )
             ParseAltiumSch( loadAltiumFileName.GetFullPath() );
 
             // Map the loaded Altium file to the project file.
-            wxFileName projectFileName = loadAltiumFileName;
-            projectFileName.SetPath( m_schematic->Project().GetProjectPath() );
-            projectFileName.SetExt( FILEEXT::KiCadSchematicFileExtension );
             sheet->SetFileName( projectFileName.GetFullName() );
             screen->SetFileName( projectFileName.GetFullPath() );
 

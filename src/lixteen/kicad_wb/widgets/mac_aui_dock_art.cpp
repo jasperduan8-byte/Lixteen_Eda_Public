@@ -277,8 +277,7 @@ void LixteenAuiDockArt::DrawCaption(wxDC& aDc,
     else if (!dockRect.IsEmpty())
         rightLimit = std::min(rightLimit, dockRect.x - dip(4));
 
-    const wxFont capF = LixteenMakeUiFont(wxFONTWEIGHT_BOLD, 0.0);
-    aDc.SetFont(capF);
+    aDc.SetFont(m_captionFont.IsOk() ? m_captionFont : LixteenMakeUiFont(wxFONTWEIGHT_BOLD, 0.0));
     aDc.SetTextForeground(active ? pal.textPrimary : pal.textToolbarIdle);
 
     wxRect clipRect(textX, aRect.y, std::max(1, rightLimit - textX), aRect.height);

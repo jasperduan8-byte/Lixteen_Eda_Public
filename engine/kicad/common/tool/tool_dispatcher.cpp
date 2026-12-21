@@ -368,6 +368,16 @@ static bool isMouseClick( wxEventType type )
 }
 
 
+static bool isMouseButtonDownOrDClick( wxEventType type )
+{
+    return type == wxEVT_LEFT_DOWN || type == wxEVT_LEFT_DCLICK
+           || type == wxEVT_MIDDLE_DOWN || type == wxEVT_MIDDLE_DCLICK
+           || type == wxEVT_RIGHT_DOWN || type == wxEVT_RIGHT_DCLICK
+           || type == wxEVT_AUX1_DOWN || type == wxEVT_AUX1_DCLICK
+           || type == wxEVT_AUX2_DOWN || type == wxEVT_AUX2_DCLICK;
+}
+
+
 /**
  * Convert some special key codes to an equivalent.
  *
@@ -568,7 +578,7 @@ void TOOL_DISPATCHER::DispatchWxEvent( wxEvent& aEvent )
         }
     }
 
-    if( isMouseClick( type ) )
+    if( isMouseButtonDownOrDClick( type ) )
     {
         if( m_toolMgr->GetToolHolder() && m_toolMgr->GetToolHolder()->GetToolCanvas() &&
             !m_toolMgr->GetToolHolder()->GetToolCanvas()->HasFocus() )

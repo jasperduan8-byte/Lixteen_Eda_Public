@@ -105,6 +105,8 @@ private:
         int      compassHot = -1;  // 0=left, 1=float, 2=right
     };
 
+    void           invalidateSashCache() { m_sashCacheDirty = true; }
+    void           rebuildSashCacheIfNeeded();
     ManagedTarget* findTargetForWindow(wxWindow* aWin);
     bool           findSashForDescendant(wxWindow* aWin, const wxPoint& aScreenPt,
                                          ManagedTarget*& aOutTarget, SashHit& aOutHit);
@@ -137,6 +139,18 @@ private:
     LIXTEEN_WORKBENCH_HOST*    m_host = nullptr;
     wxWindow*                  m_workbenchFrame = nullptr;
     std::vector<ManagedTarget> m_targets;
+
+    // Fast O(1) screen-space sash bounding cache to avoid enumerating AUI panes on every
+    // WM_SETCURSOR / WM_MOUSEMOVE across the entire application.
+    struct CachedSashStrip
+    {
+        wxWindow* ownerWin = nullptr;
+        wxRect    hitScreenRect;
+    };
+    bool                         m_sashCacheDirty = true;
+    wxRect                       m_cachedSashUnionScreen;
+    std::vector<CachedSashStrip> m_cachedSashStrips;
+    std::chrono::steady_clock::time_point m_sashCacheBuiltAt{};
 
     // Hover tracking
     wxWindow* m_hotSashWin = nullptr;

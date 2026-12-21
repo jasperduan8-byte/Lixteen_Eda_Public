@@ -230,26 +230,56 @@ inline wxString WrapTextCjkPx(wxWindow* aWin, const wxFont& aFont, const wxStrin
         }
         else
         {
-            wxString curLine;
-            for (size_t i = 0; i < para.length(); ++i)
+            // O(L) single-call Win32 GetTextExtentExPointW prefix scan instead of O(L^2) per-char GetTextExtent!
+            wxArrayInt extents;
+            if (dc.GetPartialTextExtents(para, extents) && extents.size() == para.length())
             {
-                const wxUniChar ch   = para[i];
-                const wxString  cand = curLine + ch;
-                int cw = 0, chPx = 0;
-                dc.GetTextExtent(cand, &cw, &chPx);
-                if (cw > limitPx && !curLine.IsEmpty())
+                size_t lineStart   = 0;
+                int    baseExtent  = 0;
+                while (lineStart < para.length())
                 {
-                    out += curLine;
-                    out += wxS('\n');
-                    curLine.clear();
-                    if (ch != wxS(' ')) curLine += ch;
-                }
-                else
-                {
-                    curLine = cand;
+                    size_t i = lineStart;
+                    while (i < para.length() && (extents[i] - baseExtent) <= limitPx)
+                    {
+                        ++i;
+                    }
+                    if (i == lineStart)
+                    {
+                        ++i;  // Ensure progress even if a single glyph exceeds limitPx
+                    }
+                    if (lineStart > 0) out += wxS('\n');
+                    out += para.Mid(lineStart, i - lineStart);
+                    while (i < para.length() && para[i] == wxS(' '))
+                    {
+                        ++i;
+                    }
+                    lineStart  = i;
+                    baseExtent = (lineStart > 0) ? extents[lineStart - 1] : 0;
                 }
             }
-            if (!curLine.IsEmpty()) out += curLine;
+            else
+            {
+                wxString curLine;
+                for (size_t i = 0; i < para.length(); ++i)
+                {
+                    const wxUniChar ch   = para[i];
+                    const wxString  cand = curLine + ch;
+                    int cw = 0, chPx = 0;
+                    dc.GetTextExtent(cand, &cw, &chPx);
+                    if (cw > limitPx && !curLine.IsEmpty())
+                    {
+                        out += curLine;
+                        out += wxS('\n');
+                        curLine.clear();
+                        if (ch != wxS(' ')) curLine += ch;
+                    }
+                    else
+                    {
+                        curLine = cand;
+                    }
+                }
+                if (!curLine.IsEmpty()) out += curLine;
+            }
         }
 
         if (nl == wxString::npos) break;
@@ -330,7 +360,9 @@ inline void ToggleInspectorSectionSmooth(wxScrolledWindow* aScroll,
                                          wxWindow*         aCard,
                                          bool              aExpand)
 {
-    wxWindow* lockTarget = aOuterPanel ? aOuterPanel : static_cast<wxWindow*>(aScroll);
+    // Lock only the inner scroll container rather than aOuterPanel to avoid a full-dock
+    // Win32 RedrawWindow(RDW_ALLCHILDREN) storm across header, tabs, and sibling panes.
+    wxWindow* lockTarget = aScroll ? static_cast<wxWindow*>(aScroll) : aOuterPanel;
     std::unique_ptr<wxWindowUpdateLocker> lock;
     if (lockTarget && !lockTarget->IsBeingDeleted())
     {
@@ -344,7 +376,7 @@ inline void ToggleInspectorSectionSmooth(wxScrolledWindow* aScroll,
     {
         RefreshSequoiaVerticalScroll(aScroll);
     }
-    if (aOuterPanel)
+    else if (aOuterPanel)
     {
         aOuterPanel->Layout();
     }
@@ -1050,6 +1082,26 @@ inline RoundedInputBox MakeRoundedInput(wxWindow*             aParent,
     auto* shellPtr = box.shell;
     auto* ctrlPtr  = box.ctrl;
     auto* gripPtr  = box.resizeGrip;
+    if (!aReadOnly && shellPtr && ctrlPtr)
+    {
+        shellPtr->SetCursor(wxCursor(wxCURSOR_IBEAM));
+        shellPtr->Bind(wxEVT_LEFT_DOWN, [ctrlPtr](wxMouseEvent& e) {
+            if (ctrlPtr && !ctrlPtr->IsBeingDeleted())
+            {
+                ctrlPtr->SetFocus();
+                ctrlPtr->SetInsertionPointEnd();
+            }
+            e.Skip(false);
+        });
+        shellPtr->Bind(wxEVT_LEFT_DCLICK, [ctrlPtr](wxMouseEvent& e) {
+            if (ctrlPtr && !ctrlPtr->IsBeingDeleted())
+            {
+                ctrlPtr->SetFocus();
+                ctrlPtr->SelectAll();
+            }
+            e.Skip(false);
+        });
+    }
     ctrlPtr->Bind(wxEVT_SET_FOCUS, [shellPtr, ctrlPtr, gripPtr, aReadOnly](wxFocusEvent& e) {
         const SequoiaInspectorColors sc = GetSequoiaInspectorColors();
         const wxColour               bg = aReadOnly ? sc.inputReadOnlyBg : sc.inputFocusBg;

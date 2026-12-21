@@ -354,6 +354,8 @@ OPENGL_GAL::OPENGL_GAL( const KIGFX::VC_SETTINGS& aVcSettings, GAL_DISPLAY_OPTIO
         m_nonCachedManager( nullptr ),
         m_overlayManager( nullptr ),
         m_tempManager( nullptr ),
+        m_hintedTextManager( nullptr ),
+        m_overlayHintedTextManager( nullptr ),
         m_mainBuffer( 0 ),
         m_overlayBuffer( 0 ),
         m_tempBuffer( 0 ),
@@ -391,6 +393,15 @@ OPENGL_GAL::OPENGL_GAL( const KIGFX::VC_SETTINGS& aVcSettings, GAL_DISPLAY_OPTIO
     m_isInitialized = false;
     m_isGrouping = false;
     m_groupCounter = 0;
+    m_activeGroupId = 0;
+    m_hintedAtlasTexture = 0;
+    m_hintedAtlasSize = 2048;
+    m_hintedAtlasCursorX = 1;
+    m_hintedAtlasCursorY = 1;
+    m_hintedAtlasRowH = 0;
+    m_isHintedAtlasInitialized = false;
+    m_hintedAtlasResetPending = false;
+    m_isInsideBeginEndDrawing = false;
 
     // Connect the native cursor handler
     Connect( wxEVT_SET_CURSOR, wxSetCursorEventHandler( OPENGL_GAL::onSetNativeCursor ), nullptr,
@@ -449,6 +460,7 @@ OPENGL_GAL::OPENGL_GAL( const KIGFX::VC_SETTINGS& aVcSettings, GAL_DISPLAY_OPTIO
     ufm_minLinePixelWidth = -1;
     ufm_fontTexture = -1;
     ufm_fontTextureWidth = -1;
+    ufm_hintedFontTexture = -1;
     m_swapInterval  = 0;
 }
 
@@ -468,6 +480,13 @@ OPENGL_GAL::~OPENGL_GAL()
         gluDeleteTess( m_tesselator );
         ClearCache();
 
+        if( m_hintedAtlasTexture != 0 )
+        {
+            glDeleteTextures( 1, &m_hintedAtlasTexture );
+            m_hintedAtlasTexture = 0;
+            m_isHintedAtlasInitialized = false;
+        }
+
         delete m_compositor;
 
         if( m_isInitialized )
@@ -476,6 +495,8 @@ OPENGL_GAL::~OPENGL_GAL()
             delete m_nonCachedManager;
             delete m_overlayManager;
             delete m_tempManager;
+            delete m_hintedTextManager;
+            delete m_overlayHintedTextManager;
         }
 
         gl_mgr->UnlockCtx( m_glPrivContext );
@@ -605,6 +626,15 @@ VECTOR2D OPENGL_GAL::getScreenPixelSize() const
 }
 
 
+float OPENGL_GAL::computeEffectiveMinLinePixelWidth() const
+{
+    const double dpiScale =
+            std::clamp( std::max<double>( GetScaleFactor(), GetDPIScaleFactor() ), 1.0, 2.25 );
+    const float hidpiFloor = static_cast<float>( std::max( 1.0, std::floor( dpiScale + 0.35 ) ) );
+    return std::max( GetMinLineWidth(), hidpiFloor );
+}
+
+
 void OPENGL_GAL::BeginDrawing()
 {
 #ifdef KICAD_GAL_PROFILE
@@ -695,11 +725,15 @@ void OPENGL_GAL::BeginDrawing()
     m_nonCachedManager->Clear();
     m_overlayManager->Clear();
     m_tempManager->Clear();
+    m_hintedTextManager->Clear();
+    m_overlayHintedTextManager->Clear();
 
     m_cachedManager->BeginDrawing();
     m_nonCachedManager->BeginDrawing();
     m_overlayManager->BeginDrawing();
     m_tempManager->BeginDrawing();
+    m_hintedTextManager->BeginDrawing();
+    m_overlayHintedTextManager->BeginDrawing();
 
     if( !m_isBitmapFontInitialized )
     {
@@ -749,8 +783,11 @@ void OPENGL_GAL::BeginDrawing()
     renderingOffset.x *= screenPixelSize.x;
     renderingOffset.y *= screenPixelSize.y;
     m_shader->SetParameter( ufm_antialiasingOffset, renderingOffset );
-    m_shader->SetParameter( ufm_minLinePixelWidth, GetMinLineWidth() );
+    m_shader->SetParameter( ufm_minLinePixelWidth, computeEffectiveMinLinePixelWidth() );
     m_shader->Deactivate();
+
+    ensureHintedAtlasInitialized();
+    m_isInsideBeginEndDrawing = true;
 
     // Something between BeginDrawing and EndDrawing seems to depend on
     // this texture unit being active, but it does not assure it itself.
@@ -773,7 +810,7 @@ void OPENGL_GAL::SetMinLineWidth( float aLineWidth )
     if( m_shader && ufm_minLinePixelWidth != -1 )
     {
         m_shader->Use();
-        m_shader->SetParameter( ufm_minLinePixelWidth, aLineWidth );
+        m_shader->SetParameter( ufm_minLinePixelWidth, computeEffectiveMinLinePixelWidth() );
         m_shader->Deactivate();
     }
 }
@@ -801,6 +838,21 @@ void OPENGL_GAL::EndDrawing()
 
     cntEndCached.Start();
     m_cachedManager->EndDrawing();
+    {
+        // Flush screen-snapped hinted glyph quads AFTER cached/non-cached scene fills with
+        // GL_LEQUAL + read-only Z-buffer so adjacent glyphs in "100R" / "C1" / "NET2" at identical
+        // layerDepth never clip each other's shared pixel columns, while foreground layers still
+        // occlude text and translucent anti-aliased edges blend over true underlying fills.
+        GLboolean prevDepthMask = GL_TRUE;
+        GLint     prevDepthFunc = GL_LESS;
+        glGetBooleanv( GL_DEPTH_WRITEMASK, &prevDepthMask );
+        glGetIntegerv( GL_DEPTH_FUNC, &prevDepthFunc );
+        glDepthMask( GL_FALSE );
+        glDepthFunc( GL_LEQUAL );
+        m_hintedTextManager->EndDrawing();
+        glDepthFunc( prevDepthFunc );
+        glDepthMask( prevDepthMask );
+    }
     cntEndCached.Stop();
 
     cntEndOverlay.Start();
@@ -809,6 +861,17 @@ void OPENGL_GAL::EndDrawing()
         m_compositor->SetBuffer( m_overlayBuffer );
 
     m_overlayManager->EndDrawing();
+    {
+        GLboolean prevDepthMask = GL_TRUE;
+        GLint     prevDepthFunc = GL_LESS;
+        glGetBooleanv( GL_DEPTH_WRITEMASK, &prevDepthMask );
+        glGetIntegerv( GL_DEPTH_FUNC, &prevDepthFunc );
+        glDepthMask( GL_FALSE );
+        glDepthFunc( GL_LEQUAL );
+        m_overlayHintedTextManager->EndDrawing();
+        glDepthFunc( prevDepthFunc );
+        glDepthMask( prevDepthMask );
+    }
     cntEndOverlay.Stop();
 
     cntComposite.Start();
@@ -832,6 +895,7 @@ void OPENGL_GAL::EndDrawing()
     cntSwap.Stop();
 
     cntTotal.Stop();
+    m_isInsideBeginEndDrawing = false;
 
     KI_TRACE( traceGalProfile, "Timing: %s %s %s %s %s %s\n", cntTotal.to_string(),
               cntEndCached.to_string(), cntEndNoncached.to_string(), cntEndOverlay.to_string(),
@@ -846,7 +910,7 @@ bool OPENGL_GAL::GetScreenshot( wxImage& aDstImage )
 
     GAL_CONTEXT_LOCKER locker( this );
 
-    m_compositor->SetBuffer( m_mainBuffer );
+    m_compositor->BindBufferForReadback( m_mainBuffer );
 
     GLint viewport[4];
     glGetIntegerv( GL_VIEWPORT, viewport );
@@ -2166,6 +2230,10 @@ int OPENGL_GAL::BeginGroup()
     m_isGrouping = true;
 
     const unsigned int groupNumber = getNewGroupNumber();
+    m_activeGroupId                = groupNumber;
+    m_pendingGroupTextTris.clear();
+    m_textGroups[groupNumber].reset();
+    m_hintedGlyphGroups[groupNumber].clear();
     m_groups[groupNumber] = std::make_unique<VERTEX_ITEM>( *m_cachedManager );
 
     return static_cast<int>( groupNumber );
@@ -2175,17 +2243,122 @@ int OPENGL_GAL::BeginGroup()
 void OPENGL_GAL::EndGroup()
 {
     m_cachedManager->FinishItem();
+
+    if( !m_pendingGroupTextTris.empty() && m_activeGroupId < m_textGroups.size() )
+    {
+        auto textItem = std::make_unique<VERTEX_ITEM>( *m_cachedManager );
+        m_cachedManager->Shader( SHADER_NONE );
+        m_cachedManager->Reserve(
+                static_cast<unsigned int>( m_pendingGroupTextTris.size() * 3 ) );
+
+        for( const PendingGroupTextTri& tri : m_pendingGroupTextTris )
+        {
+            m_cachedManager->Color( tri.color );
+            m_cachedManager->Vertex( tri.a.x, tri.a.y, tri.depth );
+            m_cachedManager->Vertex( tri.b.x, tri.b.y, tri.depth );
+            m_cachedManager->Vertex( tri.c.x, tri.c.y, tri.depth );
+        }
+
+        m_cachedManager->FinishItem();
+        m_textGroups[m_activeGroupId] = std::move( textItem );
+        m_pendingGroupTextTris.clear();
+    }
+
     m_isGrouping = false;
 }
 
 
+namespace
+{
+constexpr GLint HINTED_FONT_TEXTURE_UNIT = 4;
+constexpr float SHADER_HINTED_FONT_MODE  = 12.0f;
+
+inline bool isIdentityMatrix4( const glm::mat4& aM )
+{
+    return std::abs( aM[0][0] - 1.0f ) < 1e-5f && std::abs( aM[1][1] - 1.0f ) < 1e-5f
+           && std::abs( aM[2][2] - 1.0f ) < 1e-5f && std::abs( aM[0][1] ) < 1e-5f
+           && std::abs( aM[1][0] ) < 1e-5f && std::abs( aM[3][0] ) < 1e-5f
+           && std::abs( aM[3][1] ) < 1e-5f;
+}
+} // namespace
+
+
 void OPENGL_GAL::DrawGroup( int aGroupNumber )
 {
-    if( aGroupNumber >= 0 && static_cast<size_t>( aGroupNumber ) < m_groups.size() )
+    if( aGroupNumber < 0 || static_cast<size_t>( aGroupNumber ) >= m_groups.size() )
+        return;
+
+    const size_t idx = static_cast<size_t>( aGroupNumber );
+
+    if( const VERTEX_ITEM* item = m_groups[idx].get() )
+        m_cachedManager->DrawItem( *item );
+
+    const VERTEX_ITEM* textItem = ( idx < m_textGroups.size() ) ? m_textGroups[idx].get() : nullptr;
+    const bool         hasHinted =
+            ( idx < m_hintedGlyphGroups.size() ) && !m_hintedGlyphGroups[idx].empty();
+
+    if( !hasHinted )
     {
-        if( const VERTEX_ITEM* item = m_groups[static_cast<size_t>( aGroupNumber )].get() )
-            m_cachedManager->DrawItem( *item );
+        if( textItem )
+            m_cachedManager->DrawItem( *textItem );
+        return;
     }
+
+    VERTEX_MANAGER* dynMgr = getActiveHintedTextManager();
+
+    const double sf          = std::max( 1.0, static_cast<double>( GetScaleFactor() ) );
+    const double worldPxSize = getWorldPixelSize() / sf;
+    const double axisSkew    = std::abs( m_worldScreenMatrix.m_data[0][1] )
+                               + std::abs( m_worldScreenMatrix.m_data[1][0] );
+    const double axisDiag    = std::abs( m_worldScreenMatrix.m_data[0][0] )
+                               + std::abs( m_worldScreenMatrix.m_data[1][1] );
+    const double maxScale    = std::max( axisSkew, axisDiag );
+    const bool   orthoView   =
+            ( maxScale > 0.0 )
+            && ( ( axisSkew < 1e-5 * maxScale ) || ( axisDiag < 1e-5 * maxScale ) );
+
+    if( m_isInsideBeginEndDrawing && dynMgr && m_currentManager && worldPxSize > 0.0 && orthoView
+        && isIdentityMatrix4( m_currentManager->GetTransformation() ) )
+    {
+        const double physPxPerIu = 1.0 / worldPxSize;
+        const auto&  glyphList   = m_hintedGlyphGroups[idx];
+
+        double maxCapPx = 0.0;
+        for( const HintedGlyphInstance& g : glyphList )
+            maxCapPx = std::max( maxCapPx, g.worldCapH * physPxPerIu );
+
+        if( maxCapPx >= 3.0 && maxCapPx <= 32.0 )
+        {
+            thread_local std::vector<const HintedAtlasEntry*> s_groupEntries;
+            s_groupEntries.clear();
+            s_groupEntries.reserve( glyphList.size() );
+
+            bool allReady = true;
+            for( const HintedGlyphInstance& g : glyphList )
+            {
+                const int emPxW = std::clamp( KiROUND( g.worldEmW * physPxPerIu ), 3, 64 );
+                const int emPxH = std::clamp( KiROUND( g.worldEmH * physPxPerIu ), 3, 64 );
+                const HintedAtlasEntry* entry = getOrUploadHintedAtlasGlyph(
+                        g.font, g.glyphIndex, emPxW, emPxH, g.supersub );
+                if( !entry )
+                {
+                    allReady = false;
+                    break;
+                }
+                s_groupEntries.push_back( entry );
+            }
+
+            if( allReady )
+            {
+                for( size_t gi = 0; gi < glyphList.size(); ++gi )
+                    emitHintedGlyphQuad( dynMgr, glyphList[gi], *s_groupEntries[gi], sf );
+                return;
+            }
+        }
+    }
+
+    if( textItem )
+        m_cachedManager->DrawItem( *textItem );
 }
 
 
@@ -2193,8 +2366,16 @@ void OPENGL_GAL::ChangeGroupColor( int aGroupNumber, const COLOR4D& aNewColor )
 {
     if( aGroupNumber >= 0 && static_cast<size_t>( aGroupNumber ) < m_groups.size() )
     {
-        if( const VERTEX_ITEM* item = m_groups[static_cast<size_t>( aGroupNumber )].get() )
+        const size_t idx = static_cast<size_t>( aGroupNumber );
+        if( const VERTEX_ITEM* item = m_groups[idx].get() )
             m_cachedManager->ChangeItemColor( *item, aNewColor );
+        if( idx < m_textGroups.size() && m_textGroups[idx] )
+            m_cachedManager->ChangeItemColor( *m_textGroups[idx], aNewColor );
+        if( idx < m_hintedGlyphGroups.size() )
+        {
+            for( HintedGlyphInstance& g : m_hintedGlyphGroups[idx] )
+                g.color = aNewColor;
+        }
     }
 }
 
@@ -2203,8 +2384,16 @@ void OPENGL_GAL::ChangeGroupDepth( int aGroupNumber, int aDepth )
 {
     if( aGroupNumber >= 0 && static_cast<size_t>( aGroupNumber ) < m_groups.size() )
     {
-        if( const VERTEX_ITEM* item = m_groups[static_cast<size_t>( aGroupNumber )].get() )
+        const size_t idx = static_cast<size_t>( aGroupNumber );
+        if( const VERTEX_ITEM* item = m_groups[idx].get() )
             m_cachedManager->ChangeItemDepth( *item, aDepth );
+        if( idx < m_textGroups.size() && m_textGroups[idx] )
+            m_cachedManager->ChangeItemDepth( *m_textGroups[idx], aDepth );
+        if( idx < m_hintedGlyphGroups.size() )
+        {
+            for( HintedGlyphInstance& g : m_hintedGlyphGroups[idx] )
+                g.layerDepth = static_cast<double>( aDepth );
+        }
     }
 }
 
@@ -2213,8 +2402,18 @@ void OPENGL_GAL::DeleteGroup( int aGroupNumber )
 {
     if( aGroupNumber >= 0 && static_cast<size_t>( aGroupNumber ) < m_groups.size() )
     {
-        auto& slot = m_groups[static_cast<size_t>( aGroupNumber )];
-        if( slot )
+        const size_t idx  = static_cast<size_t>( aGroupNumber );
+        auto&        slot = m_groups[idx];
+        const bool   hadText =
+                ( idx < m_textGroups.size() && m_textGroups[idx] != nullptr )
+                || ( idx < m_hintedGlyphGroups.size() && !m_hintedGlyphGroups[idx].empty() );
+
+        if( idx < m_textGroups.size() )
+            m_textGroups[idx].reset();
+        if( idx < m_hintedGlyphGroups.size() )
+            m_hintedGlyphGroups[idx].clear();
+
+        if( slot || hadText )
         {
             // Frees memory in the container as well
             slot.reset();
@@ -2229,6 +2428,9 @@ void OPENGL_GAL::ClearCache()
     m_bitmapCache = std::make_unique<GL_BITMAP_CACHE>();
 
     m_groups.clear();
+    m_textGroups.clear();
+    m_hintedGlyphGroups.clear();
+    m_pendingGroupTextTris.clear();
     m_freeGroupIds.clear();
     m_groupCounter = 0;
 
@@ -2962,6 +3164,8 @@ unsigned int OPENGL_GAL::getNewGroupNumber()
 
     const unsigned int nextId = static_cast<unsigned int>( m_groups.size() );
     m_groups.emplace_back();
+    m_textGroups.emplace_back();
+    m_hintedGlyphGroups.emplace_back();
     m_groupCounter = nextId + 1;
     return nextId;
 }
@@ -3122,16 +3326,20 @@ void OPENGL_GAL::init()
                     ? 2097152u
                     : 262144u;
 
-    m_cachedManager    = new VERTEX_MANAGER( true, cachedInitialVerts );
-    m_nonCachedManager = new VERTEX_MANAGER( false, 32768u );
-    m_overlayManager   = new VERTEX_MANAGER( false, 16384u );
-    m_tempManager      = new VERTEX_MANAGER( false, 8192u );
+    m_cachedManager            = new VERTEX_MANAGER( true, cachedInitialVerts );
+    m_nonCachedManager         = new VERTEX_MANAGER( false, 32768u );
+    m_overlayManager           = new VERTEX_MANAGER( false, 16384u );
+    m_tempManager              = new VERTEX_MANAGER( false, 8192u );
+    m_hintedTextManager        = new VERTEX_MANAGER( false, 65536u );
+    m_overlayHintedTextManager = new VERTEX_MANAGER( false, 8192u );
 
     // Make VBOs use shaders
     m_cachedManager->SetShader( *m_shader );
     m_nonCachedManager->SetShader( *m_shader );
     m_overlayManager->SetShader( *m_shader );
     m_tempManager->SetShader( *m_shader );
+    m_hintedTextManager->SetShader( *m_shader );
+    m_overlayHintedTextManager->SetShader( *m_shader );
 
     m_isInitialized = true;
 }
@@ -3142,6 +3350,7 @@ void OPENGL_GAL::setupShaderParameters()
     // Initialize shader uniform parameter locations
     ufm_fontTexture = m_shader->AddParameter( "u_fontTexture" );
     ufm_fontTextureWidth = m_shader->AddParameter( "u_fontTextureWidth" );
+    ufm_hintedFontTexture = m_shader->AddParameter( "u_hintedFontTexture" );
     ufm_worldPixelSize = m_shader->AddParameter( "u_worldPixelSize" );
     ufm_screenPixelSize = m_shader->AddParameter( "u_screenPixelSize" );
     ufm_pixelSizeMultiplier = m_shader->AddParameter( "u_pixelSizeMultiplier" );
@@ -3206,6 +3415,8 @@ void OPENGL_GAL::EnableDepthTest( bool aEnabled )
     m_cachedManager->EnableDepthTest( aEnabled );
     m_nonCachedManager->EnableDepthTest( aEnabled );
     m_overlayManager->EnableDepthTest( aEnabled );
+    m_hintedTextManager->EnableDepthTest( aEnabled );
+    m_overlayHintedTextManager->EnableDepthTest( aEnabled );
 }
 
 
@@ -3229,6 +3440,337 @@ void OPENGL_GAL::ComputeWorldScreenMatrix()
 }
 
 
+void OPENGL_GAL::ensureHintedAtlasInitialized()
+{
+    if( !m_isHintedAtlasInitialized )
+    {
+        GLint maxTexSize = 2048;
+        glGetIntegerv( GL_MAX_TEXTURE_SIZE, &maxTexSize );
+        m_hintedAtlasSize = std::clamp<int>( static_cast<int>( maxTexSize ), 1024, 2048 );
+
+        glActiveTexture( GL_TEXTURE0 + HINTED_FONT_TEXTURE_UNIT );
+        glGenTextures( 1, &m_hintedAtlasTexture );
+        glBindTexture( GL_TEXTURE_2D, m_hintedAtlasTexture );
+        glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+        glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+        glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+        glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+
+        std::vector<uint8_t> zeroInit(
+                static_cast<size_t>( m_hintedAtlasSize ) * m_hintedAtlasSize, 0 );
+        glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+        glTexImage2D( GL_TEXTURE_2D, 0, GL_R8, m_hintedAtlasSize, m_hintedAtlasSize, 0, GL_RED,
+                      GL_UNSIGNED_BYTE, zeroInit.data() );
+        checkGlError( "initializing hinted glyph atlas", __FILE__, __LINE__ );
+        glActiveTexture( GL_TEXTURE0 );
+
+        m_hintedAtlasMap.clear();
+        m_hintedAtlasCursorX      = 1;
+        m_hintedAtlasCursorY      = 1;
+        m_hintedAtlasRowH         = 0;
+        m_hintedAtlasResetPending = false;
+
+        if( m_shader && ufm_hintedFontTexture != -1 )
+        {
+            m_shader->Use();
+            m_shader->SetParameter( ufm_hintedFontTexture, (int) HINTED_FONT_TEXTURE_UNIT );
+            m_shader->Deactivate();
+        }
+
+        m_isHintedAtlasInitialized = true;
+        return;
+    }
+
+    if( m_hintedAtlasResetPending )
+    {
+        m_hintedAtlasMap.clear();
+        m_hintedAtlasCursorX      = 1;
+        m_hintedAtlasCursorY      = 1;
+        m_hintedAtlasRowH         = 0;
+        m_hintedAtlasResetPending = false;
+    }
+
+    glActiveTexture( GL_TEXTURE0 + HINTED_FONT_TEXTURE_UNIT );
+    glBindTexture( GL_TEXTURE_2D, m_hintedAtlasTexture );
+    glActiveTexture( GL_TEXTURE0 );
+}
+
+
+const OPENGL_GAL::HintedAtlasEntry* OPENGL_GAL::getOrUploadHintedAtlasGlyph(
+        const KIFONT::OUTLINE_FONT* aFont, uint32_t aGlyphIndex, int aEmPxW, int aEmPxH,
+        bool aSupersub )
+{
+    if( !aFont || !m_isHintedAtlasInitialized || m_hintedAtlasTexture == 0 )
+        return nullptr;
+
+    const HintedAtlasKey key{
+        aFont,
+        aGlyphIndex,
+        static_cast<uint16_t>( aEmPxW ),
+        static_cast<uint16_t>( aEmPxH ),
+        static_cast<uint8_t>( aSupersub ? 1 : 0 )
+    };
+
+    const auto it = m_hintedAtlasMap.find( key );
+    if( it != m_hintedAtlasMap.end() )
+        return &it->second;
+
+    const KIFONT::HintedGlyphBitmap* bmp =
+            aFont->GetHintedGlyph( aGlyphIndex, aEmPxW, aEmPxH, aSupersub );
+    if( !bmp )
+        return nullptr;
+
+    HintedAtlasEntry entry;
+    entry.width    = bmp->width;
+    entry.height   = bmp->height;
+    entry.bearingX = bmp->bearingX;
+    entry.bearingY = bmp->bearingY;
+
+    if( bmp->width <= 0 || bmp->height <= 0 || bmp->alpha.empty() )
+    {
+        entry.isEmpty       = true;
+        auto [insIt, added] = m_hintedAtlasMap.emplace( key, entry );
+        return &insIt->second;
+    }
+
+    if( m_hintedAtlasCursorX + bmp->width + 1 >= m_hintedAtlasSize )
+    {
+        m_hintedAtlasCursorX = 1;
+        m_hintedAtlasCursorY += m_hintedAtlasRowH + 1;
+        m_hintedAtlasRowH = 0;
+    }
+
+    if( m_hintedAtlasCursorY + bmp->height + 1 >= m_hintedAtlasSize )
+    {
+        // Defer full shelf reset to the start of the next frame so UV coordinates already queued
+        // in the current frame's VBO remain intact.
+        m_hintedAtlasResetPending = true;
+        return nullptr;
+    }
+
+    const int ax = m_hintedAtlasCursorX;
+    const int ay = m_hintedAtlasCursorY;
+    m_hintedAtlasCursorX += bmp->width + 1;
+    m_hintedAtlasRowH = std::max( m_hintedAtlasRowH, bmp->height );
+
+    glActiveTexture( GL_TEXTURE0 + HINTED_FONT_TEXTURE_UNIT );
+    glBindTexture( GL_TEXTURE_2D, m_hintedAtlasTexture );
+    glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+    glTexSubImage2D( GL_TEXTURE_2D, 0, ax, ay, bmp->width, bmp->height, GL_RED, GL_UNSIGNED_BYTE,
+                     bmp->alpha.data() );
+    glActiveTexture( GL_TEXTURE0 );
+
+    const float invAtlas = 1.0f / static_cast<float>( m_hintedAtlasSize );
+    entry.u0             = static_cast<float>( ax ) * invAtlas;
+    entry.v0             = static_cast<float>( ay ) * invAtlas;
+    entry.u1             = static_cast<float>( ax + bmp->width ) * invAtlas;
+    entry.v1             = static_cast<float>( ay + bmp->height ) * invAtlas;
+    entry.isEmpty        = false;
+
+    auto [insIt, added] = m_hintedAtlasMap.emplace( key, entry );
+    return &insIt->second;
+}
+
+
+bool OPENGL_GAL::emitHintedGlyphQuad( VERTEX_MANAGER* aMgr, const HintedGlyphInstance& aInst,
+                                      const HintedAtlasEntry& aEntry, double aScaleFactor )
+{
+    if( !aMgr )
+        return false;
+
+    if( aEntry.isEmpty || aEntry.width <= 0 || aEntry.height <= 0 )
+        return true;
+
+    const double ux = aInst.mirrored ? -1.0 : 1.0;
+    VECTOR2D     wDirX( ux, 0.0 );
+    VECTOR2D     wDirY( 0.0, 1.0 );
+    if( aInst.rotQuarter == 1 )
+    {
+        wDirX = VECTOR2D( 0.0, -ux );
+        wDirY = VECTOR2D( 1.0, 0.0 );
+    }
+    else if( aInst.rotQuarter == 2 )
+    {
+        wDirX = VECTOR2D( -ux, 0.0 );
+        wDirY = VECTOR2D( 0.0, -1.0 );
+    }
+    else if( aInst.rotQuarter == 3 )
+    {
+        wDirX = VECTOR2D( 0.0, ux );
+        wDirY = VECTOR2D( -1.0, 0.0 );
+    }
+
+    auto snapAxisUnit = []( double dx, double dy ) -> VECTOR2D
+    {
+        if( std::abs( dx ) >= std::abs( dy ) )
+            return VECTOR2D( dx >= 0.0 ? 1.0 : -1.0, 0.0 );
+        return VECTOR2D( 0.0, dy >= 0.0 ? 1.0 : -1.0 );
+    };
+
+    const VECTOR2D eX = snapAxisUnit(
+            m_worldScreenMatrix.m_data[0][0] * wDirX.x + m_worldScreenMatrix.m_data[0][1] * wDirX.y,
+            m_worldScreenMatrix.m_data[1][0] * wDirX.x + m_worldScreenMatrix.m_data[1][1] * wDirX.y );
+    const VECTOR2D eY = snapAxisUnit(
+            m_worldScreenMatrix.m_data[0][0] * wDirY.x + m_worldScreenMatrix.m_data[0][1] * wDirY.y,
+            m_worldScreenMatrix.m_data[1][0] * wDirY.x + m_worldScreenMatrix.m_data[1][1] * wDirY.y );
+
+    const VECTOR2D anchorPhys =
+            ( m_worldScreenMatrix * VECTOR2D( aInst.worldAnchorX, aInst.worldAnchorY ) )
+            * aScaleFactor;
+    const VECTOR2D snapAnchor( std::floor( anchorPhys.x + 0.5 ), std::floor( anchorPhys.y + 0.5 ) );
+
+    const VECTOR2D originPx = snapAnchor + eX * static_cast<double>( aEntry.bearingX )
+                              - eY * static_cast<double>( aEntry.bearingY );
+    const VECTOR2D stepW    = eX * static_cast<double>( aEntry.width );
+    const VECTOR2D stepH    = eY * static_cast<double>( aEntry.height );
+
+    const VECTOR2D c00 = originPx;
+    const VECTOR2D c10 = originPx + stepW;
+    const VECTOR2D c11 = originPx + stepW + stepH;
+    const VECTOR2D c01 = originPx + stepH;
+
+    // Fast screen-space frustum cull for individual glyphs of large offscreen IC banks
+    const double physW = m_screenSize.x * aScaleFactor;
+    const double physH = m_screenSize.y * aScaleFactor;
+    const double minX  = std::min( { c00.x, c10.x, c11.x, c01.x } );
+    const double maxX  = std::max( { c00.x, c10.x, c11.x, c01.x } );
+    const double minY  = std::min( { c00.y, c10.y, c11.y, c01.y } );
+    const double maxY  = std::max( { c00.y, c10.y, c11.y, c01.y } );
+    if( maxX < -2.0 || minX > physW + 2.0 || maxY < -2.0 || minY > physH + 2.0 )
+        return true;
+
+    const double   invSf = 1.0 / aScaleFactor;
+    const VECTOR2D p00   = m_screenWorldMatrix * ( c00 * invSf );
+    const VECTOR2D p10   = m_screenWorldMatrix * ( c10 * invSf );
+    const VECTOR2D p11   = m_screenWorldMatrix * ( c11 * invSf );
+    const VECTOR2D p01   = m_screenWorldMatrix * ( c01 * invSf );
+
+    aMgr->Reserve( 6 );
+    aMgr->Color( aInst.color.r, aInst.color.g, aInst.color.b, aInst.color.a );
+
+    aMgr->Shader( SHADER_HINTED_FONT_MODE, aEntry.u0, aEntry.v0 );
+    aMgr->Vertex( p00.x, p00.y, aInst.layerDepth );
+
+    aMgr->Shader( SHADER_HINTED_FONT_MODE, aEntry.u1, aEntry.v0 );
+    aMgr->Vertex( p10.x, p10.y, aInst.layerDepth );
+
+    aMgr->Shader( SHADER_HINTED_FONT_MODE, aEntry.u1, aEntry.v1 );
+    aMgr->Vertex( p11.x, p11.y, aInst.layerDepth );
+
+    aMgr->Shader( SHADER_HINTED_FONT_MODE, aEntry.u0, aEntry.v0 );
+    aMgr->Vertex( p00.x, p00.y, aInst.layerDepth );
+
+    aMgr->Shader( SHADER_HINTED_FONT_MODE, aEntry.u1, aEntry.v1 );
+    aMgr->Vertex( p11.x, p11.y, aInst.layerDepth );
+
+    aMgr->Shader( SHADER_HINTED_FONT_MODE, aEntry.u0, aEntry.v1 );
+    aMgr->Vertex( p01.x, p01.y, aInst.layerDepth );
+
+    return true;
+}
+
+
+VERTEX_MANAGER* OPENGL_GAL::getActiveHintedTextManager() const
+{
+    switch( m_currentTarget )
+    {
+    case TARGET_CACHED:
+    case TARGET_NONCACHED:
+        return m_hintedTextManager;
+    case TARGET_OVERLAY:
+        return m_overlayHintedTextManager;
+    case TARGET_TEMP:
+    default:
+        return nullptr;
+    }
+}
+
+
+bool OPENGL_GAL::AcceptsHintedOutlineGlyphs() const
+{
+    if( !m_currentManager || m_currentTarget == TARGET_TEMP
+        || !isIdentityMatrix4( m_currentManager->GetTransformation() ) )
+    {
+        return false;
+    }
+
+    if( m_isGrouping )
+        return ( m_currentTarget == TARGET_CACHED && m_currentManager == m_cachedManager );
+
+    return m_isInsideBeginEndDrawing && m_isHintedAtlasInitialized
+           && ( getActiveHintedTextManager() != nullptr );
+}
+
+
+void OPENGL_GAL::EmitHintedOutlineGlyph( const KIFONT::HintedGlyphQuadDesc& aDesc,
+                                         const VECTOR2D*                    aFallbackTris,
+                                         size_t                             aFallbackTriVertCount )
+{
+    if( aDesc.font && AcceptsHintedOutlineGlyphs() )
+    {
+        HintedGlyphInstance inst;
+        inst.font         = aDesc.font;
+        inst.glyphIndex   = aDesc.glyphIndex;
+        inst.rotQuarter   = aDesc.rotQuarter;
+        inst.mirrored     = aDesc.mirrored;
+        inst.supersub     = aDesc.supersub;
+        inst.worldAnchorX = aDesc.worldAnchorX;
+        inst.worldAnchorY = aDesc.worldAnchorY;
+        inst.worldCapH    = aDesc.worldCapH;
+        inst.worldEmW     = aDesc.worldEmW;
+        inst.worldEmH     = aDesc.worldEmH;
+        inst.layerDepth   = m_layerDepth;
+        inst.color        = m_fillColor;
+
+        if( m_isGrouping && m_activeGroupId < m_hintedGlyphGroups.size() )
+        {
+            m_hintedGlyphGroups[m_activeGroupId].push_back( inst );
+            if( aFallbackTris && aFallbackTriVertCount >= 3 )
+            {
+                const size_t usable = aFallbackTriVertCount - ( aFallbackTriVertCount % 3 );
+                m_pendingGroupTextTris.reserve( m_pendingGroupTextTris.size() + usable / 3 );
+                for( size_t i = 0; i < usable; i += 3 )
+                {
+                    m_pendingGroupTextTris.push_back( PendingGroupTextTri{
+                            aFallbackTris[i], aFallbackTris[i + 1], aFallbackTris[i + 2],
+                            m_layerDepth, m_fillColor } );
+                }
+            }
+            return;
+        }
+
+        if( !m_isGrouping && m_isInsideBeginEndDrawing )
+        {
+            VERTEX_MANAGER* textMgr = getActiveHintedTextManager();
+            if( textMgr )
+            {
+                const double sf          = std::max( 1.0, static_cast<double>( GetScaleFactor() ) );
+                const double worldPxSize = getWorldPixelSize() / sf;
+                if( worldPxSize > 0.0 )
+                {
+                    const double physPxPerIu = 1.0 / worldPxSize;
+                    const double capPx       = inst.worldCapH * physPxPerIu;
+                    if( capPx >= 3.0 && capPx <= 32.0 )
+                    {
+                        const int emPxW = std::clamp( KiROUND( inst.worldEmW * physPxPerIu ), 3, 64 );
+                        const int emPxH = std::clamp( KiROUND( inst.worldEmH * physPxPerIu ), 3, 64 );
+                        if( const HintedAtlasEntry* entry = getOrUploadHintedAtlasGlyph(
+                                    inst.font, inst.glyphIndex, emPxW, emPxH, inst.supersub ) )
+                        {
+                            if( emitHintedGlyphQuad( textMgr, inst, *entry, sf ) )
+                                return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if( aFallbackTris && aFallbackTriVertCount >= 3 )
+        DrawTriangles( aFallbackTris, aFallbackTriVertCount );
+}
+
+
 void OPENGL_GAL::DrawGlyph( const KIFONT::GLYPH& aGlyph, int aNth, int aTotal )
 {
     if( aGlyph.IsStroke() )
@@ -3240,6 +3782,24 @@ void OPENGL_GAL::DrawGlyph( const KIFONT::GLYPH& aGlyph, int aNth, int aTotal )
     else if( aGlyph.IsOutline() )
     {
         const auto& outlineGlyph = static_cast<const KIFONT::OUTLINE_GLYPH&>( aGlyph );
+
+        KIFONT::HintedGlyphQuadDesc desc;
+        if( AcceptsHintedOutlineGlyphs()
+            && KIFONT::OUTLINE_FONT::LookupOutlineGlyphMeta( &outlineGlyph, desc ) )
+        {
+            thread_local std::vector<VECTOR2D> s_glyphTris;
+            s_glyphTris.clear();
+            outlineGlyph.Triangulate(
+                    [&]( const VECTOR2D& aPt1, const VECTOR2D& aPt2, const VECTOR2D& aPt3 )
+                    {
+                        s_glyphTris.push_back( aPt1 );
+                        s_glyphTris.push_back( aPt2 );
+                        s_glyphTris.push_back( aPt3 );
+                    } );
+
+            EmitHintedOutlineGlyph( desc, s_glyphTris.data(), s_glyphTris.size() );
+            return;
+        }
 
         m_currentManager->Shader( SHADER_NONE );
         m_currentManager->Color( m_fillColor );
@@ -3317,6 +3877,82 @@ void OPENGL_GAL::DrawGlyphs( const std::vector<std::unique_ptr<KIFONT::GLYPH>>& 
     }
     else if( allGlyphsAreOutline )
     {
+        if( AcceptsHintedOutlineGlyphs() )
+        {
+            thread_local std::vector<VECTOR2D> s_glyphTris;
+            int                                fallbackTriCount = 0;
+            bool                               anyUnhandled     = false;
+
+            for( const std::unique_ptr<KIFONT::GLYPH>& glyph : aGlyphs )
+            {
+                const auto& outlineGlyph = static_cast<const KIFONT::OUTLINE_GLYPH&>( *glyph );
+                if( outlineGlyph.TriangulatedPolyCount() == 0 )
+                    continue;
+
+                KIFONT::HintedGlyphQuadDesc desc;
+                if( KIFONT::OUTLINE_FONT::LookupOutlineGlyphMeta( &outlineGlyph, desc ) )
+                {
+                    s_glyphTris.clear();
+                    for( unsigned int i = 0; i < outlineGlyph.TriangulatedPolyCount(); ++i )
+                    {
+                        const SHAPE_POLY_SET::TRIANGULATED_POLYGON* polygon =
+                                outlineGlyph.TriangulatedPolygon( i );
+                        s_glyphTris.reserve( s_glyphTris.size() + polygon->GetTriangleCount() * 3 );
+                        for( size_t j = 0; j < polygon->GetTriangleCount(); ++j )
+                        {
+                            VECTOR2I a, b, c;
+                            polygon->GetTriangle( j, a, b, c );
+                            s_glyphTris.emplace_back( a.x, a.y );
+                            s_glyphTris.emplace_back( b.x, b.y );
+                            s_glyphTris.emplace_back( c.x, c.y );
+                        }
+                    }
+
+                    EmitHintedOutlineGlyph( desc, s_glyphTris.data(), s_glyphTris.size() );
+                }
+                else
+                {
+                    anyUnhandled = true;
+                    for( unsigned int i = 0; i < outlineGlyph.TriangulatedPolyCount(); ++i )
+                        fallbackTriCount += outlineGlyph.TriangulatedPolygon( i )->GetTriangleCount();
+                }
+            }
+
+            if( !anyUnhandled )
+                return;
+
+            if( fallbackTriCount > 0 )
+            {
+                m_currentManager->Shader( SHADER_NONE );
+                m_currentManager->Color( m_fillColor );
+                m_currentManager->Reserve( 3 * fallbackTriCount );
+
+                for( const std::unique_ptr<KIFONT::GLYPH>& glyph : aGlyphs )
+                {
+                    const auto& outlineGlyph = static_cast<const KIFONT::OUTLINE_GLYPH&>( *glyph );
+                    KIFONT::HintedGlyphQuadDesc dummy;
+                    if( KIFONT::OUTLINE_FONT::LookupOutlineGlyphMeta( &outlineGlyph, dummy ) )
+                        continue;
+
+                    for( unsigned int i = 0; i < outlineGlyph.TriangulatedPolyCount(); ++i )
+                    {
+                        const SHAPE_POLY_SET::TRIANGULATED_POLYGON* polygon =
+                                outlineGlyph.TriangulatedPolygon( i );
+                        for( size_t j = 0; j < polygon->GetTriangleCount(); ++j )
+                        {
+                            VECTOR2I a, b, c;
+                            polygon->GetTriangle( j, a, b, c );
+                            m_currentManager->Vertex( a.x, a.y, m_layerDepth );
+                            m_currentManager->Vertex( b.x, b.y, m_layerDepth );
+                            m_currentManager->Vertex( c.x, c.y, m_layerDepth );
+                        }
+                    }
+                }
+            }
+
+            return;
+        }
+
         // Optimized path for outline fonts that pre-reserves glyph triangles.
         int triangleCount = 0;
 

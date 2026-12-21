@@ -17,6 +17,7 @@
 #include <wx/filename.h>
 #include <wx/graphics.h>
 #include <wx/sizer.h>
+#include <wx/weakref.h>
 
 #include <algorithm>
 #include <cmath>
@@ -1003,10 +1004,18 @@ LIXTEEN_CONTEXT_TOOLBAR::LIXTEEN_CONTEXT_TOOLBAR(wxWindow* aParent, LIXTEEN_WORK
     m_accountBtn->SetOnClick([this]()
     {
         if (!m_host || !m_accountBtn) return;
-        m_accountBtn->SetActive(true);
-        lixteen::wb::ShowLixteenCloudAccountPopover(m_accountBtn, m_host);
-        m_accountBtn->SetActive(false);
-        SyncChromeState(false);
+        wxWeakRef<LIXTEEN_CONTEXT_TOOLBAR> weakSelf(this);
+        const bool opened = lixteen::wb::ShowLixteenCloudAccountPopover(
+            m_accountBtn, m_host,
+            [weakSelf]()
+            {
+                if (auto* self = weakSelf.get())
+                {
+                    if (self->m_accountBtn) self->m_accountBtn->SetActive(false);
+                    self->SyncChromeState(false);
+                }
+            });
+        m_accountBtn->SetActive(opened);
     });
     utilRow->Add(m_accountBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(2));
 
@@ -1234,7 +1243,7 @@ bool LIXTEEN_CONTEXT_TOOLBAR::SetDocumentContext(lixteen::workbench::DocumentKin
     m_lastQuickPartsPref = wantQuickPref;
     m_contextInitialized = true;
     updateContextVisibility();
-    updateResponsiveCompactMode(GetClientSize().x, true);
+    updateResponsiveCompactMode(GetClientSize().x, false);
     if (!aDeferParentAuiUpdate)
     {
         SyncChromeState(true);
@@ -2728,7 +2737,9 @@ void LIXTEEN_CONTEXT_TOOLBAR::showAppearanceMenu(MacToolbarButton* aAnchor)
             wxString::FromUTF8("高画质"),
             wxString::FromUTF8("软渲染"),
         };
-        perfSeg.segmentIndex    = std::clamp(static_cast<int>(gMode), 0, 3);
+        perfSeg.segmentIndex    = (gMode == LIXTEEN_GRAPHICS_PERF_MODE::CUSTOM)
+                                      ? -1
+                                      : std::clamp(static_cast<int>(gMode), 0, 3);
         perfSeg.segmentSubtitle = wxString::FromUTF8(eff.summaryZh);
         perfSeg.onSegmentChanged = [h = m_host](int aIdx) -> wxString
         {

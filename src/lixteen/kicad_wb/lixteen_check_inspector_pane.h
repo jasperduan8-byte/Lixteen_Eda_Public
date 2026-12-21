@@ -7,6 +7,7 @@
 #include <lixteen_theme_bridge.h>
 
 #include <wx/panel.h>
+#include <wx/timer.h>
 
 #include <optional>
 #include <string>
@@ -121,6 +122,7 @@ private:
     int                                                m_displayedViolationCount = 0;
     int                                                m_lastResponsiveW         = -1;
     int                                                m_responsiveTier          = 0;
+    wxTimer                                            m_filterDebounceTimer;
 };
 
 }  // namespace lixteen::wb

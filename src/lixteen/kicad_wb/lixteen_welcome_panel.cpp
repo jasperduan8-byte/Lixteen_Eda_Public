@@ -25,6 +25,7 @@
 #include <wx/stattext.h>
 #include <wx/utils.h>
 #include <wx/vlbox.h>
+#include <wx/weakref.h>
 #include <wx/wrapsizer.h>
 
 #include <algorithm>
@@ -49,17 +50,33 @@ public:
         {
             return false;
         }
-        const wxFileName fn(aFilenames[0]);
-        const wxString   ext = fn.GetExt().Lower();
-        if (ext == wxS("kicad_pro") || ext == wxS("pro"))
+        if (aFilenames.GetCount() == 1)
         {
-            if (KICAD_MANAGER_FRAME* mgr = m_host->ManagerFrame())
+            const wxFileName fn(aFilenames[0]);
+            const wxString   ext = fn.GetExt().Lower();
+            if (!wxDirExists(aFilenames[0]) && (ext == wxS("kicad_pro") || ext == wxS("pro")))
             {
-                mgr->LoadProject(fn);
-                return true;
+                if (KICAD_MANAGER_FRAME* mgr = m_host->ManagerFrame())
+                {
+                    mgr->LoadProject(fn);
+                    return true;
+                }
+            }
+            m_host->ImportExternalDesign(std::filesystem::path(aFilenames[0].wc_str()), {}, false);
+            return true;
+        }
+
+        LIXTEEN_WORKBENCH_HOST::ExternalImportRequest req;
+        req.source_paths.reserve(aFilenames.GetCount());
+        for (const wxString& item : aFilenames)
+        {
+            if (!item.IsEmpty())
+            {
+                req.source_paths.emplace_back(item.wc_str());
             }
         }
-        m_host->ImportExternalDesign(std::filesystem::path(aFilenames[0].wc_str()), {}, false);
+        req.open_editors = false;
+        m_host->ImportExternalDesignBatch(req);
         return true;
     }
 
@@ -466,10 +483,18 @@ LIXTEEN_WELCOME_PANEL::LIXTEEN_WELCOME_PANEL(wxWindow* aParent, LIXTEEN_WORKBENC
     m_cloudAccountBtn->SetOnClick([this]()
     {
         if (!m_host || !m_cloudAccountBtn) return;
-        m_cloudAccountBtn->SetActive(true);
-        lixteen::wb::ShowLixteenCloudAccountPopover(m_cloudAccountBtn, m_host);
-        m_cloudAccountBtn->SetActive(false);
-        RefreshWelcomeState();
+        wxWeakRef<LIXTEEN_WELCOME_PANEL> weakSelf(this);
+        const bool opened = lixteen::wb::ShowLixteenCloudAccountPopover(
+            m_cloudAccountBtn, m_host,
+            [weakSelf]()
+            {
+                if (auto* self = weakSelf.get())
+                {
+                    if (self->m_cloudAccountBtn) self->m_cloudAccountBtn->SetActive(false);
+                    self->RefreshWelcomeState();
+                }
+            });
+        m_cloudAccountBtn->SetActive(opened);
     });
     heroRow->Add(m_cloudAccountBtn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(10));
 

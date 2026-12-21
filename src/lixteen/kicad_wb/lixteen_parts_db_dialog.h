@@ -6,8 +6,10 @@
 #include "lixteen/library/parts_database.h"
 
 #include <wx/dialog.h>
+#include <wx/timer.h>
 
 #include <atomic>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -134,6 +136,9 @@ private:
     void selectVisualTab(int aVisualIndex);
     void syncVisualTabSelection();
     void updateActiveTabLayout();
+    void ensureActiveTabPopulated();
+    void scheduleSearchRefresh(std::uint32_t aMaskBit, bool aImmediate = false);
+    void flushPendingSearchRefresh();
 
     // Header actions & modals
     void openImportNewMenu();
@@ -241,6 +246,10 @@ private:
     std::string             m_initialFpid;
     std::string                   m_pickerResultFpid;
     bool                          m_pickerFallbackNative = false;
+    bool                          m_symTabPopulated      = false;
+    bool                          m_partsTabPopulated    = false;
+    wxTimer                       m_searchDebounceTimer;
+    std::uint32_t                 m_pendingSearchMask = 0;
     std::shared_ptr<UiAliveState> m_uiAlive = std::make_shared<UiAliveState>();
     std::atomic<bool>             m_quoteBusy{false};
     bool                          m_webModalActive = false;
@@ -322,6 +331,7 @@ private:
     bool                                  m_fpHas3dOnly = false;
     std::string                           m_fpSortMode;
     std::string                           m_selectedFpId;
+    library::FootprintComponentFilterSpec m_fpCompFilter;
 
     MacCardPanel*                        m_fpSearchCard = nullptr;
     wxPanel*                             m_fpSearchIcon = nullptr;
@@ -333,7 +343,12 @@ private:
     MacSegmentedControl*                 m_fpDensitySeg = nullptr;
     wxPanel*                             m_fpFacetRowPanel = nullptr;
     wxWrapSizer*                         m_fpFacetRowSizer = nullptr;
+    MacToolbarButton*                    m_fpCompKindBtn = nullptr;
+    MacToolbarButton*                    m_fpFamilyBtn = nullptr;
+    std::vector<MacToolbarButton*>       m_fpDynFacetBtns;
+    std::vector<library::FacetGroup>     m_fpActiveFacets;
     MacToolbarButton*                    m_fpHintPinBtn = nullptr;
+    MacToolbarButton*                    m_fpResetBtn = nullptr;
     MacCardPanel*                        m_fpListCard = nullptr;
     FootprintListBox*                    m_fpListBox = nullptr;
     MacCardPanel*                        m_fpInspCard = nullptr;
@@ -417,6 +432,12 @@ private:
     MacCardPanel*            m_paramFilterCard = nullptr;
     wxPanel*                 m_dynFilterPanel = nullptr;
     wxWrapSizer*             m_dynFilterSizer = nullptr;
+    std::vector<MacToolbarButton*>   m_partDynFacetBtns;
+    std::vector<library::FacetGroup> m_partActiveFacets;
+    MacToolbarButton*        m_partSourceBtn = nullptr;
+    MacToolbarButton*        m_partStockBtn = nullptr;
+    MacToolbarButton*        m_partReuseChipBtn = nullptr;
+    MacToolbarButton*        m_partResetBtn = nullptr;
     MacStatusBadge*          m_partMatchBadge = nullptr;
     MacToolbarButton*        m_partNativeSymBtn = nullptr;
     MacCardPanel*            m_partListCard = nullptr;

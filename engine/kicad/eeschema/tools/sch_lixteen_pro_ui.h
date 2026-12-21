@@ -99,22 +99,22 @@ public:
         m_unitCap->SetForegroundColour( m_pal.subText );
         row1->Add( m_unitCap, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP( 6 ) );
 
-        m_unitChoice = new wxChoice( root, wxID_ANY, wxDefaultPosition, FromDIP( wxSize( 58, 24 ) ) );
+        m_unitChoice = new wxChoice( root, wxID_ANY, wxDefaultPosition, FromDIP( wxSize( 68, 25 ) ) );
         row1->Add( m_unitChoice, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP( 3 ) );
 
         auto makeBtn = [&]( const char* aTxt, const char* aTip, int aMinW ) -> wxButton*
         {
             auto* b = new wxButton( root, wxID_ANY, wxString::FromUTF8( aTxt ), wxDefaultPosition,
-                                    FromDIP( wxSize( aMinW, 24 ) ), wxBORDER_SIMPLE );
+                                    FromDIP( wxSize( aMinW, 25 ) ), wxBORDER_SIMPLE );
             b->SetBackgroundColour( m_pal.bg );
             b->SetForegroundColour( m_pal.text );
             b->SetToolTip( wxString::FromUTF8( aTip ) );
             return b;
         };
 
-        wxButton* btnRot   = makeBtn( "↻", "旋转 90° (Space / R)", 26 );
-        wxButton* btnMir   = makeBtn( "⇄", "水平翻转 (X)", 26 );
-        wxButton* btnProps = makeBtn( "属性", "完整器件属性对话框", 42 );
+        wxButton* btnRot   = makeBtn( "↻", "旋转 90° (Space / R)", 30 );
+        wxButton* btnMir   = makeBtn( "⇄", "水平翻转 (X)", 30 );
+        wxButton* btnProps = makeBtn( "属性", "完整器件属性对话框", 54 );
         wxButton* btnClose = new wxButton( root, wxID_ANY, wxS( "×" ), wxDefaultPosition,
                                            FromDIP( wxSize( 24, 24 ) ), wxBORDER_NONE );
         btnClose->SetBackgroundColour( m_pal.bg );
@@ -133,6 +133,10 @@ public:
         m_presetPanel->SetSizer( m_presetSizer );
         outer->Add( m_presetPanel, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP( 4 ) );
         m_presetPanel->Hide();
+
+        LixteenApplyUiFontToWindowTree( root );
+        badgeLbl->SetFont( badgeLbl->GetFont().Bold() );
+        btnProps->SetMinSize( wxSize( std::max( FromDIP( 54 ), btnProps->GetBestSize().x + FromDIP( 10 ) ), FromDIP( 25 ) ) );
 
         root->SetSizer( outer );
         auto* frameSizer = new wxBoxSizer( wxVERTICAL );
@@ -163,9 +167,28 @@ public:
                 m_callbacks.onFootprintChanged( m_fpCtrl->GetValue().Trim( true ).Trim( false ) );
         } );
 
-        auto bindReturn = [this]( wxTextCtrl* aCtrl )
+        auto fireSymCancelOnce = [this]()
+        {
+            if( m_cancelDispatched )
+                return;
+            m_cancelDispatched = true;
+            ReturnFocusToCanvas();
+            if( m_callbacks.onCancel )
+                m_callbacks.onCancel();
+        };
+
+        auto bindReturn = [this, fireSymCancelOnce]( wxTextCtrl* aCtrl )
         {
             aCtrl->Bind( wxEVT_TEXT_ENTER, [this]( wxCommandEvent& ) { ReturnFocusToCanvas(); } );
+            aCtrl->Bind( wxEVT_KEY_DOWN, [fireSymCancelOnce]( wxKeyEvent& aEvt )
+            {
+                if( aEvt.GetKeyCode() == WXK_ESCAPE )
+                {
+                    fireSymCancelOnce();
+                    return;
+                }
+                aEvt.Skip();
+            } );
         };
         bindReturn( m_refCtrl );
         bindReturn( m_valCtrl );
@@ -195,19 +218,17 @@ public:
             if( m_callbacks.onOpenFullProps )
                 m_callbacks.onOpenFullProps();
         } );
-        btnClose->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
+        btnClose->Bind( wxEVT_BUTTON, [fireSymCancelOnce]( wxCommandEvent& )
         {
-            if( m_callbacks.onCancel )
-                m_callbacks.onCancel();
+            fireSymCancelOnce();
         } );
 
-        Bind( wxEVT_CHAR_HOOK, [this]( wxKeyEvent& aEvt )
+        Bind( wxEVT_CHAR_HOOK, [this, fireSymCancelOnce]( wxKeyEvent& aEvt )
         {
             const int code = aEvt.GetKeyCode();
             if( code == WXK_ESCAPE )
             {
-                if( m_callbacks.onCancel )
-                    m_callbacks.onCancel();
+                fireSymCancelOnce();
                 return;
             }
             if( code == WXK_RETURN || code == WXK_NUMPAD_ENTER )
@@ -391,6 +412,7 @@ private:
     wxPanel*         m_presetPanel = nullptr;
     wxBoxSizer*      m_presetSizer = nullptr;
     bool             m_suppress = false;
+    bool             m_cancelDispatched = false;
 };
 
 // ============================================================================
@@ -449,7 +471,7 @@ public:
         sizes.Add( wxS( "100 mil" ) );
         sizes.Add( wxS( "140 mil" ) );
         m_sizeMils = { 50, 65, 80, 100, 140 };
-        m_sizeChoice = new wxChoice( root, wxID_ANY, wxDefaultPosition, FromDIP( wxSize( 74, 24 ) ), sizes );
+        m_sizeChoice = new wxChoice( root, wxID_ANY, wxDefaultPosition, FromDIP( wxSize( 96, 25 ) ), sizes );
         int selIdx = 0;
         for( size_t i = 0; i < m_sizeMils.size(); ++i )
         {
@@ -468,7 +490,7 @@ public:
         sizer->Add( m_boldCheck, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP( 6 ) );
 
         wxButton* btnRot = new wxButton( root, wxID_ANY, wxString::FromUTF8( "↻" ), wxDefaultPosition,
-                                         FromDIP( wxSize( 26, 24 ) ), wxBORDER_SIMPLE );
+                                         FromDIP( wxSize( 30, 25 ) ), wxBORDER_SIMPLE );
         btnRot->SetBackgroundColour( m_pal.bg );
         btnRot->SetForegroundColour( m_pal.text );
         btnRot->SetToolTip( wxString::FromUTF8( "旋转 90° (Space)" ) );
@@ -487,6 +509,12 @@ public:
         btnClose->SetBackgroundColour( m_pal.bg );
         btnClose->SetForegroundColour( m_pal.subText );
         sizer->Add( btnClose, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 5 ) );
+
+        LixteenApplyUiFontToWindowTree( root );
+        badgeLbl->SetFont( badgeLbl->GetFont().Bold() );
+        LixteenSetWindowFontRole( hint, LIXTEEN_FONT_ROLE::CAPTION );
+        m_sizeChoice->SetMinSize( wxSize( std::max( FromDIP( 96 ), m_sizeChoice->GetBestSize().x + FromDIP( 16 ) ), FromDIP( 25 ) ) );
+        m_boldCheck->SetMinSize( wxSize( m_boldCheck->GetBestSize().x + FromDIP( 16 ), -1 ) );
 
         root->SetSizer( sizer );
         auto* fs = new wxBoxSizer( wxVERTICAL );
@@ -523,25 +551,49 @@ public:
             fireStyle();
             ReturnFocusToCanvas();
         } );
+        auto fireTxtCancelOnce = [this]()
+        {
+            if( m_cancelDispatched )
+                return;
+            m_cancelDispatched = true;
+            ReturnFocusToCanvas();
+            if( OnCancel )
+                OnCancel();
+        };
+
+        m_textCtrl->Bind( wxEVT_KEY_DOWN, [this, fireTxtCancelOnce]( wxKeyEvent& aEvt )
+        {
+            const int code = aEvt.GetKeyCode();
+            if( code == WXK_ESCAPE )
+            {
+                fireTxtCancelOnce();
+                return;
+            }
+            if( code == WXK_TAB )
+            {
+                ReturnFocusToCanvas();
+                return;
+            }
+            aEvt.Skip();
+        } );
+
         btnRot->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
         {
             if( OnRotate )
                 OnRotate();
             ReturnFocusToCanvas();
         } );
-        btnClose->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
+        btnClose->Bind( wxEVT_BUTTON, [fireTxtCancelOnce]( wxCommandEvent& )
         {
-            if( OnCancel )
-                OnCancel();
+            fireTxtCancelOnce();
         } );
 
-        Bind( wxEVT_CHAR_HOOK, [this]( wxKeyEvent& aEvt )
+        Bind( wxEVT_CHAR_HOOK, [this, fireTxtCancelOnce]( wxKeyEvent& aEvt )
         {
             const int code = aEvt.GetKeyCode();
             if( code == WXK_ESCAPE )
             {
-                if( OnCancel )
-                    OnCancel();
+                fireTxtCancelOnce();
                 return;
             }
             if( code == WXK_RETURN || code == WXK_NUMPAD_ENTER || code == WXK_TAB )
@@ -637,6 +689,7 @@ private:
     wxChoice*        m_sizeChoice = nullptr;
     wxCheckBox*      m_boldCheck = nullptr;
     std::vector<int> m_sizeMils;
+    bool             m_cancelDispatched = false;
 };
 
 inline InPlaceEditResult ShowInPlaceTextEditor( SCH_EDIT_FRAME* aFrame, SCH_TEXT* aText )

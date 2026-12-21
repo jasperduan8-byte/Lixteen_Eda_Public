@@ -40,9 +40,12 @@
 #include <gal/opengl/noncached_container.h>
 #include <gal/opengl/opengl_compositor.h>
 #include <gal/hidpi_gl_canvas.h>
+#include <font/outline_font.h>
 
+#include <cstdint>
 #include <unordered_map>
 #include <memory>
+#include <vector>
 #include <wx/event.h>
 
 #ifndef CALLBACK
@@ -70,7 +73,7 @@ class GL_BITMAP_CACHE;
  * and quads. The purpose is to provide a fast graphics interface, that takes advantage of modern
  * graphics card GPUs. All methods here benefit thus from the hardware acceleration.
  */
-class GAL_API OPENGL_GAL : public GAL, public HIDPI_GL_CANVAS
+class GAL_API OPENGL_GAL : public GAL, public HIDPI_GL_CANVAS, public KIFONT::HINTED_TEXT_SINK
 {
 public:
     /**
@@ -175,6 +178,12 @@ public:
     bool SupportsDirectTriangles() const override { return true; }
 
     void DrawTriangles( const VECTOR2D* aVertices, size_t aVertexCount ) override;
+
+    bool AcceptsHintedOutlineGlyphs() const override;
+
+    void EmitHintedOutlineGlyph( const KIFONT::HintedGlyphQuadDesc& aDesc,
+                                 const VECTOR2D*                    aFallbackTris,
+                                 size_t                             aFallbackTriVertCount ) override;
 
     /// @copydoc GAL::DrawCurve()
     void DrawCurve( const VECTOR2D& startPoint, const VECTOR2D& controlPointA,
@@ -358,8 +367,88 @@ private:
     typedef std::vector<std::unique_ptr<VERTEX_ITEM>> GROUPS_TABLE;
 
     GROUPS_TABLE              m_groups;         ///< Direct-indexed VBO group table (O(1) DrawGroup)
+    GROUPS_TABLE              m_textGroups;     ///< Vector triangle fallback VBO items for orthogonal text
     std::vector<unsigned int> m_freeGroupIds;   ///< Recycled group IDs for O(1) allocation
     unsigned int              m_groupCounter;   ///< Legacy counter kept for reset tracking
+    unsigned int              m_activeGroupId;  ///< Group currently open between BeginGroup/EndGroup
+
+    struct HintedGlyphInstance
+    {
+        const KIFONT::OUTLINE_FONT* font         = nullptr;
+        uint32_t                    glyphIndex   = 0;
+        uint8_t                     rotQuarter   = 0;
+        bool                        mirrored     = false;
+        bool                        supersub     = false;
+        double                      worldAnchorX = 0.0;
+        double                      worldAnchorY = 0.0;
+        double                      worldCapH    = 0.0;
+        double                      worldEmW     = 0.0;
+        double                      worldEmH     = 0.0;
+        double                      layerDepth   = 0.0;
+        COLOR4D                     color;
+    };
+
+    struct PendingGroupTextTri
+    {
+        VECTOR2D a;
+        VECTOR2D b;
+        VECTOR2D c;
+        double   depth = 0.0;
+        COLOR4D  color;
+    };
+
+    struct HintedAtlasKey
+    {
+        const KIFONT::OUTLINE_FONT* font       = nullptr;
+        uint32_t                    glyphIndex = 0;
+        uint16_t                    emPxW      = 0;
+        uint16_t                    emPxH      = 0;
+        uint8_t                     flags      = 0;
+
+        bool operator==( const HintedAtlasKey& aOther ) const
+        {
+            return font == aOther.font && glyphIndex == aOther.glyphIndex
+                   && emPxW == aOther.emPxW && emPxH == aOther.emPxH && flags == aOther.flags;
+        }
+    };
+
+    struct HintedAtlasKeyHash
+    {
+        std::size_t operator()( const HintedAtlasKey& aKey ) const noexcept
+        {
+            std::size_t h = reinterpret_cast<std::uintptr_t>( aKey.font ) >> 4;
+            h ^= static_cast<std::size_t>( aKey.glyphIndex ) * 2654435761ULL;
+            h ^= ( static_cast<std::size_t>( aKey.emPxW ) << 16 )
+                 | static_cast<std::size_t>( aKey.emPxH );
+            h ^= ( static_cast<std::size_t>( aKey.flags ) << 29 );
+            return h;
+        }
+    };
+
+    struct HintedAtlasEntry
+    {
+        float u0       = 0.0f;
+        float v0       = 0.0f;
+        float u1       = 0.0f;
+        float v1       = 0.0f;
+        int   width    = 0;
+        int   height   = 0;
+        int   bearingX = 0;
+        int   bearingY = 0;
+        bool  isEmpty  = false;
+    };
+
+    std::vector<std::vector<HintedGlyphInstance>> m_hintedGlyphGroups;
+    std::vector<PendingGroupTextTri>              m_pendingGroupTextTris;
+    GLuint                                        m_hintedAtlasTexture;
+    int                                           m_hintedAtlasSize;
+    int                                           m_hintedAtlasCursorX;
+    int                                           m_hintedAtlasCursorY;
+    int                                           m_hintedAtlasRowH;
+    bool                                          m_isHintedAtlasInitialized;
+    bool                                          m_hintedAtlasResetPending;
+    bool                                          m_isInsideBeginEndDrawing;
+    std::unordered_map<HintedAtlasKey, HintedAtlasEntry, HintedAtlasKeyHash> m_hintedAtlasMap;
     VERTEX_MANAGER*         m_currentManager;   ///< Currently used VERTEX_MANAGER (for storing
                                                 ///< VERTEX_ITEMs).
     VERTEX_MANAGER*         m_cachedManager;    ///< Container for storing cached VERTEX_ITEMs
@@ -368,6 +457,8 @@ private:
 
     /// Container for storing temp (diff mode) VERTEX_ITEMs
     VERTEX_MANAGER*         m_tempManager;
+    VERTEX_MANAGER*         m_hintedTextManager;        ///< Post-scene hinted text quads (no Z-write self-occlusion)
+    VERTEX_MANAGER*         m_overlayHintedTextManager; ///< Overlay-target hinted text quads
 
     // Framebuffer & compositing
     OPENGL_COMPOSITOR*      m_compositor;       ///< Handles multiple rendering targets
@@ -396,6 +487,7 @@ private:
     GLint                   ufm_minLinePixelWidth;
     GLint                   ufm_fontTexture;
     GLint                   ufm_fontTextureWidth;
+    GLint                   ufm_hintedFontTexture;
 
     /// wx cursor showing the current native cursor.
     WX_CURSOR_TYPE          m_currentwxCursor;
@@ -607,6 +699,19 @@ private:
     double getWorldPixelSize() const;
 
     VECTOR2D getScreenPixelSize() const;
+
+    float computeEffectiveMinLinePixelWidth() const;
+
+    void ensureHintedAtlasInitialized();
+
+    const HintedAtlasEntry* getOrUploadHintedAtlasGlyph( const KIFONT::OUTLINE_FONT* aFont,
+                                                         uint32_t aGlyphIndex, int aEmPxW,
+                                                         int aEmPxH, bool aSupersub );
+
+    bool emitHintedGlyphQuad( VERTEX_MANAGER* aMgr, const HintedGlyphInstance& aInst,
+                              const HintedAtlasEntry& aEntry, double aScaleFactor );
+
+    VERTEX_MANAGER* getActiveHintedTextManager() const;
 
     /**
      * Set up the shader parameters for OpenGL rendering.

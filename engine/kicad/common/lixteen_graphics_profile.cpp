@@ -16,6 +16,8 @@ namespace
 {
 
 std::atomic<int>             g_graphicsPerfMode{ static_cast<int>( LIXTEEN_GRAPHICS_PERF_MODE::AUTO ) };
+std::atomic<int>             g_customCanvasType{ 1 }; // 1=GAL_TYPE_OPENGL, 2=GAL_TYPE_CAIRO
+std::atomic<int>             g_customAa2dMode{ 2 };   // 0=AA_NONE, 1=AA_FAST, 2=AA_HIGHQUALITY
 std::mutex                   g_gpuInfoMutex;
 std::once_flag               g_gpuProbeOnce;
 LIXTEEN_GPU_HARDWARE_INFO    g_gpuInfo;
@@ -150,6 +152,8 @@ LIXTEEN_GRAPHICS_PERF_MODE LixteenGraphicsPerfModeFromKey( const std::string& aK
         return LIXTEEN_GRAPHICS_PERF_MODE::HIGH_QUALITY;
     if( k == "software" || k == "cairo" || k == "compat" )
         return LIXTEEN_GRAPHICS_PERF_MODE::SOFTWARE;
+    if( k == "custom" || k == "manual" )
+        return LIXTEEN_GRAPHICS_PERF_MODE::CUSTOM;
     return LIXTEEN_GRAPHICS_PERF_MODE::AUTO;
 }
 
@@ -161,6 +165,7 @@ std::string LixteenGraphicsPerfModeKey( LIXTEEN_GRAPHICS_PERF_MODE aMode )
     case LIXTEEN_GRAPHICS_PERF_MODE::SMOOTH:       return "smooth";
     case LIXTEEN_GRAPHICS_PERF_MODE::HIGH_QUALITY: return "high_quality";
     case LIXTEEN_GRAPHICS_PERF_MODE::SOFTWARE:     return "software";
+    case LIXTEEN_GRAPHICS_PERF_MODE::CUSTOM:       return "custom";
     case LIXTEEN_GRAPHICS_PERF_MODE::AUTO:
     default:                                       return "auto";
     }
@@ -174,6 +179,7 @@ std::string LixteenGraphicsPerfModeDisplayName( LIXTEEN_GRAPHICS_PERF_MODE aMode
     case LIXTEEN_GRAPHICS_PERF_MODE::SMOOTH:       return "核显流畅";
     case LIXTEEN_GRAPHICS_PERF_MODE::HIGH_QUALITY: return "高画质";
     case LIXTEEN_GRAPHICS_PERF_MODE::SOFTWARE:     return "软渲染";
+    case LIXTEEN_GRAPHICS_PERF_MODE::CUSTOM:       return "自定义";
     case LIXTEEN_GRAPHICS_PERF_MODE::AUTO:
     default:                                       return "自动";
     }
@@ -301,6 +307,21 @@ LIXTEEN_EFFECTIVE_GRAPHICS_PROFILE LixteenResolveEffectiveGraphicsProfile(
         p.summaryZh         = "生效：Cairo 软件渲染 · 零独显依赖";
         return p;
 
+    case LIXTEEN_GRAPHICS_PERF_MODE::CUSTOM:
+    {
+        const int cType = ( g_customCanvasType.load( std::memory_order_relaxed ) == 2 ) ? 2 : 1;
+        const int rawAa = g_customAa2dMode.load( std::memory_order_relaxed );
+        const int aa2d  = ( rawAa <= 0 ) ? 0 : ( rawAa >= 2 ? 2 : 1 );
+        p.canvasType        = cType;
+        p.aa2dMode          = aa2d;
+        p.aa3dMode          = ( cType == 2 || aa2d == 0 ) ? 0 : ( aa2d == 1 ? 1 : 2 );
+        p.disable3dAaOnMove = ( cType == 2 || aa2d <= 1 );
+        const char* engStr  = ( cType == 2 ) ? "Cairo 软件兼容" : "OpenGL 硬件加速";
+        const char* aaStr   = ( aa2d == 0 ) ? "关闭抗锯齿" : ( aa2d == 1 ? "快速抗锯齿" : "高品质抗锯齿" );
+        p.summaryZh         = std::string( "自定义：" ) + engStr + " · " + aaStr;
+        return p;
+    }
+
     case LIXTEEN_GRAPHICS_PERF_MODE::AUTO:
     default:
         if( aDetectedTier == LIXTEEN_GPU_TIER::DISCRETE )
@@ -379,11 +400,28 @@ LIXTEEN_GRAPHICS_PERF_MODE LixteenGetGraphicsPerfMode()
 {
     const int raw = g_graphicsPerfMode.load( std::memory_order_relaxed );
     if( raw < static_cast<int>( LIXTEEN_GRAPHICS_PERF_MODE::AUTO )
-        || raw > static_cast<int>( LIXTEEN_GRAPHICS_PERF_MODE::SOFTWARE ) )
+        || raw > static_cast<int>( LIXTEEN_GRAPHICS_PERF_MODE::CUSTOM ) )
     {
         return LIXTEEN_GRAPHICS_PERF_MODE::AUTO;
     }
     return static_cast<LIXTEEN_GRAPHICS_PERF_MODE>( raw );
+}
+
+
+void LixteenSetCustomGraphicsOverride( int aCanvasType, int aAa2dMode )
+{
+    const int cType = ( aCanvasType == 2 ) ? 2 : 1;
+    const int aa2d  = ( aAa2dMode <= 0 ) ? 0 : ( aAa2dMode >= 2 ? 2 : 1 );
+    g_customCanvasType.store( cType, std::memory_order_relaxed );
+    g_customAa2dMode.store( aa2d, std::memory_order_relaxed );
+}
+
+
+void LixteenGetCustomGraphicsOverride( int& aOutCanvasType, int& aOutAa2dMode )
+{
+    aOutCanvasType = ( g_customCanvasType.load( std::memory_order_relaxed ) == 2 ) ? 2 : 1;
+    const int raw  = g_customAa2dMode.load( std::memory_order_relaxed );
+    aOutAa2dMode   = ( raw <= 0 ) ? 0 : ( raw >= 2 ? 2 : 1 );
 }
 
 

@@ -253,6 +253,15 @@ BOARD_DESIGN_SETTINGS::BOARD_DESIGN_SETTINGS( JSON_SETTINGS* aParent, const std:
     m_trackWidthIndex = 0;
     m_diffPairIndex = 0;
 
+    // Built-in JLCPCB manufacturable standard via presets (drill-diameter: 8-12, 10-16, 12-20 mil).
+    // Slot 0 is always the sentinel {0, 0} meaning "use netclass default".
+    m_ViasDimensionsList = {
+        VIA_DIMENSION( 0, 0 ),
+        VIA_DIMENSION( pcbIUScale.MilsToIU( 12 ), pcbIUScale.MilsToIU( 8 ) ),
+        VIA_DIMENSION( pcbIUScale.MilsToIU( 16 ), pcbIUScale.MilsToIU( 10 ) ),
+        VIA_DIMENSION( pcbIUScale.MilsToIU( 20 ), pcbIUScale.MilsToIU( 12 ) ),
+    };
+
     // Parameters stored in JSON in the project file
 
     // NOTE: Previously, BOARD_DESIGN_SETTINGS stored the basic board layer information (layer

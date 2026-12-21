@@ -548,7 +548,7 @@ public:
         diagRow->Add(m_viaDiag, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
 
         auto* dimCol = new wxBoxSizer(wxVERTICAL);
-        auto addDimInp = [&](const char* lbl, const char* tip, RoundedInputBox& outInp, const char* jsonKey, bool withPreset) {
+        auto addDimInp = [&](const char* lbl, const char* tip, RoundedInputBox& outInp, const char* jsonKey, int presetKind) {
             auto* cap = makeCardMuted(propCard, lbl, 7);
             cap->SetToolTip(wxString::FromUTF8(tip));
             dimCol->Add(cap, 0, wxBOTTOM, FromDIP(1));
@@ -567,7 +567,20 @@ public:
             m_inputs.push_back(outInp);
             r->Add(outInp.shell, 1, wxALIGN_CENTER_VERTICAL);
 
-            if (withPreset)
+            if (presetKind == 1)
+            {
+                m_viaPresetBtn = new MacToolbarButton(propCard, wxID_ANY, wxEmptyString,
+                                                      MacIconId::None, MacButtonVariant::Capsule);
+                m_viaPresetBtn->SetHasDropdown(true);
+                m_viaPresetBtn->SetMinHeightDip(23);
+                m_viaPresetBtn->SetMinSize(FromDIP(wxSize(25, 23)));
+                m_viaPresetBtn->SetToolTip(wxString::FromUTF8("从板级规则与嘉立创默认预设选择过孔孔径"));
+                m_viaPresetBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+                    openViaPresetMenu();
+                });
+                r->Add(m_viaPresetBtn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(3));
+            }
+            else if (presetKind == 2)
             {
                 m_widthPresetBtn = new MacToolbarButton(propCard, wxID_ANY, wxEmptyString,
                                                         MacIconId::None, MacButtonVariant::Capsule);
@@ -580,11 +593,11 @@ public:
                 });
                 r->Add(m_widthPresetBtn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(3));
             }
-            dimCol->Add(r, 0, wxEXPAND | wxBOTTOM, withPreset ? 0 : FromDIP(4));
+            dimCol->Add(r, 0, wxEXPAND | wxBOTTOM, (presetKind == 2) ? 0 : FromDIP(4));
         };
-        addDimInp("过孔外径", "Via Diameter",  m_viaDInput,  "via_diameter_mm", false);
-        addDimInp("过孔钻孔", "Via Hole Size", m_viaHInput,  "via_drill_mm",    false);
-        addDimInp("走线宽度", "Track / Diff Width", m_widthInput, "track_width_mm", true);
+        addDimInp("过孔外径", "Via Diameter（右侧 ▾ 可快选规则/嘉立创过孔）", m_viaDInput,  "via_diameter_mm", 1);
+        addDimInp("过孔钻孔", "Via Hole Size",                              m_viaHInput,  "via_drill_mm",    0);
+        addDimInp("走线宽度", "Track / Diff Width",                         m_widthInput, "track_width_mm",  2);
         diagRow->Add(dimCol, 1, wxEXPAND | wxALIGN_CENTER_VERTICAL);
         propSz->Add(diagRow, 0, wxEXPAND | wxBOTTOM, FromDIP(7));
 
@@ -617,7 +630,23 @@ public:
         m_diffRowPanel->Hide();
         propSz->Add(m_diffRowPanel, 0, wxEXPAND | wxBOTTOM, FromDIP(7));
 
-        auto* vtRow = new wxBoxSizer(wxHORIZONTAL);
+        // Quick Via Preset Strip (JLCPCB defaults 12-20 / 10-16 / 8-12 mil + board rule presets)
+        auto* viaPreHdr = new wxBoxSizer(wxHORIZONTAL);
+        viaPreHdr->Add(makeCardMuted(propCard, "快捷过孔 (钻孔-外径)", 7), 1, wxALIGN_CENTER_VERTICAL);
+        viaPreHdr->Add(makeCardMuted(propCard, "嘉立创 / 规则", 7), 0, wxALIGN_CENTER_VERTICAL);
+        propSz->Add(viaPreHdr, 0, wxEXPAND | wxBOTTOM, FromDIP(4));
+
+        m_viaQuickPanel = new wxPanel(propCard, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+        m_viaQuickPanel->SetName(wxS("LixteenSkipTheme"));
+        m_viaQuickSizer = new wxFlexGridSizer(0, 3, FromDIP(4), FromDIP(4));
+        m_viaQuickSizer->AddGrowableCol(0, 1);
+        m_viaQuickSizer->AddGrowableCol(1, 1);
+        m_viaQuickSizer->AddGrowableCol(2, 1);
+        m_viaQuickPanel->SetSizer(m_viaQuickSizer);
+        m_presetVias = defaultJlcViaPresets();
+        rebuildViaQuickChips();
+        propSz->Add(m_viaQuickPanel, 0, wxEXPAND | wxBOTTOM, FromDIP(7));
+
         m_viaTypeSeg = new MacSegmentedControl(propCard, wxID_ANY, {
             {MacIconId::None, wxString::FromUTF8("通孔"),   wxEmptyString},
             {MacIconId::None, wxString::FromUTF8("盲埋孔"), wxEmptyString},
@@ -625,24 +654,35 @@ public:
         });
         m_viaTypeSeg->SetUseParentBg(true);
         m_viaTypeSeg->SetAccentHighlight(true);
+        m_viaTypeSeg->SetProportionalSegments(true);
         m_viaTypeSeg->SetSegmentMetricsDip(32, 24);
-        m_viaTypeSeg->SetFlexibleWidth(true, 84);
+        m_viaTypeSeg->SetFlexibleWidth(true, 96);
         m_viaTypeSeg->SetOnChanged([this](int aIdx) {
             const char* vt = (aIdx == 1) ? "blind" : (aIdx == 2 ? "micro" : "through");
             sendRoutingPatch({{"via_type", vt}});
         });
         m_segs.push_back(m_viaTypeSeg);
-        vtRow->Add(m_viaTypeSeg, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+        propSz->Add(m_viaTypeSeg, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
 
-        m_placeViaBtn = new MacToolbarButton(propCard, wxID_ANY, wxString::FromUTF8("打孔 V"),
-                                             MacIconId::None, MacButtonVariant::Capsule);
-        m_placeViaBtn->SetMinSize(FromDIP(wxSize(46, 22)));
-        m_placeViaBtn->SetMinHeightDip(22);
+        auto* viaActRow = new wxBoxSizer(wxHORIZONTAL);
+        m_placeViaBtn = new MacToolbarButton(propCard, wxID_ANY, wxString::FromUTF8("放置过孔 (V)"),
+                                             MacIconId::None, MacButtonVariant::QuickChip);
+        m_placeViaBtn->SetMinHeightDip(26);
+        m_placeViaBtn->SetToolTip(wxString::FromUTF8("布线时立即打孔换层（快捷键 V / 双击 / 小键盘 *）"));
         m_placeViaBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
             sendRoutingPatch({{"action", "place_via"}});
         });
-        vtRow->Add(m_placeViaBtn, 0, wxALIGN_CENTER_VERTICAL);
-        propSz->Add(vtRow, 0, wxEXPAND);
+        viaActRow->Add(m_placeViaBtn, 1, wxEXPAND | wxRIGHT, FromDIP(5));
+
+        m_viaRulesBtn = new MacToolbarButton(propCard, wxID_ANY, wxString::FromUTF8("过孔规则..."),
+                                             MacIconId::None, MacButtonVariant::Capsule);
+        m_viaRulesBtn->SetMinHeightDip(26);
+        m_viaRulesBtn->SetToolTip(wxString::FromUTF8("打开电路板设置 → 预设尺寸，新增或管理自定义过孔孔径预设"));
+        m_viaRulesBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            openViaRulesDialog();
+        });
+        viaActRow->Add(m_viaRulesBtn, 0, wxALIGN_CENTER_VERTICAL);
+        propSz->Add(viaActRow, 0, wxEXPAND);
 
         // Card 3: Interactive Routing Options (AD Layout: Label + Hotkey Right, Geometric Corner Bar, Clean Checkboxes)
         wxBoxSizer* optSz = nullptr;
@@ -833,14 +873,43 @@ public:
             }
         }
 
+        if (r.contains("preset_vias") && r["preset_vias"].is_array())
+        {
+            const std::string vsig = r["preset_vias"].dump();
+            if (vsig != m_lastViaPresetSig)
+            {
+                m_lastViaPresetSig = vsig;
+                m_presetVias.clear();
+                for (const auto& vp : r["preset_vias"])
+                {
+                    if (!vp.is_object()) continue;
+                    ViaPresetItem item;
+                    item.dMm        = vp.value("diameter_mm", 0.0);
+                    item.hMm        = vp.value("drill_mm", 0.0);
+                    item.label      = vp.value("label", std::string());
+                    item.fromRule   = (vp.value("source", std::string()) == "rule");
+                    item.builtinJlc = vp.value("builtin_jlc", false);
+                    if (item.dMm > 0.05 && item.hMm > 0.02)
+                        m_presetVias.push_back(std::move(item));
+                }
+                if (m_presetVias.empty())
+                    m_presetVias = defaultJlcViaPresets();
+                rebuildViaQuickChips();
+                layoutChanged = true;
+            }
+        }
+
         const double viaD = r.value("via_diameter_mm", 0.6);
         const double viaH = r.value("via_drill_mm", 0.3);
         const double trkW = isDiff ? r.value("diff_width_mm", r.value("track_width_mm", 0.2))
                                    : r.value("track_width_mm", 0.2);
         const double dGap = r.value("diff_gap_mm", 0.15);
         const double dVGap = r.value("diff_via_gap_mm", dGap);
+        m_currentViaD     = viaD;
+        m_currentViaH     = viaH;
         m_currentTrackW   = trkW;
         if (m_viaDiag) m_viaDiag->SetMetrics(viaD, viaH, trkW);
+        syncActiveViaQuickChips();
 
         auto setNum = [this](wxTextCtrl* c, double mm) {
             if (!c || wxWindow::FindFocus() == c) return;
@@ -904,8 +973,19 @@ public:
             m_subLbl->SetBackgroundColour(c.chromeBg);
         }
         if (m_exitBtn) { m_exitBtn->SetBackgroundColour(c.chromeBg); m_exitBtn->ApplyTheme(aDark); }
+        if (m_viaPresetBtn) { m_viaPresetBtn->SetBackgroundColour(c.cardBg); m_viaPresetBtn->ApplyTheme(aDark); }
         if (m_widthPresetBtn) { m_widthPresetBtn->SetBackgroundColour(c.cardBg); m_widthPresetBtn->ApplyTheme(aDark); }
         if (m_placeViaBtn) { m_placeViaBtn->SetBackgroundColour(c.cardBg); m_placeViaBtn->ApplyTheme(aDark); }
+        if (m_viaRulesBtn) { m_viaRulesBtn->SetBackgroundColour(c.cardBg); m_viaRulesBtn->ApplyTheme(aDark); }
+        if (m_viaQuickPanel) m_viaQuickPanel->SetBackgroundColour(c.cardBg);
+        for (const auto& qb : m_viaQuickBtns)
+        {
+            if (qb.btn)
+            {
+                qb.btn->SetBackgroundColour(c.cardBg);
+                qb.btn->ApplyTheme(aDark);
+            }
+        }
         if (m_layerBtn) m_layerBtn->ApplyTheme(aDark);
         if (m_cornerBar) m_cornerBar->ApplyTheme(aDark);
         if (m_viaDiag) m_viaDiag->ApplyTheme(aDark);
@@ -941,6 +1021,143 @@ public:
     }
 
 private:
+    struct ViaPresetItem
+    {
+        double      dMm        = 0.5080;
+        double      hMm        = 0.3048;
+        std::string label;
+        bool        fromRule   = false;
+        bool        builtinJlc = false;
+    };
+
+    struct ViaQuickChip
+    {
+        MacToolbarButton* btn = nullptr;
+        double            dMm = 0.0;
+        double            hMm = 0.0;
+    };
+
+    static std::vector<ViaPresetItem> defaultJlcViaPresets()
+    {
+        return {
+            {0.5080, 0.3048, "12-20", false, true},
+            {0.4064, 0.2540, "10-16", false, true},
+            {0.3048, 0.2032, "8-12",  false, true},
+        };
+    }
+
+    static bool viaMatches(double aD1, double aH1, double aD2, double aH2)
+    {
+        return std::abs(aD1 - aD2) <= 0.012 && std::abs(aH1 - aH2) <= 0.012;
+    }
+
+    static std::string formatViaShortLabel(const ViaPresetItem& aItem)
+    {
+        if (!aItem.label.empty())
+            return aItem.label;
+        const double hMil = aItem.hMm / 0.0254;
+        const double dMil = aItem.dMm / 0.0254;
+        char buf[48]{};
+        if (std::abs(hMil - std::round(hMil)) < 0.15 && std::abs(dMil - std::round(dMil)) < 0.15)
+            std::snprintf(buf, sizeof(buf), "%.0f-%.0f", std::round(hMil), std::round(dMil));
+        else
+            std::snprintf(buf, sizeof(buf), "%.2f/%.2f", aItem.hMm, aItem.dMm);
+        return std::string(buf);
+    }
+
+    void rebuildViaQuickChips()
+    {
+        if (!m_viaQuickPanel || !m_viaQuickSizer) return;
+        const SequoiaInspectorColors c = GetSequoiaInspectorColors();
+        m_viaQuickPanel->Freeze();
+        m_viaQuickSizer->Clear(true);
+        m_viaQuickBtns.clear();
+
+        const size_t maxChips = std::min<size_t>(m_presetVias.size(), 6);
+        for (size_t i = 0; i < maxChips; ++i)
+        {
+            const auto& vp = m_presetVias[i];
+            const std::string chipText = formatViaShortLabel(vp);
+            auto* b = new MacToolbarButton(m_viaQuickPanel, wxID_ANY, wxString::FromUTF8(chipText),
+                                           MacIconId::None, MacButtonVariant::Capsule);
+            b->SetMinHeightDip(23);
+            b->SetBackgroundColour(c.cardBg);
+            b->ApplyTheme(m_dark);
+            b->SetActive(viaMatches(vp.dMm, vp.hMm, m_currentViaD, m_currentViaH));
+
+            const char* tag = vp.builtinJlc ? "嘉立创常规" : (vp.fromRule ? "板级规则" : "预设");
+            b->SetToolTip(wxString::Format(
+                wxString::FromUTF8("钻孔 %.1f mil (%.3f mm) / 外径 %.1f mil (%.3f mm) · %s"),
+                vp.hMm / 0.0254, vp.hMm, vp.dMm / 0.0254, vp.dMm, wxString::FromUTF8(tag)));
+            b->Bind(wxEVT_BUTTON, [this, d = vp.dMm, h = vp.hMm](wxCommandEvent&) {
+                sendRoutingPatch({{"via_diameter_mm", d}, {"via_drill_mm", h}});
+            });
+            m_viaQuickBtns.push_back({b, vp.dMm, vp.hMm});
+            m_viaQuickSizer->Add(b, 1, wxEXPAND);
+        }
+
+        m_viaQuickPanel->SetBackgroundColour(c.cardBg);
+        m_viaQuickPanel->Layout();
+        m_viaQuickPanel->Thaw();
+    }
+
+    void syncActiveViaQuickChips()
+    {
+        for (const auto& qb : m_viaQuickBtns)
+        {
+            if (qb.btn)
+                qb.btn->SetActive(viaMatches(qb.dMm, qb.hMm, m_currentViaD, m_currentViaH));
+        }
+    }
+
+    void openViaRulesDialog()
+    {
+        if (!m_host) return;
+        m_host->OpenBoardSetupDialog("tracks_vias");
+        if (m_ownerPlayer)
+        {
+            nlohmann::json st;
+            if (m_host->QueryActiveInspectorStateJson(m_ownerPlayer, st))
+                UpdateFromStateJson(st);
+        }
+    }
+
+    void openViaPresetMenu()
+    {
+        if (!m_viaPresetBtn) return;
+        const std::vector<ViaPresetItem>& list =
+            m_presetVias.empty() ? defaultJlcViaPresets() : m_presetVias;
+        std::vector<LixteenMenuEntry> entries;
+        for (const auto& vp : list)
+        {
+            LixteenMenuEntry e;
+            e.kind      = LixteenMenuEntry::Kind::Action;
+            const std::string tag = vp.builtinJlc ? "嘉立创常规" : "板级规则";
+            e.label     = wxString::Format(
+                wxString::FromUTF8("%s mil  (%.2f / %.2f mm)  · %s"),
+                wxString::FromUTF8(formatViaShortLabel(vp)),
+                vp.hMm, vp.dMm, wxString::FromUTF8(tag));
+            e.checkable = true;
+            e.radio     = true;
+            e.checked   = viaMatches(vp.dMm, vp.hMm, m_currentViaD, m_currentViaH);
+            e.action    = [this, d = vp.dMm, h = vp.hMm]() {
+                sendRoutingPatch({{"via_diameter_mm", d}, {"via_drill_mm", h}});
+            };
+            entries.push_back(std::move(e));
+        }
+        LixteenMenuEntry sep;
+        sep.kind = LixteenMenuEntry::Kind::Separator;
+        entries.push_back(std::move(sep));
+
+        LixteenMenuEntry manage;
+        manage.kind   = LixteenMenuEntry::Kind::Action;
+        manage.label  = wxString::FromUTF8("在规则中管理过孔预设...");
+        manage.action = [this]() { openViaRulesDialog(); };
+        entries.push_back(std::move(manage));
+
+        ShowLixteenPopupMenu(m_viaPresetBtn, entries, wxPoint(-FromDIP(160), m_viaPresetBtn->GetSize().y + FromDIP(2)));
+    }
+
     void openWidthPresetMenu()
     {
         if (!m_widthPresetBtn) return;
@@ -994,7 +1211,15 @@ private:
             };
             entries.push_back(std::move(e));
         }
-        ShowLixteenPopupMenu(m_widthPresetBtn, entries, wxPoint(-FromDIP(90), m_widthPresetBtn->GetSize().y + FromDIP(2)));
+        LixteenMenuEntry sep;
+        sep.kind = LixteenMenuEntry::Kind::Separator;
+        entries.push_back(std::move(sep));
+        LixteenMenuEntry manage;
+        manage.kind   = LixteenMenuEntry::Kind::Action;
+        manage.label  = wxString::FromUTF8("在规则中管理线宽与过孔预设...");
+        manage.action = [this]() { openViaRulesDialog(); };
+        entries.push_back(std::move(manage));
+        ShowLixteenPopupMenu(m_widthPresetBtn, entries, wxPoint(-FromDIP(120), m_widthPresetBtn->GetSize().y + FromDIP(2)));
     }
 
     void sendRoutingPatch(nlohmann::json aPatch)
@@ -1016,9 +1241,13 @@ private:
     bool                          m_syncing       = false;
     bool                          m_imperial      = false;
     bool                          m_isDiffPair    = false;
+    double                        m_currentViaD   = 0.5080;
+    double                        m_currentViaH   = 0.3048;
     double                        m_currentTrackW = 0.25;
     std::string                   m_lastLayerSig;
+    std::string                   m_lastViaPresetSig;
     std::vector<double>           m_presetWidthsMm;
+    std::vector<ViaPresetItem>    m_presetVias;
     struct DiffPresetItem { double wMm = 0.2, gMm = 0.15, vgMm = 0.15; };
     std::vector<DiffPresetItem>   m_diffPresets;
     wxPanel*                      m_diffRowPanel  = nullptr;
@@ -1038,9 +1267,14 @@ private:
     RoundedInputBox               m_viaDInput;
     RoundedInputBox               m_viaHInput;
     RoundedInputBox               m_widthInput;
+    MacToolbarButton*             m_viaPresetBtn   = nullptr;
     MacToolbarButton*             m_widthPresetBtn = nullptr;
+    wxPanel*                      m_viaQuickPanel  = nullptr;
+    wxFlexGridSizer*              m_viaQuickSizer  = nullptr;
+    std::vector<ViaQuickChip>     m_viaQuickBtns;
     MacSegmentedControl*          m_viaTypeSeg    = nullptr;
     MacToolbarButton*             m_placeViaBtn   = nullptr;
+    MacToolbarButton*             m_viaRulesBtn   = nullptr;
     MacSegmentedControl*          m_modeSeg       = nullptr;
     AdCornerStyleBar*             m_cornerBar     = nullptr;
     MacSegmentedControl*          m_glossSeg      = nullptr;

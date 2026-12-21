@@ -133,7 +133,7 @@ public:
         m_exitBtn = new MacToolbarButton(m_headerPanel, wxID_ANY, wxString::FromUTF8("退出 Esc"),
                                          MacIconId::None, MacButtonVariant::Capsule);
         m_exitBtn->SetMinHeightDip(24);
-        m_exitBtn->SetFlexibleWidth(true, 56);
+        m_exitBtn->SetFlexibleWidth(false);
         m_exitBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
             sendMeasurePatch({{"measure_exit", true}});
         });

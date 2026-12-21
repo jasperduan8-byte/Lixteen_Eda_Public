@@ -85,7 +85,663 @@ bool ContainsAllTokens(const std::string& haystackLower, const std::vector<std::
     return true;
 }
 
+bool StartsWithLow(std::string_view s, std::string_view pfx)
+{
+    return s.size() >= pfx.size() && s.compare(0, pfx.size(), pfx) == 0;
+}
+
+std::string ExtractLibNickLow(std::string_view fpid)
+{
+    const std::string trimmed = TrimAscii(fpid);
+    const std::size_t col     = trimmed.find(':');
+    if (col == std::string::npos) return {};
+    return ToLowerAscii(TrimAscii(std::string_view(trimmed).substr(0, col)));
+}
+
+std::string TopLevelCategoryLow(std::string_view cat)
+{
+    const std::string low = ToLowerAscii(TrimAscii(cat));
+    const std::size_t sl  = low.find('/');
+    return (sl == std::string::npos) ? low : low.substr(0, sl);
+}
+
+bool IsPassiveResistorFp(std::string_view stem, std::string_view libLow)
+{
+    return StartsWithLow(stem, "r_") || StartsWithLow(stem, "res_") || StartsWithLow(stem, "res-") ||
+           stem == "res" || StartsWithLow(stem, "potentiometer") ||
+           libLow.find("resistor") != std::string_view::npos;
+}
+
+bool IsPassiveCapacitorFp(std::string_view stem, std::string_view libLow)
+{
+    return StartsWithLow(stem, "c_") || StartsWithLow(stem, "cp_") ||
+           StartsWithLow(stem, "cap_") || StartsWithLow(stem, "cap-") ||
+           StartsWithLow(stem, "capacitor") || StartsWithLow(stem, "tant") || stem == "cap" ||
+           libLow.find("capacitor") != std::string_view::npos;
+}
+
+bool IsPassiveInductorFp(std::string_view stem, std::string_view libLow, std::string_view famLow)
+{
+    return StartsWithLow(stem, "l_") || StartsWithLow(stem, "fb_") ||
+           StartsWithLow(stem, "ind_") || StartsWithLow(stem, "ind-") ||
+           StartsWithLow(stem, "inductor") || StartsWithLow(stem, "choke") ||
+           famLow == "power_ind" || libLow == "lx_fp_power_ind" ||
+           libLow.find("inductor") != std::string_view::npos;
+}
+
+bool IsLedFp(std::string_view stem, std::string_view libLow)
+{
+    return StartsWithLow(stem, "led_") || StartsWithLow(stem, "led-") || stem == "led" ||
+           StartsWithLow(stem, "ws2812") || StartsWithLow(stem, "sk6812") ||
+           StartsWithLow(stem, "apa102") ||
+           libLow.find("led") != std::string_view::npos;
+}
+
+bool IsDiode2PinFp(std::string_view stem, std::string_view libLow)
+{
+    return StartsWithLow(stem, "d_") || StartsWithLow(stem, "sod") ||
+           StartsWithLow(stem, "sma") || StartsWithLow(stem, "smb") ||
+           StartsWithLow(stem, "smc") || StartsWithLow(stem, "do-") ||
+           StartsWithLow(stem, "do_") || StartsWithLow(stem, "melf") ||
+           libLow.find("diode") != std::string_view::npos;
+}
+
+bool IsMechOrTpFp(std::string_view stem, std::string_view mountLow)
+{
+    return StartsWithLow(stem, "tp_") || StartsWithLow(stem, "testpoint") ||
+           StartsWithLow(stem, "mh_") || StartsWithLow(stem, "mountinghole") ||
+           StartsWithLow(stem, "fiducial") || mountLow == "mech";
+}
+
+bool IsCrystalFp(std::string_view stem, std::string_view libLow)
+{
+    return StartsWithLow(stem, "crystal") || StartsWithLow(stem, "xtal") ||
+           StartsWithLow(stem, "osc") || StartsWithLow(stem, "hc49") ||
+           StartsWithLow(stem, "resonator") ||
+           libLow.find("crystal") != std::string_view::npos ||
+           libLow.find("oscillator") != std::string_view::npos;
+}
+
+bool IsSwitchRelayFp(std::string_view stem, std::string_view libLow)
+{
+    return StartsWithLow(stem, "sw_") || StartsWithLow(stem, "switch") ||
+           StartsWithLow(stem, "relay") || StartsWithLow(stem, "key_") ||
+           StartsWithLow(stem, "tact") ||
+           libLow.find("switch") != std::string_view::npos ||
+           libLow.find("button") != std::string_view::npos ||
+           libLow.find("relay") != std::string_view::npos;
+}
+
+bool IsConnectorFp(std::string_view stem, std::string_view libLow, std::string_view famLow, std::string_view mountLow)
+{
+    if (IsMechOrTpFp(stem, mountLow) || IsCrystalFp(stem, libLow) || IsSwitchRelayFp(stem, libLow) ||
+        IsPassiveResistorFp(stem, libLow) || IsPassiveCapacitorFp(stem, libLow) ||
+        IsPassiveInductorFp(stem, libLow, famLow) || IsLedFp(stem, libLow) || IsDiode2PinFp(stem, libLow))
+    {
+        return false;
+    }
+    if (StartsWithLow(stem, "sot") || StartsWithLow(stem, "sc-70") || StartsWithLow(stem, "to-") ||
+        StartsWithLow(stem, "soic") || StartsWithLow(stem, "sop") || StartsWithLow(stem, "ssop") ||
+        StartsWithLow(stem, "tssop") || StartsWithLow(stem, "msop") || StartsWithLow(stem, "vssop") ||
+        StartsWithLow(stem, "esop") || StartsWithLow(stem, "qfn") || StartsWithLow(stem, "dfn") ||
+        StartsWithLow(stem, "wson") || StartsWithLow(stem, "qfp") || StartsWithLow(stem, "lqfp") ||
+        StartsWithLow(stem, "tqfp") || StartsWithLow(stem, "bga") || StartsWithLow(stem, "wlcsp") ||
+        StartsWithLow(stem, "dip"))
+    {
+        return false;
+    }
+    return StartsWithLow(stem, "conn") || StartsWithLow(stem, "pinheader") ||
+           StartsWithLow(stem, "pinsocket") || StartsWithLow(stem, "usb") ||
+           StartsWithLow(stem, "fpc") || StartsWithLow(stem, "ffc") ||
+           StartsWithLow(stem, "jst") || StartsWithLow(stem, "molex") ||
+           StartsWithLow(stem, "rj45") || StartsWithLow(stem, "hdmi") ||
+           StartsWithLow(stem, "sd_") || StartsWithLow(stem, "tf_") ||
+           StartsWithLow(stem, "sim_") || StartsWithLow(stem, "barreljack") ||
+           StartsWithLow(stem, "header_") || StartsWithLow(stem, "terminalblock") ||
+           libLow == "lx_fp_conn" || libLow.find("connector") != std::string_view::npos ||
+           famLow == "connector" || famLow == "conn" || famLow == "conn_header";
+}
+
 }  // namespace
+
+std::string CanonicalFootprintBaseStem(std::string_view raw_fp_id)
+{
+    std::string s = TrimAscii(raw_fp_id);
+    if (s.empty()) return {};
+    s = StripLibPrefix(s);
+    s = StripFootprintDensitySuffix(s);
+    s = ToLowerAscii(s);
+
+    // Strip KiCad _Pad<WxH>mm* suffix (e.g. c_0402_1005metric_pad0.74x0.62mm_handsolder)
+    if (const std::size_t padPos = s.find("_pad");
+        padPos != std::string::npos && padPos > 2 && padPos + 4 < s.size() &&
+        std::isdigit(static_cast<unsigned char>(s[padPos + 4])))
+    {
+        s.erase(padPos);
+    }
+
+    // Strip KiCad _XXXXMetric suffix (e.g. c_0402_1005metric -> c_0402, r_jumper_0402_1005metric -> r_jumper_0402)
+    if (s.size() > 11 && s.compare(s.size() - 6, 6, "metric") == 0 && s[s.size() - 11] == '_' &&
+        std::isdigit(static_cast<unsigned char>(s[s.size() - 10])) &&
+        std::isdigit(static_cast<unsigned char>(s[s.size() - 9])) &&
+        std::isdigit(static_cast<unsigned char>(s[s.size() - 8])) &&
+        std::isdigit(static_cast<unsigned char>(s[s.size() - 7])))
+    {
+        s.erase(s.size() - 11);
+    }
+
+    s = ToLowerAscii(StripFootprintDensitySuffix(s));
+    return s;
+}
+
+bool PartUsesCanonicalFootprint(const PartRecord& p, std::string_view targetFpId)
+{
+    const std::string targetBase = CanonicalFootprintBaseStem(targetFpId);
+    if (targetBase.empty()) return false;
+
+    const std::string partFpTrim = TrimAscii(p.footprint_id);
+    if (!partFpTrim.empty())
+    {
+        const std::string partBase = CanonicalFootprintBaseStem(partFpTrim);
+        return !partBase.empty() && (partBase == targetBase);
+    }
+
+    // Legacy part record without footprint_id (package_code only): require BOTH normalized package match AND category match!
+    const std::string partPkgTrim = TrimAscii(p.package_code);
+    if (partPkgTrim.empty()) return false;
+    const std::string targetPkg = NormalizePackageToken(targetBase);
+    const std::string partPkg   = NormalizePackageToken(partPkgTrim);
+    if (targetPkg.empty() || partPkg != targetPkg) return false;
+
+    const std::string pCat   = TopLevelCategoryLow(p.category);
+    const std::string libLow = ExtractLibNickLow(targetFpId);
+    if (IsPassiveCapacitorFp(targetBase, libLow))
+    {
+        return pCat == "capacitor";
+    }
+    if (StartsWithLow(targetBase, "r_jumper_"))
+    {
+        if (pCat != "resistor") return false;
+        const std::string hay = ToLowerAscii(p.symbol_lib_id + " " + p.title + " " + p.keywords);
+        return hay.find("jumper") != std::string::npos;
+    }
+    if (IsPassiveResistorFp(targetBase, libLow))
+    {
+        return pCat == "resistor";
+    }
+    if (IsPassiveInductorFp(targetBase, libLow, {}))
+    {
+        return pCat == "inductor";
+    }
+    if (IsLedFp(targetBase, libLow))
+    {
+        if (pCat != "discrete") return false;
+        const std::string hay = ToLowerAscii(p.subcategory + " " + p.symbol_lib_id + " " + p.spec_tag + " " + p.title + " " + p.value);
+        return hay.find("led") != std::string::npos || p.title.find("\xE5\x8F\x91\xE5\x85\x89") != std::string::npos;
+    }
+    if (IsDiode2PinFp(targetBase, libLow))
+    {
+        if (pCat != "discrete") return false;
+        const std::string hay = ToLowerAscii(p.subcategory + " " + p.symbol_lib_id + " " + p.spec_tag);
+        return hay.find("led") == std::string::npos;
+    }
+    return pCat != "resistor" && pCat != "capacitor" && pCat != "inductor";
+}
+
+FootprintComponentFilterSpec InferFootprintComponentFilter(
+    std::string_view                ref,
+    std::string_view                symbol_lib_id,
+    std::string_view                value,
+    std::string_view                current_fpid,
+    const std::vector<std::string>& wildcard_fp_filters,
+    int                             pin_count)
+{
+    FootprintComponentFilterSpec spec;
+    spec.ref                 = TrimAscii(ref);
+    spec.symbol_lib_id       = TrimAscii(symbol_lib_id);
+    spec.value               = TrimAscii(value);
+    spec.current_fpid        = TrimAscii(current_fpid);
+    spec.pin_count           = pin_count > 0 ? pin_count : 0;
+    spec.wildcard_fp_filters = wildcard_fp_filters;
+    spec.strict_enabled      = true;
+
+    // Extract alphabetic reference prefix (e.g. "C1" -> "c", "LED2" -> "led", "FB1" -> "fb", "CN1" -> "cn")
+    std::string refPfx;
+    {
+        std::size_t idx = 0;
+        while (idx < spec.ref.size() && spec.ref[idx] == '#') ++idx;
+        while (idx < spec.ref.size() && std::isalpha(static_cast<unsigned char>(spec.ref[idx])))
+        {
+            refPfx.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(spec.ref[idx]))));
+            ++idx;
+        }
+    }
+
+    const std::string symFullLow = ToLowerAscii(spec.symbol_lib_id);
+    const std::string symNickLow = ExtractLibNickLow(spec.symbol_lib_id);
+    const std::string symNameLow = ToLowerAscii(StripLibPrefix(spec.symbol_lib_id));
+    const std::string valLow     = ToLowerAscii(spec.value);
+    const std::string fpStemLow  = CanonicalFootprintBaseStem(spec.current_fpid);
+    const std::string fpLibLow   = ExtractLibNickLow(spec.current_fpid);
+
+    auto anyFilterStartsWith = [&](std::initializer_list<std::string_view> prefixes) -> bool {
+        for (const auto& rawFlt : wildcard_fp_filters)
+        {
+            std::string flt = ToLowerAscii(TrimAscii(rawFlt));
+            if (const std::size_t col = flt.find(':'); col != std::string::npos)
+                flt = flt.substr(col + 1);
+            for (const auto pfx : prefixes)
+            {
+                if (StartsWithLow(flt, pfx)) return true;
+            }
+        }
+        return false;
+    };
+
+    // 1. Explicit symbol / reference classification (check LED before generic D* diode!)
+    const bool symIsLed =
+        symNameLow == "led" || StartsWithLow(symNameLow, "led_") || StartsWithLow(symNameLow, "led-") ||
+        symNameLow.find("_led") != std::string::npos || StartsWithLow(symNameLow, "ws2812") ||
+        StartsWithLow(symNameLow, "sk6812") || StartsWithLow(symNameLow, "apa102");
+    const bool valIsLed =
+        valLow == "led" || StartsWithLow(valLow, "led ") || StartsWithLow(valLow, "led_") ||
+        StartsWithLow(valLow, "led-") || valLow.find(" led") != std::string::npos ||
+        spec.value.find("\xE5\x8F\x91\xE5\x85\x89") != std::string::npos ||
+        StartsWithLow(valLow, "ws2812") || StartsWithLow(valLow, "sk6812");
+
+    if (refPfx == "led" || symIsLed ||
+        ((refPfx == "d" || refPfx == "ds" || refPfx.empty()) &&
+         (valIsLed || IsLedFp(fpStemLow, fpLibLow) || anyFilterStartsWith({"led_", "led*", "led-"}))))
+    {
+        spec.component_kind = "led";
+        if (spec.pin_count <= 0 && (symNameLow == "led" || StartsWithLow(fpStemLow, "led_0") || StartsWithLow(fpStemLow, "led_1")))
+            spec.pin_count = 2;
+        return spec;
+    }
+
+    if (symNameLow == "c" || symNameLow == "cp" || StartsWithLow(symNameLow, "c_") ||
+        StartsWithLow(symNameLow, "cp_") || StartsWithLow(symNameLow, "cap") || refPfx == "c")
+    {
+        spec.component_kind = "capacitor";
+        return spec;
+    }
+
+    if (symNameLow == "r" || StartsWithLow(symNameLow, "r_") || StartsWithLow(symNameLow, "res") ||
+        symNameLow == "pot" || refPfx == "r" || refPfx == "rn" || refPfx == "rp" ||
+        refPfx == "rv" || refPfx == "rt")
+    {
+        spec.component_kind = "resistor";
+        if (spec.pin_count <= 0 && (symNameLow == "r" || symNameLow == "r_small"))
+            spec.pin_count = 2;
+        return spec;
+    }
+
+    if (symNameLow == "l" || symNameLow == "fb" || StartsWithLow(symNameLow, "l_") ||
+        StartsWithLow(symNameLow, "fb_") || symNameLow.find("ferrite") != std::string::npos ||
+        symNameLow.find("inductor") != std::string::npos || symNameLow.find("choke") != std::string::npos ||
+        refPfx == "l" || refPfx == "fb")
+    {
+        spec.component_kind = "inductor";
+        return spec;
+    }
+
+    if (symNameLow == "d" || StartsWithLow(symNameLow, "d_") ||
+        symNameLow.find("diode") != std::string::npos || symNameLow.find("schottky") != std::string::npos ||
+        symNameLow.find("tvs") != std::string::npos || symNameLow.find("zener") != std::string::npos ||
+        refPfx == "d" || refPfx == "vd" || refPfx == "tvs" || refPfx == "zd" || refPfx == "dz" || refPfx == "esd")
+    {
+        spec.component_kind = "diode";
+        return spec;
+    }
+
+    if (symNameLow == "q" || StartsWithLow(symNameLow, "q_") ||
+        symNameLow.find("nmos") != std::string::npos || symNameLow.find("pmos") != std::string::npos ||
+        symNameLow.find("mosfet") != std::string::npos || symNameLow.find("npn") != std::string::npos ||
+        symNameLow.find("pnp") != std::string::npos || symNameLow.find("bjt") != std::string::npos ||
+        symNameLow.find("igbt") != std::string::npos ||
+        refPfx == "q" || refPfx == "vt" || refPfx == "mos")
+    {
+        spec.component_kind = "transistor";
+        return spec;
+    }
+
+    if (symNameLow.find("crystal") != std::string::npos || symNameLow.find("xtal") != std::string::npos ||
+        symNameLow.find("resonator") != std::string::npos || StartsWithLow(symNameLow, "osc") ||
+        refPfx == "y" || refPfx == "xtal" || refPfx == "osc" ||
+        (refPfx == "x" && (valLow.find("hz") != std::string::npos || IsCrystalFp(fpStemLow, fpLibLow))))
+    {
+        spec.component_kind = "crystal_clock";
+        return spec;
+    }
+
+    if (symNameLow == "sw" || StartsWithLow(symNameLow, "sw_") ||
+        symNameLow.find("switch") != std::string::npos || symNameLow.find("relay") != std::string::npos ||
+        symNameLow.find("button") != std::string::npos ||
+        refPfx == "sw" || refPfx == "key" || refPfx == "btn" || refPfx == "rly" || refPfx == "s")
+    {
+        spec.component_kind = "switch_relay";
+        return spec;
+    }
+
+    if (symNameLow.find("testpoint") != std::string::npos || symNameLow == "tp" ||
+        symNameLow.find("mountinghole") != std::string::npos || symNameLow == "mh" ||
+        refPfx == "tp" || refPfx == "mh" || refPfx == "h")
+    {
+        // Leave component_kind empty for testpoints / mounting holes so mechanical/pad footprints show cleanly
+        return spec;
+    }
+
+    if (StartsWithLow(symNameLow, "conn") || StartsWithLow(symNameLow, "usb") ||
+        StartsWithLow(symNameLow, "pinheader") || StartsWithLow(symNameLow, "pinsocket") ||
+        StartsWithLow(symNameLow, "rj45") || StartsWithLow(symNameLow, "hdmi") ||
+        StartsWithLow(symNameLow, "fpc") || StartsWithLow(symNameLow, "ffc") ||
+        StartsWithLow(symNameLow, "jst") || StartsWithLow(symNameLow, "molex") ||
+        StartsWithLow(symNameLow, "header") || StartsWithLow(symNameLow, "jack") ||
+        symNickLow.find("connector") != std::string::npos ||
+        (symNickLow == "lx_sym_conn_mech" && !symNameLow.empty()) ||
+        refPfx == "j" || refPfx == "cn" || refPfx == "con" || refPfx == "conn" ||
+        refPfx == "usb" || refPfx == "p")
+    {
+        spec.component_kind = "connector";
+        return spec;
+    }
+
+    if (symNickLow == "lx_sym_mcu_mpu" || symNickLow == "lx_sym_poweric" ||
+        symNickLow == "lx_sym_analog_logic" ||
+        symFullLow.find("mcu") != std::string::npos ||
+        refPfx == "u" || refPfx == "ic")
+    {
+        spec.component_kind = "ic";
+        return spec;
+    }
+
+    // 2. Fallback from KiCad MAIL_SYMBOL_NETLIST wildcard footprint filters (line 2)
+    if (!wildcard_fp_filters.empty())
+    {
+        if (anyFilterStartsWith({"led_", "led*", "led-"})) { spec.component_kind = "led"; return spec; }
+        if (anyFilterStartsWith({"c_", "cp_", "c*"}))      { spec.component_kind = "capacitor"; return spec; }
+        if (anyFilterStartsWith({"r_", "r*"}))             { spec.component_kind = "resistor"; return spec; }
+        if (anyFilterStartsWith({"l_", "fb_", "inductor"})){ spec.component_kind = "inductor"; return spec; }
+        if (anyFilterStartsWith({"d_", "sod", "sma", "smb", "smc", "do-"})) { spec.component_kind = "diode"; return spec; }
+        if (anyFilterStartsWith({"crystal", "xtal", "osc"})) { spec.component_kind = "crystal_clock"; return spec; }
+        if (anyFilterStartsWith({"sw_", "relay"}))         { spec.component_kind = "switch_relay"; return spec; }
+        if (anyFilterStartsWith({"conn", "pinheader", "pinsocket", "usb", "jst", "fpc"})) { spec.component_kind = "connector"; return spec; }
+        if (anyFilterStartsWith({"soic", "sop", "ssop", "tssop", "msop", "qfn", "dfn", "qfp", "lqfp", "tqfp", "bga", "dip"}))
+        {
+            spec.component_kind = "ic";
+            return spec;
+        }
+        if (anyFilterStartsWith({"sot", "to-"}))
+        {
+            spec.component_kind = (spec.pin_count > 0 && spec.pin_count <= 3) ? "transistor" : "ic";
+            return spec;
+        }
+    }
+
+    // 3. Fallback inference from current_fpid (e.g. "LX_FP_Chip:C_0402" -> "capacitor"!)
+    if (!fpStemLow.empty())
+    {
+        if (IsLedFp(fpStemLow, fpLibLow))                  { spec.component_kind = "led"; return spec; }
+        if (IsPassiveCapacitorFp(fpStemLow, fpLibLow))     { spec.component_kind = "capacitor"; return spec; }
+        if (IsPassiveResistorFp(fpStemLow, fpLibLow))      { spec.component_kind = "resistor"; return spec; }
+        if (IsPassiveInductorFp(fpStemLow, fpLibLow, {}))  { spec.component_kind = "inductor"; return spec; }
+        if (IsDiode2PinFp(fpStemLow, fpLibLow))            { spec.component_kind = "diode"; return spec; }
+        if (IsCrystalFp(fpStemLow, fpLibLow))              { spec.component_kind = "crystal_clock"; return spec; }
+        if (IsSwitchRelayFp(fpStemLow, fpLibLow))          { spec.component_kind = "switch_relay"; return spec; }
+        if (IsConnectorFp(fpStemLow, fpLibLow, {}, {}))    { spec.component_kind = "connector"; return spec; }
+        if (StartsWithLow(fpStemLow, "sot-23-5") || StartsWithLow(fpStemLow, "sot-23-6") ||
+            StartsWithLow(fpStemLow, "soic") || StartsWithLow(fpStemLow, "sop") ||
+            StartsWithLow(fpStemLow, "ssop") || StartsWithLow(fpStemLow, "tssop") ||
+            StartsWithLow(fpStemLow, "msop") || StartsWithLow(fpStemLow, "vssop") ||
+            StartsWithLow(fpStemLow, "esop") || StartsWithLow(fpStemLow, "qfn") ||
+            StartsWithLow(fpStemLow, "dfn") || StartsWithLow(fpStemLow, "wson") ||
+            StartsWithLow(fpStemLow, "qfp") || StartsWithLow(fpStemLow, "lqfp") ||
+            StartsWithLow(fpStemLow, "tqfp") || StartsWithLow(fpStemLow, "bga") ||
+            StartsWithLow(fpStemLow, "wlcsp") || StartsWithLow(fpStemLow, "dip") ||
+            fpLibLow == "lx_fp_ic_dual" || fpLibLow == "lx_fp_ic_quad")
+        {
+            spec.component_kind = "ic";
+            return spec;
+        }
+        if (StartsWithLow(fpStemLow, "sot") || StartsWithLow(fpStemLow, "to-"))
+        {
+            spec.component_kind = "transistor";
+            return spec;
+        }
+    }
+
+    return spec;
+}
+
+std::string FootprintComponentKindLabelZh(std::string_view component_kind)
+{
+    const std::string k = ToLowerAscii(TrimAscii(component_kind));
+    if (k == "capacitor")     return "电容封装";
+    if (k == "resistor")      return "电阻封装";
+    if (k == "inductor")      return "电感/磁珠封装";
+    if (k == "led")           return "LED 封装";
+    if (k == "diode")         return "二极管封装";
+    if (k == "transistor")    return "晶体管封装";
+    if (k == "ic")            return "芯片 IC 封装";
+    if (k == "connector")     return "连接器封装";
+    if (k == "crystal_clock") return "晶振封装";
+    if (k == "switch_relay")  return "开关/继电器封装";
+    return {};
+}
+
+bool FootprintMatchesComponentFilter(const FootprintRecord& fp, const FootprintComponentFilterSpec& spec)
+{
+    if (!spec.strict_enabled || spec.component_kind.empty())
+    {
+        return true;
+    }
+
+    // Always allow the component's exact current_fpid if non-empty so current selection isn't hidden
+    if (!TrimAscii(spec.current_fpid).empty())
+    {
+        const std::string curLow      = ToLowerAscii(TrimAscii(spec.current_fpid));
+        const std::string curItemLow  = ToLowerAscii(StripLibPrefix(curLow));
+        const std::string fpIdLow     = ToLowerAscii(TrimAscii(fp.footprint_id));
+        const std::string fpKicadLow  = ToLowerAscii(TrimAscii(fp.kicad_fpid));
+        const std::string fpKicadItem = ToLowerAscii(StripLibPrefix(fpKicadLow));
+        if (curLow == fpIdLow || curLow == fpKicadLow ||
+            (!curItemLow.empty() && (curItemLow == fpIdLow || curItemLow == fpKicadItem)))
+        {
+            return true;
+        }
+    }
+
+    const std::string stem     = CanonicalFootprintBaseStem(fp.footprint_id.empty() ? fp.kicad_fpid : fp.footprint_id);
+    const std::string libLow   = ExtractLibNickLow(fp.kicad_fpid);
+    const std::string famLow   = ToLowerAscii(TrimAscii(fp.package_family));
+    const std::string mountLow = ToLowerAscii(TrimAscii(fp.mount_type));
+    const std::string kind     = ToLowerAscii(TrimAscii(spec.component_kind));
+
+    if (stem.empty()) return false;
+
+    const bool isR    = IsPassiveResistorFp(stem, libLow);
+    const bool isC    = IsPassiveCapacitorFp(stem, libLow);
+    const bool isL    = IsPassiveInductorFp(stem, libLow, famLow);
+    const bool isLed  = IsLedFp(stem, libLow);
+    const bool isDio2 = IsDiode2PinFp(stem, libLow);
+    const bool isMech = IsMechOrTpFp(stem, mountLow);
+    const bool isXtal = IsCrystalFp(stem, libLow);
+    const bool isSw   = IsSwitchRelayFp(stem, libLow);
+    const bool isConn = IsConnectorFp(stem, libLow, famLow, mountLow);
+
+    if (kind == "capacitor")
+    {
+        if (isR || isL || isLed || isDio2 || isMech || isXtal || isSw || isConn)
+            return false;
+        if (!isC)
+            return false;
+        if (spec.pin_count > 0 && fp.pin_count > 0 && fp.pin_count != spec.pin_count)
+            return false;
+        return true;
+    }
+
+    if (kind == "resistor")
+    {
+        if (isC || isL || isLed || isDio2 || isMech || isXtal || isSw || isConn)
+            return false;
+        if (!isR)
+            return false;
+        if (spec.pin_count > 0 && fp.pin_count > 0 && fp.pin_count != spec.pin_count)
+            return false;
+        return true;
+    }
+
+    if (kind == "inductor")
+    {
+        if (isR || isC || isLed || isDio2 || isMech || isXtal || isSw || isConn)
+            return false;
+        if (!isL)
+            return false;
+        if (spec.pin_count > 0 && fp.pin_count > 0 && fp.pin_count != spec.pin_count)
+            return false;
+        return true;
+    }
+
+    if (kind == "led")
+    {
+        if (isR || isC || isL || isDio2 || isMech || isXtal || isSw || isConn)
+            return false;
+        if (!isLed)
+            return false;
+        if (spec.pin_count > 0 && fp.pin_count > 0 && fp.pin_count != spec.pin_count)
+            return false;
+        return true;
+    }
+
+    if (kind == "diode")
+    {
+        if (isR || isC || isL || isLed || isMech || isXtal || isSw || isConn)
+            return false;
+        if (isDio2)
+        {
+            return (spec.pin_count <= 0 || fp.pin_count <= 0 || fp.pin_count == spec.pin_count);
+        }
+        if (spec.pin_count >= 3 &&
+            (StartsWithLow(stem, "sot") || StartsWithLow(stem, "sc-70") || StartsWithLow(stem, "sc70") ||
+             StartsWithLow(stem, "dfn") || StartsWithLow(stem, "udfn") || StartsWithLow(stem, "uson")))
+        {
+            return (fp.pin_count == spec.pin_count || fp.pin_count == spec.pin_count + 1);
+        }
+        return false;
+    }
+
+    if (kind == "transistor")
+    {
+        if (isR || isC || isL || isLed || isDio2 || isMech || isXtal || isSw || isConn)
+            return false;
+        if (fp.pin_count > 0 && fp.pin_count < 3)
+            return false;
+        const bool pkgOk =
+            StartsWithLow(stem, "sot") || StartsWithLow(stem, "sc-70") || StartsWithLow(stem, "sc70") ||
+            StartsWithLow(stem, "to-") || StartsWithLow(stem, "to_") ||
+            StartsWithLow(stem, "dpak") || StartsWithLow(stem, "d2pak") ||
+            StartsWithLow(stem, "dfn") || StartsWithLow(stem, "pqfn") ||
+            StartsWithLow(stem, "tdson") || StartsWithLow(stem, "lfpack") ||
+            StartsWithLow(stem, "soic-8") || stem == "so-8";
+        if (!pkgOk)
+            return false;
+        if (spec.pin_count > 0 && fp.pin_count > 0 &&
+            fp.pin_count != spec.pin_count && fp.pin_count != spec.pin_count + 1)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    if (kind == "ic")
+    {
+        if (isR || isC || isL || isLed || isDio2 || isMech || isXtal || isSw || isConn)
+            return false;
+        if (fp.pin_count > 0 && fp.pin_count < 3)
+            return false;
+        const bool pkgOk =
+            StartsWithLow(stem, "soic") || StartsWithLow(stem, "sop") || StartsWithLow(stem, "so-") ||
+            StartsWithLow(stem, "ssop") || StartsWithLow(stem, "tssop") ||
+            StartsWithLow(stem, "msop") || StartsWithLow(stem, "vssop") ||
+            StartsWithLow(stem, "esop") || StartsWithLow(stem, "hsop") ||
+            StartsWithLow(stem, "qfn") || StartsWithLow(stem, "vqfn") ||
+            StartsWithLow(stem, "wqfn") || StartsWithLow(stem, "uqfn") ||
+            StartsWithLow(stem, "dfn") || StartsWithLow(stem, "udfn") ||
+            StartsWithLow(stem, "wson") || StartsWithLow(stem, "uson") || StartsWithLow(stem, "son") ||
+            StartsWithLow(stem, "qfp") || StartsWithLow(stem, "lqfp") ||
+            StartsWithLow(stem, "tqfp") || StartsWithLow(stem, "pqfp") ||
+            StartsWithLow(stem, "bga") || StartsWithLow(stem, "fbga") ||
+            StartsWithLow(stem, "tfbga") || StartsWithLow(stem, "lfbga") ||
+            StartsWithLow(stem, "ucbga") || StartsWithLow(stem, "wlcsp") ||
+            StartsWithLow(stem, "csp") || StartsWithLow(stem, "lga") ||
+            StartsWithLow(stem, "dip") || StartsWithLow(stem, "pdip") || StartsWithLow(stem, "plcc") ||
+            StartsWithLow(stem, "sot-23-5") || StartsWithLow(stem, "sot-23-6") ||
+            StartsWithLow(stem, "sot-23-8") || StartsWithLow(stem, "sot-353") ||
+            StartsWithLow(stem, "sot-363") || StartsWithLow(stem, "sot-223") ||
+            StartsWithLow(stem, "sot-89") || StartsWithLow(stem, "sot-23-3") ||
+            StartsWithLow(stem, "sc-70-5") || StartsWithLow(stem, "sc-70-6") ||
+            StartsWithLow(stem, "to-252") || StartsWithLow(stem, "to-263") ||
+            StartsWithLow(stem, "to-220") || StartsWithLow(stem, "to-92") ||
+            famLow == "soic_tssop" || famLow == "qfn_qfp" ||
+            libLow == "lx_fp_ic_dual" || libLow == "lx_fp_ic_quad";
+        if (!pkgOk)
+            return false;
+        if (spec.pin_count > 0 && fp.pin_count > 0 &&
+            fp.pin_count != spec.pin_count && fp.pin_count != spec.pin_count + 1)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    if (kind == "connector")
+    {
+        if (isR || isC || isL || isLed || isDio2 || isMech || isXtal || isSw)
+            return false;
+        if (!isConn)
+            return false;
+        if (spec.pin_count > 0 && fp.pin_count > 0 &&
+            (fp.pin_count < spec.pin_count || fp.pin_count > spec.pin_count + 4))
+        {
+            return false;
+        }
+        return true;
+    }
+
+    if (kind == "crystal_clock")
+    {
+        if (isR || isC || isL || isLed || isDio2 || isMech || isSw || isConn)
+            return false;
+        if (!isXtal)
+            return false;
+        if (spec.pin_count > 0 && fp.pin_count > 0 && fp.pin_count != spec.pin_count)
+            return false;
+        return true;
+    }
+
+    if (kind == "switch_relay")
+    {
+        if (isR || isC || isL || isLed || isDio2 || isMech || isXtal || isConn)
+            return false;
+        if (!isSw)
+            return false;
+        if (spec.pin_count > 0 && fp.pin_count > 0)
+        {
+            if (spec.pin_count == 2)
+            {
+                if (fp.pin_count != 2 && fp.pin_count != 4 && fp.pin_count != 6)
+                    return false;
+            }
+            else if (fp.pin_count != spec.pin_count && fp.pin_count != spec.pin_count + 2)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    return true;
+}
 
 std::vector<SymbolRecord> PartsDatabase::QuerySymbols(const SymbolFilterQuery& q) const
 {
@@ -187,36 +843,128 @@ std::vector<PartRecord> PartsDatabase::FindPartsForSymbol(std::string_view symbo
     return queryPartsLocked(q);
 }
 
+void PartsDatabase::ensureReuseCacheLocked() const
+{
+    std::lock_guard<std::mutex> clk(m_reuseCacheMutex);
+    if (!m_reuseCacheDirty &&
+        m_cachedPartsCountSnapshot == m_parts.size() &&
+        m_cachedFootprintsCountSnapshot == m_footprints.size() &&
+        m_cachedAlternatesCountSnapshot == m_alternates.size())
+    {
+        return;
+    }
+
+    m_cachedFpReuseCounts.clear();
+    m_cachedSymReuseCounts.clear();
+    m_cachedAltCounts.clear();
+    m_cachedFpLookupToCanonicalBase.clear();
+    m_cachedLegacyEmptyFpPartIndices.clear();
+
+    m_cachedFpReuseCounts.reserve(m_footprints.size() + 32);
+    m_cachedSymReuseCounts.reserve(m_symbols.size() + 32);
+    m_cachedAltCounts.reserve(m_parts.size() + 16);
+    m_cachedFpLookupToCanonicalBase.reserve(m_footprints.size() * 2 + 32);
+
+    for (const auto& f : m_footprints)
+    {
+        const std::string base = CanonicalFootprintBaseStem(
+            f.footprint_id.empty() ? f.kicad_fpid : f.footprint_id);
+        if (base.empty()) continue;
+        if (!f.footprint_id.empty())
+        {
+            m_cachedFpLookupToCanonicalBase[ToLowerAscii(TrimAscii(f.footprint_id))] = base;
+        }
+        if (!f.kicad_fpid.empty())
+        {
+            m_cachedFpLookupToCanonicalBase[ToLowerAscii(TrimAscii(f.kicad_fpid))] = base;
+        }
+    }
+
+    for (std::size_t i = 0; i < m_parts.size(); ++i)
+    {
+        const auto& p = m_parts[i];
+
+        const std::string pSymItem = ToLowerAscii(StripLibPrefix(TrimAscii(p.symbol_lib_id)));
+        if (!pSymItem.empty())
+        {
+            ++m_cachedSymReuseCounts[pSymItem];
+        }
+
+        const std::string pFpTrim = TrimAscii(p.footprint_id);
+        if (!pFpTrim.empty())
+        {
+            const std::string pBase = CanonicalFootprintBaseStem(pFpTrim);
+            if (!pBase.empty())
+            {
+                ++m_cachedFpReuseCounts[pBase];
+            }
+        }
+        else if (!TrimAscii(p.package_code).empty())
+        {
+            m_cachedLegacyEmptyFpPartIndices.push_back(i);
+        }
+    }
+
+    for (const auto& a : m_alternates)
+    {
+        const std::string pidLow = ToLowerAscii(TrimAscii(a.part_id));
+        if (!pidLow.empty())
+        {
+            ++m_cachedAltCounts[pidLow];
+        }
+    }
+
+    m_cachedPartsCountSnapshot      = m_parts.size();
+    m_cachedFootprintsCountSnapshot = m_footprints.size();
+    m_cachedAlternatesCountSnapshot = m_alternates.size();
+    m_reuseCacheDirty               = false;
+}
+
 int PartsDatabase::CountPartsUsingSymbol(std::string_view symbol_id_or_name) const
 {
     std::shared_lock<std::shared_mutex> lk(m_mutex);
-    const std::string qLow  = ToLowerAscii(TrimAscii(symbol_id_or_name));
-    const std::string qItem = ToLowerAscii(StripLibPrefix(qLow));
+    const std::string qItem = ToLowerAscii(StripLibPrefix(TrimAscii(symbol_id_or_name)));
     if (qItem.empty()) return 0;
-    int cnt = 0;
-    for (const auto& p : m_parts)
-    {
-        const std::string pLow  = ToLowerAscii(TrimAscii(p.symbol_lib_id));
-        const std::string pItem = ToLowerAscii(StripLibPrefix(pLow));
-        if (pLow == qLow || pItem == qItem) ++cnt;
-    }
-    return cnt;
+    ensureReuseCacheLocked();
+    std::lock_guard<std::mutex> clk(m_reuseCacheMutex);
+    const auto it = m_cachedSymReuseCounts.find(qItem);
+    return (it != m_cachedSymReuseCounts.end()) ? it->second : 0;
 }
 
 int PartsDatabase::CountPartsUsingFootprint(std::string_view footprint_id_or_code) const
 {
     std::shared_lock<std::shared_mutex> lk(m_mutex);
-    const FootprintRecord* fp = findFootprintLocked(footprint_id_or_code);
-    const std::string target  = fp ? fp->footprint_id : std::string(footprint_id_or_code);
-    const std::string qFpBase = ToLowerAscii(StripFootprintDensitySuffix(StripLibPrefix(target)));
-    if (qFpBase.empty()) return 0;
-    const std::string qPkg    = NormalizePackageToken(qFpBase);
-    int cnt = 0;
-    for (const auto& p : m_parts)
+    const std::string qLow = ToLowerAscii(TrimAscii(footprint_id_or_code));
+    if (qLow.empty()) return 0;
+
+    ensureReuseCacheLocked();
+    std::string                 targetBase;
+    int                         cnt = 0;
+    std::vector<std::size_t>    legacyIndices;
     {
-        const std::string pFpBase = ToLowerAscii(StripFootprintDensitySuffix(StripLibPrefix(p.footprint_id)));
-        if (pFpBase == qFpBase || (!qPkg.empty() && NormalizePackageToken(p.package_code) == qPkg &&
-                                   ToLowerAscii(StripLibPrefix(p.footprint_id)).rfind(qFpBase.substr(0, std::min<size_t>(2, qFpBase.size())), 0) == 0))
+        std::lock_guard<std::mutex> clk(m_reuseCacheMutex);
+        if (const auto fpIt = m_cachedFpLookupToCanonicalBase.find(qLow);
+            fpIt != m_cachedFpLookupToCanonicalBase.end())
+        {
+            targetBase = fpIt->second;
+        }
+        else
+        {
+            targetBase = CanonicalFootprintBaseStem(qLow);
+        }
+        if (targetBase.empty()) return 0;
+
+        if (const auto cIt = m_cachedFpReuseCounts.find(targetBase);
+            cIt != m_cachedFpReuseCounts.end())
+        {
+            cnt = cIt->second;
+        }
+        legacyIndices = m_cachedLegacyEmptyFpPartIndices;
+    }
+
+    for (const std::size_t idx : legacyIndices)
+    {
+        if (idx < m_parts.size() && PartUsesCanonicalFootprint(m_parts[idx], targetBase))
         {
             ++cnt;
         }
@@ -240,6 +988,10 @@ std::vector<FootprintRecord> PartsDatabase::queryFootprintsLocked(const Footprin
 
     for (const auto& f : m_footprints)
     {
+        if (!FootprintMatchesComponentFilter(f, q.comp_filter))
+        {
+            continue;
+        }
         if (!q.mount_type.empty() && ToLowerAscii(f.mount_type) != ToLowerAscii(q.mount_type))
         {
             continue;
@@ -447,10 +1199,7 @@ std::vector<PartRecord> PartsDatabase::queryPartsLocked(const PartFilterQuery& q
         }
         if (!q.footprint_id.empty())
         {
-            const std::string qFpBase = ToLowerAscii(StripFootprintDensitySuffix(StripLibPrefix(q.footprint_id)));
-            const std::string pFpBase = ToLowerAscii(StripFootprintDensitySuffix(StripLibPrefix(p.footprint_id)));
-            if (pFpBase != qFpBase &&
-                NormalizePackageToken(p.package_code) != NormalizePackageToken(qFpBase))
+            if (!PartUsesCanonicalFootprint(p, q.footprint_id))
             {
                 continue;
             }
@@ -661,15 +1410,23 @@ std::vector<PartRecord> PartsDatabase::queryPartsLocked(const PartFilterQuery& q
 std::vector<PartRecord> PartsDatabase::FindPartsForFootprint(std::string_view footprint_id_or_code) const
 {
     std::shared_lock<std::shared_mutex> lk(m_mutex);
+    const std::string qTrim = TrimAscii(footprint_id_or_code);
+    if (qTrim.empty()) return {};
+
+    ensureReuseCacheLocked();
     PartFilterQuery q;
-    const FootprintRecord* fp = findFootprintLocked(footprint_id_or_code);
-    if (fp)
     {
-        q.footprint_id = fp->footprint_id;
-    }
-    else
-    {
-        q.footprint_id = std::string(footprint_id_or_code);
+        std::lock_guard<std::mutex> clk(m_reuseCacheMutex);
+        const std::string qLow = ToLowerAscii(qTrim);
+        if (const auto fpIt = m_cachedFpLookupToCanonicalBase.find(qLow);
+            fpIt != m_cachedFpLookupToCanonicalBase.end())
+        {
+            q.footprint_id = fpIt->second;
+        }
+        else
+        {
+            q.footprint_id = qTrim;
+        }
     }
     return queryPartsLocked(q);
 }
@@ -1584,6 +2341,7 @@ std::vector<FacetGroup> PartsDatabase::ComputeFootprintFacets(const FootprintFil
     baseQ.search_query   = scope_query.search_query;
     baseQ.density_tier   = "ALL";
     baseQ.global_only    = scope_query.global_only;
+    baseQ.comp_filter    = scope_query.comp_filter;
     const auto scoped    = queryFootprintsLocked(baseQ);
 
     std::map<std::string, int> mountCounts, srcCounts, verCounts;

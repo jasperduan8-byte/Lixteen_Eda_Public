@@ -1034,14 +1034,14 @@ RigidFlexInspectorSection::RigidFlexInspectorSection(wxWindow*               aPa
     m_impl->btnAddStiff = new MacToolbarButton(m_impl->detailHost, wxID_ANY, wxString::FromUTF8("+ 补强"),
                                                MacIconId::None, MacButtonVariant::Capsule);
     m_impl->btnAddStiff->SetMinHeightDip(22);
-    m_impl->btnAddStiff->SetFlexibleWidth(true, 46);
+    m_impl->btnAddStiff->SetFlexibleWidth(false);
     m_impl->btnAddStiff->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { m_impl->addNewDefaultStiffener(); });
     m_impl->buttons.push_back(m_impl->btnAddStiff);
 
     m_impl->btnDelStiff = new MacToolbarButton(m_impl->detailHost, wxID_ANY, wxString::FromUTF8("删除"),
                                                MacIconId::None, MacButtonVariant::Capsule);
     m_impl->btnDelStiff->SetMinHeightDip(22);
-    m_impl->btnDelStiff->SetFlexibleWidth(true, 40);
+    m_impl->btnDelStiff->SetFlexibleWidth(false);
     m_impl->btnDelStiff->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
     {
         if (m_impl->selectedStiffIdx >= 0 && m_impl->selectedStiffIdx < static_cast<int>(m_impl->cfg.stiffeners.size()))

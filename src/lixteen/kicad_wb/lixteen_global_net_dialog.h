@@ -4,6 +4,7 @@
 #include <lixteen_theme_bridge.h>
 
 #include <wx/panel.h>
+#include <wx/timer.h>
 
 #include <string>
 #include <vector>
@@ -93,6 +94,7 @@ private:
     MacToolbarButton*                 m_highlightNetBtn = nullptr;
     MacToolbarButton*                 m_clearHighlightBtn = nullptr;
     MacToolbarButton*                 m_locatePcbBtn = nullptr;
+    wxTimer                           m_searchDebounceTimer;
 };
 
 using LIXTEEN_GLOBAL_NET_SEARCH_DIALOG = LIXTEEN_GLOBAL_NET_SEARCH_PANE;

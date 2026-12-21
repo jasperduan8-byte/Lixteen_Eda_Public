@@ -37,6 +37,7 @@ const float SHADER_LINE_D               = 8.0;
 const float SHADER_LINE_E               = 9.0;
 const float SHADER_LINE_F               = 10.0;
 const float SHADER_HOLE_WALL            = 11.0;
+const float SHADER_HINTED_FONT          = 12.0;
 
 // Minimum line width
 const float MIN_WIDTH = 1.0;
@@ -64,53 +65,62 @@ vec4 roundv( vec4 x, vec2 t)
 
 void computeLineCoords( bool posture, vec2 vs, vec2 vp, vec2 texcoord, vec2 dir, float lineWidth, bool endV )
 {
-    float lineLength = length(vs);
-    vec4 screenPos = gl_ModelViewProjectionMatrix * gl_Vertex + vec4(1, 1, 0, 0);
-    float w = ((lineWidth == 0.0) ? u_worldPixelSize : lineWidth );
-    float pixelWidth = roundr( w / u_worldPixelSize, 1.0 );
-    float aspect = ( lineLength + w ) / w;
-    vec4 color = gl_Color;
+    float lineLength = length( vs );
+    float safeLen = max( lineLength, 1e-6 );
+    vec4 screenPos = gl_ModelViewProjectionMatrix * gl_Vertex + vec4( 1.0, 1.0, 0.0, 0.0 );
+    float w = ( ( lineWidth == 0.0 ) ? u_worldPixelSize : lineWidth );
+    float rawPixelWidth = w / u_worldPixelSize;
+    bool isAxisAligned = ( abs( vs.x ) <= 1e-3 * safeLen ) || ( abs( vs.y ) <= 1e-3 * safeLen );
+
+    float pixelWidth;
+    if( isAxisAligned )
+    {
+        pixelWidth = roundr( rawPixelWidth, 1.0 );
+        if( pixelWidth < u_minLinePixelWidth )
+            pixelWidth = roundr( u_minLinePixelWidth, 1.0 );
+        if( pixelWidth < 1.0 )
+            pixelWidth = 1.0;
+    }
+    else
+    {
+        // Always extrude along the true perpendicular normal with >= 1.22px optical floor so
+        // diagonal lines (such as zoomed-out 6-peak IEEE resistor zig-zags, op-amps, diodes,
+        // and 45-deg entries) never collapse to 0.7px or crack at vertices.
+        float diagMinWidth = max( u_minLinePixelWidth, 1.22 );
+        pixelWidth = max( rawPixelWidth, diagMinWidth );
+    }
+
+    float effWorldW = pixelWidth * u_worldPixelSize;
+    float aspect = ( lineLength + effWorldW ) / max( effWorldW, 1e-6 );
     vec2 s = sign( vec2( gl_ModelViewProjectionMatrix[0][0], gl_ModelViewProjectionMatrix[1][1] ) );
 
+    vec2 offsetNorm = ( vs + vp ) * pixelWidth / safeLen * 0.5;
+    vec4 screenOffset = vec4( s.x * offsetNorm.x * u_screenPixelSize.x,
+                              s.y * offsetNorm.y * u_screenPixelSize.y, 0.0, 0.0 );
+    vec4 adjust = vec4( -1.0, -1.0, 0.0, 0.0 );
 
-    if( pixelWidth < u_minLinePixelWidth )
-        pixelWidth = u_minLinePixelWidth;
-
-    if ( pixelWidth > 1.0 || u_pixelSizeMultiplier > 1.0 )
+    if( isAxisAligned )
     {
-        vec2 offsetNorm = (vs + vp) * pixelWidth / lineLength * 0.5;
-        vec4 screenOffset = vec4( s.x * offsetNorm.x  * u_screenPixelSize.x, s.y * offsetNorm.y  * u_screenPixelSize.y , 0, 0);
-        vec4 adjust = vec4(-1, -1, 0, 0);
-
         if( mod( pixelWidth * u_pixelSizeMultiplier, 2.0 ) > 0.9 )
         {
-            adjust += vec4( u_screenPixelSize.x, u_screenPixelSize.y, 0, 0 ) * 0.5;
+            adjust += vec4( u_screenPixelSize.x, u_screenPixelSize.y, 0.0, 0.0 ) * 0.5;
         }
 
-        gl_Position = roundv(screenPos, u_screenPixelSize) + adjust + screenOffset;
-
-        v_shaderParams[0] = SHADER_LINE_A;
+        gl_Position = roundv( screenPos, u_screenPixelSize ) + adjust + screenOffset;
     }
-    else {
-        vec4 pos0 = screenPos;
-        pos0.xy += ( posture ? dir.xy : dir.yx ) * u_screenPixelSize / 2.0;
-
-        if(posture)
-        {
-            pos0.y -= u_screenPixelSize.y * sign(vs.y) * 0.5;
-        }
-        else
-        {
-            pos0.x += u_screenPixelSize.x * sign(vs.x) * 0.5;
-        }
-
-        gl_Position = pos0 - vec4(1, 1, 0, 0);
-        v_shaderParams[0] = SHADER_LINE_B;
+    else
+    {
+        // Keep exact sub-pixel vertex coordinates on diagonal segments so zoomed-out zig-zag
+        // peaks and angled symbols remain symmetric without integer quantization wobble.
+        gl_Position = screenPos + adjust + screenOffset;
     }
 
+    v_shaderParams[0] = SHADER_LINE_A;
     v_shaderParams[1] = aspect;
+    v_shaderParams[2] = pixelWidth * u_pixelSizeMultiplier;
+    v_shaderParams[3] = isAxisAligned ? 1.0 : 0.0;
 
-    gl_TexCoord[0].st = vec2(aspect * texcoord.x, texcoord.y);
+    gl_TexCoord[0].st = vec2( aspect * texcoord.x, texcoord.y );
     gl_FrontColor = gl_Color;
 }
 
@@ -121,6 +131,8 @@ void computeCircleCoords( float mode, float vertexIndex, float radius, float lin
     vec4 center = roundv( gl_ModelViewProjectionMatrix * gl_Vertex + vec4(1, 1, 0, 0), u_screenPixelSize );
     float pixelWidth = roundr( lineWidth / u_worldPixelSize, 1.0);
     float pixelR = roundr( radius / u_worldPixelSize, 1.0);
+    if( mode == SHADER_FILLED_CIRCLE && radius > 0.0 && pixelR < 1.0 )
+        pixelR = 1.0;
 
     if( mode == SHADER_STROKED_CIRCLE)
         pixelR += pixelWidth / 2.0;
@@ -251,6 +263,14 @@ void main()
         computeHoleWallCoords( v_shaderParams.y, v_shaderParams.z, v_shaderParams.w );
     else if( mode == SHADER_FILLED_CIRCLE || mode == SHADER_STROKED_CIRCLE)
         computeCircleCoords( mode, v_shaderParams.y, v_shaderParams.z, v_shaderParams.w );
+    else if( mode == SHADER_HINTED_FONT )
+    {
+        // Screen-snapped FreeType hinted glyph quads: bypass sub-pixel SSAA jitter offset so
+        // every hinted texel maps 1:1 onto physical device pixels in both MSAA and 2x2 SSAA.
+        gl_Position = ftransform();
+        gl_FrontColor = gl_Color;
+        return;
+    }
     else
     {
         // Pass through the coordinates like in the fixed pipeline

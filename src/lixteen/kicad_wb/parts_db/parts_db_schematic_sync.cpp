@@ -326,17 +326,18 @@ void LIXTEEN_PARTS_DB_DIALOG::pickFootprintForSelectedSchRow()
     const std::size_t initRowIdx = m_filteredSchIndices[static_cast<std::size_t>(sel)];
     if (initRowIdx >= m_schRows.size()) return;
 
-    const std::string rowUuid   = m_schRows[initRowIdx].uuid;
-    const std::string initFp    = m_schRows[initRowIdx].footprint;
-    const int         pinCount  = m_schRows[initRowIdx].pin_count;
+    const auto&       srcRow     = m_schRows[initRowIdx];
+    const std::string rowUuid    = srcRow.uuid;
+    const std::string initFp     = srcRow.footprint;
+    const std::string ctxPayload = "@LIXTEEN_CTX:" + nlohmann::json({
+        {"ref", srcRow.ref},
+        {"lib_id", srcRow.lib_id},
+        {"value", srcRow.value},
+        {"footprint", srcRow.footprint},
+        {"pin_count", srcRow.pin_count}
+    }).dump();
 
-    std::string hintNl;
-    for (int i = 0; i < pinCount; ++i)
-    {
-        if (i > 0) hintNl.push_back('\t');
-        hintNl += std::to_string(i + 1) + " ~";
-    }
-    LIXTEEN_PARTS_DB_DIALOG picker(this, m_host, Mode::FootprintPicker, initFp, hintNl);
+    LIXTEEN_PARTS_DB_DIALOG picker(this, m_host, Mode::FootprintPicker, initFp, ctxPayload);
     if (picker.ShowModal() == wxID_OK && !picker.GetSelectedFootprintResult().empty())
     {
         std::size_t liveRowIdx = m_schRows.size();

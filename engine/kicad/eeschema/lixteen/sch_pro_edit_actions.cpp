@@ -521,15 +521,23 @@ int SCH_EDIT_TOOL::LixteenSmartFieldAutoTidy( const TOOL_EVENT& aEvent )
         return 0;
 
     std::vector<SCH_SYMBOL*> targets;
-    SCH_SELECTION&           sel = m_selectionTool->GetSelection();
+    auto addTargetUnique = [&]( SCH_SYMBOL* aSym )
+    {
+        if( !aSym || aSym->IsPower() )
+            return;
+        if( std::find( targets.begin(), targets.end(), aSym ) == targets.end() )
+            targets.push_back( aSym );
+    };
+
+    SCH_SELECTION& sel = m_selectionTool->GetSelection();
     for( EDA_ITEM* it : sel )
     {
-        if( it && it->Type() == SCH_SYMBOL_T )
-        {
-            auto* sym = static_cast<SCH_SYMBOL*>( it );
-            if( !sym->IsPower() )
-                targets.push_back( sym );
-        }
+        if( !it )
+            continue;
+        if( it->Type() == SCH_SYMBOL_T )
+            addTargetUnique( static_cast<SCH_SYMBOL*>( it ) );
+        else if( it->GetParent() && it->GetParent()->Type() == SCH_SYMBOL_T )
+            addTargetUnique( static_cast<SCH_SYMBOL*>( it->GetParent() ) );
     }
 
     // If nothing selected, tidy every non-power symbol on the current sheet!
@@ -537,9 +545,7 @@ int SCH_EDIT_TOOL::LixteenSmartFieldAutoTidy( const TOOL_EVENT& aEvent )
     {
         for( SCH_ITEM* it : screen->Items().OfType( SCH_SYMBOL_T ) )
         {
-            auto* sym = static_cast<SCH_SYMBOL*>( it );
-            if( sym && !sym->IsPower() )
-                targets.push_back( sym );
+            addTargetUnique( static_cast<SCH_SYMBOL*>( it ) );
         }
     }
 
@@ -562,17 +568,19 @@ int SCH_EDIT_TOOL::LixteenSmartFieldAutoTidy( const TOOL_EVENT& aEvent )
         lixteen::cad::SmartFieldTidyInput inp;
         inp.body_box = { body.GetLeft(), body.GetTop(), body.GetRight(), body.GetBottom() };
 
-        const BOX2I refBB = refField->GetBoundingBox();
-        const BOX2I valBB = valField->GetBoundingBox();
+        const BOX2I refBB     = refField->GetBoundingBox();
+        const BOX2I valBB     = valField->GetBoundingBox();
+        const bool  refWasVert = refField->GetTextAngle().IsVertical();
+        const bool  valWasVert = valField->GetTextAngle().IsVertical();
         if( refBB.GetWidth() > 0 && refBB.GetHeight() > 0 )
         {
-            inp.ref_width_iu  = refBB.GetWidth();
-            inp.ref_height_iu = refBB.GetHeight();
+            inp.ref_width_iu  = refWasVert ? refBB.GetHeight() : refBB.GetWidth();
+            inp.ref_height_iu = refWasVert ? refBB.GetWidth()  : refBB.GetHeight();
         }
         if( valBB.GetWidth() > 0 && valBB.GetHeight() > 0 )
         {
-            inp.val_width_iu  = valBB.GetWidth();
-            inp.val_height_iu = valBB.GetHeight();
+            inp.val_width_iu  = valWasVert ? valBB.GetHeight() : valBB.GetWidth();
+            inp.val_height_iu = valWasVert ? valBB.GetWidth()  : valBB.GetHeight();
         }
 
         for( SCH_PIN* pin : sym->GetPins( &sheetPath ) )
@@ -581,6 +589,64 @@ int SCH_EDIT_TOOL::LixteenSmartFieldAutoTidy( const TOOL_EVENT& aEvent )
             {
                 const VECTOR2I pp = pin->GetPosition();
                 inp.pin_positions.push_back( { pp.x, pp.y } );
+            }
+        }
+
+        // Extract exact graphical core box (excluding horizontal lead segments at pinY) for 2-pin passives
+        // so Ref & Value flank capacitor plates / resistor zig-zags symmetrically ("C1 | | 4.7uF").
+        if( inp.pin_positions.size() == 2
+            && std::abs( inp.pin_positions[0].y - inp.pin_positions[1].y ) <= schIUScale.MilsToIU( 20 )
+            && std::abs( inp.pin_positions[0].x - inp.pin_positions[1].x ) >= schIUScale.MilsToIU( 80 ) )
+        {
+            if( const LIB_SYMBOL* libSym = sym->GetLibSymbolRef().get() )
+            {
+                const int64_t   pinY      = ( inp.pin_positions[0].y + inp.pin_positions[1].y ) / 2;
+                const VECTOR2I  symPos    = sym->GetPosition();
+                const TRANSFORM symXf     = sym->GetTransform();
+                const int       curUnit   = sym->GetUnit();
+                const int       curStyle  = sym->GetBodyStyle();
+                bool            hasCore   = false;
+                BOX2I           coreAccum;
+
+                for( const SCH_ITEM& drawRef : const_cast<LIB_SYMBOL*>( libSym )->GetDrawItems() )
+                {
+                    if( drawRef.Type() == SCH_PIN_T || drawRef.Type() == SCH_FIELD_T )
+                        continue;
+                    if( drawRef.GetUnit() != 0 && drawRef.GetUnit() != curUnit )
+                        continue;
+                    if( drawRef.GetBodyStyle() != 0 && drawRef.GetBodyStyle() != curStyle )
+                        continue;
+
+                    const BOX2I localBB = drawRef.GetBoundingBox();
+                    const VECTOR2I c1 = symPos + symXf.TransformCoordinate( VECTOR2I( localBB.GetLeft(),  localBB.GetTop() ) );
+                    const VECTOR2I c2 = symPos + symXf.TransformCoordinate( VECTOR2I( localBB.GetRight(), localBB.GetBottom() ) );
+                    BOX2I worldBB( VECTOR2I( std::min( c1.x, c2.x ), std::min( c1.y, c2.y ) ),
+                                   VECTOR2I( std::abs( c2.x - c1.x ), std::abs( c2.y - c1.y ) ) );
+
+                    // Ignore collinear horizontal lead stub segments lying flat along pinY
+                    if( std::abs( worldBB.GetTop() - pinY ) <= schIUScale.MilsToIU( 6 )
+                        && std::abs( worldBB.GetBottom() - pinY ) <= schIUScale.MilsToIU( 6 ) )
+                    {
+                        continue;
+                    }
+
+                    if( !hasCore )
+                    {
+                        coreAccum = worldBB;
+                        hasCore   = true;
+                    }
+                    else
+                    {
+                        coreAccum.Merge( worldBB );
+                    }
+                }
+
+                if( hasCore && coreAccum.GetWidth() > 0 )
+                {
+                    inp.has_core_box = true;
+                    inp.core_box     = { coreAccum.GetLeft(), coreAccum.GetTop(),
+                                         coreAccum.GetRight(), coreAccum.GetBottom() };
+                }
             }
         }
 
@@ -601,19 +667,21 @@ int SCH_EDIT_TOOL::LixteenSmartFieldAutoTidy( const TOOL_EVENT& aEvent )
 
         const auto res = lixteen::cad::PlanSmartFieldAutoTidy( inp );
 
+        auto toJustify = []( int aJ ) -> GR_TEXT_H_ALIGN_T
+        {
+            return ( aJ < 0 ) ? GR_TEXT_H_ALIGN_LEFT
+                              : ( aJ > 0 ? GR_TEXT_H_ALIGN_RIGHT : GR_TEXT_H_ALIGN_CENTER );
+        };
+
         commit.Modify( sym, screen );
-        const GR_TEXT_H_ALIGN_T hAlign = ( res.horiz_justify < 0 )
-                                                 ? GR_TEXT_H_ALIGN_LEFT
-                                                 : ( res.horiz_justify > 0 ? GR_TEXT_H_ALIGN_RIGHT
-                                                                           : GR_TEXT_H_ALIGN_CENTER );
 
         refField->SetTextAngle( ANGLE_0 );
-        refField->SetHorizJustify( hAlign );
+        refField->SetHorizJustify( toJustify( res.ref_horiz_justify ) );
         refField->SetVertJustify( GR_TEXT_V_ALIGN_CENTER );
         refField->SetPosition( VECTOR2I( static_cast<int>( res.ref_pos.x ), static_cast<int>( res.ref_pos.y ) ) );
 
         valField->SetTextAngle( ANGLE_0 );
-        valField->SetHorizJustify( hAlign );
+        valField->SetHorizJustify( toJustify( res.val_horiz_justify ) );
         valField->SetVertJustify( GR_TEXT_V_ALIGN_CENTER );
         valField->SetPosition( VECTOR2I( static_cast<int>( res.val_pos.x ), static_cast<int>( res.val_pos.y ) ) );
 

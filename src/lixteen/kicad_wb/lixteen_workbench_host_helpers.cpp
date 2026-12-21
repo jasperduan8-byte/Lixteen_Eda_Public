@@ -97,11 +97,18 @@ std::map<std::string, FileDigest> SnapshotSourceDigests(const std::filesystem::p
         {
             if (it->is_directory(ec))
             {
-                const std::string dirName = PathToUtf8(it->path().filename());
+                std::string dirLower = PathToUtf8(it->path().filename());
+                for (char& ch : dirLower)
+                {
+                    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                }
                 if (it.depth() >= 3 ||
-                    dirName == ".git" || dirName == ".history" || dirName == ".local" ||
-                    dirName == "node_modules" || dirName == "__pycache__" ||
-                    dirName == "fp-info-cache")
+                    dirLower == ".git" || dirLower == ".svn" || dirLower == ".history" ||
+                    dirLower == ".local" || dirLower == "node_modules" ||
+                    dirLower == "__pycache__" || dirLower == "fp-info-cache" ||
+                    dirLower.find("_lixteen_kicad") != std::string::npos ||
+                    (dirLower.size() >= 7 && dirLower.rfind(".pretty") == dirLower.size() - 7) ||
+                    (dirLower.size() >= 9 && dirLower.rfind(".3dshapes") == dirLower.size() - 9))
                 {
                     it.disable_recursion_pending();
                 }

@@ -49,6 +49,8 @@ public:
 
     virtual ~SCHEMATIC_SETTINGS();
 
+    virtual void Load() override;
+
     wxString SubReference( int aUnit, bool aAddSeparator = true ) const;
 
     /**

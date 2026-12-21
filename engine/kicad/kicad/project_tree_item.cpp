@@ -303,7 +303,12 @@ void PROJECT_TREE_ITEM::Activate( PROJECT_TREE_PANE* aTreePrjFrame )
     case TREE_FILE_TYPE::JSON_PROJECT:
         // Select a new project if this is not the current project:
         if( id != aTreePrjFrame->m_TreeProject->GetRootItem() )
-            frame->LoadProject( fullFileName );
+        {
+            if( host )
+                host->SwitchToWorkspaceProject( toPath( fullFileName ), true );
+            else
+                frame->LoadProject( fullFileName );
+        }
 
         break;
 

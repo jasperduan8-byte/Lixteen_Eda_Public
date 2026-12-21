@@ -114,25 +114,36 @@ public:
         }, 64, false);
         if (m_textInput.ctrl)
         {
+            m_liveTextTimer.SetOwner(this);
+            Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+                if (IsBeingDeleted() || m_syncing || !m_isPlacing || !m_textInput.ctrl)
+                    return;
+                commitTextPatch({{"text", SafeUtf8(m_textInput.ctrl->GetValue())}}, false);
+            }, m_liveTextTimer.GetId());
+
             m_textInput.ctrl->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
                 if (m_syncing || !m_isPlacing || !m_textInput.ctrl) return;
-                commitTextPatch({{"text", SafeUtf8(m_textInput.ctrl->GetValue())}}, false);
+                m_liveTextTimer.StartOnce(35);
             });
             m_textInput.ctrl->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) {
+                m_liveTextTimer.Stop();
                 if (m_textInput.ctrl)
                     commitTextPatch({{"text", SafeUtf8(m_textInput.ctrl->GetValue())}});
                 if (m_isPlacing)
                     returnFocusToCanvas();
             });
-            m_textInput.ctrl->Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& aEvt) {
+            auto exitPlacingOnEsc = [this](wxKeyEvent& aEvt) {
                 if (aEvt.GetKeyCode() == WXK_ESCAPE && m_isPlacing)
                 {
+                    m_liveTextTimer.Stop();
                     commitTextPatch({{"action", "exit"}}, false);
                     returnFocusToCanvas();
                     return;
                 }
                 aEvt.Skip();
-            });
+            };
+            m_textInput.ctrl->Bind(wxEVT_CHAR_HOOK, exitPlacingOnEsc);
+            m_textInput.ctrl->Bind(wxEVT_KEY_DOWN, exitPlacingOnEsc);
         }
         m_inputs.push_back(m_textInput);
         txtRow->Add(m_textInput.shell, 1, wxALIGN_CENTER_VERTICAL);
@@ -211,7 +222,7 @@ public:
             }, 25);
         auto* pcbSzDown = new MacToolbarButton(fCard, wxID_ANY, wxString::FromUTF8("A-"),
                                                MacIconId::None, MacButtonVariant::Capsule);
-        pcbSzDown->SetMinSize(FromDIP(wxSize(30, 24)));
+        pcbSzDown->SetMinSize(FromDIP(wxSize(38, 24)));
         pcbSzDown->SetMinHeightDip(24);
         pcbSzDown->SetToolTip(wxString::FromUTF8("减小一档常用字高"));
         pcbSzDown->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -221,7 +232,7 @@ public:
 
         auto* pcbSzUp = new MacToolbarButton(fCard, wxID_ANY, wxString::FromUTF8("A+"),
                                              MacIconId::None, MacButtonVariant::Capsule);
-        pcbSzUp->SetMinSize(FromDIP(wxSize(30, 24)));
+        pcbSzUp->SetMinSize(FromDIP(wxSize(38, 24)));
         pcbSzUp->SetMinHeightDip(24);
         pcbSzUp->SetToolTip(wxString::FromUTF8("增大一档常用字高"));
         pcbSzUp->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -728,6 +739,7 @@ private:
     std::vector<wxCheckBox*>      m_checks;
     std::vector<RoundedInput>     m_inputs;
     std::vector<MacToolbarButton*> m_innerBtns;
+    wxTimer                       m_liveTextTimer;
 };
 
 }  // namespace

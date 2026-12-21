@@ -508,12 +508,23 @@ int KICAD_MANAGER_CONTROL::NewJobsetFile( const TOOL_EVENT& aEvent )
 
 int KICAD_MANAGER_CONTROL::openProject( const wxString& aDefaultDir )
 {
-    wxString wildcard = FILEEXT::AllProjectFilesWildcard()
-                        + "|" + FILEEXT::ProjectFileWildcard()
-                        + "|" + FILEEXT::LegacyProjectFileWildcard();
+    wxString wildcard =
+            wxString::FromUTF8(
+                    "All Supported Projects (*.kicad_pro;*.pro;*.PrjPcb;*.opj;*.epro;*.eprj;*.epf)|"
+                    "*.kicad_pro;*.pro;*.PrjPcb;*.SchDoc;*.PcbDoc;*.opj;*.dsn;*.brd;*.mcm;*.sip;"
+                    "*.epro;*.eprj;*.epro2;*.zip;*.json;*.epf;*.asc;*.txt;*.sch;*.csa;*.cpa|" )
+            + FILEEXT::AllProjectFilesWildcard() + "|" + FILEEXT::ProjectFileWildcard() + "|"
+            + FILEEXT::LegacyProjectFileWildcard() + "|"
+            + wxString::FromUTF8(
+                    "Altium Designer (*.PrjPcb;*.SchDoc;*.PcbDoc)|*.PrjPcb;*.SchDoc;*.PcbDoc|"
+                    "Cadence OrCAD / Allegro (*.opj;*.dsn;*.brd;*.mcm;*.sip)|*.opj;*.dsn;*.brd;*.mcm;*.sip|"
+                    "嘉立创 EDA (*.epro;*.eprj;*.epro2;*.zip;*.json)|*.epro;*.eprj;*.epro2;*.zip;*.json|"
+                    "PADS / EAGLE / CADSTAR (*.epf;*.asc;*.txt;*.sch;*.brd;*.csa;*.cpa)|"
+                    "*.epf;*.asc;*.txt;*.sch;*.brd;*.csa;*.cpa|"
+                    "All files (*.*)|*.*" );
 
     wxFileDialog dlg( m_frame, _( "Open Existing Project" ), aDefaultDir, wxEmptyString, wildcard,
-                      wxFD_OPEN | wxFD_FILE_MUST_EXIST );
+                      wxFD_OPEN | wxFD_FILE_MUST_EXIST | wxFD_MULTIPLE );
 
     dlg.AddShortcut( PATHS::GetDefaultUserProjectsPath() );
 
@@ -522,22 +533,52 @@ int KICAD_MANAGER_CONTROL::openProject( const wxString& aDefaultDir )
     if( dlg.ShowModal() == wxID_CANCEL )
         return -1;
 
-    wxFileName pro( dlg.GetPath() );
-
-    if( !pro.IsAbsolute() )
-        pro.MakeAbsolute();
-
-    // You'd think wxFD_FILE_MUST_EXIST and the wild-cards would enforce these.  Sentry
-    // indicates otherwise (at least on MSW).
-    if( !pro.Exists() || (   pro.GetExt() != FILEEXT::ProjectFileExtension
-                          && pro.GetExt() != FILEEXT::LegacyProjectFileExtension ) )
-    {
+    wxArrayString selected;
+    dlg.GetPaths( selected );
+    if( selected.IsEmpty() )
         return -1;
+
+    if( selected.GetCount() == 1 && !wxDirExists( selected[0] ) )
+    {
+        wxFileName pro( selected[0] );
+
+        if( !pro.IsAbsolute() )
+            pro.MakeAbsolute();
+
+        if( pro.Exists()
+            && ( pro.GetExt().CmpNoCase( FILEEXT::ProjectFileExtension ) == 0
+                 || pro.GetExt().CmpNoCase( FILEEXT::LegacyProjectFileExtension ) == 0 ) )
+        {
+            m_frame->LoadProject( pro );
+            return 0;
+        }
     }
 
-    m_frame->LoadProject( pro );
+    if( LIXTEEN_WORKBENCH_HOST* host = m_frame ? m_frame->GetLixteenWorkbenchHost() : nullptr )
+    {
+        LIXTEEN_WORKBENCH_HOST::ExternalImportRequest req;
+        req.source_paths.reserve( selected.GetCount() );
+        for( const wxString& item : selected )
+        {
+            if( wxFileExists( item ) || wxDirExists( item ) )
+            {
+                wxFileName fn( item );
+                if( wxDirExists( item ) )
+                    fn = wxFileName::DirName( item );
+                if( !fn.IsAbsolute() )
+                    fn.MakeAbsolute();
+                req.source_paths.emplace_back( fn.GetFullPath().wc_str() );
+            }
+        }
+        if( !req.source_paths.empty() )
+        {
+            req.open_editors = false;
+            RunMainStack( [&]() { host->ImportExternalDesignBatch( req ); } );
+            return 0;
+        }
+    }
 
-    return 0;
+    return -1;
 }
 
 
@@ -581,8 +622,31 @@ int KICAD_MANAGER_CONTROL::CloseProject( const TOOL_EVENT& aEvent )
 
 int KICAD_MANAGER_CONTROL::LoadProject( const TOOL_EVENT& aEvent )
 {
-    if( aEvent.Parameter<wxString*>() )
-        m_frame->LoadProject( wxFileName( *aEvent.Parameter<wxString*>() ) );
+    if( wxString* rawParam = aEvent.Parameter<wxString*>() )
+    {
+        const wxString& target = *rawParam;
+        wxFileName      fn( target );
+        const bool      isNativeKiCadPro =
+                !wxDirExists( target )
+                && ( fn.GetExt().CmpNoCase( FILEEXT::ProjectFileExtension ) == 0
+                     || fn.GetExt().CmpNoCase( FILEEXT::LegacyProjectFileExtension ) == 0 );
+
+        if( isNativeKiCadPro )
+        {
+            m_frame->LoadProject( fn );
+        }
+        else if( ( wxFileExists( target ) || wxDirExists( target ) ) && m_frame
+                 && m_frame->GetLixteenWorkbenchHost() )
+        {
+            LIXTEEN_WORKBENCH_HOST* host = m_frame->GetLixteenWorkbenchHost();
+            const std::filesystem::path srcPath( target.wc_str() );
+            RunMainStack( [&]() { host->ImportExternalDesign( srcPath, {}, false ); } );
+        }
+        else
+        {
+            m_frame->LoadProject( fn );
+        }
+    }
     return 0;
 }
 

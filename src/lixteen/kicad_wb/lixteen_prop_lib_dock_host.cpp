@@ -505,24 +505,29 @@ void LIXTEEN_PROP_LIB_DOCK_HOST::SetPropFootprintPreview3D(bool aEnable3D)
 
 bool LIXTEEN_PROP_LIB_DOCK_HOST::RevealAndFocusInspectorValue(bool aFocusValueInput)
 {
-    if (m_activeTab != PropLibDockTab::Properties)
+    const bool switchedTab = (m_activeTab != PropLibDockTab::Properties);
+    if (switchedTab)
     {
         SetActiveTab(PropLibDockTab::Properties, true);
     }
-    syncPropertiesViewMode(true);
+    if (aFocusValueInput && m_forceNativeView)
+    {
+        m_forceNativeView = false;
+        syncPropertiesViewMode(true);
+    }
+    else
+    {
+        syncPropertiesViewMode(switchedTab);
+    }
 
     if (!aFocusValueInput) return true;
 
     if (m_activePropMode == 10 && m_schTextInspector)
     {
-        m_forceNativeView = false;
-        syncPropertiesViewMode(true);
         return m_schTextInspector->FocusTextInput();
     }
     if (m_activePropMode == 7 && m_textInspector)
     {
-        m_forceNativeView = false;
-        syncPropertiesViewMode(true);
         return m_textInspector->FocusTextInput();
     }
     if (m_activePropMode == 5 && m_fieldInspector)
@@ -531,8 +536,6 @@ bool LIXTEEN_PROP_LIB_DOCK_HOST::RevealAndFocusInspectorValue(bool aFocusValueIn
     }
     if (m_activePropMode == 1 && m_compInspector)
     {
-        m_forceNativeView = false;
-        syncPropertiesViewMode(true);
         return m_compInspector->FocusValueInput();
     }
     return false;

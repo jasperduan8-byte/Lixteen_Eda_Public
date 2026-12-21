@@ -8,6 +8,7 @@
 #define LIXTEEN_SCH_INLINE_BARS_H
 
 #include <lixteen/pcb/drc_rule_studio.h>
+#include <lixteen_ui_fonts.h>
 #include <wx/button.h>
 #include <wx/checkbox.h>
 #include <wx/choice.h>
@@ -49,6 +50,31 @@
 
 namespace lixteen::sch_ui
 {
+
+struct DeferredDestroyFrameDeleter
+{
+    void operator()( wxFrame* aFrame ) const noexcept
+    {
+        if( aFrame )
+        {
+            aFrame->Hide();
+            aFrame->Destroy();
+        }
+    }
+};
+
+template<typename T>
+using DeferredDestroyFramePtr = std::unique_ptr<T, DeferredDestroyFrameDeleter>;
+
+struct FloatingBarAliveGuard
+{
+    std::shared_ptr<bool> flag = std::make_shared<bool>( true );
+    ~FloatingBarAliveGuard()
+    {
+        if( flag )
+            *flag = false;
+    }
+};
 
 inline void ApplyRoundedWindowCorners( wxWindow* aWin )
 {
@@ -579,7 +605,7 @@ public:
 
         // Quick ±P/N flip button
         wxButton* btnPn = new wxButton( root, wxID_ANY, wxString::FromUTF8( "±P/N" ),
-                                        wxDefaultPosition, FromDIP( wxSize( 46, 25 ) ),
+                                        wxDefaultPosition, FromDIP( wxSize( 58, 25 ) ),
                                         wxBORDER_SIMPLE );
         btnPn->SetToolTip( wxString::FromUTF8( "一键切换 _P / _N 差分后缀" ) );
         btnPn->SetBackgroundColour( m_pal.bg );
@@ -597,7 +623,7 @@ public:
         stubLens.Add( wxS( "100mil" ) );
         stubLens.Add( wxS( "150mil" ) );
         stubLens.Add( wxS( "200mil" ) );
-        m_stubLenChoice = new wxChoice( root, wxID_ANY, wxDefaultPosition, FromDIP( wxSize( 68, 24 ) ), stubLens );
+        m_stubLenChoice = new wxChoice( root, wxID_ANY, wxDefaultPosition, FromDIP( wxSize( 96, 25 ) ), stubLens );
         int stubIdx = ( s_autoPinStubMils <= 100 ) ? 0 : ( s_autoPinStubMils >= 200 ? 2 : 1 );
         m_stubLenChoice->SetSelection( stubIdx );
         m_stubLenChoice->Enable( s_autoPinStubEnabled );
@@ -605,7 +631,7 @@ public:
 
         // Rotate 90 button
         wxButton* btnRot = new wxButton( root, wxID_ANY, wxString::FromUTF8( "↻" ),
-                                         wxDefaultPosition, FromDIP( wxSize( 28, 25 ) ),
+                                         wxDefaultPosition, FromDIP( wxSize( 30, 25 ) ),
                                          wxBORDER_SIMPLE );
         btnRot->SetToolTip( wxString::FromUTF8( "旋转 90° (Space)" ) );
         btnRot->SetBackgroundColour( m_pal.bg );
@@ -614,7 +640,7 @@ public:
 
         // Full properties button
         wxButton* btnProps = new wxButton( root, wxID_ANY, wxString::FromUTF8( "属性" ),
-                                           wxDefaultPosition, FromDIP( wxSize( 42, 25 ) ),
+                                           wxDefaultPosition, FromDIP( wxSize( 54, 25 ) ),
                                            wxBORDER_SIMPLE );
         btnProps->SetToolTip( wxString::FromUTF8( "打开完整标号属性设置（字号/颜色/样式）" ) );
         btnProps->SetBackgroundColour( m_pal.bg );
@@ -648,6 +674,14 @@ public:
         m_suggestPanel->SetSizer( m_suggestSizer );
         m_suggestPanel->Hide();
         outerSizer->Add( m_suggestPanel, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP( 5 ) );
+
+        LixteenApplyUiFontToWindowTree( root );
+        badgeLbl->SetFont( badgeLbl->GetFont().Bold() );
+        LixteenSetWindowFontRole( hint, LIXTEEN_FONT_ROLE::CAPTION );
+        m_autoStubChk->SetMinSize( wxSize( m_autoStubChk->GetBestSize().x + FromDIP( 16 ), -1 ) );
+        m_stubLenChoice->SetMinSize( wxSize( std::max( FromDIP( 96 ), m_stubLenChoice->GetBestSize().x + FromDIP( 16 ) ), FromDIP( 25 ) ) );
+        btnPn->SetMinSize( wxSize( std::max( FromDIP( 58 ), btnPn->GetBestSize().x + FromDIP( 10 ) ), FromDIP( 25 ) ) );
+        btnProps->SetMinSize( wxSize( std::max( FromDIP( 54 ), btnProps->GetBestSize().x + FromDIP( 10 ) ), FromDIP( 25 ) ) );
 
         root->SetSizer( outerSizer );
         auto* frameSizer = new wxBoxSizer( wxVERTICAL );
@@ -706,13 +740,32 @@ public:
             ReturnFocusToCanvas();
         } );
 
-        Bind( wxEVT_CHAR_HOOK, [this]( wxKeyEvent& aEvt )
+        auto fireCancelOnce = [this]()
+        {
+            if( m_cancelDispatched )
+                return;
+            m_cancelDispatched = true;
+            ReturnFocusToCanvas();
+            if( OnCancel )
+                OnCancel();
+        };
+
+        m_combo->Bind( wxEVT_KEY_DOWN, [fireCancelOnce]( wxKeyEvent& aEvt )
+        {
+            if( aEvt.GetKeyCode() == WXK_ESCAPE )
+            {
+                fireCancelOnce();
+                return;
+            }
+            aEvt.Skip();
+        } );
+
+        Bind( wxEVT_CHAR_HOOK, [this, fireCancelOnce]( wxKeyEvent& aEvt )
         {
             const int code = aEvt.GetKeyCode();
             if( code == WXK_ESCAPE )
             {
-                if( OnCancel )
-                    OnCancel();
+                fireCancelOnce();
                 return;
             }
             if( code == WXK_RETURN || code == WXK_NUMPAD_ENTER )
@@ -752,10 +805,9 @@ public:
                 OnOpenFullProps();
         } );
 
-        btnClose->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
+        btnClose->Bind( wxEVT_BUTTON, [fireCancelOnce]( wxCommandEvent& )
         {
-            if( OnCancel )
-                OnCancel();
+            fireCancelOnce();
         } );
     }
 
@@ -961,6 +1013,7 @@ private:
     wxBoxSizer*                          m_suggestSizer = nullptr;
     bool                                 m_suppressChange = false;
     bool                                 m_userEdited = false;
+    bool                                 m_cancelDispatched = false;
 };
 
 // ============================================================================
@@ -1035,7 +1088,7 @@ public:
         clsLabels.Add( wxString::FromUTF8( "通用差分 (DIFF_PAIR)" ) );
 
         m_classChoice = new wxChoice( root, wxID_ANY, wxDefaultPosition,
-                                      FromDIP( wxSize( 195, -1 ) ), clsLabels );
+                                      FromDIP( wxSize( 264, -1 ) ), clsLabels );
         int selIdx = 1; // Default 100Ω
         for( size_t i = 0; i < m_classCodes.size(); ++i )
         {
@@ -1065,6 +1118,11 @@ public:
         btnClose->SetForegroundColour( m_pal.subText );
         sizer->Add( btnClose, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP( 6 ) );
 
+        LixteenApplyUiFontToWindowTree( root );
+        m_statusLabel->SetFont( m_statusLabel->GetFont().Bold() );
+        LixteenSetWindowFontRole( hint, LIXTEEN_FONT_ROLE::CAPTION );
+        m_classChoice->SetMinSize( wxSize( std::max( FromDIP( 264 ), m_classChoice->GetBestSize().x + FromDIP( 18 ) ), -1 ) );
+
         root->SetSizer( sizer );
         auto* frameSizer = new wxBoxSizer( wxVERTICAL );
         frameSizer->Add( root, 1, wxEXPAND );
@@ -1086,19 +1144,26 @@ public:
                 OnConfigChanged();
             ReturnFocusToCanvas();
         } );
-        btnClose->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
+        auto fireDiffCancelOnce = [this]()
         {
+            if( m_cancelDispatched )
+                return;
+            m_cancelDispatched = true;
+            ReturnFocusToCanvas();
             if( OnCancel )
                 OnCancel();
+        };
+        btnClose->Bind( wxEVT_BUTTON, [fireDiffCancelOnce]( wxCommandEvent& )
+        {
+            fireDiffCancelOnce();
         } );
 
-        Bind( wxEVT_CHAR_HOOK, [this]( wxKeyEvent& aEvt )
+        Bind( wxEVT_CHAR_HOOK, [this, fireDiffCancelOnce]( wxKeyEvent& aEvt )
         {
             const int code = aEvt.GetKeyCode();
             if( code == WXK_ESCAPE )
             {
-                if( OnCancel )
-                    OnCancel();
+                fireDiffCancelOnce();
                 return;
             }
             if( code == WXK_RETURN || code == WXK_NUMPAD_ENTER || code == WXK_TAB )
@@ -1219,6 +1284,7 @@ private:
     wxStaticText*         m_statusLabel = nullptr;
     wxChoice*             m_classChoice = nullptr;
     std::vector<wxString> m_classCodes;
+    bool                  m_cancelDispatched = false;
 };
 
 // ============================================================================
@@ -1581,7 +1647,7 @@ public:
         styles.Add( wxString::FromUTF8( "PWR_FLAG" ) );
 
         m_styleChoice = new wxChoice( root, wxID_ANY, wxDefaultPosition,
-                                      FromDIP( wxSize( 116, 24 ) ), styles );
+                                      FromDIP( wxSize( 148, 25 ) ), styles );
         m_styleChoice->SetSelection( std::clamp( aInitialStyle, 0, 7 ) );
         m_styleChoice->SetBackgroundColour( m_pal.inputBg );
         m_styleChoice->SetForegroundColour( m_pal.text );
@@ -1606,6 +1672,9 @@ public:
         sizer->Add( btnRot, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP( 6 ) );
         sizer->Add( btnLib, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP( 4 ) );
         sizer->Add( btnEsc, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP( 6 ) );
+
+        LixteenApplyUiFontToWindowTree( root );
+        m_styleChoice->SetMinSize( wxSize( std::max( FromDIP( 148 ), m_styleChoice->GetBestSize().x + FromDIP( 16 ) ), FromDIP( 25 ) ) );
 
         root->SetSizer( sizer );
         auto* frameSizer = new wxBoxSizer( wxVERTICAL );
@@ -1657,19 +1726,37 @@ public:
             if( m_callbacks.onOpenLibrary )
                 m_callbacks.onOpenLibrary();
         } );
-        btnEsc->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
+        auto firePwrCancelOnce = [this]()
         {
+            if( m_cancelDispatched )
+                return;
+            m_cancelDispatched = true;
+            ReturnFocusToCanvas();
             if( m_callbacks.onCancel )
                 m_callbacks.onCancel();
+        };
+
+        m_netCombo->Bind( wxEVT_KEY_DOWN, [firePwrCancelOnce]( wxKeyEvent& aEvt )
+        {
+            if( aEvt.GetKeyCode() == WXK_ESCAPE )
+            {
+                firePwrCancelOnce();
+                return;
+            }
+            aEvt.Skip();
         } );
 
-        Bind( wxEVT_CHAR_HOOK, [this]( wxKeyEvent& aEvt )
+        btnEsc->Bind( wxEVT_BUTTON, [firePwrCancelOnce]( wxCommandEvent& )
+        {
+            firePwrCancelOnce();
+        } );
+
+        Bind( wxEVT_CHAR_HOOK, [this, firePwrCancelOnce]( wxKeyEvent& aEvt )
         {
             const int code = aEvt.GetKeyCode();
             if( code == WXK_ESCAPE )
             {
-                if( m_callbacks.onCancel )
-                    m_callbacks.onCancel();
+                firePwrCancelOnce();
                 return;
             }
             if( code == WXK_RETURN || code == WXK_NUMPAD_ENTER || code == WXK_TAB )
@@ -1812,6 +1899,7 @@ private:
     wxComboBox*      m_netCombo = nullptr;
     wxChoice*        m_styleChoice = nullptr;
     bool             m_suppressEvents = false;
+    bool             m_cancelDispatched = false;
 };
 
 } // namespace lixteen::sch_ui

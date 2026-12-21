@@ -1105,6 +1105,12 @@ LIXTEEN_HOTKEYS_DIALOG::LIXTEEN_HOTKEYS_DIALOG(wxWindow* aParent,
     rebuildFilteredList();
     applyTheme(m_dark);
 
+    m_searchDebounceTimer.SetOwner(this);
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+        if (!IsBeingDeleted())
+            rebuildFilteredList();
+    }, m_searchDebounceTimer.GetId());
+
     m_searchCtrl->Bind(wxEVT_TEXT, &LIXTEEN_HOTKEYS_DIALOG::onSearchText, this);
     m_searchClearBtn->Bind(wxEVT_BUTTON, &LIXTEEN_HOTKEYS_DIALOG::onSearchClear, this);
     m_keyLookupBtn->Bind(wxEVT_BUTTON, &LIXTEEN_HOTKEYS_DIALOG::onKeyLookupToggle, this);
@@ -1119,6 +1125,7 @@ LIXTEEN_HOTKEYS_DIALOG::LIXTEEN_HOTKEYS_DIALOG(wxWindow* aParent,
 
 LIXTEEN_HOTKEYS_DIALOG::~LIXTEEN_HOTKEYS_DIALOG()
 {
+    m_searchDebounceTimer.Stop();
     Unbind(wxEVT_CHAR_HOOK, &LIXTEEN_HOTKEYS_DIALOG::onCharHook, this);
     Unbind(wxEVT_KEY_UP, &LIXTEEN_HOTKEYS_DIALOG::onKeyUp, this);
 }
@@ -2010,7 +2017,15 @@ void LIXTEEN_HOTKEYS_DIALOG::onSearchText(wxCommandEvent&)
             m_searchCard->Layout();
         }
     }
-    rebuildFilteredList();
+    if (m_searchQuery.empty())
+    {
+        m_searchDebounceTimer.Stop();
+        rebuildFilteredList();
+    }
+    else
+    {
+        m_searchDebounceTimer.StartOnce(110);
+    }
 }
 
 void LIXTEEN_HOTKEYS_DIALOG::onSearchClear(wxCommandEvent&)
@@ -2140,6 +2155,7 @@ void LIXTEEN_HOTKEYS_DIALOG::SelectCategoryTab(int aIndex)
 
 void LIXTEEN_HOTKEYS_DIALOG::SetSearchQuery(const std::string& aQuery)
 {
+    m_searchDebounceTimer.Stop();
     if (m_searchCtrl)
     {
         m_searchCtrl->ChangeValue(wxString::FromUTF8(aQuery));

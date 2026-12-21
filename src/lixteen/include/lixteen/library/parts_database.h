@@ -1,13 +1,16 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -274,22 +277,35 @@ struct FootprintPreviewGeometry
     bool                                missing_disk_mod    = false;
 };
 
+struct FootprintComponentFilterSpec
+{
+    std::string              component_kind;  ///< "capacitor" | "resistor" | "inductor" | "led" | "diode" | "transistor" | "ic" | "connector" | "crystal_clock" | "switch_relay" | ""
+    std::string              ref;
+    std::string              symbol_lib_id;
+    std::string              value;
+    std::string              current_fpid;
+    int                      pin_count = 0;
+    std::vector<std::string> wildcard_fp_filters;
+    bool                     strict_enabled = true;
+};
+
 struct FootprintFilterQuery
 {
-    std::string search_query;
-    std::string mount_type;       ///< "" | SMD | THT | MECH
-    std::string package_family;   ///< "" | chip | sot_sod | soic_tssop | qfn_qfp | power_ind | connector | crystal_sw
-    int         exact_pin_count = 0;
-    int         min_pin_count   = 0;
-    int         max_pin_count   = 0;
-    double      pitch_mm        = 0.0;  ///< 0 = any
-    std::string source_kind;      ///< "" | builtin | project | user | lcsc | ai
-    std::string density_tier;     ///< "" = standard N only (default), "ALL" = N+HD+HS, "N", "HD", "HS"
-    bool        has_3d_only     = false;
-    bool        global_only     = false;  ///< When true, excludes temporary per-project caches (source_kind == "project")
-    double      max_height_mm   = 0.0;    ///< 0 = any; >0 = body_z_mm <= max_height_mm
-    std::string verify_status;            ///< "" | verified | unverified | error
-    std::string sort_mode;                ///< "" | default | recent | pins_asc | height_asc
+    std::string                  search_query;
+    std::string                  mount_type;       ///< "" | SMD | THT | MECH
+    std::string                  package_family;   ///< "" | chip | sot_sod | soic_tssop | qfn_qfp | power_ind | connector | crystal_sw
+    int                          exact_pin_count = 0;
+    int                          min_pin_count   = 0;
+    int                          max_pin_count   = 0;
+    double                       pitch_mm        = 0.0;  ///< 0 = any
+    std::string                  source_kind;      ///< "" | builtin | project | user | lcsc | ai
+    std::string                  density_tier;     ///< "" = standard N only (default), "ALL" = N+HD+HS, "N", "HD", "HS"
+    bool                         has_3d_only     = false;
+    bool                         global_only     = false;  ///< When true, excludes temporary per-project caches (source_kind == "project")
+    double                       max_height_mm   = 0.0;    ///< 0 = any; >0 = body_z_mm <= max_height_mm
+    std::string                  verify_status;            ///< "" | verified | unverified | error
+    std::string                  sort_mode;                ///< "" | default | recent | pins_asc | height_asc
+    FootprintComponentFilterSpec comp_filter;              ///< Optional strict component-type footprint filter
 };
 
 struct PartFilterQuery
@@ -354,6 +370,28 @@ ParsedComponentSpec ParseComponentValueAndSpecs(std::string_view ref_or_lib,
 /// Derives indexed numeric & tag columns on `rec` from its `params_json`, `specs`, and `value`.
 void PopulatePartIndexedParameters(PartRecord& rec);
 
+/// Strips library prefix, density suffix (_HD/_HS/_M/_N/_HandSolder), and KiCad _XXXXMetric/_Pad* suffixes
+/// to produce the lowercase canonical footprint base stem (e.g. "c_0402", "r_0402", "r_jumper_0402", "l_0402", "led_0402", "cp_elec_4x5.4").
+std::string CanonicalFootprintBaseStem(std::string_view raw_fp_id);
+
+/// Returns true if `p` uses the canonical base footprint of `targetFpId` (strictly distinguishing C_0402 vs R_0402 vs R_Jumper_0402 vs L_0402 vs LED_0402).
+bool PartUsesCanonicalFootprint(const PartRecord& p, std::string_view targetFpId);
+
+/// Infers strict component-type footprint filtering rules from schematic/PCB component context.
+FootprintComponentFilterSpec InferFootprintComponentFilter(
+    std::string_view                ref,
+    std::string_view                symbol_lib_id,
+    std::string_view                value,
+    std::string_view                current_fpid,
+    const std::vector<std::string>& wildcard_fp_filters = {},
+    int                             pin_count           = 0);
+
+/// Returns Chinese UI label for a component_kind (e.g. "电容封装", "电阻封装", "电感/磁珠封装", "LED 封装").
+std::string FootprintComponentKindLabelZh(std::string_view component_kind);
+
+/// Returns true when `fp` is allowed under the strict component-type footprint filter `spec`.
+bool FootprintMatchesComponentFilter(const FootprintRecord& fp, const FootprintComponentFilterSpec& spec);
+
 class PartsDatabase
 {
 public:
@@ -372,10 +410,15 @@ public:
 
     void ScanExternalPrettyDirectories(
         const std::vector<std::pair<std::string, std::filesystem::path>>& nick_and_pretty_dirs);
+    void ScanExternalPrettyDirectories(
+        const std::vector<std::pair<std::string, std::filesystem::path>>& nick_and_pretty_dirs,
+        bool                                                              force);
 
     /// Scans the user's GLOBAL library folder (e.g. %APPDATA%/kicad/10.0/libraries) for global
     /// .kicad_sym libraries and .pretty footprint folders (NOT per-project temp caches).
     void ScanGlobalUserLibraries(const std::filesystem::path& user_lib_root);
+    void ScanGlobalUserLibraries(const std::filesystem::path& user_lib_root,
+                                 bool                         force);
 
     std::vector<SymbolRecord>    QuerySymbols(const SymbolFilterQuery& query) const;
     std::vector<FootprintRecord> QueryFootprints(const FootprintFilterQuery& query) const;
@@ -464,6 +507,7 @@ public:
 
     // Multi-Vendor AVL Alternates (`part_alternates`)
     std::vector<PartAlternateRecord> GetPartAlternates(std::string_view part_id) const;
+    int                              CountPartAlternates(std::string_view part_id) const;
     bool UpsertPartAlternate(const PartAlternateRecord& alt,
                              std::int64_t*              out_alt_id = nullptr,
                              std::string*               out_err    = nullptr);
@@ -480,8 +524,8 @@ public:
     bool BindLocal3dModelToFootprint(std::string_view             footprint_id_or_fpid,
                                      const std::filesystem::path& source_3d_file,
                                      const std::filesystem::path& lib_root,
-                                     std::array<double, 3>        offset_mm = {0.0, 0.0, 0.0},
-                                     std::array<double, 3>        rot_deg   = {0.0, 0.0, 0.0},
+                                     std::array<double, 3>        offset_mm = {{0.0, 0.0, 0.0}},
+                                     std::array<double, 3>        rot_deg   = {{0.0, 0.0, 0.0}},
                                      std::string*                 out_err   = nullptr);
     bool GenerateParametricStepForFootprint(std::string_view             footprint_id_or_fpid,
                                             const std::filesystem::path& lib_root,
@@ -584,6 +628,8 @@ private:
     bool deleteAlternateRow(std::int64_t alt_id, std::string* out_err);
     bool deleteAlternatesForPartLocked(std::string_view part_id);
     bool partMatchesCategoryTreeLocked(const PartRecord& p, std::string_view cat_code_lower) const;
+    void invalidateReuseCacheLocked() const;
+    void ensureReuseCacheLocked() const;
 
     mutable std::shared_mutex                    m_mutex;
     std::filesystem::path                        m_dbPath;
@@ -597,6 +643,22 @@ private:
     std::vector<FootprintRecord>     m_builtinFootprints;
     std::vector<FootprintRecord>     m_footprints;
     std::vector<PartRecord>          m_parts;
+
+    mutable std::mutex                                   m_reuseCacheMutex;
+    mutable bool                                         m_reuseCacheDirty = true;
+    mutable std::size_t                                  m_cachedPartsCountSnapshot = 0;
+    mutable std::size_t                                  m_cachedFootprintsCountSnapshot = 0;
+    mutable std::size_t                                  m_cachedAlternatesCountSnapshot = 0;
+    mutable std::unordered_map<std::string, int>         m_cachedFpReuseCounts;
+    mutable std::unordered_map<std::string, int>         m_cachedSymReuseCounts;
+    mutable std::unordered_map<std::string, int>         m_cachedAltCounts;
+    mutable std::unordered_map<std::string, std::string> m_cachedFpLookupToCanonicalBase;
+    mutable std::vector<std::size_t>                     m_cachedLegacyEmptyFpPartIndices;
+
+    std::chrono::steady_clock::time_point                m_lastGlobalScanTime{};
+    std::filesystem::path                                m_lastGlobalScanRoot;
+    std::chrono::steady_clock::time_point                m_lastExternalPrettyScanTime{};
+    std::vector<std::pair<std::string, std::filesystem::path>> m_lastExternalPrettyDirs;
 };
 
 /// Resolves the active writable global library root directory (<LibRoot>).

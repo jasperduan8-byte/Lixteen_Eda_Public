@@ -218,7 +218,20 @@ int SCH_DRAWING_TOOLS::PlaceSymbol( const TOOL_EVENT& aEvent )
                 m_frame->GetCanvas()->SetCurrentCursor( symbol ? KICURSOR::MOVING : KICURSOR::COMPONENT );
             };
 
-    std::unique_ptr<lixteen::sch_ui::FloatingSymbolPlaceBar> symBar;
+    lixteen::sch_ui::DeferredDestroyFramePtr<lixteen::sch_ui::FloatingSymbolPlaceBar> symBar;
+    lixteen::sch_ui::FloatingBarAliveGuard                                            symBarGuard;
+
+    auto dispatchFloatingEvent =
+            [this, alive = symBarGuard.flag]( const TOOL_EVENT& aToolEvt )
+            {
+                if( !m_frame || !m_toolMgr )
+                    return;
+                m_frame->CallAfter( [tm = m_toolMgr, alive, aToolEvt]()
+                {
+                    if( *alive && tm )
+                        tm->ProcessEvent( aToolEvt );
+                } );
+            };
 
     auto ensureSymbolBar =
             [&]()
@@ -265,23 +278,25 @@ int SCH_DRAWING_TOOLS::PlaceSymbol( const TOOL_EVENT& aEvent )
                             m_toolMgr->PostAction( ACTIONS::refreshPreview );
                         }
                     };
-                    cb.onRotate = [&]()
+                    cb.onRotate = [dispatchFloatingEvent]()
                     {
-                        m_toolMgr->PostAction( SCH_ACTIONS::rotateCCW );
+                        dispatchFloatingEvent( SCH_ACTIONS::rotateCCW.MakeEvent() );
                     };
-                    cb.onMirrorX = [&]()
+                    cb.onMirrorX = [dispatchFloatingEvent]()
                     {
-                        m_toolMgr->PostAction( SCH_ACTIONS::mirrorH );
+                        dispatchFloatingEvent( SCH_ACTIONS::mirrorH.MakeEvent() );
                     };
-                    cb.onOpenFullProps = [&]()
+                    cb.onOpenFullProps = [dispatchFloatingEvent]()
                     {
-                        m_toolMgr->PostAction( SCH_ACTIONS::properties );
+                        dispatchFloatingEvent( SCH_ACTIONS::properties.MakeEvent() );
                     };
                     cb.onCancel = [&]()
                     {
-                        m_toolMgr->PostEvent( TOOL_EVENT( TC_COMMAND, TA_CANCEL_TOOL, WXK_ESCAPE ) );
+                        if( symBar )
+                            symBar->Hide();
+                        dispatchFloatingEvent( TOOL_EVENT( TC_COMMAND, TA_CANCEL_TOOL, WXK_ESCAPE ) );
                     };
-                    symBar = std::make_unique<lixteen::sch_ui::FloatingSymbolPlaceBar>( m_frame, std::move( cb ) );
+                    symBar.reset( new lixteen::sch_ui::FloatingSymbolPlaceBar( m_frame, std::move( cb ) ) );
                 }
 
                 symBar->SyncFromSymbol( symbol, &m_frame->GetCurrentSheet() );
@@ -1234,8 +1249,9 @@ int SCH_DRAWING_TOOLS::PlaceDirectPower( const TOOL_EVENT& aEvent )
 
     bool openLibraryAfterExit = false;
 
-    std::unique_ptr<PowerBar> pwrBar;
-    PowerBar::Callbacks       barCbs;
+    lixteen::sch_ui::DeferredDestroyFramePtr<PowerBar> pwrBar;
+    lixteen::sch_ui::FloatingBarAliveGuard             pwrBarGuard;
+    PowerBar::Callbacks                                barCbs;
     barCbs.onNetChanged = [&]( const wxString& aNewNet )
     {
         curNet    = aNewNet;
@@ -1292,32 +1308,42 @@ int SCH_DRAWING_TOOLS::PlaceDirectPower( const TOOL_EVENT& aEvent )
         annotateSym( symbol );
         m_frame->GetCanvas()->Refresh();
     };
+    auto dispatchPwrEvent = [this, alive = pwrBarGuard.flag]( const TOOL_EVENT& aToolEvt )
+    {
+        if( !m_frame || !m_toolMgr )
+            return;
+        m_frame->CallAfter( [tm = m_toolMgr, alive, aToolEvt]()
+        {
+            if( *alive && tm )
+                tm->ProcessEvent( aToolEvt );
+        } );
+    };
+
     barCbs.onRotate = [&]()
     {
         if( symbol )
-            m_toolMgr->PostAction( SCH_ACTIONS::rotateCCW );
+            dispatchPwrEvent( SCH_ACTIONS::rotateCCW.MakeEvent() );
     };
     barCbs.onOpenLibrary = [&]()
     {
         openLibraryAfterExit = true;
-        m_toolMgr->PostAction( ACTIONS::cancelInteractive );
+        if( pwrBar )
+            pwrBar->Hide();
+        dispatchPwrEvent( ACTIONS::cancelInteractive.MakeEvent() );
     };
     barCbs.onCancel = [&]()
     {
-        m_toolMgr->PostAction( ACTIONS::cancelInteractive );
+        if( pwrBar )
+            pwrBar->Hide();
+        dispatchPwrEvent( ACTIONS::cancelInteractive.MakeEvent() );
     };
 
-    pwrBar = std::make_unique<PowerBar>( m_frame, curNet, curStyle, std::move( barCbs ) );
+    pwrBar.reset( new PowerBar( m_frame, curNet, curStyle, std::move( barCbs ) ) );
     pwrBar->ShowWithoutStealingFocus();
 
     auto destroyBar = [&]()
     {
-        if( pwrBar )
-        {
-            pwrBar->Hide();
-            pwrBar->Destroy();
-            pwrBar.release();
-        }
+        pwrBar.reset();
     };
 
     getViewControls()->SetAutoPan( false );
@@ -2425,7 +2451,8 @@ int SCH_DRAWING_TOOLS::SingleClickPlace( const TOOL_EVENT& aEvent )
 
     // Pure AD-style Differential Pair marker + real-time _P/_N, _P/_M, +/- naming validator
     static wxString s_lastDiffClass = wxS( "DIFF_100R" );
-    std::unique_ptr<lixteen::sch_ui::FloatingDiffPairBar> diffBar;
+    lixteen::sch_ui::DeferredDestroyFramePtr<lixteen::sch_ui::FloatingDiffPairBar> diffBar;
+    lixteen::sch_ui::FloatingBarAliveGuard                                         diffBarGuard;
 
     auto syncDiffNetclassField =
             [&]( const wxString& aNetclass )
@@ -2463,16 +2490,25 @@ int SCH_DRAWING_TOOLS::SingleClickPlace( const TOOL_EVENT& aEvent )
     if( type == SCH_DIRECTIVE_LABEL_T )
     {
         syncDiffNetclassField( s_lastDiffClass );
-        diffBar = std::make_unique<lixteen::sch_ui::FloatingDiffPairBar>( m_frame, s_lastDiffClass );
+        diffBar.reset( new lixteen::sch_ui::FloatingDiffPairBar( m_frame, s_lastDiffClass ) );
         diffBar->OnConfigChanged = [&]()
         {
             s_lastDiffClass = diffBar->GetNetclass();
             syncDiffNetclassField( s_lastDiffClass );
             m_toolMgr->PostAction( ACTIONS::refreshPreview );
         };
-        diffBar->OnCancel = [&]()
+        diffBar->OnCancel = [this, &diffBar, alive = diffBarGuard.flag]()
         {
-            m_toolMgr->PostEvent( TOOL_EVENT( TC_COMMAND, TA_CANCEL_TOOL, WXK_ESCAPE ) );
+            if( diffBar )
+                diffBar->Hide();
+            if( m_frame && m_toolMgr )
+            {
+                m_frame->CallAfter( [tm = m_toolMgr, alive]()
+                {
+                    if( *alive && tm )
+                        tm->ProcessEvent( TOOL_EVENT( TC_COMMAND, TA_CANCEL_TOOL, WXK_ESCAPE ) );
+                } );
+            }
         };
         diffBar->Show();
         if( m_frame && m_frame->GetCanvas() )
@@ -3125,7 +3161,11 @@ bool SCH_DRAWING_TOOLS::createNewLabel( const VECTOR2I& aPosition, int aType,
     // but it is also used during placement for SCH_HIERLABEL before beeing appended
     labelItem->SetParent( m_frame->GetScreen() );
 
-    labelItem->SetTextSize( VECTOR2I( settings.m_DefaultTextSize, settings.m_DefaultTextSize ) );
+    const int safeLabelTextIU = ( settings.m_DefaultTextSize >= schIUScale.MilsToIU( 15 )
+                                  && settings.m_DefaultTextSize <= schIUScale.MilsToIU( 250 ) )
+                                        ? settings.m_DefaultTextSize
+                                        : schIUScale.MilsToIU( DEFAULT_TEXT_SIZE );
+    labelItem->SetTextSize( VECTOR2I( safeLabelTextIU, safeLabelTextIU ) );
 
     if( aType != LAYER_NETCLASS_REFS )
     {
@@ -3192,7 +3232,11 @@ SCH_TEXT* SCH_DRAWING_TOOLS::createNewText( const VECTOR2I& aPosition )
 
     textItem = new SCH_TEXT( aPosition );
     textItem->SetParent( schematic );
-    textItem->SetTextSize( VECTOR2I( settings.m_DefaultTextSize, settings.m_DefaultTextSize ) );
+    const int safeTextIU = ( settings.m_DefaultTextSize >= schIUScale.MilsToIU( 15 )
+                             && settings.m_DefaultTextSize <= schIUScale.MilsToIU( 250 ) )
+                                   ? settings.m_DefaultTextSize
+                                   : schIUScale.MilsToIU( DEFAULT_TEXT_SIZE );
+    textItem->SetTextSize( VECTOR2I( safeTextIU, safeTextIU ) );
     // Must be after SetTextSize()
     textItem->SetBold( m_lastTextBold );
     textItem->SetItalic( m_lastTextItalic );
@@ -3226,7 +3270,11 @@ SCH_SHEET_PIN* SCH_DRAWING_TOOLS::createNewSheetPin( SCH_SHEET* aSheet, const VE
 
     pin->SetFlags( IS_NEW | IS_MOVING );
     pin->SetText( std::to_string( aSheet->GetPins().size() + 1 ) );
-    pin->SetTextSize( VECTOR2I( settings.m_DefaultTextSize, settings.m_DefaultTextSize ) );
+    const int safePinTextIU = ( settings.m_DefaultTextSize >= schIUScale.MilsToIU( 15 )
+                                && settings.m_DefaultTextSize <= schIUScale.MilsToIU( 250 ) )
+                                      ? settings.m_DefaultTextSize
+                                      : schIUScale.MilsToIU( DEFAULT_TEXT_SIZE );
+    pin->SetTextSize( VECTOR2I( safePinTextIU, safePinTextIU ) );
     pin->SetPosition( aPosition );
     pin->ClearSelected();
 
@@ -3383,7 +3431,11 @@ int SCH_DRAWING_TOOLS::TwoClickPlace( const TOOL_EVENT& aEvent )
                 }
 
                 lbl->SetParent( m_frame->GetScreen() );
-                lbl->SetTextSize( VECTOR2I( settings.m_DefaultTextSize, settings.m_DefaultTextSize ) );
+                const int safeInlineTextIU = ( settings.m_DefaultTextSize >= schIUScale.MilsToIU( 15 )
+                                               && settings.m_DefaultTextSize <= schIUScale.MilsToIU( 250 ) )
+                                                     ? settings.m_DefaultTextSize
+                                                     : schIUScale.MilsToIU( DEFAULT_TEXT_SIZE );
+                lbl->SetTextSize( VECTOR2I( safeInlineTextIU, safeInlineTextIU ) );
                 lbl->SetBold( m_lastTextBold );
                 lbl->SetItalic( m_lastTextItalic );
                 lbl->SetSpinStyle( m_lastTextOrientation );
@@ -3408,9 +3460,22 @@ int SCH_DRAWING_TOOLS::TwoClickPlace( const TOOL_EVENT& aEvent )
                 return txt;
             };
 
-    std::unique_ptr<lixteen::sch_ui::FloatingNetLabelBar> inlineBar;
-    std::unique_ptr<lixteen::sch_ui::FloatingTextBar>     inlineTextBar;
+    lixteen::sch_ui::DeferredDestroyFramePtr<lixteen::sch_ui::FloatingNetLabelBar> inlineBar;
+    lixteen::sch_ui::DeferredDestroyFramePtr<lixteen::sch_ui::FloatingTextBar>     inlineTextBar;
+    lixteen::sch_ui::FloatingBarAliveGuard                                         inlineBarGuard;
     bool pendingPropsSync = false;
+
+    auto dispatchInlineToolEvent =
+            [this, alive = inlineBarGuard.flag]( const TOOL_EVENT& aToolEvt )
+            {
+                if( !m_frame || !m_toolMgr )
+                    return;
+                m_frame->CallAfter( [tm = m_toolMgr, alive, aToolEvt]()
+                {
+                    if( *alive && tm )
+                        tm->ProcessEvent( aToolEvt );
+                } );
+            };
 
     Activate();
 
@@ -3436,8 +3501,8 @@ int SCH_DRAWING_TOOLS::TwoClickPlace( const TOOL_EVENT& aEvent )
         const wxString badgeTitle = isGlobalLabel ? wxString::FromUTF8( "跨页全局端口" )
                                                   : ( isHierLabel ? wxString::FromUTF8( "层次标签" )
                                                                   : wxString::FromUTF8( "全局网络标号" ) );
-        inlineBar = std::make_unique<lixteen::sch_ui::FloatingNetLabelBar>(
-                m_frame, badgeTitle, initName, lixteen::sch_ui::CollectExistingNetNames( m_frame ) );
+        inlineBar.reset( new lixteen::sch_ui::FloatingNetLabelBar(
+                m_frame, badgeTitle, initName, lixteen::sch_ui::CollectExistingNetNames( m_frame ) ) );
 
         inlineBar->OnTextChanged = [&]( const wxString& aNewText )
         {
@@ -3459,18 +3524,20 @@ int SCH_DRAWING_TOOLS::TwoClickPlace( const TOOL_EVENT& aEvent )
             if( inlineBar )
                 inlineBar->ReturnFocusToCanvas();
         };
-        inlineBar->OnRotate = [&]()
+        inlineBar->OnRotate = [dispatchInlineToolEvent]()
         {
-            m_toolMgr->PostAction( SCH_ACTIONS::rotateCCW );
+            dispatchInlineToolEvent( SCH_ACTIONS::rotateCCW.MakeEvent() );
         };
-        inlineBar->OnOpenFullProps = [&]()
+        inlineBar->OnOpenFullProps = [&, dispatchInlineToolEvent]()
         {
             pendingPropsSync = true;
-            m_toolMgr->PostAction( SCH_ACTIONS::properties );
+            dispatchInlineToolEvent( SCH_ACTIONS::properties.MakeEvent() );
         };
-        inlineBar->OnCancel = [&]()
+        inlineBar->OnCancel = [&, dispatchInlineToolEvent]()
         {
-            m_toolMgr->PostEvent( TOOL_EVENT( TC_COMMAND, TA_CANCEL_TOOL, WXK_ESCAPE ) );
+            if( inlineBar )
+                inlineBar->Hide();
+            dispatchInlineToolEvent( TOOL_EVENT( TC_COMMAND, TA_CANCEL_TOOL, WXK_ESCAPE ) );
         };
 
         inlineBar->Show();
@@ -3488,8 +3555,8 @@ int SCH_DRAWING_TOOLS::TwoClickPlace( const TOOL_EVENT& aEvent )
         item = createInlineFreeTextItem( initPos, s_lastInlineFreeText, s_lastInlineFreeTextMils, m_lastTextBold );
         prepItemForPlacement( item, initPos );
 
-        inlineTextBar = std::make_unique<lixteen::sch_ui::FloatingTextBar>(
-                m_frame, s_lastInlineFreeText, s_lastInlineFreeTextMils, m_lastTextBold );
+        inlineTextBar.reset( new lixteen::sch_ui::FloatingTextBar(
+                m_frame, s_lastInlineFreeText, s_lastInlineFreeTextMils, m_lastTextBold ) );
         inlineTextBar->OnStyleChanged = [&]( const wxString& aTxt, int aMils, bool aBold )
         {
             s_lastInlineFreeText     = aTxt.IsEmpty() ? wxString::FromUTF8( "文本" ) : aTxt;
@@ -3506,13 +3573,15 @@ int SCH_DRAWING_TOOLS::TwoClickPlace( const TOOL_EVENT& aEvent )
                 m_frame->GetCanvas()->Refresh();
             }
         };
-        inlineTextBar->OnRotate = [&]()
+        inlineTextBar->OnRotate = [dispatchInlineToolEvent]()
         {
-            m_toolMgr->PostAction( SCH_ACTIONS::rotateCCW );
+            dispatchInlineToolEvent( SCH_ACTIONS::rotateCCW.MakeEvent() );
         };
-        inlineTextBar->OnCancel = [&]()
+        inlineTextBar->OnCancel = [&, dispatchInlineToolEvent]()
         {
-            m_toolMgr->PostEvent( TOOL_EVENT( TC_COMMAND, TA_CANCEL_TOOL, WXK_ESCAPE ) );
+            if( inlineTextBar )
+                inlineTextBar->Hide();
+            dispatchInlineToolEvent( TOOL_EVENT( TC_COMMAND, TA_CANCEL_TOOL, WXK_ESCAPE ) );
         };
 
         inlineTextBar->Show();

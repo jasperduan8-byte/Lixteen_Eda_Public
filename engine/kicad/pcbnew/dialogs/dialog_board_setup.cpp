@@ -164,9 +164,9 @@ static RulesThemePalette GetRulesPalette( bool /*aDark*/ )
     return p;
 }
 
-static void ApplyMswControlTheme( wxWindow* aWin, bool /*aDark*/ )
+static void ApplyMswControlTheme( wxWindow* /*aWin*/, bool /*aDark*/ )
 {
-    LixteenSyncMswControlSubtree( aWin );
+    // Covered once at page root by LixteenSyncMswControlSubtree( aPage ) to avoid O(N*depth) walks.
 }
 
 struct BuiltInDfmPresetSpec
@@ -1984,9 +1984,6 @@ void DIALOG_BOARD_SETUP::NotifySidebarItemClicked( size_t aTreebookIdx )
     }
 
     m_treebook->SetSelection( aTreebookIdx );
-    applyThemeToResolvedPage( m_treebook->ResolvePage( aTreebookIdx ) );
-    syncHeaderAndSidebar( aTreebookIdx );
-    refreshSummaryBadges();
 }
 
 

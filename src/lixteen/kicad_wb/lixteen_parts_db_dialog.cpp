@@ -24,7 +24,9 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
     , m_dark(aHost ? aHost->IsDarkWorkbenchTheme() : true)
     , m_hintPinCount(ParseHintPinCountFromNetlist(aSymbolNetlist))
     , m_initialFpid(aMode == Mode::FootprintPicker ? aInitialTabOrFpid : std::string())
+    , m_searchDebounceTimer(this)
 {
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) { flushPendingSearchRefresh(); }, m_searchDebounceTimer.GetId());
     SetIcons(CreateLixteenAppIconBundle());
 #ifdef __WXMSW__
     if (m_mode == Mode::Studio)
@@ -45,6 +47,30 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
     if (m_host)
     {
         m_host->RefreshPartsDatabaseWorkspaceScan();
+    }
+    if (m_mode == Mode::FootprintPicker)
+    {
+        m_fpCompFilter = ParseFootprintPickerContext(
+            m_initialFpid, aSymbolNetlist, m_host ? &m_host->GetPartsDatabase() : nullptr);
+        if (m_fpCompFilter.pin_count > 0)
+        {
+            m_hintPinCount = m_fpCompFilter.pin_count;
+        }
+        // Pre-seed Parts tab category in case the user switches to [器件库] tab inside FootprintPicker
+        const std::string& ck = m_fpCompFilter.component_kind;
+        if (ck == "capacitor" || ck == "resistor" || ck == "inductor" ||
+            ck == "crystal_clock" || ck == "switch_relay")
+        {
+            m_partCategory = ck;
+        }
+        else if (ck == "led" || ck == "diode" || ck == "transistor")
+        {
+            m_partCategory = "discrete";
+        }
+        else if (ck == "connector")
+        {
+            m_partCategory = "connector_mech";
+        }
     }
 
     auto* root = new wxBoxSizer(wxVERTICAL);
@@ -126,12 +152,12 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
     // Page 0: Global Symbols (mode 0) & Global Footprints (mode 1)
     // ------------------------------------------------------------------------
     m_globalLibMode  = (m_mode == Mode::FootprintPicker) ? 1 : 0;
-    m_footprintsPage = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+    m_footprintsPage = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
     {
         auto* pageRoot = new wxBoxSizer(wxVERTICAL);
 
         // --- Sub-Panel 0A: Global Schematic Symbol Library ---
-        m_globalSymPanel = new wxPanel(m_footprintsPage, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+        m_globalSymPanel = new wxPanel(m_footprintsPage, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
         {
             auto* symSizer = new wxBoxSizer(wxHORIZONTAL);
             auto* symLeft  = new wxBoxSizer(wxVERTICAL);
@@ -143,18 +169,24 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
             m_symSearchIcon = sLens;
             ssSz->Add(sLens, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP(8));
             m_symSearchCtrl = new wxTextCtrl(m_symSearchCard, wxID_ANY, wxEmptyString,
-                                             wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+                                             wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxTE_PROCESS_ENTER);
             m_symSearchCtrl->SetHint(Wx("搜索符号名 / 器件 / 库名..."));
             m_symSearchCtrl->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
                 m_symQuery = SafeUtf8(m_symSearchCtrl->GetValue());
-                rebuildGlobalSymbolList();
+                scheduleSearchRefresh(4u, false);
+            });
+            m_symSearchCtrl->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) {
+                m_symQuery = SafeUtf8(m_symSearchCtrl->GetValue());
+                scheduleSearchRefresh(4u, true);
             });
             ssSz->Add(m_symSearchCtrl, 1, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM, FromDIP(6));
             m_symSearchClearBtn = new MacToolbarButton(m_symSearchCard, wxID_ANY, Wx("清空"),
                                                        MacIconId::None, MacButtonVariant::Ghost);
             m_symSearchClearBtn->SetMinHeightDip(24);
             m_symSearchClearBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-                if (m_symSearchCtrl) m_symSearchCtrl->Clear();
+                if (m_symSearchCtrl) m_symSearchCtrl->ChangeValue(wxEmptyString);
+                m_symQuery.clear();
+                scheduleSearchRefresh(4u, true);
             });
             ssSz->Add(m_symSearchClearBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
             m_symSearchCard->SetSizer(ssSz);
@@ -168,6 +200,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
                 LIXTEEN_SYMBOL_WIZARD_DIALOG dlg(this, m_host);
                 if (dlg.ShowModal() == wxID_OK)
                 {
+                    m_host->GetPartsDatabase().ScanGlobalUserLibraries(m_host->GetUserLibraryRoot(), true);
                     m_host->RefreshPartsDatabaseWorkspaceScan();
                     RefreshDatabaseViews();
                     setStatusMessage(Wx("已新建符号并同步至全局库"));
@@ -227,7 +260,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
             siSz->Add(m_symInspPreview, 2, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(10));
 
             // Unit switcher + Flexible Repartition dropdown
-            m_symInspUnitBar   = new wxPanel(m_symInspCard, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+            m_symInspUnitBar   = new wxPanel(m_symInspCard, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
             m_symInspUnitSizer = new wxBoxSizer(wxHORIZONTAL);
             m_symInspUnitBar->SetSizer(m_symInspUnitSizer);
             m_symInspUnitBar->Hide();
@@ -368,7 +401,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
         pageRoot->Add(m_globalSymPanel, 1, wxEXPAND);
 
         // --- Sub-Panel 0B: Global PCB Footprint Library ---
-        m_globalFpPanel = new wxPanel(m_footprintsPage, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+        m_globalFpPanel = new wxPanel(m_footprintsPage, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
         auto* pSizer    = new wxBoxSizer(wxHORIZONTAL);
         auto* leftCol   = new wxBoxSizer(wxVERTICAL);
 
@@ -380,19 +413,24 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
         m_fpSearchIcon = lens;
         scSz->Add(lens, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP(8));
         m_fpSearchCtrl = new wxTextCtrl(m_fpSearchCard, wxID_ANY, wxEmptyString,
-                                        wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+                                        wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxTE_PROCESS_ENTER);
         m_fpSearchCtrl->SetHint(Wx("搜索封装代码、间距或型号 (0402 / SOIC-8 / QFN / BGA)..."));
         m_fpSearchCtrl->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
             m_fpQuery = SafeUtf8(m_fpSearchCtrl->GetValue());
-            rebuildFootprintDynamicFacets();
-            rebuildFootprintList();
+            scheduleSearchRefresh(1u, false);
+        });
+        m_fpSearchCtrl->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) {
+            m_fpQuery = SafeUtf8(m_fpSearchCtrl->GetValue());
+            scheduleSearchRefresh(1u, true);
         });
         scSz->Add(m_fpSearchCtrl, 1, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM, FromDIP(6));
         m_fpSearchClearBtn = new MacToolbarButton(m_fpSearchCard, wxID_ANY, Wx("清空"),
                                                   MacIconId::None, MacButtonVariant::Ghost);
         m_fpSearchClearBtn->SetMinHeightDip(24);
         m_fpSearchClearBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-            if (m_fpSearchCtrl) m_fpSearchCtrl->Clear();
+            if (m_fpSearchCtrl) m_fpSearchCtrl->ChangeValue(wxEmptyString);
+            m_fpQuery.clear();
+            scheduleSearchRefresh(1u, true);
         });
         scSz->Add(m_fpSearchClearBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
         m_fpSearchCard->SetSizer(scSz);
@@ -459,7 +497,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
         });
         fRow1->Add(m_fpDensitySeg, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
 
-        m_fpFacetRowPanel = new wxPanel(m_globalFpPanel, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+        m_fpFacetRowPanel = new wxPanel(m_globalFpPanel, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
         m_fpFacetRowSizer = new wxWrapSizer(wxHORIZONTAL, wxWRAPSIZER_DEFAULT_FLAGS);
         m_fpFacetRowPanel->SetSizer(m_fpFacetRowSizer);
         fRow1->Add(m_fpFacetRowPanel, 1, wxEXPAND | wxALIGN_CENTER_VERTICAL);
@@ -680,7 +718,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
     // ------------------------------------------------------------------------
     // Page 1: Parts Library — AD-Grade 3-Column Layout
     // ------------------------------------------------------------------------
-    m_partsPage = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+    m_partsPage = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
     {
         auto* pSizer = new wxBoxSizer(wxHORIZONTAL);
 
@@ -733,19 +771,24 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
         m_partSearchIcon = lens;
         scSz->Add(lens, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP(8));
         m_partSearchCtrl = new wxTextCtrl(m_partSearchCard, wxID_ANY, wxEmptyString,
-                                          wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+                                          wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxTE_PROCESS_ENTER);
         m_partSearchCtrl->SetHint(Wx("搜型号 / 参数 (0.1uF=100nF, 4k7=4.7k) / 封装 / LCSC..."));
         m_partSearchCtrl->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
             m_partQuery = SafeUtf8(m_partSearchCtrl->GetValue());
-            rebuildDynamicCategoryFilters();
-            rebuildPartList();
+            scheduleSearchRefresh(2u, false);
+        });
+        m_partSearchCtrl->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) {
+            m_partQuery = SafeUtf8(m_partSearchCtrl->GetValue());
+            scheduleSearchRefresh(2u, true);
         });
         scSz->Add(m_partSearchCtrl, 1, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM, FromDIP(6));
         m_partSearchClearBtn = new MacToolbarButton(m_partSearchCard, wxID_ANY, Wx("清空"),
                                                     MacIconId::None, MacButtonVariant::Ghost);
         m_partSearchClearBtn->SetMinHeightDip(24);
         m_partSearchClearBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-            if (m_partSearchCtrl) m_partSearchCtrl->Clear();
+            if (m_partSearchCtrl) m_partSearchCtrl->ChangeValue(wxEmptyString);
+            m_partQuery.clear();
+            scheduleSearchRefresh(2u, true);
         });
         scSz->Add(m_partSearchClearBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
         m_partSearchCard->SetSizer(scSz);
@@ -824,7 +867,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
         // Dynamic Data-Driven Parametric Facet Strip (auto-wrapping so zero buttons clip off-screen!)
         m_paramFilterCard = new MacCardPanel(m_partsPage, 8);
         auto* pfSz        = new wxBoxSizer(wxVERTICAL);
-        m_dynFilterPanel  = new wxPanel(m_paramFilterCard, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+        m_dynFilterPanel  = new wxPanel(m_paramFilterCard, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
         m_dynFilterSizer  = new wxWrapSizer(wxHORIZONTAL, wxWRAPSIZER_DEFAULT_FLAGS);
         m_dynFilterPanel->SetSizer(m_dynFilterSizer);
         pfSz->Add(m_dynFilterPanel, 0, wxEXPAND | wxALL, FromDIP(6));
@@ -852,7 +895,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
         pInspSz->Add(dualPrevRow, 2, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(10));
 
         // Symbol unit bar + Repartition dropdown
-        m_partSymUnitBar   = new wxPanel(m_partInspCard, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+        m_partSymUnitBar   = new wxPanel(m_partInspCard, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
         m_partSymUnitSizer = new wxBoxSizer(wxHORIZONTAL);
         m_partSymUnitBar->SetSizer(m_partSymUnitSizer);
         m_partSymUnitBar->Hide();
@@ -1013,7 +1056,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
             avlHdr->Add(m_partAddAltBtn, 0, wxALIGN_CENTER_VERTICAL);
             avlWrap->Add(avlHdr, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(6));
 
-            m_partAvlListPanel = new wxPanel(m_partAvlCard, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+            m_partAvlListPanel = new wxPanel(m_partAvlCard, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
             m_partAvlListSizer = new wxBoxSizer(wxVERTICAL);
             m_partAvlListPanel->SetSizer(m_partAvlListSizer);
             avlWrap->Add(m_partAvlListPanel, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(6));
@@ -1022,7 +1065,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
         pInspSz->Add(m_partAvlCard, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(6));
 
         // Inline Parameter Editor Panel (hidden by default)
-        m_partEditPanel = new wxPanel(m_partInspCard, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+        m_partEditPanel = new wxPanel(m_partInspCard, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
         auto* editWrap  = new wxBoxSizer(wxVERTICAL);
         auto* edGrid    = new wxFlexGridSizer(2, FromDIP(4), FromDIP(6));
         edGrid->AddGrowableCol(1, 1);
@@ -1121,7 +1164,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
     // ------------------------------------------------------------------------
     // Page 2: Engineering BOM & Schematic Parameter Batch Updater
     // ------------------------------------------------------------------------
-    m_paramsPage = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+    m_paramsPage = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
     if (m_mode == Mode::Studio)
     {
         auto* sSizer = new wxBoxSizer(wxVERTICAL);
@@ -1154,11 +1197,15 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
         m_schSearchCard->SetMinSize(wxSize(FromDIP(180), -1));
         auto* sScSz     = new wxBoxSizer(wxHORIZONTAL);
         m_schSearchCtrl = new wxTextCtrl(m_schSearchCard, wxID_ANY, wxEmptyString,
-                                         wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+                                         wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxTE_PROCESS_ENTER);
         m_schSearchCtrl->SetHint(Wx("筛选位号 / 参数值 / 封装 / LCSC..."));
         m_schSearchCtrl->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
             m_schQuery = SafeUtf8(m_schSearchCtrl->GetValue());
-            rebuildSchParamFilteredList();
+            scheduleSearchRefresh(8u, false);
+        });
+        m_schSearchCtrl->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) {
+            m_schQuery = SafeUtf8(m_schSearchCtrl->GetValue());
+            scheduleSearchRefresh(8u, true);
         });
         sScSz->Add(m_schSearchCtrl, 1, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(5));
         m_schSearchCard->SetSizer(sScSz);
@@ -1201,7 +1248,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
         m_schTableCard = new MacCardPanel(m_paramsPage, 10);
         auto* tblSz    = new wxBoxSizer(wxVERTICAL);
 
-        m_schHeaderBar = new wxPanel(m_schTableCard, wxID_ANY, wxDefaultPosition, wxSize(-1, FromDIP(28)), wxNO_BORDER);
+        m_schHeaderBar = new wxPanel(m_schTableCard, wxID_ANY, wxDefaultPosition, wxSize(-1, FromDIP(28)), wxNO_BORDER | wxCLIP_CHILDREN);
         m_schHeaderBar->SetMinSize(wxSize(-1, FromDIP(28)));
         m_schHeaderBar->SetBackgroundStyle(wxBG_STYLE_PAINT);
         m_schHeaderBar->Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
@@ -1214,9 +1261,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
             dc.DrawLine(0, sz.y - 1, sz.x, sz.y - 1);
             std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
             if (!gc) return;
-            wxFont hf = GetFont();
-            hf.SetPointSize(8);
-            hf.SetWeight(wxFONTWEIGHT_BOLD);
+            const wxFont hf = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_BOLD);
             gc->SetFont(hf, pal.textSecondary);
             const int x0     = FromDIP(10);
             const int xSheet = x0 + FromDIP(60);
@@ -1416,6 +1461,7 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
     }
 
     Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& aEvt) {
+        m_searchDebounceTimer.Stop();
         const bool appClosing =
             (m_host && m_host->IsAppClosing()) || (PgmOrNull() && Pgm().m_Quitting);
         if (IsModal())
@@ -1440,15 +1486,17 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
     SetSizer(root);
     FitAndClampDialogToDisplay(this, wxSize(1320, 790), wxSize(1040, 640));
 
-    rebuildCategoryTree();
-    rebuildGlobalSymbolList();
     rebuildFootprintDynamicFacets();
     rebuildFootprintList();
     updateGlobalLibSubMode();
-    rebuildDynamicCategoryFilters();
-    rebuildPartList();
     if (m_mode == Mode::Studio)
     {
+        m_symTabPopulated   = true;
+        m_partsTabPopulated = true;
+        rebuildCategoryTree();
+        rebuildGlobalSymbolList();
+        rebuildDynamicCategoryFilters();
+        rebuildPartList();
         reloadSchematicRows();
     }
 
@@ -1488,8 +1536,67 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
 
 LIXTEEN_PARTS_DB_DIALOG::~LIXTEEN_PARTS_DB_DIALOG()
 {
+    m_searchDebounceTimer.Stop();
     if (m_uiAlive) m_uiAlive->RequestClose();
     joinWorker();
+}
+
+void LIXTEEN_PARTS_DB_DIALOG::scheduleSearchRefresh(std::uint32_t aMaskBit, bool aImmediate)
+{
+    m_pendingSearchMask |= aMaskBit;
+    if (aImmediate)
+    {
+        m_searchDebounceTimer.Stop();
+        flushPendingSearchRefresh();
+    }
+    else
+    {
+        m_searchDebounceTimer.StartOnce(120);
+    }
+}
+
+void LIXTEEN_PARTS_DB_DIALOG::flushPendingSearchRefresh()
+{
+    if (IsBeingDeleted() || m_pendingSearchMask == 0) return;
+    const std::uint32_t mask = m_pendingSearchMask;
+    m_pendingSearchMask      = 0;
+
+    if (mask & 1u)
+    {
+        rebuildFootprintDynamicFacets();
+        rebuildFootprintList();
+    }
+    if (mask & 2u)
+    {
+        m_partsTabPopulated = true;
+        rebuildDynamicCategoryFilters();
+        rebuildPartList();
+    }
+    if (mask & 4u)
+    {
+        m_symTabPopulated = true;
+        rebuildGlobalSymbolList();
+    }
+    if (mask & 8u)
+    {
+        rebuildSchParamFilteredList();
+    }
+}
+
+void LIXTEEN_PARTS_DB_DIALOG::ensureActiveTabPopulated()
+{
+    if (m_activeTab == 0 && m_globalLibMode == 0 && !m_symTabPopulated)
+    {
+        m_symTabPopulated = true;
+        rebuildGlobalSymbolList();
+    }
+    else if (m_activeTab == 1 && !m_partsTabPopulated)
+    {
+        m_partsTabPopulated = true;
+        rebuildCategoryTree();
+        rebuildDynamicCategoryFilters();
+        rebuildPartList();
+    }
 }
 
 void LIXTEEN_PARTS_DB_DIALOG::joinWorker()
@@ -1658,6 +1765,7 @@ void LIXTEEN_PARTS_DB_DIALOG::selectVisualTab(int aVisualIndex)
             m_activeTab = 2;  // 工程 BOM
         }
     }
+    ensureActiveTabPopulated();
     updateGlobalLibSubMode();
     updateActiveTabLayout();
 }
@@ -1686,6 +1794,7 @@ void LIXTEEN_PARTS_DB_DIALOG::SelectMainTab(int aTabIndex)
 {
     const int maxTab = (m_mode == Mode::FootprintPicker) ? 1 : 2;
     m_activeTab      = std::clamp(aTabIndex, 0, maxTab);
+    ensureActiveTabPopulated();
     syncVisualTabSelection();
     updateGlobalLibSubMode();
     updateActiveTabLayout();
@@ -1694,6 +1803,7 @@ void LIXTEEN_PARTS_DB_DIALOG::SelectMainTab(int aTabIndex)
 void LIXTEEN_PARTS_DB_DIALOG::SelectGlobalLibSubMode(int aMode)
 {
     m_globalLibMode = (m_mode == Mode::FootprintPicker) ? 1 : std::clamp(aMode, 0, 1);
+    ensureActiveTabPopulated();
     syncVisualTabSelection();
     updateGlobalLibSubMode();
 }

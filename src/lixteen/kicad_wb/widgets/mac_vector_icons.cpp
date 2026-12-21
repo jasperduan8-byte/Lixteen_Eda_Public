@@ -1422,34 +1422,48 @@ void MacSearchIcon::onPaint(wxPaintEvent&)
                       pal.textSecondary, m_stroke);
 }
 
+namespace
+{
+void InvalidateLixteenDpiSubtree(wxWindow* aWin)
+{
+    if (!aWin)
+    {
+        return;
+    }
+    if (auto* btn = dynamic_cast<MacToolbarButton*>(aWin))
+    {
+        btn->HandleDpiChanged();
+    }
+    else if (auto* seg = dynamic_cast<MacSegmentedControl*>(aWin))
+    {
+        seg->HandleDpiChanged();
+    }
+    else if (auto* badge = dynamic_cast<MacStatusBadge*>(aWin))
+    {
+        badge->HandleDpiChanged();
+    }
+    else if (auto* div = dynamic_cast<MacVerticalDivider*>(aWin))
+    {
+        div->HandleDpiChanged();
+    }
+    for (wxWindow* child : aWin->GetChildren())
+    {
+        InvalidateLixteenDpiSubtree(child);
+    }
+    aWin->InvalidateBestSize();
+}
+}  // namespace
+
 void PropagateLixteenDpiChanged(wxWindow* aRoot)
 {
     if (!aRoot)
     {
         return;
     }
-    if (auto* btn = dynamic_cast<MacToolbarButton*>(aRoot))
-    {
-        btn->HandleDpiChanged();
-    }
-    else if (auto* seg = dynamic_cast<MacSegmentedControl*>(aRoot))
-    {
-        seg->HandleDpiChanged();
-    }
-    else if (auto* badge = dynamic_cast<MacStatusBadge*>(aRoot))
-    {
-        badge->HandleDpiChanged();
-    }
-    else if (auto* div = dynamic_cast<MacVerticalDivider*>(aRoot))
-    {
-        div->HandleDpiChanged();
-    }
-    for (wxWindow* child : aRoot->GetChildren())
-    {
-        PropagateLixteenDpiChanged(child);
-    }
-    aRoot->InvalidateBestSize();
+    aRoot->Freeze();
+    InvalidateLixteenDpiSubtree(aRoot);
     aRoot->Layout();
+    aRoot->Thaw();
     aRoot->Refresh(false);
 }
 

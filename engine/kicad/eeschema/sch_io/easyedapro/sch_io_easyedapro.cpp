@@ -51,6 +51,24 @@
 #include <libraries/symbol_library_adapter.h>
 
 
+namespace
+{
+
+bool IsEasyEdaProArchiveExt( const wxString& aExt, bool aAllowLibArchive = false )
+{
+    const wxString low = aExt.Lower();
+    if( low == wxS( "epro" ) || low == wxS( "eprj" ) || low == wxS( "epro2" ) || low == wxS( "zip" ) )
+        return true;
+
+    if( aAllowLibArchive && low == wxS( "elibz" ) )
+        return true;
+
+    return false;
+}
+
+} // namespace
+
+
 struct SCH_IO_EASYEDAPRO::PRJ_DATA
 {
     std::map<wxString, EASYEDAPRO::SYM_INFO> m_Symbols;
@@ -73,11 +91,13 @@ SCH_IO_EASYEDAPRO::~SCH_IO_EASYEDAPRO()
 
 bool SCH_IO_EASYEDAPRO::CanReadSchematicFile( const wxString& aFileName ) const
 {
-    if( aFileName.Lower().EndsWith( wxS( ".epro" ) ) )
+    const wxString ext = wxFileName( aFileName ).GetExt().Lower();
+
+    if( ext == wxS( "epro" ) || ext == wxS( "eprj" ) || ext == wxS( "epro2" ) )
     {
         return true;
     }
-    else if( aFileName.Lower().EndsWith( wxS( ".zip" ) ) )
+    else if( ext == wxS( "zip" ) )
     {
         std::shared_ptr<wxZipEntry> entry;
         wxFFileInputStream          in( aFileName );
@@ -88,10 +108,13 @@ bool SCH_IO_EASYEDAPRO::CanReadSchematicFile( const wxString& aFileName ) const
 
         while( entry.reset( zip.GetNextEntry() ), entry.get() != NULL )
         {
-            wxString name = entry->GetName();
+            const wxString name = entry->GetName().Lower();
 
-            if( name == wxS( "project.json" ) )
+            if( name == wxS( "project.json" ) || name.EndsWith( wxS( "/project.json" ) )
+                || name.EndsWith( wxS( "\\project.json" ) ) )
+            {
                 return true;
+            }
         }
 
         return false;
@@ -143,8 +166,7 @@ static LIB_SYMBOL* loadSymbol( nlohmann::json project, const wxString& aLibraryP
         }
     }
     else */
-    if( libFname.GetExt() == wxS( "elibz" ) || libFname.GetExt() == wxS( "epro" )
-        || libFname.GetExt() == wxS( "zip" ) )
+    if( IsEasyEdaProArchiveExt( libFname.GetExt(), true ) )
     {
         std::map<wxString, EASYEDAPRO::PRJ_SYMBOL>    prjSymbols = project.at( "symbols" );
         std::map<wxString, EASYEDAPRO::PRJ_FOOTPRINT> prjFootprints;
@@ -197,7 +219,7 @@ static LIB_SYMBOL* loadSymbol( nlohmann::json project, const wxString& aLibraryP
 
         auto cb = [&]( const wxString& name, const wxString& symUuid, wxInputStream& zip ) -> bool
         {
-            if( !name.EndsWith( wxS( ".esym" ) ) )
+            if( !name.Lower().EndsWith( wxS( ".esym" ) ) )
                 EASY_IT_CONTINUE;
 
             if( symUuid != prjSymUuid )
@@ -248,7 +270,7 @@ void SCH_IO_EASYEDAPRO::EnumerateSymbolLib( wxArrayString&         aSymbolNameLi
 {
     wxFileName fname( aLibraryPath );
 
-    if( fname.GetExt() == wxS( "esym" ) )
+    if( fname.GetExt().CmpNoCase( wxS( "esym" ) ) == 0 )
     {
         wxFFileInputStream ffis( aLibraryPath );
         wxTextInputStream  txt( ffis, wxS( " " ), wxConvUTF8 );
@@ -267,8 +289,7 @@ void SCH_IO_EASYEDAPRO::EnumerateSymbolLib( wxArrayString&         aSymbolNameLi
             }
         }
     }
-    else if( fname.GetExt() == wxS( "elibz" ) || fname.GetExt() == wxS( "epro" )
-             || fname.GetExt() == wxS( "zip" ) )
+    else if( IsEasyEdaProArchiveExt( fname.GetExt(), true ) )
     {
         nlohmann::json project = EASYEDAPRO::ReadProjectOrDeviceFile( aLibraryPath );
         std::map<wxString, nlohmann::json> symbolMap = project.at( "symbols" );
@@ -298,8 +319,7 @@ void SCH_IO_EASYEDAPRO::EnumerateSymbolLib( std::vector<LIB_SYMBOL*>& aSymbolLis
 
     EnumerateSymbolLib( symbolNameList, aLibraryPath, aProperties );
 
-    if( libFname.GetExt() == wxS( "elibz" ) || libFname.GetExt() == wxS( "epro" )
-        || libFname.GetExt() == wxS( "zip" ) )
+    if( IsEasyEdaProArchiveExt( libFname.GetExt(), true ) )
     {
         project = EASYEDAPRO::ReadProjectOrDeviceFile( aLibraryPath );
     }
@@ -325,7 +345,7 @@ void SCH_IO_EASYEDAPRO::LoadAllDataFromProject( const wxString& aProjectPath )
     wxFileName            fname( aProjectPath );
     wxString              symLibName = EASYEDAPRO::ShortenLibName( fname.GetName() );
 
-    if( fname.GetExt() != wxS( "epro" ) && fname.GetExt() != wxS( "zip" ) )
+    if( !IsEasyEdaProArchiveExt( fname.GetExt(), false ) )
         return;
 
     nlohmann::json project = EASYEDAPRO::ReadProjectOrDeviceFile( aProjectPath );
@@ -336,12 +356,13 @@ void SCH_IO_EASYEDAPRO::LoadAllDataFromProject( const wxString& aProjectPath )
 
     auto cb = [&]( const wxString& name, const wxString& baseName, wxInputStream& zip ) -> bool
     {
-        if( !name.EndsWith( wxS( ".esym" ) ) && !name.EndsWith( wxS( ".eblob" ) ) )
+        const wxString nameLower = name.Lower();
+        if( !nameLower.EndsWith( wxS( ".esym" ) ) && !nameLower.EndsWith( wxS( ".eblob" ) ) )
             EASY_IT_CONTINUE;
 
         std::vector<nlohmann::json> lines = EASYEDAPRO::ParseJsonLines( zip, name );
 
-        if( name.EndsWith( wxS( ".esym" ) ) )
+        if( nameLower.EndsWith( wxS( ".esym" ) ) )
         {
             wxString                     description;
             wxString                     customTags;
@@ -393,7 +414,7 @@ void SCH_IO_EASYEDAPRO::LoadAllDataFromProject( const wxString& aProjectPath )
 
             m_projectData->m_Symbols.emplace( baseName, std::move( symInfo ) );
         }
-        else if( name.EndsWith( wxS( ".eblob" ) ) )
+        else if( nameLower.EndsWith( wxS( ".eblob" ) ) )
         {
             for( const nlohmann::json& line : lines )
             {
@@ -417,8 +438,7 @@ LIB_SYMBOL* SCH_IO_EASYEDAPRO::LoadSymbol( const wxString& aLibraryPath, const w
     wxFileName     libFname( aLibraryPath );
     nlohmann::json project;
 
-    if( libFname.GetExt() == wxS( "elibz" ) || libFname.GetExt() == wxS( "epro" )
-        || libFname.GetExt() == wxS( "zip" ) )
+    if( IsEasyEdaProArchiveExt( libFname.GetExt(), true ) )
     {
         project = EASYEDAPRO::ReadProjectOrDeviceFile( aLibraryPath );
     }
@@ -473,9 +493,7 @@ SCH_SHEET* SCH_IO_EASYEDAPRO::LoadSchematicFile( const wxString& aFileName,
 
     wxFileName libFileName( libDir, libName, FILEEXT::KiCadSymbolLibFileExtension );
 
-    const wxString extLower = fname.GetExt().Lower();
-
-    if( extLower != wxS( "epro" ) && extLower != wxS( "eprj" ) && extLower != wxS( "zip" ) )
+    if( !IsEasyEdaProArchiveExt( fname.GetExt(), false ) )
         return rootSheet;
 
     nlohmann::json project = EASYEDAPRO::ReadProjectOrDeviceFile( aFileName );
@@ -530,7 +548,7 @@ SCH_SHEET* SCH_IO_EASYEDAPRO::LoadSchematicFile( const wxString& aFileName,
 
     auto cbs = [&]( const wxString& name, const wxString& baseName, wxInputStream& zip ) -> bool
     {
-        if( !name.EndsWith( wxS( ".esch" ) ) )
+        if( !name.Lower().EndsWith( wxS( ".esch" ) ) )
             EASY_IT_CONTINUE;
 
         wxArrayString nameParts = wxSplit( name, '\\', '\0' );

@@ -105,3 +105,8 @@ KICOMMON_API bool LixteenHandleMswMenuBarPaint( void*          aHwnd,
                                                 std::uintptr_t aWParam,
                                                 std::intptr_t  aLParam,
                                                 std::intptr_t* aOutResult );
+
+/// Controls the Sequoia red notification dot drawn on the top-level "帮助" menu bar item
+/// of the main workbench frame when a new version or hotfix patch is available.
+KICOMMON_API void LixteenSetPendingUpdateBadge( void* aMainFrameHwnd, bool aAvailable );
+KICOMMON_API bool LixteenHasPendingUpdateBadge();

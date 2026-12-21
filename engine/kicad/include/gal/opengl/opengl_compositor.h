@@ -106,10 +106,20 @@ public:
 
     int GetAntialiasSupersamplingFactor() const;
     VECTOR2D GetAntialiasRenderingOffset() const;
+    int GetMsaaSamples() const { return m_msaaSamples; }
+
+    /**
+     * Resolve any pending multisample color buffer into its single-sample texture attachment
+     * and bind m_mainFbo so glReadPixels (e.g. GetScreenshot) reads resolved pixels cleanly.
+     */
+    void BindBufferForReadback( unsigned int aBufferHandle );
 
 protected:
     /// Binds a specific Framebuffer Object.
     void bindFb( unsigned int aFb );
+
+    /// Resolves a dirty multisample renderbuffer into m_buffers[aBufferHandle-1].textureTarget.
+    void resolveMsaaBuffer( unsigned int aBufferHandle );
 
     /**
      * Perform freeing of resources.
@@ -126,14 +136,19 @@ protected:
     struct OPENGL_BUFFER
     {
         VECTOR2I dimensions;
-        GLuint textureTarget;                ///< Main texture handle
+        GLuint textureTarget;                ///< Main texture handle (resolved single-sample)
         GLuint attachmentPoint;              ///< Point to which an image from texture is attached
+        GLuint msaaColorRb = 0;              ///< Optional hardware MSAA renderbuffer handle
+        bool   msaaDirty   = false;          ///< True when msaaColorRb needs resolve blit
     };
 
     bool            m_initialized;            ///< Initialization status flag
     unsigned int    m_curBuffer;              ///< Currently used buffer handle
     GLuint          m_mainFbo;                ///< Main FBO handle (storing all target textures)
     GLuint          m_depthBuffer;            ///< Depth buffer handle
+    GLuint          m_msaaFbo;                ///< Multisample FBO handle for hardware 4x MSAA
+    GLuint          m_msaaDepthBuffer;        ///< Multisample depth+stencil renderbuffer
+    int             m_msaaSamples;            ///< Active hardware MSAA sample count (0 if unused)
     typedef std::deque<OPENGL_BUFFER> OPENGL_BUFFERS;
 
     /// Stores information about initialized buffers

@@ -258,6 +258,7 @@ const std::vector<FootprintRecord>& BuiltinFootprintCatalog()
             {"C_1206", "1206", "大容量/高压贴片电容 1206 (3216)", "chip", "SMD", 2, 2.95, 3.20, 1.60, "N", "1206 cap c 高压 电容 大容量", "高压或 22uF~47uF 低直流偏压 1206 MLCC", "LX_FP_Chip:C_1206", "builtin", {}},
             {"R_1206", "1206", "大功率/检流电阻 1206 (3216)", "chip", "SMD", 2, 2.95, 3.20, 1.60, "N", "1206 resistor 电流采样 功率电阻", "0.25W~0.5W 大功率或毫欧采样 1206 电阻", "LX_FP_Chip:R_1206", "builtin", {}},
             {"L_1206", "1206", "贴片电感 / 磁珠 1206 (3216)", "chip", "SMD", 2, 2.95, 3.20, 1.60, "N", "1206 inductor ferrite bead fb 电感 磁珠 功率电感", "大电流电源磁珠与贴片电感 1206 封装", "LX_FP_Chip:L_1206", "builtin", {}},
+            {"LED_1206", "1206", "大尺寸高亮贴片 LED 1206 (3216 Metric)", "chip", "SMD", 2, 2.95, 3.20, 1.60, "N", "1206 led diode 发光二极管 指示灯", "大尺寸易焊接高亮度 1206 贴片 LED (1=K, 2=A)", "LX_FP_Discrete:LED_1206", "builtin", {}},
             {"L_1210", "1210", "贴片屏蔽/绕线电感 1210 (3225)", "chip", "SMD", 2, 2.95, 3.20, 2.50, "N", "1210 3225 inductor power shielded 电感 功率电感 绕线", "3.2×2.5mm 1210 中功率贴片电感与绕线屏蔽电感封装", "LX_FP_Chip:L_1210", "builtin", {}},
             // Close-gap 0R / Solder-Bridge Jumper Footprints (5 single-size + 3 multi-package combo, inner gap 0.14-0.24mm)
             {"R_Jumper_0201", "JMP-0201", "跳线跨接 0201 (近距 0.14mm · 兼容 0R/焊锡直连)", "chip", "SMD", 2, 0.50, 0.60, 0.30, "N", "0201 jumper 0r bridge 跳线 跨接 短接 焊锡", "内距收紧至 0.14mm 的 0201 跳线跨接焊盘，支持贴装 0R 电阻或烙铁焊锡直连", "LX_FP_Chip:R_Jumper_0201", "builtin", {}},

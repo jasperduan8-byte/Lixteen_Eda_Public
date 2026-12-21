@@ -4,59 +4,66 @@ namespace lixteen::wb
 {
 using namespace mac_widgets_detail;
 
-MacThemePalette GetMacPalette(LIXTEEN_THEME_MODE aMode)
+const MacThemePalette& GetMacPalette(LIXTEEN_THEME_MODE aMode)
 {
-    const LIXTEEN_UI_PALETTE& b = LixteenGetUiPalette(aMode);
-    MacThemePalette           p;
-    p.mode               = b.mode;
-    p.dark               = b.dark;
-    p.chromeBg           = b.chromeBg;
-    p.subBarBg           = b.subBarBg;
-    p.surfaceBg          = b.surfaceBg;
-    p.cardBg             = b.cardBg;
-    p.inputBg            = b.inputBg;
-    p.pillSlotBg         = b.pillSlotBg;
-    p.pillActiveBg       = b.pillActiveBg;
-    p.pillActiveBorder   = b.pillActiveBorder;
-    p.btnCapsuleBg       = b.btnCapsuleBg;
-    p.btnCapsuleBorder   = b.btnCapsuleBorder;
-    p.btnHoverBg         = b.btnHoverBg;
-    p.btnPressBg         = b.btnPressBg;
-    p.accent             = b.accentBlue;
-    p.accentSoftBg       = b.accentBlueSoftBg;
-    p.accentSoftFg       = b.accentBlueSoftFg;
-    p.textPrimary        = b.textPrimary;
-    p.textToolbarIdle    = b.textToolbarIdle;
-    p.textSecondary      = b.textSecondary;
-    p.hairline           = b.hairline;
-    p.statusGreen        = b.accentGreen;
-    p.statusAmber        = b.accentAmber;
-    p.statusRed          = b.accentRed;
-    p.accentBlue         = b.accentBlue;
-    p.accentBlueSoftBg   = b.accentBlueSoftBg;
-    p.accentBlueSoftFg   = b.accentBlueSoftFg;
-    p.accentTeal         = b.accentTeal;
-    p.accentTealSoftBg   = b.accentTealSoftBg;
-    p.accentTealSoftFg   = b.accentTealSoftFg;
-    p.accentAmber        = b.accentAmber;
-    p.accentAmberSoftBg  = b.accentAmberSoftBg;
-    p.accentAmberSoftFg  = b.accentAmberSoftFg;
-    p.accentGreen        = b.accentGreen;
-    p.accentGreenSoftBg  = b.accentGreenSoftBg;
-    p.accentGreenSoftFg  = b.accentGreenSoftFg;
-    p.accentRed          = b.accentRed;
-    p.accentRedSoftBg    = b.accentRedSoftBg;
-    p.accentRedSoftFg    = b.accentRedSoftFg;
-    p.accentViolet       = b.accentViolet;
-    p.accentVioletSoftBg = b.accentVioletSoftBg;
-    p.accentVioletSoftFg = b.accentVioletSoftFg;
-    p.accentCopper       = b.accentCopper;
-    p.accentCopperSoftBg = b.accentCopperSoftBg;
-    p.accentCopperSoftFg = b.accentCopperSoftFg;
-    return p;
+    static MacThemePalette s_palettes[3];
+    static bool            s_inited[3] = {false, false, false};
+    const int              idx = std::clamp(static_cast<int>(aMode), 0, 2);
+    if (!s_inited[idx])
+    {
+        const LIXTEEN_UI_PALETTE& b = LixteenGetUiPalette(aMode);
+        MacThemePalette&          p = s_palettes[idx];
+        p.mode               = b.mode;
+        p.dark               = b.dark;
+        p.chromeBg           = b.chromeBg;
+        p.subBarBg           = b.subBarBg;
+        p.surfaceBg          = b.surfaceBg;
+        p.cardBg             = b.cardBg;
+        p.inputBg            = b.inputBg;
+        p.pillSlotBg         = b.pillSlotBg;
+        p.pillActiveBg       = b.pillActiveBg;
+        p.pillActiveBorder   = b.pillActiveBorder;
+        p.btnCapsuleBg       = b.btnCapsuleBg;
+        p.btnCapsuleBorder   = b.btnCapsuleBorder;
+        p.btnHoverBg         = b.btnHoverBg;
+        p.btnPressBg         = b.btnPressBg;
+        p.accent             = b.accentBlue;
+        p.accentSoftBg       = b.accentBlueSoftBg;
+        p.accentSoftFg       = b.accentBlueSoftFg;
+        p.textPrimary        = b.textPrimary;
+        p.textToolbarIdle    = b.textToolbarIdle;
+        p.textSecondary      = b.textSecondary;
+        p.hairline           = b.hairline;
+        p.statusGreen        = b.accentGreen;
+        p.statusAmber        = b.accentAmber;
+        p.statusRed          = b.accentRed;
+        p.accentBlue         = b.accentBlue;
+        p.accentBlueSoftBg   = b.accentBlueSoftBg;
+        p.accentBlueSoftFg   = b.accentBlueSoftFg;
+        p.accentTeal         = b.accentTeal;
+        p.accentTealSoftBg   = b.accentTealSoftBg;
+        p.accentTealSoftFg   = b.accentTealSoftFg;
+        p.accentAmber        = b.accentAmber;
+        p.accentAmberSoftBg  = b.accentAmberSoftBg;
+        p.accentAmberSoftFg  = b.accentAmberSoftFg;
+        p.accentGreen        = b.accentGreen;
+        p.accentGreenSoftBg  = b.accentGreenSoftBg;
+        p.accentGreenSoftFg  = b.accentGreenSoftFg;
+        p.accentRed          = b.accentRed;
+        p.accentRedSoftBg    = b.accentRedSoftBg;
+        p.accentRedSoftFg    = b.accentRedSoftFg;
+        p.accentViolet       = b.accentViolet;
+        p.accentVioletSoftBg = b.accentVioletSoftBg;
+        p.accentVioletSoftFg = b.accentVioletSoftFg;
+        p.accentCopper       = b.accentCopper;
+        p.accentCopperSoftBg = b.accentCopperSoftBg;
+        p.accentCopperSoftFg = b.accentCopperSoftFg;
+        s_inited[idx]        = true;
+    }
+    return s_palettes[idx];
 }
 
-MacThemePalette GetMacPalette(bool aDark)
+const MacThemePalette& GetMacPalette(bool aDark)
 {
     if (aDark)
     {
@@ -149,6 +156,7 @@ MacToolbarButton::MacToolbarButton(wxWindow* aParent,
         m_variant(aVariant),
         m_darkTheme(LixteenGetActiveThemeMode() == LIXTEEN_THEME_MODE::DARK)
 {
+    SetName(wxS("LixteenSkipTheme"));
     SetName(wxS("LixteenSkipTheme"));
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     SetFont(MakeUiFont(aParent, wxFONTWEIGHT_BOLD));
@@ -477,8 +485,8 @@ void MacToolbarButton::onPaint(wxPaintEvent&)
         return;
     }
 
-    const MacThemePalette pal      = GetMacPalette(m_darkTheme);
-    const wxColour        parentBg = ResolveCornerSurfaceBg(this, pal, m_onSubBar, m_useParentBg);
+    const MacThemePalette& pal      = GetMacPalette(m_darkTheme);
+    const wxColour         parentBg = ResolveCornerSurfaceBg(this, pal, m_onSubBar, m_useParentBg);
 
     const bool enabled = IsEnabled();
     const bool hovered = enabled && m_hovered;
@@ -513,7 +521,9 @@ void MacToolbarButton::onPaint(wxPaintEvent&)
         MixHash64(key, PackColourRgba(m_customDotColour));
     }
 
-    const size_t    cacheIdx = static_cast<size_t>(std::clamp(static_cast<int>(pal.mode), 0, 2));
+    // Index cache by interactive state (0=idle, 1=hovered, 2=pressed) so sweeping the mouse
+    // across toolbar buttons hits warm idle & hover bitmaps via O(1) BitBlt instead of thrashing!
+    const size_t    cacheIdx = pressed ? 2u : (hovered ? 1u : 0u);
     PaintCacheSlot& slot     = m_paintCache[cacheIdx];
     if (!slot.valid || !slot.bmp.IsOk() || slot.sz != sz || slot.key != key)
     {
@@ -781,6 +791,7 @@ void MacToolbarButton::onPaint(wxPaintEvent&)
                 double tw = 0.0;
                 double th = 0.0;
                 wxString drawnLabel = m_label;
+                bool     compactLabel = false;
                 if (!m_label.IsEmpty())
                 {
                     const double dropExtra = (!m_splitDropdown && m_hasDropdown)
@@ -793,9 +804,19 @@ void MacToolbarButton::onPaint(wxPaintEvent&)
                     memDc.GetTextExtent(drawnLabel, &twI, &thI);
                     if (static_cast<double>(twI) > maxTextW + 1.0)
                     {
-                        drawnLabel = wxControl::Ellipsize(m_label, memDc, wxELLIPSIZE_END,
-                                                          static_cast<int>(std::floor(maxTextW)));
-                        memDc.GetTextExtent(drawnLabel, &twI, &thI);
+                        if (m_label.length() <= 3 &&
+                            static_cast<double>(twI) + contentW + dropExtra <= bodyW - static_cast<double>(FromDIP(4)))
+                        {
+                            // Short 1-3 char capsule labels (e.g. "A+", "A-", "B", "I") fit cleanly inside
+                            // the capsule with tighter horizontal padding — never ellipsize "A+" into wider "A..."!
+                            compactLabel = true;
+                        }
+                        else
+                        {
+                            drawnLabel = wxControl::Ellipsize(m_label, memDc, wxELLIPSIZE_END,
+                                                              static_cast<int>(std::floor(maxTextW)));
+                            memDc.GetTextExtent(drawnLabel, &twI, &thI);
+                        }
                     }
                     tw = static_cast<double>(twI);
                     th = static_cast<double>(thI);
@@ -806,7 +827,7 @@ void MacToolbarButton::onPaint(wxPaintEvent&)
                     contentW += FromDIP(4) + FromDIP(7);
                 }
 
-                double x = std::max(static_cast<double>(padX),
+                double x = std::max(compactLabel ? static_cast<double>(FromDIP(2)) : static_cast<double>(padX),
                                     (bodyW - contentW) * 0.5);
 
                 if (m_showStatusDot)
@@ -939,7 +960,7 @@ void MacToolbarButton::onEnter(wxMouseEvent& aEvt)
     }
     m_hovered           = true;
     m_hoverSplitChevron = m_splitDropdown && (aEvt.GetPosition().x >= GetClientSize().x - FromDIP(14));
-    Refresh();
+    Refresh(false);
 }
 
 void MacToolbarButton::onMotion(wxMouseEvent& aEvt)
@@ -953,7 +974,7 @@ void MacToolbarButton::onMotion(wxMouseEvent& aEvt)
     if (hitSplit != m_hoverSplitChevron)
     {
         m_hoverSplitChevron = hitSplit;
-        Refresh();
+        Refresh(false);
     }
     aEvt.Skip();
 }
@@ -962,7 +983,7 @@ void MacToolbarButton::onLeave(wxMouseEvent&)
 {
     m_hovered           = false;
     m_hoverSplitChevron = false;
-    Refresh();
+    Refresh(false);
 }
 
 void MacToolbarButton::onLeftDown(wxMouseEvent&)
@@ -976,7 +997,7 @@ void MacToolbarButton::onLeftDown(wxMouseEvent&)
     {
         CaptureMouse();
     }
-    Refresh();
+    Refresh(false);
 }
 
 void MacToolbarButton::onLeftUp(wxMouseEvent& aEvt)
@@ -991,7 +1012,7 @@ void MacToolbarButton::onLeftUp(wxMouseEvent& aEvt)
     {
         ReleaseMouse();
     }
-    Refresh();
+    Refresh(false);
 
     if (wasPressed && IsEnabled() && GetClientRect().Contains(aEvt.GetPosition()))
     {
@@ -1030,7 +1051,7 @@ void MacToolbarButton::onRightUp(wxMouseEvent& aEvt)
 void MacToolbarButton::onCaptureLost(wxMouseCaptureLostEvent&)
 {
     m_pressed = false;
-    Refresh();
+    Refresh(false);
 }
 
 MacSegmentedControl::MacSegmentedControl(wxWindow* aParent,
@@ -1040,6 +1061,7 @@ MacSegmentedControl::MacSegmentedControl(wxWindow* aParent,
         m_items(std::move(aItems)),
         m_darkTheme(LixteenGetActiveThemeMode() == LIXTEEN_THEME_MODE::DARK)
 {
+    SetName(wxS("LixteenSkipTheme"));
     SetName(wxS("LixteenSkipTheme"));
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     SetFont(MakeUiFont(aParent, wxFONTWEIGHT_BOLD));
@@ -1065,6 +1087,7 @@ MacSegmentedControl::MacSegmentedControl(wxWindow* aParent,
 void MacSegmentedControl::HandleDpiChanged()
 {
     m_cachedBestSize    = wxDefaultSize;
+    m_cachedSegNaturalPx.clear();
     m_cachedDpiScale100 = FromDIP(100);
     for (auto& slot : m_paintCache)
     {
@@ -1080,6 +1103,7 @@ void MacSegmentedControl::SetSegments(std::vector<SegmentItem> aItems, int aSele
     m_hoverIndex    = -1;
     m_pressedIndex  = -1;
     m_cachedBestSize = wxDefaultSize;
+    m_cachedSegNaturalPx.clear();
     for (auto& slot : m_paintCache)
     {
         slot.valid = false;
@@ -1147,6 +1171,24 @@ void MacSegmentedControl::SetSegmentMetricsDip(int aMinSegWidthDip, int aHeightD
     m_minSegWidthDip = std::max(28, aMinSegWidthDip);
     m_heightDip      = std::max(22, aHeightDip);
     m_cachedBestSize = wxDefaultSize;
+    m_cachedSegNaturalPx.clear();
+    InvalidateBestSize();
+    Refresh(false);
+}
+
+void MacSegmentedControl::SetProportionalSegments(bool aProportional)
+{
+    if (m_proportionalSegments == aProportional)
+    {
+        return;
+    }
+    m_proportionalSegments = aProportional;
+    m_cachedBestSize       = wxDefaultSize;
+    m_cachedSegNaturalPx.clear();
+    for (auto& slot : m_paintCache)
+    {
+        slot.valid = false;
+    }
     InvalidateBestSize();
     Refresh(false);
 }
@@ -1177,6 +1219,7 @@ wxSize MacSegmentedControl::DoGetBestSize() const
     {
         m_cachedDpiScale100 = dpiScaleKey;
         m_cachedBestSize    = wxDefaultSize;
+        m_cachedSegNaturalPx.clear();
     }
     if (m_cachedBestSize.x > 0 && m_cachedBestSize.y > 0)
     {
@@ -1190,10 +1233,15 @@ wxSize MacSegmentedControl::DoGetBestSize() const
     }
 
     const int count  = std::max(1, static_cast<int>(m_items.size()));
-    int       maxSeg = FromDIP(LixteenScaleUiDip(m_minSegWidthDip));
+    const int minSeg = FromDIP(LixteenScaleUiDip(m_minSegWidthDip));
+    int       maxSeg = minSeg;
+    int       sumSeg = 0;
 
     wxInfoDC dc(const_cast<MacSegmentedControl*>(this));
     dc.SetFont(MakeUiFont(this, wxFONTWEIGHT_MEDIUM));
+
+    m_cachedSegNaturalPx.clear();
+    m_cachedSegNaturalPx.reserve(m_items.size());
 
     for (const auto& item : m_items)
     {
@@ -1210,11 +1258,74 @@ wxSize MacSegmentedControl::DoGetBestSize() const
             dc.GetTextExtent(item.label, &tw, &th);
             w += tw;
         }
-        maxSeg = std::max(maxSeg, w);
+        const int nat = std::max(minSeg, w);
+        m_cachedSegNaturalPx.push_back(nat);
+        maxSeg = std::max(maxSeg, nat);
+        sumSeg += nat;
     }
 
-    m_cachedBestSize = wxSize(maxSeg * count + FromDIP(4), FromDIP(LixteenScaleUiDip(m_heightDip)));
+    const int totalW = m_proportionalSegments ? (sumSeg + FromDIP(4)) : (maxSeg * count + FromDIP(4));
+    m_cachedBestSize = wxSize(totalW, FromDIP(LixteenScaleUiDip(m_heightDip)));
     return m_cachedBestSize;
+}
+
+void MacSegmentedControl::computeSegmentLayout(int aTotalW,
+                                               std::vector<double>& aOutX,
+                                               std::vector<double>& aOutW) const
+{
+    const int count = static_cast<int>(m_items.size());
+    aOutX.resize(static_cast<size_t>(count));
+    aOutW.resize(static_cast<size_t>(count));
+    if (count <= 0)
+    {
+        return;
+    }
+
+    const double inset  = static_cast<double>(FromDIP(2));
+    const double availW = std::max(1.0, static_cast<double>(aTotalW) - 2.0 * inset);
+
+    if (!m_proportionalSegments)
+    {
+        const double segW = availW / static_cast<double>(count);
+        for (int i = 0; i < count; ++i)
+        {
+            aOutX[static_cast<size_t>(i)] = inset + segW * static_cast<double>(i);
+            aOutW[static_cast<size_t>(i)] = segW;
+        }
+        return;
+    }
+
+    if (static_cast<int>(m_cachedSegNaturalPx.size()) != count)
+    {
+        (void)DoGetBestSize();
+    }
+
+    double sumNat = 0.0;
+    for (int i = 0; i < count; ++i)
+    {
+        const int nat = (i < static_cast<int>(m_cachedSegNaturalPx.size()))
+                            ? std::max(1, m_cachedSegNaturalPx[static_cast<size_t>(i)])
+                            : 48;
+        sumNat += static_cast<double>(nat);
+    }
+    if (sumNat <= 0.0)
+    {
+        sumNat = static_cast<double>(count);
+    }
+
+    double curX = inset;
+    for (int i = 0; i < count; ++i)
+    {
+        const int nat = (i < static_cast<int>(m_cachedSegNaturalPx.size()))
+                            ? std::max(1, m_cachedSegNaturalPx[static_cast<size_t>(i)])
+                            : 48;
+        const double w = (i == count - 1)
+                             ? std::max(1.0, inset + availW - curX)
+                             : (availW * static_cast<double>(nat) / sumNat);
+        aOutX[static_cast<size_t>(i)] = curX;
+        aOutW[static_cast<size_t>(i)] = w;
+        curX += w;
+    }
 }
 
 int MacSegmentedControl::hitTestSegment(const wxPoint& aPos) const
@@ -1225,14 +1336,19 @@ int MacSegmentedControl::hitTestSegment(const wxPoint& aPos) const
     {
         return -1;
     }
-    const int    inset = FromDIP(2);
-    const double segW  = static_cast<double>(sz.x - 2 * inset) / static_cast<double>(count);
-    if (segW <= 1.0)
+    std::vector<double> segX, segW;
+    computeSegmentLayout(sz.x, segX, segW);
+    const double px = static_cast<double>(aPos.x);
+    for (int i = 0; i < count; ++i)
     {
-        return -1;
+        const double x0 = segX[static_cast<size_t>(i)];
+        const double x1 = x0 + segW[static_cast<size_t>(i)];
+        if ((i == 0 && px < x1) || (i == count - 1 && px >= x0) || (px >= x0 && px < x1))
+        {
+            return i;
+        }
     }
-    const int idx = static_cast<int>((static_cast<double>(aPos.x - inset)) / segW);
-    return std::clamp(idx, 0, count - 1);
+    return -1;
 }
 
 void MacSegmentedControl::onPaint(wxPaintEvent&)
@@ -1244,8 +1360,8 @@ void MacSegmentedControl::onPaint(wxPaintEvent&)
         return;
     }
 
-    const MacThemePalette pal      = GetMacPalette(m_darkTheme);
-    const wxColour        parentBg = ResolveCornerSurfaceBg(this, pal, false, m_useParentBg);
+    const MacThemePalette& pal      = GetMacPalette(m_darkTheme);
+    const wxColour         parentBg = ResolveCornerSurfaceBg(this, pal, false, m_useParentBg);
 
     std::uint64_t key = 14695981039346656037ULL;
     MixHash64(key, PackColourRgba(parentBg));
@@ -1260,9 +1376,19 @@ void MacSegmentedControl::onPaint(wxPaintEvent&)
     MixHash64(key, static_cast<std::uint64_t>(m_items.size()));
     MixHash64(key, static_cast<std::uint64_t>(FromDIP(100)));
     MixHash64(key, static_cast<std::uint64_t>(LixteenGetUiFontTenths()));
+    MixHash64(key, m_proportionalSegments ? 1ULL : 0ULL);
 
-    const size_t  modeIdx = static_cast<size_t>(pal.mode) < 3 ? static_cast<size_t>(pal.mode) : 0;
-    SegCacheSlot& slot    = m_paintCache[modeIdx];
+    for (const auto& s : m_paintCache)
+    {
+        if (s.valid && s.bmp.IsOk() && s.sz == sz && s.key == key)
+        {
+            paintDc.DrawBitmap(s.bmp, 0, 0, false);
+            return;
+        }
+    }
+
+    SegCacheSlot& slot = m_paintCache[m_nextCacheSlot];
+    m_nextCacheSlot    = (m_nextCacheSlot + 1) % 4;
     if (!slot.valid || !slot.bmp.IsOk() || slot.sz != sz || slot.key != key)
     {
         slot.bmp = wxBitmap(sz.x, sz.y, 24);
@@ -1297,8 +1423,9 @@ void MacSegmentedControl::onPaint(wxPaintEvent&)
 
                 const int    count = static_cast<int>(m_items.size());
                 const double inset = FromDIP(2);
-                const double segW  = static_cast<double>(sz.x - 2.0 * inset) / static_cast<double>(count);
                 const double segH  = static_cast<double>(sz.y) - 2.0 * inset;
+                std::vector<double> segXs, segWs;
+                computeSegmentLayout(sz.x, segXs, segWs);
 
                 // Subtle divider hairlines between unselected adjacent segments
                 gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(pal.hairline, 1.0)));
@@ -1309,14 +1436,19 @@ void MacSegmentedControl::onPaint(wxPaintEvent&)
                     {
                         continue;
                     }
-                    const double sx = inset + segW * static_cast<double>(i);
+                    const double sx = segXs[static_cast<size_t>(i)];
                     gc->StrokeLine(sx, FromDIP(7), sx, static_cast<double>(sz.y - FromDIP(7)));
                 }
 
-                const double iconSz = FromDIP(LixteenScaleUiDip(15));
+                const double iconSz     = FromDIP(LixteenScaleUiDip(15));
+                const wxFont activeFont = LixteenScaleFontForMemoryDC(
+                    this, memDc, MakeUiFont(this, wxFONTWEIGHT_MEDIUM));
+                const wxFont normalFont = LixteenScaleFontForMemoryDC(
+                    this, memDc, MakeUiFont(this, wxFONTWEIGHT_NORMAL));
                 for (int i = 0; i < count; ++i)
                 {
-                    const double   rx      = inset + segW * static_cast<double>(i);
+                    const double   rx      = segXs[static_cast<size_t>(i)];
+                    const double   segW    = segWs[static_cast<size_t>(i)];
                     const bool     active  = (i == m_selectedIndex);
                     const bool     hover   = (i == m_hoverIndex && !active);
                     const wxColour textCol = (active && m_accentHighlight)
@@ -1356,10 +1488,8 @@ void MacSegmentedControl::onPaint(wxPaintEvent&)
                         gc->DrawRoundedRectangle(rx + 1.0, inset + 1.0, segW - 2.0, segH - 2.0, thumbRad);
                     }
 
-                    const auto& item     = m_items[static_cast<size_t>(i)];
-                    const wxFont segFont = LixteenScaleFontForMemoryDC(
-                        this, memDc,
-                        MakeUiFont(this, active ? wxFONTWEIGHT_MEDIUM : wxFONTWEIGHT_NORMAL));
+                    const auto&   item    = m_items[static_cast<size_t>(i)];
+                    const wxFont& segFont = active ? activeFont : normalFont;
                     wxString     drawLbl = item.label;
                     double       tw      = 0.0;
                     double       th      = 0.0;
@@ -1491,6 +1621,7 @@ MacCardPanel::MacCardPanel(wxWindow* aParent, int aRadiusDip) :
         m_radiusDip(aRadiusDip)
 {
     SetName(wxS("LixteenSkipTheme"));
+    SetName(wxS("LixteenSkipTheme"));
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
     m_fillColour              = pal.subBarBg;
@@ -1508,7 +1639,7 @@ void MacCardPanel::SetCardColours(const wxColour& aFill, const wxColour& aBorder
     }
     m_fillColour   = aFill;
     m_borderColour = aBorder;
-    for (auto& slot : m_paintCache) slot.valid = false;
+    m_paintCache.valid = false;
     SetBackgroundColour(aFill);
     Refresh(false);
 }
@@ -1517,8 +1648,8 @@ void MacCardPanel::SetRadiusDip(int aRadiusDip)
 {
     if (m_radiusDip != aRadiusDip)
     {
-        m_radiusDip = std::max(2, aRadiusDip);
-        for (auto& slot : m_paintCache) slot.valid = false;
+        m_radiusDip        = std::max(2, aRadiusDip);
+        m_paintCache.valid = false;
         Refresh(false);
     }
 }
@@ -1545,17 +1676,14 @@ void MacCardPanel::onPaint(wxPaintEvent&)
     MixHash64(key, static_cast<std::uint64_t>(m_radiusDip));
     MixHash64(key, static_cast<std::uint64_t>(FromDIP(100)));
 
-    for (const auto& s : m_paintCache)
+    if (m_paintCache.valid && m_paintCache.bmp.IsOk() &&
+        m_paintCache.sz == sz && m_paintCache.key == key)
     {
-        if (s.valid && s.bmp.IsOk() && s.sz == sz && s.key == key)
-        {
-            paintDc.DrawBitmap(s.bmp, 0, 0, false);
-            return;
-        }
+        paintDc.DrawBitmap(m_paintCache.bmp, 0, 0, false);
+        return;
     }
 
-    auto& slot = m_paintCache[m_nextCacheSlot];
-    m_nextCacheSlot = (m_nextCacheSlot + 1) % 4;
+    auto& slot = m_paintCache;
     slot.bmp   = wxBitmap(sz.x, sz.y, 24);
     slot.valid = false;
     if (!slot.bmp.IsOk())
@@ -1636,6 +1764,7 @@ MacStatusBadge::MacStatusBadge(wxWindow* aParent,
         m_showDot(aShowDot),
         m_darkTheme(LixteenGetActiveThemeMode() == LIXTEEN_THEME_MODE::DARK)
 {
+    SetName(wxS("LixteenSkipTheme"));
     SetName(wxS("LixteenSkipTheme"));
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     SetFont(MakeUiFont(aParent, wxFONTWEIGHT_BOLD));
@@ -2014,6 +2143,7 @@ MacVerticalDivider::MacVerticalDivider(wxWindow* aParent, int aHeightDip) :
         m_heightDip(aHeightDip),
         m_darkTheme(LixteenGetActiveThemeMode() == LIXTEEN_THEME_MODE::DARK)
 {
+    SetName(wxS("LixteenSkipTheme"));
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     Bind(wxEVT_PAINT, &MacVerticalDivider::onPaint, this);
     Bind(wxEVT_DPI_CHANGED, [this](wxDPIChangedEvent& aEvt)
@@ -2264,6 +2394,7 @@ MacDropdownButton::MacDropdownButton(wxWindow* aParent,
     , m_mode(ResolveModeFromBool(aDark))
     , m_heightDip(aHeightDip)
 {
+    SetName(wxS("LixteenSkipTheme"));
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     SetMinSize(FromDIP(wxSize(68, m_heightDip)));
     SetCursor(wxCursor(wxCURSOR_HAND));

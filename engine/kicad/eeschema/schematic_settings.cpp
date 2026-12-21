@@ -72,10 +72,15 @@ SCHEMATIC_SETTINGS::SCHEMATIC_SETTINGS( JSON_SETTINGS* aParent, const std::strin
         m_refDesTracker( nullptr )
 {
     EESCHEMA_SETTINGS* cfg = GetAppSettings<EESCHEMA_SETTINGS>( "eeschema" );
+    if( cfg )
+        cfg->SanitizeDrawingMilFields();
 
-    int defaultLineThickness = cfg ? cfg->m_Drawing.default_line_thickness : DEFAULT_LINE_WIDTH_MILS;
-    int defaultTextSize = cfg ? cfg->m_Drawing.default_text_size : DEFAULT_TEXT_SIZE;
-    int defaultPinSymbolSize = cfg ? cfg->m_Drawing.pin_symbol_size : DEFAULT_TEXT_SIZE / 2;
+    int defaultLineThickness = cfg ? std::clamp( cfg->m_Drawing.default_line_thickness, 1, 150 )
+                                   : DEFAULT_LINE_WIDTH_MILS;
+    int defaultTextSize      = cfg ? std::clamp( cfg->m_Drawing.default_text_size, 15, 250 )
+                                   : DEFAULT_TEXT_SIZE;
+    int defaultPinSymbolSize = cfg ? std::clamp( cfg->m_Drawing.pin_symbol_size, 0, 150 )
+                                   : DEFAULT_TEXT_SIZE / 2;
     int defaultJunctionSizeChoice = cfg ? cfg->m_Drawing.junction_size_choice : 3;
     int defaultHopOverSizeChoice = cfg ? cfg->m_Drawing.hop_over_size_choice : 2;
     bool defaultIntersheetsRefShow = cfg ? cfg->m_Drawing.intersheets_ref_show : false;
@@ -322,6 +327,31 @@ SCHEMATIC_SETTINGS::SCHEMATIC_SETTINGS( JSON_SETTINGS* aParent, const std::strin
 
                 return true;
             } );
+}
+
+
+void SCHEMATIC_SETTINGS::Load()
+{
+    NESTED_SETTINGS::Load();
+
+    const int minTextIU = schIUScale.MilsToIU( 15 );
+    const int maxTextIU = schIUScale.MilsToIU( 250 );
+    if( m_DefaultTextSize > maxTextIU || m_DefaultTextSize < minTextIU )
+    {
+        EESCHEMA_SETTINGS* cfg = GetAppSettings<EESCHEMA_SETTINGS>( "eeschema" );
+        if( cfg )
+            cfg->SanitizeDrawingMilFields();
+        const int fallbackMils = cfg ? std::clamp( cfg->m_Drawing.default_text_size, 15, 250 )
+                                     : DEFAULT_TEXT_SIZE;
+        m_DefaultTextSize = schIUScale.MilsToIU( fallbackMils );
+    }
+
+    const int minLineIU = schIUScale.MilsToIU( 1 );
+    const int maxLineIU = schIUScale.MilsToIU( 150 );
+    if( m_DefaultLineWidth > maxLineIU || m_DefaultLineWidth < minLineIU )
+    {
+        m_DefaultLineWidth = schIUScale.MilsToIU( DEFAULT_LINE_WIDTH_MILS );
+    }
 }
 
 

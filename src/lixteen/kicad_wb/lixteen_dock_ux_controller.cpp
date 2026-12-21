@@ -74,7 +74,7 @@ void MoveOverlayFast(wxWindow* aWin, int aX, int aY, int aW = -1, int aH = -1, b
         {
             flags |= SWP_SHOWWINDOW;
         }
-        ::SetWindowPos(hwnd, HWND_TOPMOST, aX, aY, std::max(1, aW), std::max(1, aH), flags);
+        ::SetWindowPos(hwnd, HWND_TOP, aX, aY, std::max(1, aW), std::max(1, aH), flags);
         return;
     }
 #endif
@@ -585,6 +585,19 @@ void LixteenDockUxController::RegisterManagedAui(wxWindow* aWindow,
         }
     }
     m_targets.push_back({aWindow, aAui, aKeyPrefix});
+    aWindow->Bind(wxEVT_SIZE, [this](wxSizeEvent& aEvt) {
+        invalidateSashCache();
+        aEvt.Skip();
+    });
+    aWindow->Bind(wxEVT_MOVE, [this](wxMoveEvent& aEvt) {
+        invalidateSashCache();
+        aEvt.Skip();
+    });
+    aWindow->Bind(wxEVT_AUI_RENDER, [this](wxAuiManagerEvent& aEvt) {
+        invalidateSashCache();
+        aEvt.Skip();
+    });
+    invalidateSashCache();
     SyncAllStackedOrders();
 }
 
@@ -617,10 +630,92 @@ void LixteenDockUxController::UnregisterManagedAui(wxWindow* aWindow)
         std::remove_if(m_targets.begin(), m_targets.end(),
                        [aWindow](const ManagedTarget& aT) { return aT.window == aWindow; }),
         m_targets.end());
+    invalidateSashCache();
+}
+
+void LixteenDockUxController::rebuildSashCacheIfNeeded()
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (!m_sashCacheDirty &&
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - m_sashCacheBuiltAt).count() < 2000)
+    {
+        return;
+    }
+    m_sashCacheDirty   = false;
+    m_sashCacheBuiltAt = now;
+    m_cachedSashStrips.clear();
+    m_cachedSashUnionScreen = wxRect();
+
+    for (const auto& t : m_targets)
+    {
+        if (!t.window || !t.aui || !t.window->IsShownOnScreen())
+        {
+            continue;
+        }
+        wxAuiDockArt* art = t.aui->GetArtProvider();
+        const int capH  = art ? art->GetMetric(wxAUI_DOCKART_CAPTION_SIZE) : t.window->FromDIP(32);
+        const int sashW = std::max(t.window->FromDIP(6),
+                                   art ? art->GetMetric(wxAUI_DOCKART_SASH_SIZE) : 6);
+        const int slop  = t.window->FromDIP(4);
+        const wxPoint orgScr = t.window->ClientToScreen(wxPoint(0, 0));
+
+        auto addStrip = [&](const wxRect& aClientHitRect)
+        {
+            wxRect scrRect(aClientHitRect.x + orgScr.x, aClientHitRect.y + orgScr.y,
+                           aClientHitRect.width, aClientHitRect.height);
+            if (scrRect.width <= 0 || scrRect.height <= 0)
+                return;
+            m_cachedSashStrips.push_back({t.window, scrRect});
+            if (m_cachedSashUnionScreen.IsEmpty())
+                m_cachedSashUnionScreen = scrRect;
+            else
+                m_cachedSashUnionScreen.Union(scrRect);
+        };
+
+        std::vector<wxRect> rightRects;
+        for (size_t i = 0; i < t.aui->GetAllPanes().GetCount(); ++i)
+        {
+            const wxAuiPaneInfo& p = t.aui->GetAllPanes().Item(i);
+            if (!p.IsOk() || !p.IsShown() || !p.IsDocked() || p.IsToolbar() || p.IsFixed() || !p.window)
+            {
+                continue;
+            }
+            const wxRect wr    = p.window->GetRect();
+            const int    topY  = wr.y - (p.HasCaption() ? capH : 0);
+            const int    fullH = wr.height + (p.HasCaption() ? capH : 0);
+            if (p.dock_direction == wxAUI_DOCK_LEFT)
+            {
+                wxRect r(wr.GetRight() + 1, topY, sashW, fullH);
+                r.Inflate(slop, 0);
+                addStrip(r);
+            }
+            else if (p.dock_direction == wxAUI_DOCK_RIGHT)
+            {
+                wxRect r(wr.x - sashW, topY, sashW, fullH);
+                r.Inflate(slop, 0);
+                addStrip(r);
+                rightRects.emplace_back(wr.x, topY, wr.width, fullH);
+            }
+        }
+        if (rightRects.size() >= 2)
+        {
+            std::sort(rightRects.begin(), rightRects.end(),
+                      [](const wxRect& a, const wxRect& b) { return a.y < b.y; });
+            for (size_t i = 0; i + 1 < rightRects.size(); ++i)
+            {
+                const int gapY = rightRects[i].GetBottom() + 1;
+                const int gapH = std::max(sashW, rightRects[i + 1].y - gapY);
+                wxRect    r(rightRects[i].x, gapY, rightRects[i].width, gapH);
+                r.Inflate(0, slop);
+                addStrip(r);
+            }
+        }
+    }
 }
 
 void LixteenDockUxController::SyncAllStackedOrders()
 {
+    invalidateSashCache();
     for (auto& t : m_targets)
     {
         if (!t.window || !t.aui)
@@ -1811,6 +1906,18 @@ int LixteenDockUxController::FilterEvent(wxEvent& aEvent)
 
     const wxEventType t = aEvent.GetEventType();
 
+    // Never leave floating dock/sash overlays visible when user switches to another application.
+    if (t == wxEVT_ACTIVATE_APP)
+    {
+        if (auto* actEvt = dynamic_cast<wxActivateEvent*>(&aEvent); actEvt && !actEvt->GetActive())
+        {
+            CancelActiveInteractions();
+            hideWidthPill();
+            hideDragOverlays();
+        }
+        return Event_Skip;
+    }
+
     // Esc cancels any active drag cleanly without detaching or changing layout
     if (t == wxEVT_KEY_DOWN && (m_paneDragging || m_panePressPending || m_sashDragging))
     {
@@ -1907,6 +2014,18 @@ int LixteenDockUxController::FilterEvent(wxEvent& aEvent)
     }
 
     auto* srcWin = dynamic_cast<wxWindow*>(aEvent.GetEventObject());
+    if (!srcWin)
+    {
+        return Event_Skip;
+    }
+
+    // Fast O(1) bail for modal/modeless wxDialogs (Settings Center, Footprint Picker, Rule Studio, etc.):
+    // dialogs never host main-frame AUI sashes, so mouse motion inside dialogs does zero dock-sash work.
+    if (wxWindow* topWin = wxGetTopLevelParent(srcWin);
+        topWin && wxDynamicCast(topWin, wxDialog) != nullptr)
+    {
+        return Event_Skip;
+    }
 
     // When the pointer moves or enters ANY other window (e.g. from the 6px sash into a
     // sidebar, topbar, or PCB canvas), immediately clear stale sash/caption hover state
@@ -1942,7 +2061,28 @@ int LixteenDockUxController::FilterEvent(wxEvent& aEvent)
         {
             if (dynamic_cast<wxTextCtrl*>(srcWin) == nullptr)
             {
-                const wxPoint  scrPt = wxGetMousePosition();
+                rebuildSashCacheIfNeeded();
+                if (m_cachedSashStrips.empty())
+                {
+                    return Event_Skip;
+                }
+                const wxPoint scrPt = wxGetMousePosition();
+                // Test individual 14px sash strips directly (typically 1-3 strips total) instead
+                // of m_cachedSashUnionScreen, which spanned Left-to-Right across the entire canvas!
+                bool hitAnyStrip = false;
+                for (const auto& s : m_cachedSashStrips)
+                {
+                    if (s.hitScreenRect.Contains(scrPt))
+                    {
+                        hitAnyStrip = true;
+                        break;
+                    }
+                }
+                if (!hitAnyStrip)
+                {
+                    return Event_Skip;
+                }
+
                 ManagedTarget* owner = nullptr;
                 SashHit        edgeHit;
                 if (findSashForDescendant(srcWin, scrPt, owner, edgeHit) && owner && edgeHit.valid)

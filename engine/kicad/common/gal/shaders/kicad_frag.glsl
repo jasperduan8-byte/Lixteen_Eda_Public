@@ -36,11 +36,13 @@ const float SHADER_STROKED_CIRCLE       = 3.0;
 const float SHADER_FONT                 = 4.0;
 const float SHADER_LINE_A               = 5.0;
 const float SHADER_HOLE_WALL            = 11.0;
+const float SHADER_HINTED_FONT          = 12.0;
 
 varying vec4 v_shaderParams;
 varying vec2 v_circleCoords;
 
 uniform sampler2D u_fontTexture;
+uniform sampler2D u_hintedFontTexture;
 uniform float u_worldPixelSize;
 
 // Needed to reconstruct the mipmap level / texel derivative
@@ -48,10 +50,24 @@ uniform int u_fontTextureWidth;
 
 void filledCircle( vec2 aCoord )
 {
-    if( dot( aCoord, aCoord ) < 1.0 )
-        gl_FragColor = gl_Color;
+    float r2 = dot( aCoord, aCoord );
+    float r  = sqrt( r2 );
+    float aa = clamp( fwidth( r ), 0.001, 0.45 );
+
+    if( gl_Color.a >= 0.99 )
+    {
+        float cov = 1.0 - smoothstep( 1.0 - aa, 1.0, r );
+        if( cov <= 0.02 )
+            discard;
+        gl_FragColor = vec4( gl_Color.rgb, gl_Color.a * cov );
+    }
     else
-        discard;
+    {
+        if( r2 < 1.0 )
+            gl_FragColor = gl_Color;
+        else
+            discard;
+    }
 }
 
 float pixelSegDistance( vec2 aCoord )
@@ -83,12 +99,29 @@ void strokedCircle( vec2 aCoord, float aRadius, float aWidth )
 {
     float outerRadius = max( aRadius, 0.0 );
     float innerRadius = max( aRadius - aWidth, 0.0 );
+    float r2          = dot( aCoord, aCoord );
+    float r           = sqrt( r2 );
+    float aa          = clamp( fwidth( r ), 0.001, 0.45 );
 
-    if( ( dot( aCoord, aCoord ) < 1.0 ) &&
-        ( dot( aCoord, aCoord ) * ( outerRadius * outerRadius ) > innerRadius * innerRadius ) )
-        gl_FragColor = gl_Color;
+    if( gl_Color.a >= 0.99 && outerRadius > 1.5 )
+    {
+        float innerNorm = innerRadius / outerRadius;
+        float outerCov  = 1.0 - smoothstep( 1.0 - aa, 1.0, r );
+        float innerCov  = ( innerRadius > 0.0 )
+                                  ? smoothstep( innerNorm, min( innerNorm + aa, 1.0 ), r )
+                                  : 1.0;
+        float cov = outerCov * innerCov;
+        if( cov <= 0.02 )
+            discard;
+        gl_FragColor = vec4( gl_Color.rgb, gl_Color.a * cov );
+    }
     else
-        discard;
+    {
+        if( ( r2 < 1.0 ) && ( r2 * ( outerRadius * outerRadius ) > innerRadius * innerRadius ) )
+            gl_FragColor = gl_Color;
+        else
+            discard;
+    }
 }
 
 
@@ -151,6 +184,15 @@ void main()
         float alpha = smoothstep( 0.5 - derivative, 0.5 + derivative, dist ) * gl_Color.a;
 
         gl_FragColor = vec4( gl_Color.rgb, alpha );
+    }
+    else if( mode == SHADER_HINTED_FONT )
+    {
+        vec2  tex = v_shaderParams.yz;
+        float cov = texture2D( u_hintedFontTexture, tex ).r;
+        if( cov <= 0.004 )
+            discard;
+
+        gl_FragColor = vec4( gl_Color.rgb, cov * gl_Color.a );
     }
     else
     {

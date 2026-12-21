@@ -20,6 +20,7 @@
 #include <kiway.h>
 #include <kiway_mail.h>
 #include <kiway_player.h>
+#include <lixteen_graphics_profile.h>
 #include <lixteen_snap_runtime.h>
 #include <paths.h>
 #include <pgm_base.h>
@@ -365,32 +366,356 @@ private:
     std::function<void()>   m_onClick;
 };
 
+// Fast O(L) pixel-accurate CJK + ASCII line wrapper for responsive Settings Center text
+wxString WrapSettingsTextPx(wxWindow* aWin, const wxFont& aFont, const wxString& aText, int aMaxPx)
+{
+    if (!aWin || aText.IsEmpty()) return aText;
+    const int limitPx = std::max(aWin->FromDIP(96), aMaxPx);
+    wxInfoDC dc(aWin);
+    dc.SetFont(aFont.IsOk() ? aFont : aWin->GetFont());
+
+    wxString out;
+    size_t   pos = 0;
+    while (pos <= aText.length())
+    {
+        const size_t   nl   = aText.find(wxS('\n'), pos);
+        const wxString para = (nl == wxString::npos) ? aText.Mid(pos) : aText.Mid(pos, nl - pos);
+        if (!out.IsEmpty()) out += wxS('\n');
+
+        if (para.IsEmpty())
+        {
+            if (nl == wxString::npos) break;
+            pos = nl + 1;
+            continue;
+        }
+
+        int fullW = 0, fullH = 0;
+        dc.GetTextExtent(para, &fullW, &fullH);
+        if (fullW <= limitPx)
+        {
+            out += para;
+        }
+        else
+        {
+            wxArrayInt extents;
+            if (dc.GetPartialTextExtents(para, extents) && extents.size() == para.length())
+            {
+                size_t lineStart  = 0;
+                int    baseExtent = 0;
+                while (lineStart < para.length())
+                {
+                    size_t i = lineStart;
+                    while (i < para.length() && (extents[i] - baseExtent) <= limitPx)
+                    {
+                        ++i;
+                    }
+                    if (i == lineStart) ++i;
+                    if (lineStart > 0) out += wxS('\n');
+                    out += para.Mid(lineStart, i - lineStart);
+                    while (i < para.length() && para[i] == wxS(' ')) ++i;
+                    lineStart  = i;
+                    baseExtent = (lineStart > 0) ? extents[lineStart - 1] : 0;
+                }
+            }
+            else
+            {
+                out += para;
+            }
+        }
+        if (nl == wxString::npos) break;
+        pos = nl + 1;
+    }
+    return out;
+}
+
+void EnableProportionalSegmentsRecursive(wxSizer* aSizer)
+{
+    if (!aSizer) return;
+    for (wxSizerItem* item : aSizer->GetChildren())
+    {
+        if (!item) continue;
+        if (wxWindow* w = item->GetWindow())
+        {
+            if (auto* seg = dynamic_cast<MacSegmentedControl*>(w))
+            {
+                seg->SetProportionalSegments(true);
+            }
+        }
+        else if (wxSizer* sub = item->GetSizer())
+        {
+            EnableProportionalSegmentsRecursive(sub);
+        }
+    }
+}
+
+bool SizerHasFlexibleChild(wxSizer* aSizer)
+{
+    if (!aSizer) return false;
+    for (wxSizerItem* item : aSizer->GetChildren())
+    {
+        if (item && item->GetProportion() > 0) return true;
+    }
+    return false;
+}
+
+// Viewport-locked responsive scrolled settings page:
+// - Never overflows horizontally past the vertical scrollbar
+// - Dynamically wraps titles/hints and stacks wide setting rows cleanly when narrowed
+class ResponsiveSettingsScrollPage : public wxScrolledWindow
+{
+public:
+    struct RowRecord
+    {
+        wxBoxSizer*   outerRow   = nullptr;
+        wxStaticText* titleLbl   = nullptr;
+        wxString      rawTitle;
+        wxStaticText* hintLbl    = nullptr;
+        wxString      rawHint;
+        wxWindow*     rightCtrl  = nullptr;
+        wxSizer*      rightSizer = nullptr;
+        wxSize        origMinSz  = wxDefaultSize;
+        wxSize        origMaxSz  = wxDefaultSize;
+        bool          isStacked  = false;
+        bool          clampedW   = false;
+    };
+
+    explicit ResponsiveSettingsScrollPage(wxWindow* aParent)
+        : wxScrolledWindow(aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxNO_BORDER)
+    {
+        const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
+        SetBackgroundColour(pal.surfaceBg);
+        SetForegroundColour(pal.textPrimary);
+        SetScrollRate(0, FromDIP(16));
+        SetMinSize(wxSize(FromDIP(320), FromDIP(200)));
+
+        Bind(wxEVT_SIZE, [this](wxSizeEvent& aEvt) {
+            aEvt.Skip();
+            ReflowToViewport(false);
+        });
+        Bind(wxEVT_DPI_CHANGED, [this](wxDPIChangedEvent& aEvt) {
+            aEvt.Skip();
+            ReflowToViewport(true);
+        });
+    }
+
+    void SetSubtitleLabel(wxStaticText* aLbl, const wxString& aRaw)
+    {
+        m_subtitleLbl = aLbl;
+        m_rawSubtitle = aRaw;
+    }
+
+    void RegisterRow(RowRecord aRec)
+    {
+        if (aRec.rightCtrl)
+        {
+            aRec.origMinSz = aRec.rightCtrl->GetMinSize();
+            aRec.origMaxSz = aRec.rightCtrl->GetMaxSize();
+        }
+        m_rows.push_back(std::move(aRec));
+    }
+
+    void FitInside() override
+    {
+        if (GetClientSize().x > FromDIP(120))
+        {
+            ReflowToViewport(true);
+        }
+        else
+        {
+            wxScrolledWindow::FitInside();
+        }
+    }
+
+    void ReflowToViewport(bool aForce = false)
+    {
+        if (m_reflowing) return;
+        const wxSize cli = GetClientSize();
+        if (cli.x <= FromDIP(120)) return;
+        if (!aForce && m_lastReflowW == cli.x) return;
+
+        m_reflowing   = true;
+        m_lastReflowW = cli.x;
+
+        const int pagePad = FromDIP(18);
+        const int subW    = std::max(FromDIP(160), cli.x - pagePad * 2);
+        if (m_subtitleLbl && !m_rawSubtitle.IsEmpty())
+        {
+            const wxString wrapped = WrapSettingsTextPx(m_subtitleLbl, m_subtitleLbl->GetFont(), m_rawSubtitle, subW);
+            if (m_subtitleLbl->GetLabel() != wrapped)
+            {
+                m_subtitleLbl->SetLabel(wrapped);
+                m_subtitleLbl->InvalidateBestSize();
+            }
+        }
+
+        // Usable width inside each MacCardPanel row:
+        // viewport - card outer margins (14*2) - row horizontal margins (11*2) - card border (4)
+        const int cardInnerW  = std::max(FromDIP(220), cli.x - FromDIP(28) - FromDIP(22) - FromDIP(4));
+        const int minTextColW = FromDIP(200);
+        const int colGap      = FromDIP(12);
+        const int stackGap    = FromDIP(8);
+
+        for (auto& rec : m_rows)
+        {
+            if (!rec.outerRow) continue;
+
+            // Measure natural right-hand control width (temporarily lifting prior narrow clamp if set)
+            int rightNaturalW = 0;
+            if (rec.rightCtrl)
+            {
+                if (rec.clampedW)
+                {
+                    rec.rightCtrl->SetMinSize(rec.origMinSz);
+                    rec.rightCtrl->SetMaxSize(rec.origMaxSz);
+                    rec.rightCtrl->InvalidateBestSize();
+                    rec.clampedW = false;
+                }
+                rightNaturalW = rec.rightCtrl->GetBestSize().x;
+            }
+            else if (rec.rightSizer)
+            {
+                rightNaturalW = rec.rightSizer->CalcMin().x;
+            }
+
+            const bool wantStack = (rightNaturalW > 0) &&
+                                   (rightNaturalW + minTextColW + colGap > cardInnerW);
+            if (wantStack != rec.isStacked)
+            {
+                rec.isStacked = wantStack;
+                rec.outerRow->SetOrientation(wantStack ? wxVERTICAL : wxHORIZONTAL);
+                if (wxSizerItem* infoItem = rec.outerRow->GetItem(static_cast<size_t>(0)))
+                {
+                    infoItem->SetProportion(wantStack ? 0 : 1);
+                    infoItem->SetFlag(wantStack ? wxEXPAND : (wxALIGN_CENTER_VERTICAL | wxRIGHT));
+                    infoItem->SetBorder(wantStack ? 0 : colGap);
+                }
+                if (rec.outerRow->GetItemCount() > 1)
+                {
+                    if (wxSizerItem* rightItem = rec.outerRow->GetItem(static_cast<size_t>(1)))
+                    {
+                        if (wantStack)
+                        {
+                            const bool expandRight = rec.rightSizer && SizerHasFlexibleChild(rec.rightSizer);
+                            rightItem->SetProportion(0);
+                            rightItem->SetFlag((expandRight ? wxEXPAND : wxALIGN_LEFT) | wxTOP);
+                            rightItem->SetBorder(stackGap);
+                        }
+                        else
+                        {
+                            rightItem->SetProportion(0);
+                            rightItem->SetFlag(wxALIGN_CENTER_VERTICAL);
+                            rightItem->SetBorder(0);
+                        }
+                    }
+                }
+            }
+
+            // If right control still exceeds cardInnerW (e.g. very narrow dialog), clamp smoothly
+            if (rec.rightCtrl && rightNaturalW > cardInnerW)
+            {
+                const int h = rec.origMinSz.y > 0 ? rec.origMinSz.y : rec.rightCtrl->GetBestSize().y;
+                rec.rightCtrl->SetMinSize(wxSize(cardInnerW, h));
+                rec.rightCtrl->SetMaxSize(wxSize(cardInnerW, rec.origMaxSz.y > 0 ? rec.origMaxSz.y : -1));
+                rec.clampedW = true;
+            }
+
+            const int textAvailW = wantStack
+                                       ? cardInnerW
+                                       : std::max(FromDIP(140), cardInnerW - rightNaturalW - colGap);
+            if (rec.titleLbl && !rec.rawTitle.IsEmpty())
+            {
+                const wxString wt = WrapSettingsTextPx(rec.titleLbl, rec.titleLbl->GetFont(), rec.rawTitle, textAvailW);
+                if (rec.titleLbl->GetLabel() != wt)
+                {
+                    rec.titleLbl->SetLabel(wt);
+                    rec.titleLbl->InvalidateBestSize();
+                }
+            }
+            if (rec.hintLbl && !rec.rawHint.IsEmpty())
+            {
+                const wxString wh = WrapSettingsTextPx(rec.hintLbl, rec.hintLbl->GetFont(), rec.rawHint, textAvailW);
+                if (rec.hintLbl->GetLabel() != wh)
+                {
+                    rec.hintLbl->SetLabel(wh);
+                    rec.hintLbl->InvalidateBestSize();
+                }
+            }
+
+            // Invalidate cached best sizes up to this scroll page so MacCardPanel/nested panels
+            // recompute both reduced horizontal width and updated stacked/wrapped vertical height.
+            for (wxWindow* p = rec.titleLbl ? rec.titleLbl->GetParent() : nullptr;
+                 p && p != this;
+                 p = p->GetParent())
+            {
+                p->InvalidateBestSize();
+            }
+        }
+
+        for (wxWindow* child : GetChildren())
+        {
+            if (child) child->InvalidateBestSize();
+        }
+        InvalidateBestSize();
+
+        if (wxSizer* sz = GetSizer())
+        {
+            const int needH = std::max(cli.y, sz->CalcMin().y);
+            SetVirtualSize(wxSize(cli.x, needH));
+            Layout();
+            Refresh(false);
+        }
+        m_reflowing = false;
+
+        // If vertical scrollbar appeared or disappeared, re-pass once for exact post-scrollbar client width
+        const int postCliX = GetClientSize().x;
+        if (postCliX != cli.x && postCliX > FromDIP(120))
+        {
+            ReflowToViewport(false);
+        }
+    }
+
+private:
+    wxStaticText*          m_subtitleLbl = nullptr;
+    wxString               m_rawSubtitle;
+    std::vector<RowRecord> m_rows;
+    int                    m_lastReflowW = -1;
+    bool                   m_reflowing   = false;
+};
+
+ResponsiveSettingsScrollPage* FindEnclosingSettingsPage(wxWindow* aWin)
+{
+    for (wxWindow* cur = aWin; cur != nullptr; cur = cur->GetParent())
+    {
+        if (auto* p = dynamic_cast<ResponsiveSettingsScrollPage*>(cur))
+        {
+            return p;
+        }
+    }
+    return nullptr;
+}
+
 // Reusable scrollable page builder with consistent Apple Sequoia card layout
-wxScrolledWindow* MakeSettingsScrollPage(wxWindow* aParent,
-                                         const wxString& aHeading,
-                                         const wxString& aSubtitle,
-                                         wxBoxSizer*& aOutBody)
+ResponsiveSettingsScrollPage* MakeSettingsScrollPage(wxWindow* aParent,
+                                                     const wxString& aHeading,
+                                                     const wxString& aSubtitle,
+                                                     wxBoxSizer*& aOutBody)
 {
     const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
-    auto* sc = new wxScrolledWindow(aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
-                                    wxVSCROLL | wxNO_BORDER);
-    sc->SetBackgroundColour(pal.surfaceBg);
-    sc->SetForegroundColour(pal.textPrimary);
-    sc->SetScrollRate(0, sc->FromDIP(16));
+    auto* sc = new ResponsiveSettingsScrollPage(aParent);
 
     auto* body = new wxBoxSizer(wxVERTICAL);
     auto* hLbl = new wxStaticText(sc, wxID_ANY, aHeading);
     hLbl->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_BOLD, 2.0));
     hLbl->SetForegroundColour(pal.textPrimary);
-    body->Add(hLbl, 0, wxLEFT | wxRIGHT | wxTOP, sc->FromDIP(18));
+    hLbl->SetMinSize(wxSize(0, -1));
+    body->Add(hLbl, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, sc->FromDIP(18));
 
     auto* sLbl = new wxStaticText(sc, wxID_ANY, aSubtitle);
     sLbl->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.2));
     sLbl->SetForegroundColour(pal.textSecondary);
-    body->Add(sLbl, 0, wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, sc->FromDIP(18));
-    body->GetItem(body->GetItemCount() - 1)->SetBorder(sc->FromDIP(12));
-    // Re-set clean compact spacing between heading & subtitle
-    body->Detach(sLbl);
+    sLbl->SetMinSize(wxSize(0, -1));
+    sc->SetSubtitleLabel(sLbl, aSubtitle);
+
     auto* subRow = new wxBoxSizer(wxHORIZONTAL);
     subRow->Add(sLbl, 1, wxEXPAND);
     body->Add(subRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, sc->FromDIP(18));
@@ -411,12 +736,14 @@ MacCardPanel* AddSettingsCard(wxWindow* aPage,
     const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
     auto* card = new MacCardPanel(aPage, 11);
     card->SetCardColours(pal.cardBg, pal.hairline);
+    card->SetMinSize(wxSize(0, -1));
     auto* cs = new wxBoxSizer(wxVERTICAL);
 
     auto* hdrRow = new wxBoxSizer(wxHORIZONTAL);
     auto* tLbl   = new wxStaticText(card, wxID_ANY, aTitle);
     tLbl->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_BOLD, -0.6));
     tLbl->SetForegroundColour(pal.textSecondary);
+    tLbl->SetMinSize(wxSize(0, -1));
     hdrRow->Add(tLbl, 1, wxALIGN_CENTER_VERTICAL);
     if (aRightBadge)
     {
@@ -447,19 +774,27 @@ wxBoxSizer* AddSettingRow(wxWindow* aCard,
         aCardSizer->Add(div, 0, wxEXPAND | wxLEFT | wxRIGHT, aCard->FromDIP(13));
     }
 
+    if (auto* seg = dynamic_cast<MacSegmentedControl*>(aRightCtrl))
+    {
+        seg->SetProportionalSegments(true);
+    }
+
     auto* row  = new wxBoxSizer(wxHORIZONTAL);
     auto* info = new wxBoxSizer(wxVERTICAL);
     auto* lbl  = new wxStaticText(aCard, wxID_ANY, aLabel);
     lbl->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_SEMIBOLD, -0.3));
     lbl->SetForegroundColour(pal.textPrimary);
-    info->Add(lbl, 0);
+    lbl->SetMinSize(wxSize(0, -1));
+    info->Add(lbl, 0, wxEXPAND);
 
+    wxStaticText* hint = nullptr;
     if (!aHint.IsEmpty())
     {
-        auto* hint = new wxStaticText(aCard, wxID_ANY, aHint);
+        hint = new wxStaticText(aCard, wxID_ANY, aHint);
         hint->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.6));
         hint->SetForegroundColour(pal.textSecondary);
-        info->Add(hint, 0, wxTOP, aCard->FromDIP(2));
+        hint->SetMinSize(wxSize(0, -1));
+        info->Add(hint, 0, wxEXPAND | wxTOP, aCard->FromDIP(2));
     }
 
     row->Add(info, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, aCard->FromDIP(12));
@@ -468,6 +803,18 @@ wxBoxSizer* AddSettingRow(wxWindow* aCard,
         row->Add(aRightCtrl, 0, wxALIGN_CENTER_VERTICAL);
     }
     aCardSizer->Add(row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, aCard->FromDIP(11));
+
+    if (auto* page = FindEnclosingSettingsPage(aCard))
+    {
+        ResponsiveSettingsScrollPage::RowRecord rec;
+        rec.outerRow  = row;
+        rec.titleLbl  = lbl;
+        rec.rawTitle  = aLabel;
+        rec.hintLbl   = hint;
+        rec.rawHint   = aHint;
+        rec.rightCtrl = aRightCtrl;
+        page->RegisterRow(std::move(rec));
+    }
     return row;
 }
 
@@ -486,18 +833,24 @@ wxBoxSizer* AddSettingRowWithSizer(wxWindow* aCard,
         aCardSizer->Add(div, 0, wxEXPAND | wxLEFT | wxRIGHT, aCard->FromDIP(13));
     }
 
+    EnableProportionalSegmentsRecursive(aRightSizer);
+
     auto* row  = new wxBoxSizer(wxHORIZONTAL);
     auto* info = new wxBoxSizer(wxVERTICAL);
     auto* lbl  = new wxStaticText(aCard, wxID_ANY, aLabel);
     lbl->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_SEMIBOLD, -0.3));
     lbl->SetForegroundColour(pal.textPrimary);
-    info->Add(lbl, 0);
+    lbl->SetMinSize(wxSize(0, -1));
+    info->Add(lbl, 0, wxEXPAND);
+
+    wxStaticText* hint = nullptr;
     if (!aHint.IsEmpty())
     {
-        auto* hint = new wxStaticText(aCard, wxID_ANY, aHint);
+        hint = new wxStaticText(aCard, wxID_ANY, aHint);
         hint->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.6));
         hint->SetForegroundColour(pal.textSecondary);
-        info->Add(hint, 0, wxTOP, aCard->FromDIP(2));
+        hint->SetMinSize(wxSize(0, -1));
+        info->Add(hint, 0, wxEXPAND | wxTOP, aCard->FromDIP(2));
     }
 
     row->Add(info, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, aCard->FromDIP(12));
@@ -506,6 +859,18 @@ wxBoxSizer* AddSettingRowWithSizer(wxWindow* aCard,
         row->Add(aRightSizer, 0, wxALIGN_CENTER_VERTICAL);
     }
     aCardSizer->Add(row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, aCard->FromDIP(11));
+
+    if (auto* page = FindEnclosingSettingsPage(aCard))
+    {
+        ResponsiveSettingsScrollPage::RowRecord rec;
+        rec.outerRow   = row;
+        rec.titleLbl   = lbl;
+        rec.rawTitle   = aLabel;
+        rec.hintLbl    = hint;
+        rec.rawHint    = aHint;
+        rec.rightSizer = aRightSizer;
+        page->RegisterRow(std::move(rec));
+    }
     return row;
 }
 
@@ -523,14 +888,13 @@ public:
         , m_scope(aInitialScope)
         , m_alive(std::make_shared<std::atomic<bool>>(true))
     {
+        SetName(wxS("LixteenCustomStyledDialog"));
+        Freeze();
         const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
         SetBackgroundColour(pal.surfaceBg);
         SetForegroundColour(pal.textPrimary);
         ApplyMacWindowTitlebarTheme(this, pal.dark);
         LixteenApplyAppWindowIcon(this);
-
-        // Query live Sch / PCB prefs (falls back gracefully to defaults if editor not yet open)
-        loadEditorSnapshots();
 
         auto* root = new wxBoxSizer(wxVERTICAL);
 
@@ -588,10 +952,12 @@ public:
 
         root->Add(bodyRow, 1, wxEXPAND);
 
-        // Pre-construct ALL 3 scopes & ALL pages once (Freeze/Thaw switching = ZERO flicker!)
-        buildCommonScope();
-        buildSchematicScope();
-        buildPcbScope();
+        // Pre-allocate lightweight empty sidebar containers for the 3 scopes.
+        // Scopes & Common tabs are constructed lazily on demand for instant dialog opening!
+        for (int s = 0; s < 3; ++s)
+        {
+            m_sidebarPanels[s] = createSidebarPanel(s, m_sidebarSizers[s]);
+        }
 
         // ===== Footer Bar =====
         auto* foot = new wxPanel(this, wxID_ANY);
@@ -636,11 +1002,8 @@ public:
         root->Add(foot, 0, wxEXPAND);
 
         SetSizer(root);
-        SyncWindowSubtreeExplorerTheme(this, pal.dark);
-        LixteenApplyUiFontToWindowTree(this);
-        FitAndClampDialogToDisplay(this, wxSize(980, 680), wxSize(820, 560));
 
-        // Select requested initial scope & optional page
+        // Select requested initial scope & optional page (constructs ONLY the single active page!)
         int initLocalTab = (aInitialScope == SettingsCenterScope::Common) ? 1 : 0;
         if (!aInitialPage.empty())
         {
@@ -675,8 +1038,25 @@ public:
             }
         }
         switchScope(aInitialScope, initLocalTab);
+        // Header/footer controls are styled once; active page was already themed inside switchScope()
+        SyncWindowSubtreeExplorerTheme(this, pal.dark);
+        FitAndClampDialogToDisplay(this, wxSize(1080, 700), wxSize(820, 560));
+        Layout();
+        reflowCurrentPage(true);
         CentreOnParent();
+        Thaw();
 
+        Bind(wxEVT_SHOW, [this](wxShowEvent& aEvt) {
+            aEvt.Skip();
+            if (aEvt.IsShown())
+            {
+                auto alive = m_alive;
+                CallAfter([this, alive]() {
+                    if (!alive || !alive->load()) return;
+                    reflowCurrentPage(true);
+                });
+            }
+        });
         Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& aEvt) {
             if (aEvt.GetKeyCode() == WXK_ESCAPE)
             {
@@ -713,11 +1093,39 @@ private:
         }
     }
 
+    void ensureScopeBuilt(int aScopeIdx)
+    {
+        if (aScopeIdx < 0 || aScopeIdx >= 3 || m_scopeBuilt[aScopeIdx]) return;
+        m_scopeBuilt[aScopeIdx] = true;
+        const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
+        if (aScopeIdx == 0)
+        {
+            buildCommonScope();
+        }
+        else if (aScopeIdx == 1)
+        {
+            loadSchematicSnapshot();
+            buildSchematicScope();
+        }
+        else
+        {
+            loadPcbSnapshot();
+            buildPcbScope();
+        }
+        if (m_sidebarPanels[aScopeIdx])
+        {
+            m_sidebarPanels[aScopeIdx]->Layout();
+            SyncWindowSubtreeExplorerTheme(m_sidebarPanels[aScopeIdx], pal.dark);
+            LixteenApplyUiFontToWindowTree(m_sidebarPanels[aScopeIdx]);
+        }
+    }
+
     void switchScope(SettingsCenterScope aScope, int aLocalTabIdx)
     {
         Freeze();
         m_scope = aScope;
         const int scopeIdx = static_cast<int>(aScope);
+        ensureScopeBuilt(scopeIdx);
         m_scopeSeg->SetSelectedIndex(scopeIdx);
         m_sidebarBook->ChangeSelection(scopeIdx);
         if (aScope == SettingsCenterScope::Common)
@@ -735,8 +1143,10 @@ private:
 
     void selectLocalTab(int aScopeIdx, int aLocalIdx)
     {
-        auto& setters = m_scopeNavSetters[aScopeIdx];
-        auto& pages   = m_scopePageIds[aScopeIdx];
+        ensureScopeBuilt(aScopeIdx);
+        auto& setters   = m_scopeNavSetters[aScopeIdx];
+        auto& pages     = m_scopePageIds[aScopeIdx];
+        auto& factories = m_scopePageFactories[aScopeIdx];
         if (setters.empty() || pages.empty()) return;
         const int idx = std::clamp(aLocalIdx, 0, static_cast<int>(setters.size()) - 1);
         m_activeLocalTab[aScopeIdx] = idx;
@@ -744,10 +1154,48 @@ private:
         {
             if (setters[i]) setters[i](static_cast<int>(i) == idx);
         }
-        m_pageBook->ChangeSelection(pages[static_cast<size_t>(idx)]);
+        if (pages[static_cast<size_t>(idx)] < 0 &&
+            static_cast<size_t>(idx) < factories.size() &&
+            factories[static_cast<size_t>(idx)])
+        {
+            wxWindow* page = factories[static_cast<size_t>(idx)]();
+            factories[static_cast<size_t>(idx)] = nullptr;
+            if (page)
+            {
+                const int pageId = static_cast<int>(m_pageBook->GetPageCount());
+                m_pageBook->AddPage(page, wxEmptyString);
+                pages[static_cast<size_t>(idx)] = pageId;
+                const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
+                SyncWindowSubtreeExplorerTheme(page, pal.dark);
+                LixteenApplyUiFontToWindowTree(page);
+                page->Layout();
+                if (auto* sc = dynamic_cast<wxScrolledWindow*>(page))
+                {
+                    sc->FitInside();
+                }
+            }
+        }
+        if (pages[static_cast<size_t>(idx)] >= 0)
+        {
+            m_pageBook->ChangeSelection(pages[static_cast<size_t>(idx)]);
+            m_pageBook->Layout();
+            reflowCurrentPage(true);
+        }
     }
 
-    wxPanel* createSidebarPanel(int aScopeIdx, wxBoxSizer*& aOutSizer)
+    void reflowCurrentPage(bool aForce)
+    {
+        if (!m_pageBook) return;
+        if (wxWindow* cur = m_pageBook->GetCurrentPage())
+        {
+            if (auto* rp = dynamic_cast<ResponsiveSettingsScrollPage*>(cur))
+            {
+                rp->ReflowToViewport(aForce);
+            }
+        }
+    }
+
+    wxPanel* createSidebarPanel(int /*aScopeIdx*/, wxBoxSizer*& aOutSizer)
     {
         const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
         auto* p = new wxPanel(m_sidebarBook, wxID_ANY);
@@ -776,6 +1224,9 @@ private:
         const int pageId   = static_cast<int>(m_pageBook->GetPageCount());
         const int localIdx = static_cast<int>(m_scopeNavSetters[aScopeIdx].size());
         m_pageBook->AddPage(aPage, wxEmptyString);
+        const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
+        SyncWindowSubtreeExplorerTheme(aPage, pal.dark);
+        LixteenApplyUiFontToWindowTree(aPage);
 
         auto* btn = new SettingsNavButton(
             aSidebar, wxString::FromUTF8(aTitleUtf8), aIcon,
@@ -783,38 +1234,64 @@ private:
         btn->SetOnClick([this, aScopeIdx, localIdx]() {
             Freeze();
             selectLocalTab(aScopeIdx, localIdx);
+            Layout();
             Thaw();
         });
         aSbSizer->Add(btn, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(8));
         m_scopeNavSetters[aScopeIdx].push_back([btn](bool aAct) { btn->SetActive(aAct); });
         m_scopePageIds[aScopeIdx].push_back(pageId);
+        m_scopePageFactories[aScopeIdx].push_back(nullptr);
     }
 
-    void loadEditorSnapshots()
+    void registerLazyTab(int aScopeIdx, wxPanel* aSidebar, wxBoxSizer* aSbSizer,
+                         const char* aTitleUtf8, MacIconId aIcon,
+                         std::function<wxWindow*()> aFactory,
+                         const char* aBadgeUtf8 = "")
     {
-        if (m_host && m_host->ManagerFrame())
+        const int localIdx = static_cast<int>(m_scopeNavSetters[aScopeIdx].size());
+        auto* btn = new SettingsNavButton(
+            aSidebar, wxString::FromUTF8(aTitleUtf8), aIcon,
+            aBadgeUtf8 && *aBadgeUtf8 ? wxString::FromUTF8(aBadgeUtf8) : wxString());
+        btn->SetOnClick([this, aScopeIdx, localIdx]() {
+            Freeze();
+            selectLocalTab(aScopeIdx, localIdx);
+            Layout();
+            Thaw();
+        });
+        aSbSizer->Add(btn, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(8));
+        m_scopeNavSetters[aScopeIdx].push_back([btn](bool aAct) { btn->SetActive(aAct); });
+        m_scopePageIds[aScopeIdx].push_back(-1);
+        m_scopePageFactories[aScopeIdx].push_back(std::move(aFactory));
+    }
+
+    void loadSchematicSnapshot()
+    {
+        if (m_host && m_host->ManagerFrame() &&
+            m_host->ManagerFrame()->Kiway().Player(FRAME_SCH, false))
         {
-            if (m_host->ManagerFrame()->Kiway().Player(FRAME_SCH, false))
+            std::string req = "LIXTEEN_QUERY_SCH_PREFS";
+            m_host->ManagerFrame()->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK, req,
+                                                        m_host->ManagerFrame());
+            const nlohmann::json j = nlohmann::json::parse(req, nullptr, false);
+            if (j.is_object() && j.value("ok", false))
             {
-                std::string req = "LIXTEEN_QUERY_SCH_PREFS";
-                m_host->ManagerFrame()->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK, req,
-                                                            m_host->ManagerFrame());
-                const nlohmann::json j = nlohmann::json::parse(req, nullptr, false);
-                if (j.is_object() && j.value("ok", false))
-                {
-                    m_schSnap = j;
-                }
+                m_schSnap = j;
             }
-            if (m_host->ManagerFrame()->Kiway().Player(FRAME_PCB_EDITOR, false))
+        }
+    }
+
+    void loadPcbSnapshot()
+    {
+        if (m_host && m_host->ManagerFrame() &&
+            m_host->ManagerFrame()->Kiway().Player(FRAME_PCB_EDITOR, false))
+        {
+            std::string req = "LIXTEEN_QUERY_PCB_PREFS";
+            m_host->ManagerFrame()->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK, req,
+                                                        m_host->ManagerFrame());
+            const nlohmann::json j = nlohmann::json::parse(req, nullptr, false);
+            if (j.is_object() && j.value("ok", false))
             {
-                std::string req = "LIXTEEN_QUERY_PCB_PREFS";
-                m_host->ManagerFrame()->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK, req,
-                                                            m_host->ManagerFrame());
-                const nlohmann::json j = nlohmann::json::parse(req, nullptr, false);
-                if (j.is_object() && j.value("ok", false))
-                {
-                    m_pcbSnap = j;
-                }
+                m_pcbSnap = j;
             }
         }
 
@@ -840,39 +1317,22 @@ private:
         loadM("meander_skew", m_meander[2]);
     }
 
-    // ==================== SCOPE 0: GENERAL SETTINGS (7 TABS) ====================
+    // ==================== SCOPE 0: GENERAL SETTINGS (8 LAZY TABS) ====================
     void buildCommonScope()
     {
-        const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
-        COMMON_SETTINGS*      cfg = PgmOrNull() ? Pgm().GetCommonSettings() : nullptr;
-        const LixteenUiPreferences prefs = m_host ? m_host->GetUiPreferences() : LixteenUiPreferences{};
+        const MacThemePalette pal  = GetMacPalette(LixteenGetActiveThemeMode());
+        wxPanel*              sb   = m_sidebarPanels[0];
+        wxBoxSizer*           sbSz = m_sidebarSizers[0];
 
-        wxBoxSizer* sbSz = nullptr;
-        wxPanel*    sb   = createSidebarPanel(0, sbSz);
-
-        // --- Tab 0.0: macOS Sequoia Apple Account Profile Card pinned at top of sidebar ---
-        m_appleAccountCard  = new AppleAccountSidebarCard(sb, m_host);
-        m_cloudAccountPanel = new LixteenCloudAccountPanel(
-            m_pageBook, m_host,
-            [this](const char* aMsg, MacBadgeTone aTone) { showStatusHint(aMsg, aTone); },
-            false, nullptr, nullptr, nullptr,
-            [this]()
-            {
-                if (m_appleAccountCard) m_appleAccountCard->RefreshFromHost();
-            },
-            [this]()
-            {
-                m_cloudPulledInDialog = true;
-                showStatusHint("已从云端拉取到本地", MacBadgeTone::Success);
-            });
+        // --- Tab 0.0: macOS Sequoia Apple Account Profile Card pinned at top of sidebar (Lazy Page) ---
+        m_appleAccountCard = new AppleAccountSidebarCard(sb, m_host);
         {
-            const int pageId   = static_cast<int>(m_pageBook->GetPageCount());
             const int localIdx = static_cast<int>(m_scopeNavSetters[0].size());
-            m_pageBook->AddPage(m_cloudAccountPanel, wxEmptyString);
             m_appleAccountCard->SetOnClick([this, localIdx]()
             {
                 Freeze();
                 selectLocalTab(0, localIdx);
+                Layout();
                 Thaw();
             });
             sbSz->Add(m_appleAccountCard, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(8));
@@ -881,13 +1341,33 @@ private:
             sbSz->Add(sbSep, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(10));
 
             m_scopeNavSetters[0].push_back([card = m_appleAccountCard](bool aAct) { card->SetActive(aAct); });
-            m_scopePageIds[0].push_back(pageId);
+            m_scopePageIds[0].push_back(-1);
+            m_scopePageFactories[0].push_back([this]() -> wxWindow*
+            {
+                m_cloudAccountPanel = new LixteenCloudAccountPanel(
+                    m_pageBook, m_host,
+                    [this](const char* aMsg, MacBadgeTone aTone) { showStatusHint(aMsg, aTone); },
+                    false, nullptr, nullptr, nullptr,
+                    [this]()
+                    {
+                        if (m_appleAccountCard) m_appleAccountCard->RefreshFromHost();
+                    },
+                    [this]()
+                    {
+                        m_cloudPulledInDialog = true;
+                        showStatusHint("已从云端拉取到本地", MacBadgeTone::Success);
+                    });
+                return m_cloudAccountPanel;
+            });
         }
 
         addSidebarGroupLabel(sb, sbSz, "工作台偏好", false);
 
-        // --- Tab 0.1: 自动保存与备份 ---
-        {
+        // --- Tab 0.1: 自动保存与备份 (Lazy) ---
+        registerLazyTab(0, sb, sbSz, "自动保存与备份", MacIconId::Save, [this]() -> wxWindow* {
+            const MacThemePalette      pal   = GetMacPalette(LixteenGetActiveThemeMode());
+            COMMON_SETTINGS*           cfg   = PgmOrNull() ? Pgm().GetCommonSettings() : nullptr;
+            const LixteenUiPreferences prefs = m_host ? m_host->GetUiPreferences() : LixteenUiPreferences{};
             wxBoxSizer* body = nullptr;
             auto* page = MakeSettingsScrollPage(
                 m_pageBook, wxString::FromUTF8("自动保存与工程备份"),
@@ -1049,11 +1529,14 @@ private:
                                    wxString::FromUTF8("超过上限自动清理最旧快照（0 表示不限）"), mbRow);
 
             page->FitInside();
-            registerTab(0, sb, sbSz, "自动保存与备份", MacIconId::Save, page, "新增");
-        }
+            return page;
+        }, "新增");
 
-        // --- Tab 0.2: 外观、语言与字体 ---
-        {
+        // --- Tab 0.2: 外观、语言与字体 (Lazy) ---
+        registerLazyTab(0, sb, sbSz, "外观、语言与字体", MacIconId::Appearance, [this]() -> wxWindow* {
+            const MacThemePalette      pal   = GetMacPalette(LixteenGetActiveThemeMode());
+            COMMON_SETTINGS*           cfg   = PgmOrNull() ? Pgm().GetCommonSettings() : nullptr;
+            const LixteenUiPreferences prefs = m_host ? m_host->GetUiPreferences() : LixteenUiPreferences{};
             wxBoxSizer* body = nullptr;
             auto* page = MakeSettingsScrollPage(
                 m_pageBook, wxString::FromUTF8("外观、语言与字体"),
@@ -1162,8 +1645,21 @@ private:
             const LIXTEEN_THEME_MODE curTm = LixteenGetActiveThemeMode();
             m_themeSeg->SetSelectedIndex(curTm == LIXTEEN_THEME_MODE::DARK ? 1
                                         : (curTm == LIXTEEN_THEME_MODE::EYECARE ? 2 : 0));
+            m_themeSeg->SetOnChanged([this](int aIdx) {
+                const int clampedIdx = std::clamp(aIdx, 0, 2);
+                const char* mappedTheme =
+                    (clampedIdx == 1) ? COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_DARK
+                                      : (clampedIdx == 2 ? COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_EYECARE
+                                                         : COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_LIGHT);
+                m_schSnap["color_theme"] = std::string(mappedTheme);
+                m_pcbSnap["color_theme"] = std::string(mappedTheme);
+                if (m_schColorSeg)
+                    m_schColorSeg->SetSelectedIndex(clampedIdx);
+                if (m_pcbColorSeg)
+                    m_pcbColorSeg->SetSelectedIndex(clampedIdx);
+            });
             AddSettingRow(c2, c2s, wxString::FromUTF8("工作台界面主题"),
-                          wxString::FromUTF8("统一应用于顶部工具栏、侧边停靠栏、弹窗与属性检查器"),
+                          wxString::FromUTF8("统一应用于顶部工具栏、侧边停靠栏、弹窗、原理图与 PCB 画布配色"),
                           m_themeSeg, false);
 
             auto* iconPpiRow = new wxBoxSizer(wxHORIZONTAL);
@@ -1204,6 +1700,12 @@ private:
                                    wxString::FromUTF8("PPI 用于校准画布 1:1 物理尺寸显示"), iconPpiRow);
 
             auto* gfxRow = new wxBoxSizer(wxHORIZONTAL);
+            const LIXTEEN_EFFECTIVE_GRAPHICS_PROFILE curGfx = LixteenGetEffectiveGraphicsProfile();
+            m_initCanvasType = (curGfx.canvasType == EDA_DRAW_PANEL_GAL::GAL_TYPE_CAIRO)
+                                   ? EDA_DRAW_PANEL_GAL::GAL_TYPE_CAIRO
+                                   : EDA_DRAW_PANEL_GAL::GAL_TYPE_OPENGL;
+            m_initAaMode     = std::clamp(curGfx.aa2dMode, 0, 2);
+
             m_rendererSeg = new MacSegmentedControl(
                 c2, wxID_ANY,
                 {{MacIconId::None, wxString::FromUTF8("硬件加速"), wxEmptyString},
@@ -1211,7 +1713,7 @@ private:
             m_rendererSeg->SetSegmentMetricsDip(72, 27);
             m_rendererSeg->SetAccentHighlight(true);
             m_rendererSeg->SetSelectedIndex(
-                (cfg && cfg->m_Graphics.canvas_type == EDA_DRAW_PANEL_GAL::GAL_TYPE_CAIRO) ? 1 : 0);
+                (m_initCanvasType == EDA_DRAW_PANEL_GAL::GAL_TYPE_CAIRO) ? 1 : 0);
 
             m_aaSeg = new MacSegmentedControl(
                 c2, wxID_ANY,
@@ -1220,11 +1722,11 @@ private:
                  {MacIconId::None, wxString::FromUTF8("高品质"), wxEmptyString}});
             m_aaSeg->SetSegmentMetricsDip(54, 27);
             m_aaSeg->SetAccentHighlight(true);
-            m_aaSeg->SetSelectedIndex(cfg ? std::clamp(cfg->m_Graphics.aa_mode, 0, 2) : 2);
+            m_aaSeg->SetSelectedIndex(m_initAaMode);
             gfxRow->Add(m_rendererSeg, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
             gfxRow->Add(m_aaSeg, 0, wxALIGN_CENTER_VERTICAL);
             AddSettingRowWithSizer(c2, c2s, wxString::FromUTF8("画布渲染引擎与抗锯齿"),
-                                   wxString::FromUTF8("OpenGL 硬件加速最流畅；高品质抗锯齿消除斜线锯齿"), gfxRow);
+                                   wxString::FromUTF8("OpenGL 硬件加速最流畅；软件兼容适配无独显或远程桌面环境"), gfxRow);
 
             auto* dimRow = new wxBoxSizer(wxHORIZONTAL);
             const int dimPct = cfg ? static_cast<int>(std::lround(cfg->m_Appearance.hicontrast_dimming_factor * 100.0)) : 80;
@@ -1255,11 +1757,11 @@ private:
             AddSettingRowWithSizer(c2, c2s, wxString::FromUTF8("界面细节开关"), wxEmptyString, uiDetailRow);
 
             page->FitInside();
-            registerTab(0, sb, sbSz, "外观、语言与字体", MacIconId::Appearance, page);
-        }
+            return page;
+        });
 
-        // --- Tab 0.3: AI 助手与模型 ---
-        {
+        // --- Tab 0.3: AI 助手与模型 (Lazy) ---
+        registerLazyTab(0, sb, sbSz, "AI 助手与模型", MacIconId::AiSparkles, [this]() -> wxWindow* {
             wxBoxSizer* body = nullptr;
             auto* page = MakeSettingsScrollPage(
                 m_pageBook, wxString::FromUTF8("AI 助手与模型设置"),
@@ -1360,11 +1862,13 @@ private:
                           m_swAiExtMcp);
 
             page->FitInside();
-            registerTab(0, sb, sbSz, "AI 助手与模型", MacIconId::AiSparkles, page, "整合");
-        }
+            return page;
+        }, "整合");
 
-        // --- Tab 0.4: 鼠标、滚轮与交互 ---
-        {
+        // --- Tab 0.4: 鼠标、滚轮与交互 (Lazy) ---
+        registerLazyTab(0, sb, sbSz, "鼠标、滚轮与交互", MacIconId::CursorSelect, [this]() -> wxWindow* {
+            const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
+            COMMON_SETTINGS*      cfg = PgmOrNull() ? Pgm().GetCommonSettings() : nullptr;
             wxBoxSizer* body = nullptr;
             auto* page = MakeSettingsScrollPage(
                 m_pageBook, wxString::FromUTF8("鼠标、滚轮与交互"),
@@ -1502,13 +2006,15 @@ private:
             AddSettingRowWithSizer(c2, c2s, wxString::FromUTF8("编辑工具与焦点行为"), wxEmptyString, editOptRow);
 
             page->FitInside();
-            registerTab(0, sb, sbSz, "鼠标、滚轮与交互", MacIconId::CursorSelect, page);
-        }
+            return page;
+        });
 
         addSidebarGroupLabel(sb, sbSz, "工程与系统", true);
 
-        // --- Tab 0.5: 会话与外部工具 ---
-        {
+        // --- Tab 0.5: 会话与外部工具 (Lazy) ---
+        registerLazyTab(0, sb, sbSz, "会话与外部工具", MacIconId::OpenFolder, [this]() -> wxWindow* {
+            const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
+            COMMON_SETTINGS*      cfg = PgmOrNull() ? Pgm().GetCommonSettings() : nullptr;
             wxBoxSizer* body = nullptr;
             auto* page = MakeSettingsScrollPage(
                 m_pageBook, wxString::FromUTF8("会话与外部工具"),
@@ -1580,11 +2086,13 @@ private:
                                                      wxString::FromUTF8("选择文本编辑器")));
 
             page->FitInside();
-            registerTab(0, sb, sbSz, "会话与外部工具", MacIconId::OpenFolder, page);
-        }
+            return page;
+        });
 
-        // --- Tab 0.6: 版本控制与插件 ---
-        {
+        // --- Tab 0.6: 版本控制与插件 (Lazy) ---
+        registerLazyTab(0, sb, sbSz, "版本控制与插件", MacIconId::SyncEco, [this]() -> wxWindow* {
+            const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
+            COMMON_SETTINGS*      cfg = PgmOrNull() ? Pgm().GetCommonSettings() : nullptr;
             wxBoxSizer* body = nullptr;
             auto* page = MakeSettingsScrollPage(
                 m_pageBook, wxString::FromUTF8("版本控制与插件接口"),
@@ -1666,11 +2174,13 @@ private:
                                    wxString::FromUTF8("用于运行第三方 Python 扩展插件"), pyRow);
 
             page->FitInside();
-            registerTab(0, sb, sbSz, "版本控制与插件", MacIconId::SyncEco, page);
-        }
+            return page;
+        });
 
-        // --- Tab 0.7: 缓存与系统维护 (100% Native Integrated, ZERO Legacy Fallback!) ---
-        {
+        // --- Tab 0.7: 缓存与系统维护 (Lazy, 100% Native Integrated, ZERO Legacy Fallback!) ---
+        registerLazyTab(0, sb, sbSz, "缓存与系统维护", MacIconId::DeleteEraser, [this]() -> wxWindow* {
+            const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
+            COMMON_SETTINGS*      cfg = PgmOrNull() ? Pgm().GetCommonSettings() : nullptr;
             wxBoxSizer* body = nullptr;
             auto* page = MakeSettingsScrollPage(
                 m_pageBook, wxString::FromUTF8("缓存与系统维护"),
@@ -1760,8 +2270,8 @@ private:
                           }));
 
             page->FitInside();
-            registerTab(0, sb, sbSz, "缓存与系统维护", MacIconId::DeleteEraser, page);
-        }
+            return page;
+        });
     }
 
     // ==================== SCOPE 1: SCHEMATIC SETTINGS (5 ILLUSTRATED TABS) ====================
@@ -1770,8 +2280,8 @@ private:
         const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
         const LixteenUiPreferences prefs = m_host ? m_host->GetUiPreferences() : LixteenUiPreferences{};
 
-        wxBoxSizer* sbSz = nullptr;
-        wxPanel*    sb   = createSidebarPanel(1, sbSz);
+        wxPanel*    sb   = m_sidebarPanels[1];
+        wxBoxSizer* sbSz = m_sidebarSizers[1];
         addSidebarGroupLabel(sb, sbSz, "原理图编辑器", false);
 
         // --- Tab 1.1: 连线、总线与拖拽 (Illustrated SVG Cards!) ---
@@ -2213,8 +2723,8 @@ private:
         const MacThemePalette      pal   = GetMacPalette(LixteenGetActiveThemeMode());
         const LixteenUiPreferences prefs = m_host ? m_host->GetUiPreferences() : LixteenUiPreferences{};
 
-        wxBoxSizer* sbSz = nullptr;
-        wxPanel*    sb   = createSidebarPanel(2, sbSz);
+        wxPanel*    sb   = m_sidebarPanels[2];
+        wxBoxSizer* sbSz = m_sidebarSizers[2];
         addSidebarGroupLabel(sb, sbSz, "PCB 布局布线与工艺", false);
 
         // --- Tab 2.1: 动态铜皮与焊盘连接 (Illustrated AD/Allegro Grade!) ---
@@ -3109,88 +3619,106 @@ private:
             return;
         }
 
-        // 1. Apply COMMON_SETTINGS
+        // 1. Apply COMMON_SETTINGS (only read controls from tabs that were actually built!)
         if (COMMON_SETTINGS* cfg = PgmOrNull() ? Pgm().GetCommonSettings() : nullptr)
         {
-            cfg->m_Backup.enabled = m_swBackupEnable->GetValue();
-            cfg->m_Backup.format  = (m_backupFmtSeg->GetSelectedIndex() == 1) ? BACKUP_FORMAT::ZIP : BACKUP_FORMAT::INCREMENTAL;
-            cfg->m_Backup.location = (m_backupLocSeg->GetSelectedIndex() == 1) ? BACKUP_LOCATION::USER_DIR : BACKUP_LOCATION::PROJECT_DIR;
-            const int maxMb = std::max(0, readInt(m_backupMaxMbInput, 100));
-            cfg->m_Backup.limit_total_size = static_cast<unsigned long long>(maxMb) * 1024ULL * 1024ULL;
+            if (m_swBackupEnable)
+            {
+                cfg->m_Backup.enabled = m_swBackupEnable->GetValue();
+                cfg->m_Backup.format  = (m_backupFmtSeg->GetSelectedIndex() == 1) ? BACKUP_FORMAT::ZIP : BACKUP_FORMAT::INCREMENTAL;
+                cfg->m_Backup.location = (m_backupLocSeg->GetSelectedIndex() == 1) ? BACKUP_LOCATION::USER_DIR : BACKUP_LOCATION::PROJECT_DIR;
+                const int maxMb = std::max(0, readInt(m_backupMaxMbInput, 100));
+                cfg->m_Backup.limit_total_size = static_cast<unsigned long long>(maxMb) * 1024ULL * 1024ULL;
+            }
 
-            static constexpr int kIcoSizes[3] = {16, 24, 32};
-            cfg->m_Appearance.toolbar_icon_size = kIcoSizes[std::clamp(m_iconSizeSeg->GetSelectedIndex(), 0, 2)];
-            const int ppi = std::clamp(readInt(m_ppiInput, 96), 50, 400);
-            cfg->m_Appearance.zoom_correction_factor = static_cast<double>(ppi) / 96.0;
-            cfg->m_Graphics.canvas_type = (m_rendererSeg->GetSelectedIndex() == 1)
-                                              ? EDA_DRAW_PANEL_GAL::GAL_TYPE_CAIRO
-                                              : EDA_DRAW_PANEL_GAL::GAL_TYPE_OPENGL;
-            cfg->m_Graphics.aa_mode = std::clamp(m_aaSeg->GetSelectedIndex(), 0, 2);
-            cfg->m_Appearance.hicontrast_dimming_factor =
-                std::clamp(readInt(m_dimInput, 80), 20, 95) / 100.0;
-            cfg->m_Appearance.use_icons_in_menus  = m_swMenuIcons->GetValue();
-            cfg->m_Appearance.show_scrollbars     = m_swScrollbars->GetValue();
-            cfg->m_Appearance.grid_striping       = m_swGridStripe->GetValue();
-            cfg->m_Appearance.use_custom_cursors  = !m_swSysCursor->GetValue();
+            if (m_iconSizeSeg && m_rendererSeg && m_aaSeg)
+            {
+                static constexpr int kIcoSizes[3] = {16, 24, 32};
+                cfg->m_Appearance.toolbar_icon_size = kIcoSizes[std::clamp(m_iconSizeSeg->GetSelectedIndex(), 0, 2)];
+                const int ppi = std::clamp(readInt(m_ppiInput, 96), 50, 400);
+                cfg->m_Appearance.zoom_correction_factor = static_cast<double>(ppi) / 96.0;
+                cfg->m_Graphics.canvas_type = (m_rendererSeg->GetSelectedIndex() == 1)
+                                                  ? EDA_DRAW_PANEL_GAL::GAL_TYPE_CAIRO
+                                                  : EDA_DRAW_PANEL_GAL::GAL_TYPE_OPENGL;
+                cfg->m_Graphics.aa_mode = std::clamp(m_aaSeg->GetSelectedIndex(), 0, 2);
+                cfg->m_Appearance.hicontrast_dimming_factor =
+                    std::clamp(readInt(m_dimInput, 80), 20, 95) / 100.0;
+                cfg->m_Appearance.use_icons_in_menus  = m_swMenuIcons->GetValue();
+                cfg->m_Appearance.show_scrollbars     = m_swScrollbars->GetValue();
+                cfg->m_Appearance.grid_striping       = m_swGridStripe->GetValue();
+                cfg->m_Appearance.use_custom_cursors  = !m_swSysCursor->GetValue();
+            }
 
             // Mouse & Wheel
-            if (m_wheelModeSeg->GetSelectedIndex() == 0)
+            if (m_wheelModeSeg)
             {
-                cfg->m_Input.scroll_modifier_zoom  = WXK_CONTROL;
-                cfg->m_Input.scroll_modifier_pan_v = 0;
-                cfg->m_Input.scroll_modifier_pan_h = WXK_SHIFT;
-            }
-            else
-            {
-                cfg->m_Input.scroll_modifier_zoom  = 0;
-                cfg->m_Input.scroll_modifier_pan_v = WXK_SHIFT;
-                cfg->m_Input.scroll_modifier_pan_h = WXK_CONTROL;
-            }
-            const int ld = m_leftDragSeg->GetSelectedIndex();
-            cfg->m_Input.drag_left = (ld == 0) ? MOUSE_DRAG_ACTION::SELECT
-                                   : (ld == 1 ? MOUSE_DRAG_ACTION::DRAG_SELECTED : MOUSE_DRAG_ACTION::DRAG_ANY);
-            const int rd = m_rightDragSeg->GetSelectedIndex();
-            cfg->m_Input.drag_right = (rd == 1) ? MOUSE_DRAG_ACTION::ZOOM
-                                    : (rd == 2 ? MOUSE_DRAG_ACTION::NONE : MOUSE_DRAG_ACTION::PAN);
-            if (m_host)
-            {
-                m_host->MutableUiPreferences().ad_right_drag_pan = (rd == 0);
-            }
-            cfg->m_Input.center_on_zoom       = m_swZoomCenter->GetValue();
-            cfg->m_Input.auto_pan             = m_swAutoPan->GetValue();
-            cfg->m_Input.zoom_acceleration    = m_swZoomAccel->GetValue();
-            cfg->m_Input.horizontal_pan       = m_swHorizPan->GetValue();
-            cfg->m_Input.warp_mouse_on_move   = m_swWarpMouse->GetValue();
-            if (m_swFullTextBoxPick && m_host)
-            {
-                auto snapCfg = LixteenGetSnapConfig();
-                if (snapCfg.full_text_box_pick != m_swFullTextBoxPick->GetValue())
+                if (m_wheelModeSeg->GetSelectedIndex() == 0)
                 {
-                    snapCfg.full_text_box_pick = m_swFullTextBoxPick->GetValue();
-                    m_host->ApplyAndPersistSnapConfig(snapCfg, false);
+                    cfg->m_Input.scroll_modifier_zoom  = WXK_CONTROL;
+                    cfg->m_Input.scroll_modifier_pan_v = 0;
+                    cfg->m_Input.scroll_modifier_pan_h = WXK_SHIFT;
                 }
+                else
+                {
+                    cfg->m_Input.scroll_modifier_zoom  = 0;
+                    cfg->m_Input.scroll_modifier_pan_v = WXK_SHIFT;
+                    cfg->m_Input.scroll_modifier_pan_h = WXK_CONTROL;
+                }
+                const int ld = m_leftDragSeg->GetSelectedIndex();
+                cfg->m_Input.drag_left = (ld == 0) ? MOUSE_DRAG_ACTION::SELECT
+                                       : (ld == 1 ? MOUSE_DRAG_ACTION::DRAG_SELECTED : MOUSE_DRAG_ACTION::DRAG_ANY);
+                const int rd = m_rightDragSeg->GetSelectedIndex();
+                cfg->m_Input.drag_right = (rd == 1) ? MOUSE_DRAG_ACTION::ZOOM
+                                        : (rd == 2 ? MOUSE_DRAG_ACTION::NONE : MOUSE_DRAG_ACTION::PAN);
+                if (m_host)
+                {
+                    m_host->MutableUiPreferences().ad_right_drag_pan = (rd == 0);
+                }
+                cfg->m_Input.center_on_zoom       = m_swZoomCenter->GetValue();
+                cfg->m_Input.auto_pan             = m_swAutoPan->GetValue();
+                cfg->m_Input.zoom_acceleration    = m_swZoomAccel->GetValue();
+                cfg->m_Input.horizontal_pan       = m_swHorizPan->GetValue();
+                cfg->m_Input.warp_mouse_on_move   = m_swWarpMouse->GetValue();
+                if (m_swFullTextBoxPick && m_host)
+                {
+                    auto snapCfg = LixteenGetSnapConfig();
+                    if (snapCfg.full_text_box_pick != m_swFullTextBoxPick->GetValue())
+                    {
+                        snapCfg.full_text_box_pick = m_swFullTextBoxPick->GetValue();
+                        m_host->ApplyAndPersistSnapConfig(snapCfg, false);
+                    }
+                }
+                cfg->m_Input.immediate_actions    = !m_swSelectFirst->GetValue();
+                cfg->m_Input.hotkey_feedback      = m_swHotkeyToast->GetValue();
+                cfg->m_Input.focus_follow_sch_pcb = m_swFocusFollow->GetValue();
             }
-            cfg->m_Input.immediate_actions    = !m_swSelectFirst->GetValue();
-            cfg->m_Input.hotkey_feedback      = m_swHotkeyToast->GetValue();
-            cfg->m_Input.focus_follow_sch_pcb = m_swFocusFollow->GetValue();
 
             // Session & External Tools
-            cfg->m_Session.remember_open_files = m_swRememberFiles->GetValue();
-            cfg->m_System.file_history_size    = std::clamp(readInt(m_historySizeInput, 12), 3, 30);
-            Pgm().ForceSystemPdfBrowser(m_pdfModeSeg->GetSelectedIndex() == 0);
-            Pgm().SetPdfBrowserName(m_pdfPathInput->GetValue());
-            Pgm().WritePdfBrowserInfos();
-            Pgm().SetTextEditor(m_textEditorInput->GetValue());
+            if (m_swRememberFiles)
+            {
+                cfg->m_Session.remember_open_files = m_swRememberFiles->GetValue();
+                cfg->m_System.file_history_size    = std::clamp(readInt(m_historySizeInput, 12), 3, 30);
+                Pgm().ForceSystemPdfBrowser(m_pdfModeSeg->GetSelectedIndex() == 0);
+                Pgm().SetPdfBrowserName(m_pdfPathInput->GetValue());
+                Pgm().WritePdfBrowserInfos();
+                Pgm().SetTextEditor(m_textEditorInput->GetValue());
+            }
 
             // Git & IPC API & Maintenance
-            cfg->m_Git.enableGit        = m_swGitEnable->GetValue();
-            cfg->m_Git.updatInterval    = std::clamp(readInt(m_gitIntervalInput, 5), 2, 120);
-            cfg->m_Git.useDefaultAuthor = m_swGitDefaultAuthor->GetValue();
-            cfg->m_Git.authorName       = m_gitAuthorInput->GetValue();
-            cfg->m_Git.authorEmail      = m_gitEmailInput->GetValue();
-            cfg->m_Api.enable_server    = m_swApiEnable->GetValue();
-            cfg->m_Api.python_interpreter = m_pythonPathInput->GetValue();
-            cfg->m_System.clear_3d_cache_interval = std::max(0, readInt(m_clear3dDaysInput, 30));
+            if (m_swGitEnable)
+            {
+                cfg->m_Git.enableGit        = m_swGitEnable->GetValue();
+                cfg->m_Git.updatInterval    = std::clamp(readInt(m_gitIntervalInput, 5), 2, 120);
+                cfg->m_Git.useDefaultAuthor = m_swGitDefaultAuthor->GetValue();
+                cfg->m_Git.authorName       = m_gitAuthorInput->GetValue();
+                cfg->m_Git.authorEmail      = m_gitEmailInput->GetValue();
+                cfg->m_Api.enable_server    = m_swApiEnable->GetValue();
+                cfg->m_Api.python_interpreter = m_pythonPathInput->GetValue();
+            }
+            if (m_clear3dDaysInput)
+            {
+                cfg->m_System.clear_3d_cache_interval = std::max(0, readInt(m_clear3dDaysInput, 30));
+            }
 
             Pgm().GetSettingsManager().Save(cfg);
         }
@@ -3199,83 +3727,124 @@ private:
         if (m_host)
         {
             auto& prefs = m_host->MutableUiPreferences();
-            static constexpr int kMins[5] = {1, 3, 5, 10, 15};
-            prefs.auto_save_enabled        = m_swAutoSave->GetValue();
-            prefs.auto_save_interval_min   = kMins[std::clamp(m_autoSaveIntervalSeg->GetSelectedIndex(), 0, 4)];
-            prefs.auto_save_on_deactivate  = m_swAutoSaveDeact->GetValue();
-            prefs.auto_save_use_custom_dir = (m_autoSaveLocSeg->GetSelectedIndex() == 1);
-            prefs.auto_save_custom_dir     = std::string(m_autoSaveDirInput->GetValue().ToUTF8());
-            prefs.auto_save_keep_count     = std::clamp(readInt(m_autoSaveKeepInput, 10), 1, 100);
-
-            static constexpr const char* kLangs[4] = {"zh_CN", "en_GB", "zh_TW", "system"};
-            prefs.ui_language = kLangs[std::clamp(m_langSeg->GetSelectedIndex(), 0, 3)];
-            static constexpr const char* kUiFonts[3] = {"Resource Han Rounded CN", "Sarasa UI SC", "Microsoft YaHei UI"};
-            prefs.ui_font_family = kUiFonts[std::clamp(m_uiFontSeg->GetSelectedIndex(), 0, 2)];
-
-            static constexpr double kScalePts[4] = {10.5, 11.5, 12.5, 13.5};
-            const int scIdx = std::clamp(m_uiScaleSeg->GetSelectedIndex(), 0, 3);
-            prefs.ui_font_pt     = kScalePts[scIdx];
-            prefs.ui_font_custom = (scIdx != 1);
-
-            static constexpr const char* kCanvasFonts[5] = {
-                "Times New Roman", "Sarasa UI SC", "Resource Han Rounded CN", "Microsoft YaHei", "Arial"};
-            const int cfSel = m_canvasFontSeg->GetSelectedIndex();
-            if (cfSel >= 0 && cfSel < 5)
-                prefs.canvas_font = kCanvasFonts[cfSel];
-
-            static constexpr const char* kCjkFallbacks[3] = {
-                "Sarasa UI SC", "Resource Han Rounded CN", "Microsoft YaHei"};
-            if (m_cjkFallbackSeg)
+            if (m_swAutoSave)
             {
-                const int fbSel = m_cjkFallbackSeg->GetSelectedIndex();
-                if (fbSel >= 0 && fbSel < 3)
-                    prefs.cjk_fallback_font = kCjkFallbacks[fbSel];
+                static constexpr int kMins[5] = {1, 3, 5, 10, 15};
+                prefs.auto_save_enabled        = m_swAutoSave->GetValue();
+                prefs.auto_save_interval_min   = kMins[std::clamp(m_autoSaveIntervalSeg->GetSelectedIndex(), 0, 4)];
+                prefs.auto_save_on_deactivate  = m_swAutoSaveDeact->GetValue();
+                prefs.auto_save_use_custom_dir = (m_autoSaveLocSeg->GetSelectedIndex() == 1);
+                prefs.auto_save_custom_dir     = std::string(m_autoSaveDirInput->GetValue().ToUTF8());
+                prefs.auto_save_keep_count     = std::clamp(readInt(m_autoSaveKeepInput, 10), 1, 100);
             }
 
-            const int tmIdx = std::clamp(m_themeSeg->GetSelectedIndex(), 0, 2);
-            const LIXTEEN_THEME_MODE nextMode = (tmIdx == 1) ? LIXTEEN_THEME_MODE::DARK
-                                              : (tmIdx == 2 ? LIXTEEN_THEME_MODE::EYECARE : LIXTEEN_THEME_MODE::LIGHT);
-            prefs.theme_mode = LixteenThemeModeKey(nextMode);
-            prefs.dark_ui    = (nextMode == LIXTEEN_THEME_MODE::DARK);
+            if (m_themeSeg && m_langSeg)
+            {
+                static constexpr const char* kLangs[4] = {"zh_CN", "en_GB", "zh_TW", "system"};
+                prefs.ui_language = kLangs[std::clamp(m_langSeg->GetSelectedIndex(), 0, 3)];
+                static constexpr const char* kUiFonts[3] = {"Resource Han Rounded CN", "Sarasa UI SC", "Microsoft YaHei UI"};
+                prefs.ui_font_family = kUiFonts[std::clamp(m_uiFontSeg->GetSelectedIndex(), 0, 2)];
 
-            prefs.sch_page_protect          = m_swSchPageProtect->GetValue();
-            prefs.pcb_copper_pad_conn       = m_pcbPadConn;
-            prefs.pcb_copper_via_solid      = m_pcbViaSolid;
-            prefs.pcb_copper_dynamic_live   = (m_pcbDynamicSeg->GetSelectedIndex() == 0);
-            prefs.pcb_copper_spoke_width_mm = std::clamp(readDouble(m_pcbSpokeWInput, 0.25), 0.05, 5.0);
-            prefs.pcb_copper_gap_mm         = std::clamp(readDouble(m_pcbThermalGapInput, 0.25), 0.05, 5.0);
-            prefs.pcb_copper_min_width_mm   = std::clamp(readDouble(m_pcbMinWidthInput, 0.20), 0.05, 5.0);
-            prefs.pcb_copper_clearance_mm   = std::clamp(readDouble(m_pcbClearanceInput, 0.25), 0.05, 10.0);
-            prefs.pcb_copper_island_mode    = std::clamp(m_pcbIslandSeg->GetSelectedIndex(), 0, 2);
-            prefs.pcb_copper_min_island_mm2 = std::clamp(readDouble(m_pcbIslandAreaInput, 10.0), 0.1, 1000.0);
-            prefs.pcb_copper_corner_style   = std::clamp(m_pcbCornerStyleSeg->GetSelectedIndex(), 0, 2);
-            prefs.pcb_copper_corner_rad_mm  = std::clamp(readDouble(m_pcbCornerRadInput, 0.50), 0.0, 20.0);
-            prefs.pcb_pns_obstacle_mode     = m_pcbPnsMode;
-            prefs.pcb_pns_corner_mode       = std::clamp(m_pcbPnsCornerSeg->GetSelectedIndex(), 0, 2);
-            prefs.pcb_teardrops_default     = m_pcbTeardrops;
-            prefs.pcb_pns_remove_loops      = m_swPcbRemoveLoops->GetValue();
-            prefs.pcb_3d_suspend_on_2d      = m_swPcb3dSuspend->GetValue();
-            prefs.pcb_3d_left_orbit         = m_swPcb3dOrbit->GetValue();
+                static constexpr double kScalePts[4] = {10.5, 11.5, 12.5, 13.5};
+                const int scIdx = std::clamp(m_uiScaleSeg->GetSelectedIndex(), 0, 3);
+                prefs.ui_font_pt     = kScalePts[scIdx];
+                prefs.ui_font_custom = (scIdx != 1);
+
+                static constexpr const char* kCanvasFonts[5] = {
+                    "Times New Roman", "Sarasa UI SC", "Resource Han Rounded CN", "Microsoft YaHei", "Arial"};
+                const int cfSel = m_canvasFontSeg->GetSelectedIndex();
+                if (cfSel >= 0 && cfSel < 5)
+                    prefs.canvas_font = kCanvasFonts[cfSel];
+
+                static constexpr const char* kCjkFallbacks[3] = {
+                    "Sarasa UI SC", "Resource Han Rounded CN", "Microsoft YaHei"};
+                if (m_cjkFallbackSeg)
+                {
+                    const int fbSel = m_cjkFallbackSeg->GetSelectedIndex();
+                    if (fbSel >= 0 && fbSel < 3)
+                        prefs.cjk_fallback_font = kCjkFallbacks[fbSel];
+                }
+
+                const int tmIdx = std::clamp(m_themeSeg->GetSelectedIndex(), 0, 2);
+                const LIXTEEN_THEME_MODE nextMode = (tmIdx == 1) ? LIXTEEN_THEME_MODE::DARK
+                                                  : (tmIdx == 2 ? LIXTEEN_THEME_MODE::EYECARE : LIXTEEN_THEME_MODE::LIGHT);
+                prefs.theme_mode = LixteenThemeModeKey(nextMode);
+                prefs.dark_ui    = (nextMode == LIXTEEN_THEME_MODE::DARK);
+                prefs.color_theme =
+                    (nextMode == LIXTEEN_THEME_MODE::DARK)
+                        ? std::string(COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_DARK)
+                        : (nextMode == LIXTEEN_THEME_MODE::EYECARE
+                               ? std::string(COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_EYECARE)
+                               : std::string(COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_LIGHT));
+
+                // Persist explicit renderer / AA choice via CUSTOM graphics profile so ApplyUiPreferences
+                // and restarts honor the user's exact selection instead of reverting to AUTO!
+                if (m_rendererSeg && m_aaSeg)
+                {
+                    const int chosenCanvas = (m_rendererSeg->GetSelectedIndex() == 1)
+                                                 ? EDA_DRAW_PANEL_GAL::GAL_TYPE_CAIRO
+                                                 : EDA_DRAW_PANEL_GAL::GAL_TYPE_OPENGL;
+                    const int chosenAa = std::clamp(m_aaSeg->GetSelectedIndex(), 0, 2);
+                    if (chosenCanvas != m_initCanvasType || chosenAa != m_initAaMode ||
+                        prefs.graphics_perf_mode == "custom")
+                    {
+                        prefs.graphics_perf_mode = LixteenGraphicsPerfModeKey(LIXTEEN_GRAPHICS_PERF_MODE::CUSTOM);
+                        prefs.custom_canvas_type = chosenCanvas;
+                        prefs.custom_aa_mode     = chosenAa;
+                        LixteenSetCustomGraphicsOverride(chosenCanvas, chosenAa);
+                        LixteenSetGraphicsPerfMode(LIXTEEN_GRAPHICS_PERF_MODE::CUSTOM);
+                    }
+                }
+            }
+
+            if (m_scopeBuilt[1] && m_swSchPageProtect)
+            {
+                prefs.sch_page_protect = m_swSchPageProtect->GetValue();
+            }
+            if (m_scopeBuilt[2] && m_pcbDynamicSeg)
+            {
+                prefs.pcb_copper_pad_conn       = m_pcbPadConn;
+                prefs.pcb_copper_via_solid      = m_pcbViaSolid;
+                prefs.pcb_copper_dynamic_live   = (m_pcbDynamicSeg->GetSelectedIndex() == 0);
+                prefs.pcb_copper_spoke_width_mm = std::clamp(readDouble(m_pcbSpokeWInput, 0.25), 0.05, 5.0);
+                prefs.pcb_copper_gap_mm         = std::clamp(readDouble(m_pcbThermalGapInput, 0.25), 0.05, 5.0);
+                prefs.pcb_copper_min_width_mm   = std::clamp(readDouble(m_pcbMinWidthInput, 0.20), 0.05, 5.0);
+                prefs.pcb_copper_clearance_mm   = std::clamp(readDouble(m_pcbClearanceInput, 0.25), 0.05, 10.0);
+                prefs.pcb_copper_island_mode    = std::clamp(m_pcbIslandSeg->GetSelectedIndex(), 0, 2);
+                prefs.pcb_copper_min_island_mm2 = std::clamp(readDouble(m_pcbIslandAreaInput, 10.0), 0.1, 1000.0);
+                prefs.pcb_copper_corner_style   = std::clamp(m_pcbCornerStyleSeg->GetSelectedIndex(), 0, 2);
+                prefs.pcb_copper_corner_rad_mm  = std::clamp(readDouble(m_pcbCornerRadInput, 0.50), 0.0, 20.0);
+                prefs.pcb_pns_obstacle_mode     = m_pcbPnsMode;
+                prefs.pcb_pns_corner_mode       = std::clamp(m_pcbPnsCornerSeg->GetSelectedIndex(), 0, 2);
+                prefs.pcb_teardrops_default     = m_pcbTeardrops;
+                prefs.pcb_pns_remove_loops      = m_swPcbRemoveLoops->GetValue();
+                prefs.pcb_3d_suspend_on_2d      = m_swPcb3dSuspend->GetValue();
+                prefs.pcb_3d_left_orbit         = m_swPcb3dOrbit->GetValue();
+            }
 
             // Save AI Endpoint Config
-            lixteen::ai::AiEndpointConfig aiCfg = m_host->LoadAiEndpointConfig();
-            const int pi = m_aiProviderSeg->GetSelectedIndex();
-            aiCfg.provider = (pi == 1) ? lixteen::ai::AiProviderKind::DeepSeek
-                           : (pi == 2 ? lixteen::ai::AiProviderKind::OpenAiCompatible
-                           : (pi == 3 ? lixteen::ai::AiProviderKind::AnthropicClaude
-                                      : lixteen::ai::AiProviderKind::GoogleGemini));
-            aiCfg.base_url                 = std::string(m_aiBaseUrlInput->GetValue().Trim(true).Trim(false).ToUTF8());
-            aiCfg.model                    = std::string(m_aiModelInput->GetValue().Trim(true).Trim(false).ToUTF8());
-            aiCfg.auto_route_by_complexity = m_swAiAutoRoute->GetValue();
-            aiCfg.autonomous_mode          = m_swAiAutonomous->GetValue();
-            aiCfg.enable_external_mcp      = m_swAiExtMcp->GetValue();
-            m_host->SaveAiEndpointConfig(aiCfg);
+            if (m_aiProviderSeg)
+            {
+                lixteen::ai::AiEndpointConfig aiCfg = m_host->LoadAiEndpointConfig();
+                const int pi = m_aiProviderSeg->GetSelectedIndex();
+                aiCfg.provider = (pi == 1) ? lixteen::ai::AiProviderKind::DeepSeek
+                               : (pi == 2 ? lixteen::ai::AiProviderKind::OpenAiCompatible
+                               : (pi == 3 ? lixteen::ai::AiProviderKind::AnthropicClaude
+                                          : lixteen::ai::AiProviderKind::GoogleGemini));
+                aiCfg.base_url                 = std::string(m_aiBaseUrlInput->GetValue().Trim(true).Trim(false).ToUTF8());
+                aiCfg.model                    = std::string(m_aiModelInput->GetValue().Trim(true).Trim(false).ToUTF8());
+                aiCfg.auto_route_by_complexity = m_swAiAutoRoute->GetValue();
+                aiCfg.autonomous_mode          = m_swAiAutonomous->GetValue();
+                aiCfg.enable_external_mcp      = m_swAiExtMcp->GetValue();
+                m_host->SaveAiEndpointConfig(aiCfg);
+            }
 
             m_host->ApplyUiPreferences(true);
             m_host->ConfigureAutoSaveTimer();
 
-            // 3. Push live Schematic preferences via ExpressMail if open
-            if (m_host->ManagerFrame() && m_host->ManagerFrame()->Kiway().Player(FRAME_SCH, false))
+            // 3. Push live Schematic preferences via ExpressMail if open AND Schematic scope was visited
+            if (m_scopeBuilt[1] && m_schColorSeg &&
+                m_host->ManagerFrame() && m_host->ManagerFrame()->Kiway().Player(FRAME_SCH, false))
             {
                 const int scColIdx = std::clamp(m_schColorSeg->GetSelectedIndex(), 0, 2);
                 const char* schThemeId = (scColIdx == 1) ? COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_DARK
@@ -3313,8 +3882,9 @@ private:
                                                             m_host->ManagerFrame());
             }
 
-            // 4. Push live PCB preferences (including Dynamic Copper, Dead-Copper, Meander & Opacity!)
-            if (m_host->ManagerFrame() && m_host->ManagerFrame()->Kiway().Player(FRAME_PCB_EDITOR, false))
+            // 4. Push live PCB preferences (only if PCB scope was visited!)
+            if (m_scopeBuilt[2] && m_pcbColorSeg &&
+                m_host->ManagerFrame() && m_host->ManagerFrame()->Kiway().Player(FRAME_PCB_EDITOR, false))
             {
                 const int pcColIdx = std::clamp(m_pcbColorSeg->GetSelectedIndex(), 0, 2);
                 const char* pcbThemeId = (pcColIdx == 1) ? COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_DARK
@@ -3396,10 +3966,16 @@ private:
     wxSimplebook*        m_sidebarBook = nullptr;
     wxSimplebook*        m_pageBook    = nullptr;
 
+    std::array<wxPanel*, 3>                               m_sidebarPanels{};
+    std::array<wxBoxSizer*, 3>                            m_sidebarSizers{};
+    std::array<bool, 3>                                   m_scopeBuilt{false, false, false};
     std::array<std::vector<std::function<void(bool)>>, 3> m_scopeNavSetters;
     std::array<std::vector<int>, 3>                       m_scopePageIds;
+    std::array<std::vector<std::function<wxWindow*()>>, 3> m_scopePageFactories;
     std::array<int, 3>                                    m_activeLocalTab{0, 0, 0};
     std::shared_ptr<std::atomic<bool>>                    m_alive;
+    int                                                   m_initCanvasType = 1;
+    int                                                   m_initAaMode     = 2;
 
     nlohmann::json m_schSnap = nlohmann::json::object();
     nlohmann::json m_pcbSnap = nlohmann::json::object();

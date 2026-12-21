@@ -69,6 +69,7 @@ struct DiscoveredImportProject
     std::vector<std::filesystem::path> auxiliary_files;
     std::vector<std::string> ignored_noise_notes;
     std::vector<std::string> warnings;
+    std::filesystem::path project_manifest_file;
 
     [[nodiscard]] bool valid() const noexcept
     {

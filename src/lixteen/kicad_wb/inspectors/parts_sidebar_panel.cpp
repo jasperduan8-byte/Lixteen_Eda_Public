@@ -24,6 +24,12 @@ public:
         m_searchIcon = new MacSearchIcon(m_searchCard, m_dark, 12, 1.5);
         scSz->Add(m_searchIcon, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP(6));
 
+        m_searchDebounceTimer.SetOwner(this);
+        Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+            if (!IsBeingDeleted())
+                rebuildList();
+        }, m_searchDebounceTimer.GetId());
+
         m_searchCtrl = new wxTextCtrl(m_searchCard, wxID_ANY, wxEmptyString,
                                       wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
         m_searchCtrl->SetHint(wxString::FromUTF8("搜器件 / 封装 / LCSC..."));
@@ -31,7 +37,7 @@ public:
             m_query = SafeUtf8(m_searchCtrl->GetValue());
             if (m_clearSearchBtn) m_clearSearchBtn->Show(!m_query.empty());
             m_searchCard->Layout();
-            rebuildList();
+            m_searchDebounceTimer.StartOnce(120);
         });
         scSz->Add(m_searchCtrl, 1, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM, FromDIP(4));
 
@@ -40,6 +46,7 @@ public:
         m_clearSearchBtn->SetMinHeightDip(18);
         m_clearSearchBtn->SetToolTip(wxString::FromUTF8("清空搜索"));
         m_clearSearchBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            m_searchDebounceTimer.Stop();
             m_query.clear();
             if (m_searchCtrl) m_searchCtrl->ChangeValue(wxEmptyString);
             m_clearSearchBtn->Hide();
@@ -86,9 +93,7 @@ public:
         filterRow->AddStretchSpacer(1);
 
         m_countLbl = new wxStaticText(this, wxID_ANY, wxString::FromUTF8("0 项"));
-        wxFont cf  = m_countLbl->GetFont();
-        cf.SetPointSize(7);
-        m_countLbl->SetFont(cf);
+        LixteenSetWindowFontRole(m_countLbl, LIXTEEN_FONT_ROLE::BADGE_MICRO);
         filterRow->Add(m_countLbl, 0, wxALIGN_CENTER_VERTICAL);
         root->Add(filterRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(5));
 
@@ -101,7 +106,7 @@ public:
         root->Add(m_listCard, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(6));
 
         // 4. Collapsible "▾ 详情与模型" Section (Full-width Stacked Symbol + 2D/3D Footprint — zero badge overlap!)
-        m_detailsBody = new wxPanel(this, wxID_ANY);
+        m_detailsBody = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
         auto* detSz   = new wxBoxSizer(wxVERTICAL);
 
         m_symPreview = new PartSymbolPreviewCanvas(m_detailsBody, 82, m_dark, true);
@@ -151,12 +156,20 @@ public:
         root->Add(actRow, 0, wxEXPAND | wxALL, FromDIP(7));
 
         SetSizer(root);
-        rebuildList();
+        Bind(wxEVT_SHOW, [this](wxShowEvent& aEvt) {
+            if (aEvt.IsShown() && !m_initialLoaded)
+            {
+                m_initialLoaded = true;
+                rebuildList();
+            }
+            aEvt.Skip();
+        });
         ApplyTheme(m_dark);
     }
 
     void SetFilter(const std::string& aCategory, const std::string& aQuery) override
     {
+        m_initialLoaded = true;
         m_category = aCategory;
         m_subCat.clear();
         m_pkgFilter.clear();
@@ -167,7 +180,11 @@ public:
         rebuildList();
     }
 
-    void RefreshLibrary() override { rebuildList(); }
+    void RefreshLibrary() override
+    {
+        m_initialLoaded = true;
+        rebuildList();
+    }
 
     void SetView3D(bool aEnable3D) override
     {
@@ -584,6 +601,7 @@ private:
 
     LIXTEEN_WORKBENCH_HOST*          m_host             = nullptr;
     bool                             m_dark             = true;
+    bool                             m_initialLoaded    = false;
     int                              m_selectedMaxUnits = 1;
     std::string                      m_query;
     std::string                      m_category;
@@ -611,6 +629,7 @@ private:
     StructuredSpecPanel*     m_specPanel      = nullptr;
     MacToolbarButton*        m_placeBtn       = nullptr;
     MacToolbarButton*        m_lcscBtn        = nullptr;
+    wxTimer                  m_searchDebounceTimer;
 };
 
 }  // namespace

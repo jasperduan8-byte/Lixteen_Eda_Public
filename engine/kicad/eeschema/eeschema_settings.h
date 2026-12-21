@@ -310,7 +310,11 @@ public:
 
     virtual ~EESCHEMA_SETTINGS() {}
 
+    virtual void Load() override;
+
     virtual bool MigrateFromLegacy( wxConfigBase* aLegacyConfig ) override;
+
+    void SanitizeDrawingMilFields();
 
     static std::vector<BOM_PLUGIN_SETTINGS> DefaultBomPlugins();
 

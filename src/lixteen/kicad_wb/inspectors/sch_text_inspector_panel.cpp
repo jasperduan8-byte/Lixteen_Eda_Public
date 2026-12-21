@@ -1178,10 +1178,10 @@ public:
         m_italicBtn = makeChip("I", "斜体 (Italic)", 28, [this]() {
             commitPatch({{"italic", !m_state.value("italic", false)}});
         });
-        m_sizeDownBtn = makeChip("A-", "减小一档常用字号", 32, [this]() {
+        m_sizeDownBtn = makeChip("A-", "减小一档常用字号", 38, [this]() {
             if (m_sizeCombo) m_sizeCombo->StepSize(-1);
         });
-        m_sizeUpBtn = makeChip("A+", "增大一档常用字号", 32, [this]() {
+        m_sizeUpBtn = makeChip("A+", "增大一档常用字号", 38, [this]() {
             if (m_sizeCombo) m_sizeCombo->StepSize(+1);
         });
         styRow->Add(m_boldBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));

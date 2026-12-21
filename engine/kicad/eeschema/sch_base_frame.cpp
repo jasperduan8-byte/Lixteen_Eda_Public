@@ -611,12 +611,30 @@ void SCH_BASE_FRAME::CommonSettingsChanged( int aFlags )
 
     COLOR_SETTINGS* colorSettings = GetColorSettings( true );
 
-    GetCanvas()->GetView()->GetPainter()->GetSettings()->LoadColors( colorSettings );
-    GetCanvas()->GetGAL()->SetAxesColor( colorSettings->GetColor( LAYER_SCHEMATIC_GRID_AXES ) );
+    if( SCH_DRAW_PANEL* canvas = GetCanvas() )
+    {
+        if( KIGFX::SCH_VIEW* view = canvas->GetView() )
+        {
+            if( KIGFX::PAINTER* painter = view->GetPainter() )
+                painter->GetSettings()->LoadColors( colorSettings );
 
-    GetCanvas()->GetView()->UpdateAllItems( KIGFX::ALL );
-    GetCanvas()->GetView()->RecacheAllItems();
-    GetCanvas()->GetView()->MarkTargetDirty( KIGFX::TARGET_NONCACHED );
+            view->UpdateAllLayersColor();
+            view->UpdateAllItems( KIGFX::ALL );
+            view->RecacheAllItems();
+            view->MarkTargetDirty( KIGFX::TARGET_NONCACHED );
+        }
+
+        if( KIGFX::GAL* gal = canvas->GetGAL() )
+        {
+            if( colorSettings )
+            {
+                gal->SetClearColor( colorSettings->GetColor( LAYER_SCHEMATIC_BACKGROUND ) );
+                gal->SetGridColor( colorSettings->GetColor( LAYER_SCHEMATIC_GRID ) );
+                gal->SetAxesColor( colorSettings->GetColor( LAYER_SCHEMATIC_GRID_AXES ) );
+                gal->SetCursorColor( colorSettings->GetColor( LAYER_SCHEMATIC_CURSOR ) );
+            }
+        }
+    }
 }
 
 

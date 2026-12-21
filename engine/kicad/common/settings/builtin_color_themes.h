@@ -608,7 +608,7 @@ static const std::map<int, COLOR4D> s_lixteenAdDarkOverrides =
             { LAYER_SHEETNAME,              CSS_COLOR( 125, 211, 252, 1 ) },
             { LAYER_VALUEPART,              CSS_COLOR( 218, 228, 244, 1 ) },
             { LAYER_WIRE,                   CSS_COLOR( 96,  165, 250, 1 ) },
-            { LAYER_SCHEMATIC_DRAWINGSHEET, CSS_COLOR( 60,  68,  86,  1 ) },
+            { LAYER_SCHEMATIC_DRAWINGSHEET, CSS_COLOR( 132, 146, 168, 1 ) },
             { LAYER_SCHEMATIC_PAGE_LIMITS,  CSS_COLOR( 46,  52,  66,  1 ) },
 
             // Lixteen Studio Dark PCB Palette
@@ -652,7 +652,8 @@ static const std::map<int, COLOR4D> s_lixteenAdLightOverrides =
             { LAYER_NOCONNECT,              CSS_COLOR( 208, 44,  48,  1 ) },
             { LAYER_NOTES,                  CSS_COLOR( 74,  86,  104, 1 ) },
             { LAYER_SCHEMATIC_GRID,         CSS_COLOR( 242, 238, 229, 1 ) },
-            { LAYER_SCHEMATIC_DRAWINGSHEET, CSS_COLOR( 168, 162, 152, 1 ) },
+            { LAYER_SCHEMATIC_DRAWINGSHEET, CSS_COLOR( 62,  68,  82,  1 ) },
+            { LAYER_SCHEMATIC_PAGE_LIMITS,  CSS_COLOR( 116, 122, 134, 1 ) },
             { LAYER_FIELDS,                 CSS_COLOR( 84,  94,  110, 1 ) },
             { LAYER_SHEET,                  CSS_COLOR( 136, 24,  30,  1 ) },
             { LAYER_SHEET_BACKGROUND,       CSS_COLOR( 255, 252, 240, 0.72 ) },
@@ -692,7 +693,7 @@ static const std::map<int, COLOR4D> s_lixteenAdEyeCareOverrides =
             { LAYER_NOCONNECT,              CSS_COLOR( 196, 42,  46,  1 ) },
             { LAYER_NOTES,                  CSS_COLOR( 56,  74,  64,  1 ) },
             { LAYER_SCHEMATIC_GRID,         CSS_COLOR( 224, 233, 226, 1 ) },
-            { LAYER_SCHEMATIC_DRAWINGSHEET, CSS_COLOR( 128, 146, 136, 1 ) },
+            { LAYER_SCHEMATIC_DRAWINGSHEET, CSS_COLOR( 56,  72,  64,  1 ) },
             { LAYER_FIELDS,                 CSS_COLOR( 72,  84,  78,  1 ) },
             { LAYER_SHEET,                  CSS_COLOR( 132, 26,  30,  1 ) },
             { LAYER_SHEET_BACKGROUND,       CSS_COLOR( 244, 249, 244, 0.72 ) },

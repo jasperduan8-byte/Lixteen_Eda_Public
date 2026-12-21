@@ -66,6 +66,7 @@
 #include "pgm_kicad.h"
 #include "kicad_manager_frame.h"
 #include "kicad_wb/lixteen_mac_widgets.h"
+#include "kicad_wb/lixteen_workbench_host.h"
 #include "lixteen/library/parts_database.h"
 #include <lixteen_theme_bridge.h>
 
@@ -566,6 +567,16 @@ bool PGM_KICAD::OnPgmInit()
                                                                      : LIXTEEN_THEME_MODE::LIGHT;
                     }
 
+                    if( parsed.contains( "custom_canvas_type" )
+                        && parsed["custom_canvas_type"].is_number_integer()
+                        && parsed.contains( "custom_aa_mode" )
+                        && parsed["custom_aa_mode"].is_number_integer() )
+                    {
+                        LixteenSetCustomGraphicsOverride(
+                                parsed["custom_canvas_type"].get<int>(),
+                                parsed["custom_aa_mode"].get<int>() );
+                    }
+
                     if( parsed.contains( "graphics_perf_mode" )
                         && parsed["graphics_perf_mode"].is_string() )
                     {
@@ -719,7 +730,8 @@ bool PGM_KICAD::OnPgmInit()
     m_api_server->RegisterHandler( m_api_common_handler.get() );
 #endif
 
-    wxString projToLoad;
+    wxString                           projToLoad;
+    std::vector<std::filesystem::path> externalPathsToImport;
 
     HideSplash();
 
@@ -778,23 +790,47 @@ bool PGM_KICAD::OnPgmInit()
     {
         if( parser.GetParamCount() > 0 )
         {
-            wxFileName tmp = parser.GetParam( 0 );
+            const wxString rawFirst = parser.GetParam( 0 );
+            wxFileName     tmp( rawFirst );
 
-            if( tmp.GetExt() != FILEEXT::ProjectFileExtension && tmp.GetExt() != FILEEXT::LegacyProjectFileExtension )
+            const bool isSingleKiCadProject =
+                    ( parser.GetParamCount() == 1 ) && !wxDirExists( rawFirst )
+                    && ( tmp.GetExt().CmpNoCase( FILEEXT::ProjectFileExtension ) == 0
+                         || tmp.GetExt().CmpNoCase( FILEEXT::LegacyProjectFileExtension ) == 0 );
+
+            if( isSingleKiCadProject )
             {
-                DisplayErrorMessage( nullptr, wxString::Format( _( "File '%s'\n"
-                                                                   "does not appear to be a KiCad project file." ),
-                                                                tmp.GetFullPath() ) );
+                projToLoad = tmp.GetFullPath();
             }
             else
             {
-                projToLoad = tmp.GetFullPath();
+                for( size_t i = 0; i < parser.GetParamCount(); ++i )
+                {
+                    const wxString rawArg = parser.GetParam( i );
+                    if( wxFileExists( rawArg ) || wxDirExists( rawArg ) )
+                    {
+                        wxFileName argFn( rawArg );
+                        if( wxDirExists( rawArg ) )
+                            argFn = wxFileName::DirName( rawArg );
+                        argFn.MakeAbsolute();
+                        externalPathsToImport.emplace_back( argFn.GetFullPath().wc_str() );
+                    }
+                }
+
+                if( externalPathsToImport.empty() )
+                {
+                    DisplayErrorMessage( nullptr,
+                                         wxString::Format( _( "File '%s'\n"
+                                                              "does not exist or could not be opened." ),
+                                                           tmp.GetFullPath() ) );
+                }
             }
         }
 
         // If no file was given as an argument, check that there was a file open.
         const bool skipAutoReopen = wxGetEnv( wxS( "LIXTEEN_AUTOTEST_CLEAN_PC_REPORT" ), nullptr )
-                                    || wxGetEnv( wxS( "LIXTEEN_AUTOTEST_M6_3_REPORT" ), nullptr );
+                                    || wxGetEnv( wxS( "LIXTEEN_AUTOTEST_M6_3_REPORT" ), nullptr )
+                                    || !externalPathsToImport.empty();
         if( projToLoad.IsEmpty() && settings->m_OpenProjects.size() && !parser.FoundSwitch( "new" )
             && !skipAutoReopen )
         {
@@ -816,8 +852,9 @@ bool PGM_KICAD::OnPgmInit()
         {
             wxFileName fn( projToLoad );
 
-            if( fn.Exists() && (   fn.GetExt() == FILEEXT::ProjectFileExtension
-                                || fn.GetExt() == FILEEXT::LegacyProjectFileExtension ) )
+            if( fn.Exists()
+                && ( fn.GetExt().CmpNoCase( FILEEXT::ProjectFileExtension ) == 0
+                     || fn.GetExt().CmpNoCase( FILEEXT::LegacyProjectFileExtension ) == 0 ) )
             {
                 fn.MakeAbsolute();
 
@@ -834,7 +871,20 @@ bool PGM_KICAD::OnPgmInit()
     frame->Show( true );
     frame->Raise();
     if( managerFrame )
+    {
         managerFrame->FinalizeInitialWorkbenchLayout();
+
+        if( !externalPathsToImport.empty() )
+        {
+            if( LIXTEEN_WORKBENCH_HOST* host = managerFrame->GetLixteenWorkbenchHost() )
+            {
+                LIXTEEN_WORKBENCH_HOST::ExternalImportRequest extReq;
+                extReq.source_paths = std::move( externalPathsToImport );
+                extReq.open_editors = false;
+                host->ImportExternalDesignBatch( extReq );
+            }
+        }
+    }
 
     // Warm up Fontconfig on a below-normal priority background worker after the window is visible
     // so opening the first schematic/PCB canvas never stalls on FcInit().

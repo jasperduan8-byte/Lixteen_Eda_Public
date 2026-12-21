@@ -450,6 +450,15 @@ void SCH_EDIT_FRAME::ExecuteRemoteCommand( const char* cmdline )
 }
 
 
+namespace
+{
+std::unordered_set<const SCH_EDIT_FRAME*>& LixteenSchCrossSelectFrames()
+{
+    static std::unordered_set<const SCH_EDIT_FRAME*> s_frames;
+    return s_frames;
+}
+}  // namespace
+
 void SCH_EDIT_FRAME::SendSelectItemsToPcb( const std::vector<EDA_ITEM*>& aItems, bool aForce )
 {
     std::vector<wxString> parts;
@@ -512,7 +521,17 @@ void SCH_EDIT_FRAME::SendSelectItemsToPcb( const std::vector<EDA_ITEM*>& aItems,
     auto dispatchSelect = [&]()
     {
         if( parts.empty() )
+        {
+            if( !m_syncingPcbToSchSelection && LixteenSchCrossSelectFrames().erase( this ) > 0 )
+            {
+                std::string clearSelectCmd = "$CLEAR_SELECT:";
+                if( Kiface().IsSingle() )
+                    SendCommand( MSG_TO_PCB, clearSelectCmd );
+                else
+                    Kiway().ExpressMail( FRAME_PCB_EDITOR, MAIL_SELECTION, clearSelectCmd, this );
+            }
             return;
+        }
 
         std::string command = "$SELECT: 0,";
 
@@ -529,6 +548,8 @@ void SCH_EDIT_FRAME::SendSelectItemsToPcb( const std::vector<EDA_ITEM*>& aItems,
         else
             Kiway().ExpressMail( FRAME_PCB_EDITOR, aForce ? MAIL_SELECTION_FORCE : MAIL_SELECTION,
                                  command, this );
+
+        LixteenSchCrossSelectFrames().insert( this );
     };
 
     dispatchSelect();
@@ -1214,6 +1235,20 @@ void SCH_EDIT_FRAME::KiwayMailIn( KIWAY_MAIL_EVENT& mail )
 
     case MAIL_SELECTION_FORCE:
     {
+        if( payload == "$CLEAR_SELECT:" )
+        {
+            LixteenSchCrossSelectFrames().erase( this );
+            m_syncingPcbToSchSelection = true;
+            if( GetToolManager() )
+                GetToolManager()->RunAction( ACTIONS::selectionClear, true );
+            lixteen::wb::LixteenStopTargetBeacon( this, false );
+            if( GetCanvas() )
+                GetCanvas()->Refresh();
+            m_syncingPcbToSchSelection = false;
+            EmitLixteenSchLinkContext( this );
+            break;
+        }
+
         // $SELECT: 0,<spec1>,<spec2>,<spec3>
         // Try to select specified items.
 
@@ -1246,6 +1281,11 @@ void SCH_EDIT_FRAME::KiwayMailIn( KIWAY_MAIL_EVENT& mail )
                                                                             items );
 
             m_syncingPcbToSchSelection = false;
+
+            if( !items.empty() )
+                LixteenSchCrossSelectFrames().insert( this );
+            else
+                LixteenSchCrossSelectFrames().erase( this );
 
             if( eeconfig()->m_CrossProbing.flash_selection )
             {

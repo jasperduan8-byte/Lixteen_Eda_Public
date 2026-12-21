@@ -2983,8 +2983,7 @@ void APPEARANCE_CONTROLS::SetLayerCategoryExpanded( LAYER_CATEGORY aCat, bool aE
     syncLayerCategoryHeaders();
     m_windowLayers->Layout();
     m_windowLayers->FitInside();
-    m_windowLayers->Refresh();
-    LixteenSyncMswControlSubtree( this );
+    m_windowLayers->Refresh( false );
 }
 
 
@@ -3259,8 +3258,7 @@ void APPEARANCE_CONTROLS::syncColorsAndVisibility()
 
     Thaw();
 
-    m_windowLayers->Refresh();
-    LixteenSyncMswControlSubtree( this );
+    m_windowLayers->Refresh( false );
 }
 
 

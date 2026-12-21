@@ -761,7 +761,7 @@ void PCB_PROPERTIES_PANEL::onIdleCheckRoutingTool( wxIdleEvent& aEvent )
 
 void PCB_PROPERTIES_PANEL::AfterCommit()
 {
-    if( !m_frame->GetBoard() )
+    if( !m_frame->GetBoard() || !IsShownOnScreen() )
         return;
 
     SELECTION fallbackSelection;

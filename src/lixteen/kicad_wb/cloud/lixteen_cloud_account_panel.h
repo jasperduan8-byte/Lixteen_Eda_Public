@@ -231,10 +231,15 @@ private:
 };
 
 /**
- * Opens a browser-style Apple Sequoia floating Account & Cloud Sync popover directly
- * anchored below `aAnchor` (supports login/OTP/register/2FA, Browser-synced avatar &
- * nickname edit, inline change-password, and one-click cloud sync).
+ * Opens (or toggles closed) a browser-style Apple Sequoia MODELESS floating Account & Cloud
+ * Sync popover anchored below `aAnchor`.
+ *   - Switching to external apps (email client / browser) or Alt+Tab back keeps it open.
+ *   - Clicking Settings or any other control inside Lixteen EDA passes the click straight
+ *     through on the first click while cleanly dismissing the popover (preserving guest drafts).
+ * Returns true if the popover was opened, or false if toggled closed / debounced.
  */
-void ShowLixteenCloudAccountPopover(wxWindow* aAnchor, LIXTEEN_WORKBENCH_HOST* aHost);
+bool ShowLixteenCloudAccountPopover(wxWindow*               aAnchor,
+                                    LIXTEEN_WORKBENCH_HOST* aHost,
+                                    std::function<void()>   aOnClosed = nullptr);
 
 }  // namespace lixteen::wb

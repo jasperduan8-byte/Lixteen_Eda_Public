@@ -54,6 +54,9 @@ OPENGL_COMPOSITOR::OPENGL_COMPOSITOR() :
         m_curBuffer( 0 ),
         m_mainFbo( 0 ),
         m_depthBuffer( 0 ),
+        m_msaaFbo( 0 ),
+        m_msaaDepthBuffer( 0 ),
+        m_msaaSamples( 0 ),
         m_curFbo( DIRECT_RENDERING ),
         m_currentAntialiasingMode( GAL_ANTIALIASING_MODE::AA_NONE ),
         m_differenceShader( 0 ),
@@ -102,11 +105,34 @@ void OPENGL_COMPOSITOR::Initialize()
     if( m_initialized )
         return;
 
+    m_msaaSamples = 0;
+
     switch( m_currentAntialiasingMode )
     {
     case GAL_ANTIALIASING_MODE::AA_FAST:
-        m_antialiasing = std::make_unique<ANTIALIASING_SMAA>( this );
+    {
+        // Prefer hardware 4x MSAA over post-process SMAA in AA_FAST: SMAA's 5-pixel luma edge
+        // filter smears high-contrast 1px schematic strokes & hinted glyphs, whereas hardware
+        // 4x MSAA gives true 4-subsample geometric edge coverage at 1x fragment shading cost
+        // with zero text blur. Fall back to SMAA only if multisample FBOs are unavailable.
+        GLint maxSamples = 0;
+        glGetIntegerv( GL_MAX_SAMPLES, &maxSamples );
+        while( glGetError() != GL_NO_ERROR )
+        {
+        }
+
+        if( maxSamples >= 2 && glRenderbufferStorageMultisample != nullptr
+            && glBlitFramebuffer != nullptr )
+        {
+            m_msaaSamples  = std::min<int>( 4, static_cast<int>( maxSamples ) );
+            m_antialiasing = std::make_unique<ANTIALIASING_NONE>( this );
+        }
+        else
+        {
+            m_antialiasing = std::make_unique<ANTIALIASING_SMAA>( this );
+        }
         break;
+    }
     case GAL_ANTIALIASING_MODE::AA_HIGHQUALITY:
         m_antialiasing = std::make_unique<ANTIALIASING_SUPERSAMPLING>( this );
         break;
@@ -125,7 +151,7 @@ void OPENGL_COMPOSITOR::Initialize()
         throw std::runtime_error( "Requested render buffer size is not supported" );
 
     // We need framebuffer objects for drawing the screen contents
-    // Generate framebuffer and a depth buffer
+    // Generate single-sample framebuffer and depth buffer (also serves as MSAA resolve target)
     glGenFramebuffers( 1, &m_mainFbo );
     checkGlError( "generating framebuffer", __FILE__, __LINE__ );
     bindFb( m_mainFbo );
@@ -142,6 +168,33 @@ void OPENGL_COMPOSITOR::Initialize()
     glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
                                GL_RENDERBUFFER, m_depthBuffer );
     checkGlError( "attaching renderbuffer", __FILE__, __LINE__ );
+
+    if( m_msaaSamples > 0 )
+    {
+        glGenFramebuffers( 1, &m_msaaFbo );
+        glBindFramebuffer( GL_FRAMEBUFFER, m_msaaFbo );
+        m_curFbo = m_msaaFbo;
+
+        glGenRenderbuffers( 1, &m_msaaDepthBuffer );
+        glBindRenderbuffer( GL_RENDERBUFFER, m_msaaDepthBuffer );
+        glRenderbufferStorageMultisample( GL_RENDERBUFFER, m_msaaSamples, GL_DEPTH24_STENCIL8,
+                                          dims.x, dims.y );
+        glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
+                                   m_msaaDepthBuffer );
+
+        if( glGetError() != GL_NO_ERROR )
+        {
+            bindFb( DIRECT_RENDERING );
+            if( m_msaaDepthBuffer )
+                glDeleteRenderbuffers( 1, &m_msaaDepthBuffer );
+            if( m_msaaFbo )
+                glDeleteFramebuffers( 1, &m_msaaFbo );
+            m_msaaDepthBuffer = 0;
+            m_msaaFbo         = 0;
+            m_msaaSamples     = 0;
+            m_antialiasing    = std::make_unique<ANTIALIASING_SMAA>( this );
+        }
+    }
 
     // Unbind the framebuffer, so by default all the rendering goes directly to the display
     bindFb( DIRECT_RENDERING );
@@ -251,13 +304,38 @@ unsigned int OPENGL_COMPOSITOR::CreateBuffer( VECTOR2I aDimensions )
         }
     }
 
+    glDrawBuffer( attachmentPoint );
     ClearBuffer( COLOR4D::BLACK );
+
+    GLuint msaaColorRb = 0;
+    if( m_msaaSamples > 0 && m_msaaFbo != 0 )
+    {
+        glGenRenderbuffers( 1, &msaaColorRb );
+        checkGlError( "generating MSAA color renderbuffer", __FILE__, __LINE__ );
+        glBindRenderbuffer( GL_RENDERBUFFER, msaaColorRb );
+        glRenderbufferStorageMultisample( GL_RENDERBUFFER, m_msaaSamples, GL_RGBA8,
+                                          aDimensions.x, aDimensions.y );
+        checkGlError( "allocating MSAA color renderbuffer", __FILE__, __LINE__ );
+
+        bindFb( m_msaaFbo );
+        glFramebufferRenderbuffer( GL_FRAMEBUFFER, attachmentPoint, GL_RENDERBUFFER,
+                                   msaaColorRb );
+        if( glCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE )
+        {
+            bindFb( DIRECT_RENDERING );
+            glDeleteRenderbuffers( 1, &msaaColorRb );
+            throw std::runtime_error( "Incomplete multisample framebuffer attachment." );
+        }
+
+        glDrawBuffer( attachmentPoint );
+        ClearBuffer( COLOR4D::BLACK );
+    }
 
     // Return to direct rendering (we were asked only to create a buffer, not switch to one)
     bindFb( DIRECT_RENDERING );
 
     // Store the new buffer
-    OPENGL_BUFFER buffer = { aDimensions, textureTarget, attachmentPoint };
+    OPENGL_BUFFER buffer = { aDimensions, textureTarget, attachmentPoint, msaaColorRb, false };
     m_buffers.push_back( buffer );
 
     return usedBuffers();
@@ -267,6 +345,7 @@ unsigned int OPENGL_COMPOSITOR::CreateBuffer( VECTOR2I aDimensions )
 GLenum OPENGL_COMPOSITOR::GetBufferTexture( unsigned int aBufferHandle )
 {
     wxCHECK( aBufferHandle > 0 && aBufferHandle <= usedBuffers(), 0 );
+    resolveMsaaBuffer( aBufferHandle );
     return m_buffers[aBufferHandle - 1].textureTarget;
 }
 
@@ -275,22 +354,73 @@ void OPENGL_COMPOSITOR::SetBuffer( unsigned int aBufferHandle )
 {
     wxCHECK( m_initialized && aBufferHandle <= usedBuffers(), /* void */ );
 
-    // Either unbind the FBO for direct rendering, or bind the one with target textures
-    bindFb( aBufferHandle == DIRECT_RENDERING ? DIRECT_RENDERING : m_mainFbo );
+    const GLuint targetFbo =
+            ( aBufferHandle == DIRECT_RENDERING )
+                    ? DIRECT_RENDERING
+                    : ( ( m_msaaSamples > 0 && m_msaaFbo != 0 ) ? m_msaaFbo : m_mainFbo );
 
-    // Switch the target texture
+    // Either unbind the FBO for direct rendering, or bind the target FBO
+    bindFb( targetFbo );
+
+    // Switch the target attachment
     if( m_curFbo != DIRECT_RENDERING )
     {
+        if( m_msaaSamples > 0 )
+            glEnable( GL_MULTISAMPLE );
+
         m_curBuffer = aBufferHandle - 1;
         glDrawBuffer( m_buffers[m_curBuffer].attachmentPoint );
         checkGlError( "setting draw buffer", __FILE__, __LINE__ );
 
         glViewport( 0, 0, m_buffers[m_curBuffer].dimensions.x, m_buffers[m_curBuffer].dimensions.y );
+
+        if( m_msaaSamples > 0 && m_buffers[m_curBuffer].msaaColorRb != 0 )
+            m_buffers[m_curBuffer].msaaDirty = true;
     }
     else
     {
         glViewport( 0, 0, GetScreenSize().x, GetScreenSize().y );
     }
+}
+
+
+void OPENGL_COMPOSITOR::BindBufferForReadback( unsigned int aBufferHandle )
+{
+    wxCHECK( m_initialized && aBufferHandle > 0 && aBufferHandle <= usedBuffers(), /* void */ );
+
+    resolveMsaaBuffer( aBufferHandle );
+    bindFb( m_mainFbo );
+    m_curBuffer = aBufferHandle - 1;
+    glDrawBuffer( m_buffers[m_curBuffer].attachmentPoint );
+    glReadBuffer( m_buffers[m_curBuffer].attachmentPoint );
+    glViewport( 0, 0, m_buffers[m_curBuffer].dimensions.x, m_buffers[m_curBuffer].dimensions.y );
+}
+
+
+void OPENGL_COMPOSITOR::resolveMsaaBuffer( unsigned int aBufferHandle )
+{
+    if( m_msaaSamples <= 0 || m_msaaFbo == 0 || aBufferHandle == 0
+        || aBufferHandle > usedBuffers() )
+    {
+        return;
+    }
+
+    OPENGL_BUFFER& buf = m_buffers[aBufferHandle - 1];
+    if( !buf.msaaDirty || buf.msaaColorRb == 0 )
+        return;
+
+    glBindFramebuffer( GL_READ_FRAMEBUFFER, m_msaaFbo );
+    glReadBuffer( buf.attachmentPoint );
+    glBindFramebuffer( GL_DRAW_FRAMEBUFFER, m_mainFbo );
+    glDrawBuffer( buf.attachmentPoint );
+    glBlitFramebuffer( 0, 0, buf.dimensions.x, buf.dimensions.y, 0, 0, buf.dimensions.x,
+                       buf.dimensions.y, GL_COLOR_BUFFER_BIT, GL_NEAREST );
+    checkGlError( "resolving MSAA buffer", __FILE__, __LINE__ );
+    buf.msaaDirty = false;
+
+    glBindFramebuffer( GL_FRAMEBUFFER, m_curFbo );
+    if( m_curFbo != DIRECT_RENDERING && m_curBuffer < usedBuffers() )
+        glDrawBuffer( m_buffers[m_curBuffer].attachmentPoint );
 }
 
 
@@ -329,6 +459,8 @@ void OPENGL_COMPOSITOR::DrawBuffer( unsigned int aSourceHandle, unsigned int aDe
 {
     wxCHECK( m_initialized && aSourceHandle != 0 && aSourceHandle <= usedBuffers(), /* void */ );
     wxCHECK( aDestHandle <= usedBuffers(), /* void */ );
+
+    resolveMsaaBuffer( aSourceHandle );
 
     // Switch to the destination buffer and blit the scene
     SetBuffer( aDestHandle );
@@ -379,8 +511,8 @@ void OPENGL_COMPOSITOR::Present()
 
 void OPENGL_COMPOSITOR::bindFb( unsigned int aFb )
 {
-    // Currently there are only 2 valid FBOs
-    wxASSERT( aFb == DIRECT_RENDERING || aFb == m_mainFbo );
+    wxASSERT( aFb == DIRECT_RENDERING || aFb == m_mainFbo
+              || ( m_msaaFbo != 0 && aFb == m_msaaFbo ) );
 
     if( m_curFbo != aFb )
     {
@@ -398,15 +530,32 @@ void OPENGL_COMPOSITOR::clean()
     bindFb( DIRECT_RENDERING );
 
     for( const OPENGL_BUFFER& buffer : m_buffers )
+    {
         glDeleteTextures( 1, &buffer.textureTarget );
+        if( buffer.msaaColorRb != 0 && glDeleteRenderbuffers )
+            glDeleteRenderbuffers( 1, &buffer.msaaColorRb );
+    }
 
     m_buffers.clear();
 
     if( glDeleteFramebuffers )
+    {
         glDeleteFramebuffers( 1, &m_mainFbo );
+        if( m_msaaFbo != 0 )
+            glDeleteFramebuffers( 1, &m_msaaFbo );
+    }
+    m_mainFbo = 0;
+    m_msaaFbo = 0;
 
     if( glDeleteRenderbuffers )
+    {
         glDeleteRenderbuffers( 1, &m_depthBuffer );
+        if( m_msaaDepthBuffer != 0 )
+            glDeleteRenderbuffers( 1, &m_msaaDepthBuffer );
+    }
+    m_depthBuffer     = 0;
+    m_msaaDepthBuffer = 0;
+    m_msaaSamples     = 0;
 
     // Clean up difference shader
     if( m_differenceShaderInitialized && m_differenceShader != 0 )
@@ -605,6 +754,9 @@ void OPENGL_COMPOSITOR::DrawBufferDifference( unsigned int aSourceHandle, unsign
 
     wxCHECK( m_initialized && aSourceHandle != 0 && aSourceHandle <= usedBuffers(), /* void */ );
     wxCHECK( aDestHandle != 0 && aDestHandle <= usedBuffers(), /* void */ );
+
+    resolveMsaaBuffer( aSourceHandle );
+    resolveMsaaBuffer( aDestHandle );
 
     // Initialize shader on first use
     if( !initDifferenceShader() )

@@ -418,7 +418,7 @@ inline wxTextCtrl* MakeSequoiaNumberInput(wxWindow* aParent,
     LixteenSetWindowFontRole(tc, LIXTEEN_FONT_ROLE::MONO_CODE, wxFONTWEIGHT_SEMIBOLD);
     tc->SetBackgroundColour(pal.inputBg);
     tc->SetForegroundColour(pal.textPrimary);
-    SyncWindowSubtreeExplorerTheme(tc, pal.dark);
+    LixteenSyncMswControlSubtree(tc);
     return tc;
 }
 
@@ -439,7 +439,7 @@ inline wxTextCtrl* MakeSequoiaTextInput(wxWindow* aParent,
     {
         tc->SetHint(aHint);
     }
-    SyncWindowSubtreeExplorerTheme(tc, pal.dark);
+    LixteenSyncMswControlSubtree(tc);
     return tc;
 }
 

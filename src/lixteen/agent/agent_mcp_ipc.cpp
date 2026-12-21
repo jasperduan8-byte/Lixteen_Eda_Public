@@ -478,6 +478,82 @@ std::string BuildAntigravityMcpConfigJson(
     return BuildMcpClientConfigJson(mcp_server_exe_path, session_file_path);
 }
 
+namespace
+{
+
+bool WriteFileAtomically(
+    const std::filesystem::path& target,
+    std::string_view content,
+    std::string& out_error,
+    const char* errPrefix)
+{
+    std::error_code ec;
+    if (!target.parent_path().empty())
+    {
+        std::filesystem::create_directories(target.parent_path(), ec);
+        if (ec)
+        {
+            out_error = std::string(errPrefix) + PathToUtf8String(target.parent_path());
+            return false;
+        }
+    }
+
+    std::filesystem::path tmpPath = target;
+    tmpPath += ".lixteen.tmp";
+    {
+        std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!ofs)
+        {
+            out_error = std::string(errPrefix) + PathToUtf8String(target);
+            return false;
+        }
+        ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+        ofs.flush();
+        if (!ofs.good())
+        {
+            ofs.close();
+            std::filesystem::remove(tmpPath, ec);
+            out_error = std::string(errPrefix) + PathToUtf8String(target);
+            return false;
+        }
+    }
+
+#ifdef _WIN32
+    if (!::MoveFileExW(tmpPath.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        std::filesystem::remove(tmpPath, ec);
+        out_error = std::string(errPrefix) + PathToUtf8String(target);
+        return false;
+    }
+#else
+    std::filesystem::rename(tmpPath, target, ec);
+    if (ec)
+    {
+        std::filesystem::remove(tmpPath, ec);
+        out_error = std::string(errPrefix) + PathToUtf8String(target);
+        return false;
+    }
+#endif
+    return true;
+}
+
+std::string NormalizeNewlinesLf(std::string_view text)
+{
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i)
+    {
+        if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n')
+        {
+            continue;
+        }
+        out.push_back(text[i]);
+    }
+    return out;
+}
+
+}  // namespace
+
 bool MergeLixteenIntoAntigravityMcpConfigFile(
     const std::filesystem::path& config_file_path,
     const std::filesystem::path& mcp_server_exe_path,
@@ -492,6 +568,8 @@ bool MergeLixteenIntoAntigravityMcpConfigFile(
     }
 
     json root = json::object();
+    std::string existing;
+    bool hadExisting = false;
     std::error_code ec;
     if (std::filesystem::exists(config_file_path, ec))
     {
@@ -501,8 +579,9 @@ bool MergeLixteenIntoAntigravityMcpConfigFile(
             out_error = "无法读取现有 MCP 配置文件。";
             return false;
         }
-        const std::string existing((std::istreambuf_iterator<char>(ifs)),
-                                   std::istreambuf_iterator<char>());
+        existing.assign((std::istreambuf_iterator<char>(ifs)),
+                        std::istreambuf_iterator<char>());
+        hadExisting = true;
         if (existing.find_first_not_of(" \t\r\n") != std::string::npos)
         {
             json parsed = json::parse(existing.begin(), existing.end(), nullptr, false);
@@ -515,10 +594,6 @@ bool MergeLixteenIntoAntigravityMcpConfigFile(
         }
     }
 
-    if (!root.contains("mcpServers") || !root["mcpServers"].is_object())
-    {
-        root["mcpServers"] = json::object();
-    }
     json srv = {
         {"command", PathToUtf8String(mcp_server_exe_path)},
         {"args", json::array()},
@@ -529,26 +604,31 @@ bool MergeLixteenIntoAntigravityMcpConfigFile(
             {"LIXTEEN_MCP_SESSION_FILE", PathToUtf8String(session_file_path)},
         };
     }
+
+    // Avoid rewriting mcp_config.json when the lixteen-eda entry is already identical;
+    // unconditional truncation on every startup triggers external IDE/AI file watchers to reload.
+    if (hadExisting &&
+        root.contains("mcpServers") && root["mcpServers"].is_object() &&
+        root["mcpServers"].contains("lixteen-eda") &&
+        root["mcpServers"]["lixteen-eda"] == srv)
+    {
+        return true;
+    }
+
+    if (!root.contains("mcpServers") || !root["mcpServers"].is_object())
+    {
+        root["mcpServers"] = json::object();
+    }
     root["mcpServers"]["lixteen-eda"] = std::move(srv);
 
-    if (!config_file_path.parent_path().empty())
+    const std::string nextContent = root.dump(2) + "\n";
+    if (hadExisting && NormalizeNewlinesLf(existing) == nextContent)
     {
-        std::filesystem::create_directories(config_file_path.parent_path(), ec);
+        return true;
     }
-    std::ofstream ofs(config_file_path, std::ios::binary | std::ios::trunc);
-    if (!ofs)
-    {
-        out_error = "无法写入 MCP 配置文件: " + PathToUtf8String(config_file_path);
-        return false;
-    }
-    ofs << root.dump(2) << '\n';
-    ofs.flush();
-    if (!ofs.good())
-    {
-        out_error = "写入 MCP 配置文件失败。";
-        return false;
-    }
-    return true;
+
+    return WriteFileAtomically(
+        config_file_path, nextContent, out_error, "无法写入 MCP 配置文件: ");
 }
 
 bool InstallOrUpdateAntigravityLixteenPlugin(
@@ -596,26 +676,13 @@ bool InstallOrUpdateAntigravityLixteenPlugin(
             if (ifs)
             {
                 const std::string existing((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-                if (existing == content)
+                if (NormalizeNewlinesLf(existing) == NormalizeNewlinesLf(content))
                 {
                     return true;
                 }
             }
         }
-        std::ofstream ofs(target, std::ios::binary | std::ios::trunc);
-        if (!ofs)
-        {
-            out_error = "无法写入 Antigravity 插件文件: " + PathToUtf8String(target);
-            return false;
-        }
-        ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
-        ofs.flush();
-        if (!ofs.good())
-        {
-            out_error = "写入 Antigravity 插件文件失败: " + PathToUtf8String(target);
-            return false;
-        }
-        return true;
+        return WriteFileAtomically(target, content, out_error, "无法写入 Antigravity 插件文件: ");
     };
 
     const McpPromptBundle mcpPack = LoadMcpPromptBundle();
@@ -795,41 +862,19 @@ bool WriteTextFileIfChanged(
     const char* errPrefix)
 {
     std::error_code ec;
-    if (!target.parent_path().empty())
-    {
-        std::filesystem::create_directories(target.parent_path(), ec);
-        if (ec)
-        {
-            out_error = std::string(errPrefix) + PathToUtf8String(target.parent_path());
-            return false;
-        }
-    }
     if (std::filesystem::exists(target, ec))
     {
         std::ifstream ifs(target, std::ios::binary);
         if (ifs)
         {
             const std::string existing((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-            if (existing == content)
+            if (NormalizeNewlinesLf(existing) == NormalizeNewlinesLf(content))
             {
                 return true;
             }
         }
     }
-    std::ofstream ofs(target, std::ios::binary | std::ios::trunc);
-    if (!ofs)
-    {
-        out_error = std::string(errPrefix) + PathToUtf8String(target);
-        return false;
-    }
-    ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
-    ofs.flush();
-    if (!ofs.good())
-    {
-        out_error = std::string(errPrefix) + PathToUtf8String(target);
-        return false;
-    }
-    return true;
+    return WriteFileAtomically(target, content, out_error, errPrefix);
 }
 
 }  // namespace

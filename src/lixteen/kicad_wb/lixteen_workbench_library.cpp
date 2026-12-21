@@ -6,7 +6,33 @@
 #include <wx/display.h>
 #include <wx/graphics.h>
 
+#include <chrono>
+
 using namespace lixteen::wb::host_detail;
+
+namespace
+{
+
+struct WorkspaceScanCooldownState
+{
+    const LIXTEEN_WORKBENCH_HOST*         host = nullptr;
+    std::filesystem::path                 userLibRoot;
+    std::filesystem::path                 activeProjDir;
+    std::chrono::steady_clock::time_point lastScanTime{};
+};
+
+WorkspaceScanCooldownState& GetWorkspaceScanCooldownState()
+{
+    static WorkspaceScanCooldownState s_state;
+    return s_state;
+}
+
+void InvalidateWorkspaceScanCooldown()
+{
+    GetWorkspaceScanCooldownState().lastScanTime = {};
+}
+
+}  // namespace
 
 const std::vector<LixteenQuickPartCategory>& LIXTEEN_WORKBENCH_HOST::BuiltinQuickPartCategories()
 {
@@ -221,8 +247,26 @@ std::string LIXTEEN_WORKBENCH_HOST::ResolveGlobalSymbolLibPath(const std::string
 
 void LIXTEEN_WORKBENCH_HOST::RefreshPartsDatabaseWorkspaceScan()
 {
+    const std::filesystem::path userRoot = GetUserLibraryRoot();
+    const std::filesystem::path activeProj =
+        (m_managerFrame && m_managerFrame->IsProjectActive())
+            ? std::filesystem::path(m_managerFrame->Prj().GetProjectPath().wc_str())
+            : std::filesystem::path{};
+
+    auto&      cd  = GetWorkspaceScanCooldownState();
+    const auto now = std::chrono::steady_clock::now();
+    if (m_partsDbLoaded &&
+        cd.host == this &&
+        cd.lastScanTime != std::chrono::steady_clock::time_point{} &&
+        cd.userLibRoot == userRoot &&
+        cd.activeProjDir == activeProj &&
+        (now - cd.lastScanTime) < std::chrono::seconds(3))
+    {
+        return;
+    }
+
     auto& db = GetPartsDatabase();
-    db.ScanGlobalUserLibraries(GetUserLibraryRoot());
+    db.ScanGlobalUserLibraries(userRoot);
     std::vector<std::pair<std::string, std::filesystem::path>> prettyDirs;
 
     if (m_managerFrame && m_managerFrame->IsProjectActive())
@@ -322,6 +366,10 @@ void LIXTEEN_WORKBENCH_HOST::RefreshPartsDatabaseWorkspaceScan()
     }
 
     db.ScanExternalPrettyDirectories(prettyDirs);
+    cd.host          = this;
+    cd.userLibRoot   = userRoot;
+    cd.activeProjDir = activeProj;
+    cd.lastScanTime  = std::chrono::steady_clock::now();
 }
 
 std::string LIXTEEN_WORKBENCH_HOST::ProvisionDatabaseFootprintForActiveProject(
@@ -483,17 +531,17 @@ lixteen::wb::LIXTEEN_PROP_LIB_DOCK_HOST* LIXTEEN_WORKBENCH_HOST::EnsurePropLibDo
         wxAuiPaneInfo& pane = mgr.GetPane(EDA_DRAW_FRAME::PropertiesPaneName());
         if (pane.IsOk())
         {
-            if (host && host->IsLibraryDetached())
+            const wxString wantCap =
+                (host && host->IsLibraryDetached())
+                    ? wxString::FromUTF8("属性")
+                    : wxString::FromUTF8(aTab == lixteen::wb::PropLibDockTab::Library
+                                             ? "元件库 · 属性"
+                                             : "属性 · 元件库");
+            if (pane.caption != wantCap)
             {
-                pane.Caption(wxString::FromUTF8("属性"));
+                pane.Caption(wantCap);
+                aPlayer->Refresh(false);
             }
-            else
-            {
-                pane.Caption(wxString::FromUTF8(aTab == lixteen::wb::PropLibDockTab::Library
-                                                    ? "元件库 · 属性"
-                                                    : "属性 · 元件库"));
-            }
-            mgr.Update();
         }
     });
     if (m_partsStudioDlg && m_partsStudioDlg->IsShown())
@@ -787,6 +835,7 @@ bool LIXTEEN_WORKBENCH_HOST::SetUserLibraryRoot(const std::filesystem::path& aNe
     }
 
     // Reopen SQLite PartsDatabase at the new <LibRoot>/lixteen_parts_db.sqlite
+    InvalidateWorkspaceScanCooldown();
     m_partsDbLoaded = false;
     (void)GetPartsDatabase();
     SyncAndBroadcastLibraryMutation({}, true, false);
@@ -798,6 +847,7 @@ void LIXTEEN_WORKBENCH_HOST::SyncAndBroadcastLibraryMutation(const std::string& 
                                                              bool               aIsSymbolLib,
                                                              bool               aRefreshUi)
 {
+    InvalidateWorkspaceScanCooldown();
     if (PgmOrNull())
     {
         LIBRARY_MANAGER& mgr = Pgm().GetLibraryManager();
@@ -835,7 +885,7 @@ void LIXTEEN_WORKBENCH_HOST::SyncAndBroadcastLibraryMutation(const std::string& 
 
     if (aRefreshUi)
     {
-        GetPartsDatabase().ScanGlobalUserLibraries(GetUserLibraryRoot());
+        GetPartsDatabase().ScanGlobalUserLibraries(GetUserLibraryRoot(), true);
         RefreshAllPartsLibraryViews();
     }
 
@@ -1653,25 +1703,15 @@ bool LIXTEEN_WORKBENCH_HOST::QuerySchematicSymbolPreviewByRefJson(const std::str
     if (!m_managerFrame || aRef.empty() || !m_managerFrame->IsProjectActive())
         return false;
 
-    const int  prevTab   = m_notebook ? m_notebook->GetSelection() : wxNOT_FOUND;
-    const bool wasClosed = (m_managerFrame->Kiway().Player(FRAME_SCH, false) == nullptr);
-    {
-        const ScopedSuppressRecordOpenSheet suppressRec(m_suppressRecordOpenSheetDepth, wasClosed);
-        if (!openOrEnsurePlayer(FRAME_SCH, false))
-            return false;
-    }
+    // Never cold-launch the entire Schematic Editor from a passive PCB inspector click!
+    // Only query live Eeschema when FRAME_SCH is already open; otherwise let the inspector
+    // cleanly fall back to PCB pad nets / cached PartsDB symbol preview.
+    if (!m_managerFrame->Kiway().Player(FRAME_SCH, false))
+        return false;
 
     nlohmann::json req = {{"ref", aRef}};
     std::string    payload = "LIXTEEN_GET_SYMBOL_PREVIEW_BY_REF:" + req.dump();
     m_managerFrame->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK, payload, m_managerFrame);
-
-    if (m_notebook && prevTab != wxNOT_FOUND &&
-        prevTab < static_cast<int>(m_notebook->GetPageCount()) &&
-        m_notebook->GetSelection() != prevTab)
-    {
-        m_notebook->ChangeSelection(static_cast<size_t>(prevTab));
-        OnNotebookPageChanged();
-    }
 
     const nlohmann::json reply = nlohmann::json::parse(payload, nullptr, false);
     if (!reply.is_object() || !reply.value("ok", false))
@@ -2286,6 +2326,7 @@ bool LIXTEEN_WORKBENCH_HOST::GenerateAndRegisterIpc7351Footprint(
     fpRec.disk_mod_path     = written.mod_path;
     fpRec.model_3d_path     = written.step_path;
     (void)GetPartsDatabase().UpsertCustomFootprint(fpRec, nullptr);
+    InvalidateWorkspaceScanCooldown();
     RefreshAllPartsLibraryViews();
 
     aOutFpid     = written.kicad_fpid;
@@ -2445,6 +2486,7 @@ bool LIXTEEN_WORKBENCH_HOST::GenerateAndRegisterTabularSymbol(
     pr.is_user_custom = true;
     pr.sync_source    = "wizard";
     (void)GetPartsDatabase().UpsertCustomPart(pr, nullptr);
+    InvalidateWorkspaceScanCooldown();
     RefreshAllPartsLibraryViews();
     aOutPartId = pr.part_id;
 

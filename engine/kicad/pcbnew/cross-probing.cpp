@@ -530,6 +530,15 @@ std::string FormatProbeItem( BOARD_ITEM* aItem )
 }
 
 
+namespace
+{
+std::unordered_set<const PCB_EDIT_FRAME*>& LixteenPcbCrossSelectFrames()
+{
+    static std::unordered_set<const PCB_EDIT_FRAME*> s_frames;
+    return s_frames;
+}
+}  // namespace
+
 template <typename ItemContainer>
 void collectItemsForSyncParts( ItemContainer& aItems, std::set<wxString>& parts )
 {
@@ -645,6 +654,18 @@ void PCB_EDIT_FRAME::SendSelectItemsToSch( const std::deque<EDA_ITEM*>& aItems,
         else
             Kiway().ExpressMail( FRAME_SCH, aForce ? MAIL_SELECTION_FORCE : MAIL_SELECTION, command,
                                  this );
+
+        LixteenPcbCrossSelectFrames().insert( this );
+    }
+    else if( !m_ProbingSchToPcb && LixteenPcbCrossSelectFrames().erase( this ) > 0 )
+    {
+        // Real-time bidirectional deselect sync: clearing PCB selection immediately clears
+        // the linked schematic highlight/selection as well.
+        std::string clearSelectCmd = "$CLEAR_SELECT:";
+        if( Kiface().IsSingle() )
+            SendCommand( MSG_TO_SCH, clearSelectCmd );
+        else
+            Kiway().ExpressMail( FRAME_SCH, MAIL_SELECTION, clearSelectCmd, this );
     }
 
     KIGFX::VIEW*            view = m_toolManager ? m_toolManager->GetView() : nullptr;
@@ -1048,6 +1069,21 @@ void PCB_EDIT_FRAME::KiwayMailIn( KIWAY_MAIL_EVENT& mail )
 
     case MAIL_SELECTION_FORCE:
     {
+        if( payload == "$CLEAR_SELECT:" )
+        {
+            LixteenPcbCrossSelectFrames().erase( this );
+            m_ProbingSchToPcb = true;
+            if( GetToolManager() )
+                GetToolManager()->RunAction( ACTIONS::selectionClear, true );
+            lixteen::wb::LixteenStopTargetBeacon( this, false );
+            Sync3DViewerFromPcbItems( this, {}, {}, false );
+            if( GetCanvas() )
+                GetCanvas()->Refresh();
+            m_ProbingSchToPcb = false;
+            EmitLixteenPcbLinkContext( this );
+            break;
+        }
+
         // $SELECT: <mode 0 - only footprints, 1 - with connections>,<spec1>,<spec2>,<spec3>
         std::string prefix = "$SELECT: ";
 
@@ -1091,6 +1127,11 @@ void PCB_EDIT_FRAME::KiwayMailIn( KIWAY_MAIL_EVENT& mail )
             Sync3DViewerFromPcbItems( this, items, {}, true );
 
             m_ProbingSchToPcb = false;
+
+            if( !items.empty() )
+                LixteenPcbCrossSelectFrames().insert( this );
+            else
+                LixteenPcbCrossSelectFrames().erase( this );
 
             if( GetPcbNewSettings()->m_CrossProbing.flash_selection )
             {

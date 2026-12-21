@@ -54,6 +54,7 @@ bool LIXTEEN_WORKBENCH_HOST::restoreLeftHostedExtraPane(const std::string& aKey)
     }
     wxWindow* win        = rec.window.get();
     wxWindow* origParent = rec.originalParent.get();
+    wxWindow* placeholder = rec.placeholder.get();
     if (!m_appClosing && win && !win->IsBeingDeleted() &&
         origParent && !origParent->IsBeingDeleted() &&
         win->GetParent() != origParent)
@@ -68,6 +69,10 @@ bool LIXTEEN_WORKBENCH_HOST::restoreLeftHostedExtraPane(const std::string& aKey)
         {
             pane.window = win;
         }
+    }
+    if (placeholder && !placeholder->IsBeingDeleted())
+    {
+        placeholder->Destroy();
     }
     return true;
 }
@@ -637,7 +642,12 @@ bool LIXTEEN_WORKBENCH_HOST::MovePaneToLeftSingleTab(const std::string& aKey, bo
     rec.originalPaneName = resolved.paneName;
     rec.window           = pane.window;
 
-    // Dock & hide its original AUI slot cleanly before reparenting into Left single host
+    // Swap original AUI slot to a hidden 0x0 placeholder BEFORE reparenting rec.window
+    // into LeftDockHost, so subsequent originalAui->Update() calls NEVER hide rec.window!
+    wxWindow* placeholder = new wxWindow(rec.originalParent, wxID_ANY, wxDefaultPosition, wxSize(0, 0), wxNO_BORDER);
+    placeholder->Hide();
+    rec.placeholder = placeholder;
+    pane.window     = placeholder;
     pane.Dock().Show(false);
     resolved.aui->Update();
 
@@ -648,6 +658,9 @@ bool LIXTEEN_WORKBENCH_HOST::MovePaneToLeftSingleTab(const std::string& aKey, bo
                                        GetFriendlyTitleForKey(rec.storageKey),
                                        rec.window, aActivate))
     {
+        pane.window = rec.window;
+        if (!placeholder->IsBeingDeleted())
+            placeholder->Destroy();
         pane.Show(true);
         resolved.aui->Update();
         return false;

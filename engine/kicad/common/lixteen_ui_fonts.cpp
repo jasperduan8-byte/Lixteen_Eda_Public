@@ -16,6 +16,7 @@
 #include <wx/textctrl.h>
 #include <wx/treectrl.h>
 #include <wx/window.h>
+#include <wx/wupdlock.h>
 
 #ifdef __WXMSW__
 #include <wx/msw/wrapwin.h>
@@ -24,6 +25,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <iterator>
 #include <mutex>
@@ -406,6 +408,74 @@ void RegisterWindowFontOverride( wxWindow* aWin, double aDeltaPt, wxFontWeight a
         } );
     }
 }
+wxFont MakeCachedUiFont( double aTargetPt, wxFontWeight aWeight, wxFontStyle aStyle )
+{
+    LixteenEnsurePrivateUiFontsLoaded();
+    const double clampedPt = std::max( 8.0, aTargetPt );
+    const int    ptTenths  = std::clamp( static_cast<int>( std::lround( clampedPt * 10.0 ) ), 80, 400 );
+    const bool   useNativeMedium =
+        g_roundedMediumLoaded.load( std::memory_order_acquire ) &&
+        ( aWeight == wxFONTWEIGHT_MEDIUM || aWeight == wxFONTWEIGHT_SEMIBOLD );
+    const wxFontWeight effectiveWeight = useNativeMedium ? wxFONTWEIGHT_NORMAL : aWeight;
+    const unsigned int faceFlags =
+        ( g_roundedUiLoaded.load( std::memory_order_acquire ) ? 1u : 0u ) |
+        ( g_roundedMediumLoaded.load( std::memory_order_acquire ) ? 2u : 0u ) |
+        ( g_sarasaUiLoaded.load( std::memory_order_acquire ) ? 4u : 0u ) |
+        ( useNativeMedium ? 8u : 0u );
+
+    const std::uint64_t cacheKey =
+        ( static_cast<std::uint64_t>( ptTenths ) ) |
+        ( static_cast<std::uint64_t>( static_cast<unsigned int>( effectiveWeight ) & 0xFFFFu ) << 12 ) |
+        ( static_cast<std::uint64_t>( static_cast<unsigned int>( aStyle ) & 0xFFu ) << 28 ) |
+        ( static_cast<std::uint64_t>( faceFlags ) << 36 );
+
+    // Lock-free thread-local fast cache (GUI thread avoids mutex acquisition on every paint!)
+    thread_local std::unordered_map<std::uint64_t, wxFont> tl_fontCache;
+    if( auto it = tl_fontCache.find( cacheKey ); it != tl_fontCache.end() && it->second.IsOk() )
+    {
+        return it->second;
+    }
+
+    const wxString face = useNativeMedium ? LixteenGetUiMediumFontFaceName() : LixteenGetUiFontFaceName();
+    wxFont f( wxFontInfo( static_cast<double>( ptTenths ) / 10.0 )
+                  .Family( wxFONTFAMILY_SWISS )
+                  .Weight( effectiveWeight ) );
+    if( aStyle != wxFONTSTYLE_NORMAL )
+    {
+        f.SetStyle( aStyle );
+    }
+    if( !face.IsEmpty() )
+    {
+        f.SetFaceName( face );
+    }
+    ApplySmoothAntialiasedQuality( f );
+
+    if( tl_fontCache.size() > 256 )
+    {
+        tl_fontCache.clear();
+    }
+    tl_fontCache.emplace( cacheKey, f );
+    return f;
+}
+
+bool FontAlreadyMatches( const wxFont& aCur, const wxFont& aTarget )
+{
+    if( !aCur.IsOk() || !aTarget.IsOk() )
+        return false;
+    if( aCur.GetWeight() != aTarget.GetWeight() || aCur.GetStyle() != aTarget.GetStyle() )
+        return false;
+    if( std::abs( aCur.GetFractionalPointSize() - aTarget.GetFractionalPointSize() ) >= 0.05 )
+        return false;
+    if( aCur.GetFaceName().CmpNoCase( aTarget.GetFaceName() ) != 0 )
+        return false;
+#ifdef __WXMSW__
+    const wxNativeFontInfo* curInfo = aCur.GetNativeFontInfo();
+    const wxNativeFontInfo* tgtInfo = aTarget.GetNativeFontInfo();
+    if( curInfo && tgtInfo && curInfo->lf.lfQuality != tgtInfo->lf.lfQuality )
+        return false;
+#endif
+    return true;
+}
 }  // namespace
 
 double LixteenGetFontRoleDeltaPt( LIXTEEN_FONT_ROLE aRole )
@@ -443,21 +513,14 @@ wxFontWeight LixteenGetFontRoleDefaultWeight( LIXTEEN_FONT_ROLE aRole )
 
 wxFont LixteenMakeUiFont( wxFontWeight aWeight, double aDeltaPt )
 {
-    LixteenEnsurePrivateUiFontsLoaded();
     const double targetPt = std::max( 8.5, LixteenGetUiBaseFontPt() + aDeltaPt );
-    const bool   useNativeMedium =
-        g_roundedMediumLoaded.load( std::memory_order_acquire ) &&
-        ( aWeight == wxFONTWEIGHT_MEDIUM || aWeight == wxFONTWEIGHT_SEMIBOLD );
-    const wxFontWeight effectiveWeight = useNativeMedium ? wxFONTWEIGHT_NORMAL : aWeight;
-    const wxString     face = useNativeMedium ? LixteenGetUiMediumFontFaceName() : LixteenGetUiFontFaceName();
+    return MakeCachedUiFont( targetPt, aWeight, wxFONTSTYLE_NORMAL );
+}
 
-    wxFont f( wxFontInfo( targetPt ).Family( wxFONTFAMILY_SWISS ).Weight( effectiveWeight ) );
-    if( !face.IsEmpty() )
-    {
-        f.SetFaceName( face );
-    }
-    ApplySmoothAntialiasedQuality( f );
-    return f;
+wxFont LixteenMakeUiFontForBasePt( double aBasePt, wxFontWeight aWeight, double aDeltaPt )
+{
+    const double targetPt = std::max( 8.0, aBasePt + aDeltaPt );
+    return MakeCachedUiFont( targetPt, aWeight, wxFONTSTYLE_NORMAL );
 }
 
 wxFont LixteenScaleFontForMemoryDC( const wxWindow* aWin, const wxDC& aMemDc, const wxFont& aFont )
@@ -468,9 +531,36 @@ wxFont LixteenScaleFontForMemoryDC( const wxWindow* aWin, const wxDC& aMemDc, co
     const int dcDpi  = aMemDc.GetPPI().y;
     if( winDpi > 0 && dcDpi > 0 && winDpi != dcDpi )
     {
-        wxFont       scaled( aFont );
-        const double ratio = static_cast<double>( winDpi ) / static_cast<double>( dcDpi );
-        scaled.SetFractionalPointSize( aFont.GetFractionalPointSize() * ratio );
+        // Cache DPI-compensated wxFont per (face, scaledPtTenths, weight, style, underlined)
+        // so high-DPI (125%..200%) paint hot paths do ZERO per-frame CreateFontIndirectW calls.
+        const double ratio        = static_cast<double>( winDpi ) / static_cast<double>( dcDpi );
+        const double scaledPt     = std::max( 6.0, aFont.GetFractionalPointSize() * ratio );
+        const int    scaledTenths = std::clamp( static_cast<int>( std::lround( scaledPt * 10.0 ) ), 60, 600 );
+        const wxString face       = aFont.GetFaceName();
+        std::uint64_t  h          = 14695981039346656037ULL;
+        for( wxUniChar ch : face )
+        {
+            h ^= static_cast<std::uint64_t>( ch.GetValue() );
+            h *= 1099511628211ULL;
+        }
+        h ^= ( static_cast<std::uint64_t>( scaledTenths ) << 1 ) ^
+             ( static_cast<std::uint64_t>( static_cast<unsigned int>( aFont.GetWeight() ) ) << 13 ) ^
+             ( static_cast<std::uint64_t>( static_cast<unsigned int>( aFont.GetStyle() ) ) << 29 ) ^
+             ( static_cast<std::uint64_t>( aFont.GetUnderlined() ? 1u : 0u ) << 37 );
+
+        thread_local std::unordered_map<std::uint64_t, wxFont> tl_scaledCache;
+        if( auto it = tl_scaledCache.find( h ); it != tl_scaledCache.end() && it->second.IsOk() )
+        {
+            return it->second;
+        }
+
+        wxFont scaled( aFont );
+        scaled.SetFractionalPointSize( static_cast<double>( scaledTenths ) / 10.0 );
+        if( tl_scaledCache.size() > 256 )
+        {
+            tl_scaledCache.clear();
+        }
+        tl_scaledCache.emplace( h, scaled );
         return scaled;
     }
     return aFont;
@@ -514,6 +604,8 @@ void LixteenApplyUiFontToWindowTree( wxWindow* aRoot )
 {
     if( !aRoot )
         return;
+
+    wxWindowUpdateLocker freezeGuard( aRoot );
 
     auto&          overrides = GetWindowFontOverrides();
     const double   basePt    = LixteenGetUiBaseFontPt();
@@ -614,40 +706,47 @@ void LixteenApplyUiFontToWindowTree( wxWindow* aRoot )
                 deltaPt = std::clamp( curPt - 9.5, 0.5, 3.0 );
             }
 
-            RegisterWindowFontOverride( aWin, deltaPt, wxFONTWEIGHT_INVALID );
+            if( std::abs( deltaPt - ( -0.5 ) ) >= 0.01 )
+            {
+                RegisterWindowFontOverride( aWin, deltaPt, wxFONTWEIGHT_INVALID );
+            }
         }
 
         const wxFontStyle st = cur.IsOk() ? cur.GetStyle() : wxFONTSTYLE_NORMAL;
-        const bool useMed =
-            hasNativeMedium && ( wt == wxFONTWEIGHT_MEDIUM || wt == wxFONTWEIGHT_SEMIBOLD );
-        const wxFontWeight effWt   = useMed ? wxFONTWEIGHT_NORMAL : wt;
-        const wxString&    effFace = useMed ? medFace : face;
-        wxFont updated( wxFontInfo( std::max( 8.0, basePt + deltaPt ) )
-                            .Family( wxFONTFAMILY_SWISS )
-                            .Weight( effWt ) );
-        updated.SetStyle( st );
-        if( !effFace.IsEmpty() )
+        const wxFont updated = MakeCachedUiFont( std::max( 8.0, basePt + deltaPt ), wt, st );
+        const bool   changed = !FontAlreadyMatches( cur, updated );
+        if( changed )
         {
-            updated.SetFaceName( effFace );
+            aWin->SetFont( updated );
         }
-        ApplySmoothAntialiasedQuality( updated );
-        aWin->SetFont( updated );
 
         if( wxGrid* grid = wxDynamicCast( aWin, wxGrid ) )
         {
-            wxFont hdrFont = LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_SEMIBOLD );
-            grid->SetDefaultCellFont( updated );
-            grid->SetLabelFont( hdrFont );
             const int rowH = grid->FromDIP( LixteenScaleUiDip( 28 ) );
             const int colH = grid->FromDIP( LixteenScaleUiDip( 26 ) );
-            grid->SetDefaultRowSize( rowH, true );
-            grid->SetColLabelSize( colH );
+            if( changed || grid->GetDefaultRowSize() != rowH || grid->GetColLabelSize() != colH )
+            {
+                wxFont hdrFont = LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_SEMIBOLD );
+                grid->SetDefaultCellFont( updated );
+                grid->SetLabelFont( hdrFont );
+                grid->SetDefaultRowSize( rowH, true );
+                grid->SetColLabelSize( colH );
+                aWin->InvalidateBestSize();
+            }
         }
         else if( wxStatusBar* sb = wxDynamicCast( aWin, wxStatusBar ) )
         {
-            sb->SetMinHeight( sb->FromDIP( LixteenScaleUiDip( 26 ) ) );
+            const int minH = sb->FromDIP( LixteenScaleUiDip( 26 ) );
+            if( changed || sb->GetMinSize().y != minH )
+            {
+                sb->SetMinHeight( minH );
+                aWin->InvalidateBestSize();
+            }
         }
-        aWin->InvalidateBestSize();
+        else if( changed )
+        {
+            aWin->InvalidateBestSize();
+        }
 
         for( wxWindow* child : aWin->GetChildren() )
         {

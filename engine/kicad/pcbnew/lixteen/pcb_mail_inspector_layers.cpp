@@ -161,6 +161,11 @@ struct LixteenBoardSummaryCache
     uint64_t                              revision     = 0;
     std::chrono::steady_clock::time_point builtAt{};
     nlohmann::json                        summary;
+    bool                                  hasBoardBox  = false;
+    double                                bMinX        = 0.0;
+    double                                bMinY        = 0.0;
+    double                                bMaxX        = 0.0;
+    double                                bMaxY        = 0.0;
     bool                                  valid        = false;
 };
 
@@ -577,45 +582,124 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                 }
 
                 // Build prioritized board nets list (GND & power rails first, then alphabetically up to 80)
-                std::vector<std::pair<int, std::string>> powerNets, otherNets;
-                for( const auto& kv : GetBoard()->GetNetInfo().NetsByNetcode() )
+                // Cached by (BOARD*, netCount) so 2,600+ nets aren't copied & sorted 3x/sec while idle.
+                struct PrioritizedNetsCache
                 {
-                    NETINFO_ITEM* ni = kv.second;
-                    if( !ni || ni->GetNetCode() <= 0 ) continue;
-                    std::string nn = toUtf8( ni->GetShortNetname() );
-                    if( nn.empty() ) continue;
-                    std::string up = nn;
-                    std::transform( up.begin(), up.end(), up.begin(), []( unsigned char c ) { return static_cast<char>( std::toupper( c ) ); } );
-                    if( up == "GND" || up.find( "GND" ) != std::string::npos || up.find( "VCC" ) != std::string::npos
-                        || up.find( "VDD" ) != std::string::npos || up.find( "3V3" ) != std::string::npos
-                        || up.find( "5V" ) != std::string::npos || up.find( "12V" ) != std::string::npos
-                        || up.find( "VBUS" ) != std::string::npos || up.find( "VBAT" ) != std::string::npos )
-                    {
-                        powerNets.emplace_back( ni->GetNetCode(), std::move( nn ) );
-                    }
-                    else
-                    {
-                        otherNets.emplace_back( ni->GetNetCode(), std::move( nn ) );
-                    }
-                }
-                auto netCmp = []( const auto& a, const auto& b )
-                {
-                    if( a.second == "GND" ) return true;
-                    if( b.second == "GND" ) return false;
-                    return a.second < b.second;
+                    const BOARD*   brd      = nullptr;
+                    unsigned       netCount = 0;
+                    nlohmann::json arr      = nlohmann::json::array();
                 };
-                std::sort( powerNets.begin(), powerNets.end(), netCmp );
-                std::sort( otherNets.begin(), otherNets.end(), netCmp );
-                nlohmann::json netsArr = nlohmann::json::array();
-                for( const auto& p : powerNets )
+                static PrioritizedNetsCache s_prioNetsCache;
+                const unsigned curPrioNetCount = GetBoard()->GetNetInfo().GetNetCount();
+                if( s_prioNetsCache.brd != GetBoard() || s_prioNetsCache.netCount != curPrioNetCount )
                 {
-                    netsArr.push_back( { { "code", p.first }, { "name", p.second } } );
-                    if( netsArr.size() >= 80 ) break;
+                    std::vector<std::pair<int, std::string>> powerNets, otherNets;
+                    for( const auto& kv : GetBoard()->GetNetInfo().NetsByNetcode() )
+                    {
+                        NETINFO_ITEM* ni = kv.second;
+                        if( !ni || ni->GetNetCode() <= 0 ) continue;
+                        std::string nn = toUtf8( ni->GetShortNetname() );
+                        if( nn.empty() ) continue;
+                        std::string up = nn;
+                        std::transform( up.begin(), up.end(), up.begin(), []( unsigned char c ) { return static_cast<char>( std::toupper( c ) ); } );
+                        if( up == "GND" || up.find( "GND" ) != std::string::npos || up.find( "VCC" ) != std::string::npos
+                            || up.find( "VDD" ) != std::string::npos || up.find( "3V3" ) != std::string::npos
+                            || up.find( "5V" ) != std::string::npos || up.find( "12V" ) != std::string::npos
+                            || up.find( "VBUS" ) != std::string::npos || up.find( "VBAT" ) != std::string::npos )
+                        {
+                            powerNets.emplace_back( ni->GetNetCode(), std::move( nn ) );
+                        }
+                        else
+                        {
+                            otherNets.emplace_back( ni->GetNetCode(), std::move( nn ) );
+                        }
+                    }
+                    auto netCmp = []( const auto& a, const auto& b )
+                    {
+                        if( a.second == "GND" ) return true;
+                        if( b.second == "GND" ) return false;
+                        return a.second < b.second;
+                    };
+                    std::sort( powerNets.begin(), powerNets.end(), netCmp );
+                    std::sort( otherNets.begin(), otherNets.end(), netCmp );
+                    nlohmann::json builtArr = nlohmann::json::array();
+                    for( const auto& p : powerNets )
+                    {
+                        builtArr.push_back( { { "code", p.first }, { "name", p.second } } );
+                        if( builtArr.size() >= 80 ) break;
+                    }
+                    for( const auto& p : otherNets )
+                    {
+                        if( builtArr.size() >= 80 ) break;
+                        builtArr.push_back( { { "code", p.first }, { "name", p.second } } );
+                    }
+                    s_prioNetsCache.brd      = GetBoard();
+                    s_prioNetsCache.netCount = curPrioNetCount;
+                    s_prioNetsCache.arr      = std::move( builtArr );
                 }
-                for( const auto& p : otherNets )
+                nlohmann::json netsArr = s_prioNetsCache.arr;
+
+                nlohmann::json viaPresetsArr = nlohmann::json::array();
                 {
-                    if( netsArr.size() >= 80 ) break;
-                    netsArr.push_back( { { "code", p.first }, { "name", p.second } } );
+                    struct ViaPresetRow
+                    {
+                        double      dMm;
+                        double      hMm;
+                        std::string label;
+                        bool        fromRule;
+                        bool        builtinJlc;
+                    };
+                    std::vector<ViaPresetRow> rows = {
+                        { 0.5080, 0.3048, "12-20", false, true },
+                        { 0.4064, 0.2540, "10-16", false, true },
+                        { 0.3048, 0.2032, "8-12",  false, true },
+                    };
+                    const BOARD_DESIGN_SETTINGS& bds = GetBoard()->GetDesignSettings();
+                    for( size_t vi = 1; vi < bds.m_ViasDimensionsList.size(); ++vi )
+                    {
+                        const auto& vd = bds.m_ViasDimensionsList[vi];
+                        if( vd.m_Diameter <= 0 || vd.m_Drill <= 0 )
+                            continue;
+                        const double dMm = pcbIUScale.IUTomm( vd.m_Diameter );
+                        const double hMm = pcbIUScale.IUTomm( vd.m_Drill );
+                        bool matched = false;
+                        for( auto& row : rows )
+                        {
+                            if( std::abs( row.dMm - dMm ) <= 0.008 && std::abs( row.hMm - hMm ) <= 0.008 )
+                            {
+                                row.fromRule = true;
+                                matched      = true;
+                                break;
+                            }
+                        }
+                        if( !matched )
+                        {
+                            const double hMil = hMm / 0.0254;
+                            const double dMil = dMm / 0.0254;
+                            char lblBuf[48]{};
+                            if( std::abs( hMil - std::round( hMil ) ) < 0.15
+                                && std::abs( dMil - std::round( dMil ) ) < 0.15 )
+                            {
+                                std::snprintf( lblBuf, sizeof( lblBuf ), "%.0f-%.0f",
+                                               std::round( hMil ), std::round( dMil ) );
+                            }
+                            else
+                            {
+                                std::snprintf( lblBuf, sizeof( lblBuf ), "%.2f/%.2f", hMm, dMm );
+                            }
+                            rows.push_back( { dMm, hMm, lblBuf, true, false } );
+                        }
+                    }
+                    for( const auto& row : rows )
+                    {
+                        viaPresetsArr.push_back( {
+                            { "diameter_mm", row.dMm },
+                            { "drill_mm", row.hMm },
+                            { "label", row.label },
+                            { "source", row.fromRule ? "rule" : "builtin" },
+                            { "builtin_jlc", row.builtinJlc },
+                        } );
+                    }
                 }
 
                 reply["draw_preset"] = {
@@ -643,6 +727,7 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                     { "via_diameter_mm", dps.viaDiamMm },
                     { "via_drill_mm", dps.viaDrillMm },
                     { "via_type", dps.viaType },
+                    { "preset_vias", std::move( viaPresetsArr ) },
                     { "active_layer_id", static_cast<int>( GetActiveLayer() ) },
                     { "copper_layers", std::move( cuLayers ) },
                     { "board_nets", std::move( netsArr ) },
@@ -670,12 +755,32 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                     {
                         netName  = toUtf8( ni->GetShortNetname() );
                         netClass = ni->GetNetClass() ? toUtf8( ni->GetNetClass()->GetName() ) : std::string();
-                        const int ncode = ni->GetNetCode();
-                        for( const PCB_TRACK* tr : GetBoard()->Tracks() )
+                        const int    ncode      = ni->GetNetCode();
+                        const size_t trackCount = GetBoard()->Tracks().size();
+                        struct RouteNetLenCache
                         {
-                            if( tr && tr->Type() != PCB_VIA_T && tr->GetNetCode() == ncode )
-                                lengthMm += pcbIUScale.IUTomm( tr->GetLength() );
+                            const BOARD* brd        = nullptr;
+                            int          netCode    = -1;
+                            size_t       trackCount = 0;
+                            double       baseLenMm  = 0.0;
+                        };
+                        static RouteNetLenCache s_routeLenCache;
+                        if( s_routeLenCache.brd != GetBoard()
+                            || s_routeLenCache.netCode != ncode
+                            || s_routeLenCache.trackCount != trackCount )
+                        {
+                            double baseMm = 0.0;
+                            for( const PCB_TRACK* tr : GetBoard()->Tracks() )
+                            {
+                                if( tr && tr->Type() != PCB_VIA_T && tr->GetNetCode() == ncode )
+                                    baseMm += pcbIUScale.IUTomm( tr->GetLength() );
+                            }
+                            s_routeLenCache.brd        = GetBoard();
+                            s_routeLenCache.netCode    = ncode;
+                            s_routeLenCache.trackCount = trackCount;
+                            s_routeLenCache.baseLenMm  = baseMm;
                         }
+                        lengthMm = s_routeLenCache.baseLenMm;
                         if( pr->Placer() )
                         {
                             PNS::ITEM_SET liveTraces = pr->Placer()->Traces();
@@ -777,6 +882,68 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                 const int curDiffGap  = inProg ? rsz.DiffPairGap() : bds.GetCurrentDiffPairGap();
                 const int curDiffVGap = inProg ? rsz.EffectiveDiffPairViaGap() : bds.GetCurrentDiffPairViaGap();
 
+                nlohmann::json viaPresets = nlohmann::json::array();
+                {
+                    struct ViaPresetRow
+                    {
+                        double      dMm;
+                        double      hMm;
+                        std::string label;
+                        bool        fromRule;
+                        bool        builtinJlc;
+                    };
+                    std::vector<ViaPresetRow> rows = {
+                        { 0.5080, 0.3048, "12-20", false, true },
+                        { 0.4064, 0.2540, "10-16", false, true },
+                        { 0.3048, 0.2032, "8-12",  false, true },
+                    };
+                    for( size_t vi = 1; vi < bds.m_ViasDimensionsList.size(); ++vi )
+                    {
+                        const auto& vd = bds.m_ViasDimensionsList[vi];
+                        if( vd.m_Diameter <= 0 || vd.m_Drill <= 0 )
+                            continue;
+                        const double dMm = pcbIUScale.IUTomm( vd.m_Diameter );
+                        const double hMm = pcbIUScale.IUTomm( vd.m_Drill );
+                        bool matched = false;
+                        for( auto& row : rows )
+                        {
+                            if( std::abs( row.dMm - dMm ) <= 0.008 && std::abs( row.hMm - hMm ) <= 0.008 )
+                            {
+                                row.fromRule = true;
+                                matched      = true;
+                                break;
+                            }
+                        }
+                        if( !matched )
+                        {
+                            const double hMil = hMm / 0.0254;
+                            const double dMil = dMm / 0.0254;
+                            char lblBuf[48]{};
+                            if( std::abs( hMil - std::round( hMil ) ) < 0.15
+                                && std::abs( dMil - std::round( dMil ) ) < 0.15 )
+                            {
+                                std::snprintf( lblBuf, sizeof( lblBuf ), "%.0f-%.0f",
+                                               std::round( hMil ), std::round( dMil ) );
+                            }
+                            else
+                            {
+                                std::snprintf( lblBuf, sizeof( lblBuf ), "%.2f/%.2f", hMm, dMm );
+                            }
+                            rows.push_back( { dMm, hMm, lblBuf, true, false } );
+                        }
+                    }
+                    for( const auto& row : rows )
+                    {
+                        viaPresets.push_back( {
+                            { "diameter_mm", row.dMm },
+                            { "drill_mm", row.hMm },
+                            { "label", row.label },
+                            { "source", row.fromRule ? "rule" : "builtin" },
+                            { "builtin_jlc", row.builtinJlc },
+                        } );
+                    }
+                }
+
                 nlohmann::json diffPresets = nlohmann::json::array();
                 for( size_t di = 1; di < bds.m_DiffPairDimensionsList.size(); ++di )
                 {
@@ -791,19 +958,50 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                     }
                 }
 
-                // Real-time stackup impedance estimation (Z0 for single-ended, Zdiff for diff-pair)
+                // Real-time stackup impedance estimation (cached across unchanged layer/width/stackup)
                 double zOhm = 0.0;
                 {
-                    const lixteen::pcb::StackupSnapshot snap = PANEL_SETUP_BOARD_STACKUP::BuildSnapshotFromBoard( GetBoard() );
-                    const std::string lyrKey = toUtf8( GetBoard()->GetLayerName( activeLyr ) );
-                    lixteen::pcb::ImpedanceGeometryParams gp;
-                    gp.copper_layer_index = lixteen::pcb::ResolveCopperLayerIndexByName( snap, lyrKey );
-                    gp.is_differential    = isDiff;
-                    gp.width_mm           = std::max( 0.025, pcbIUScale.IUTomm( isDiff ? curDiffW : curTrackW ) );
-                    gp.diff_gap_mm        = std::max( 0.025, pcbIUScale.IUTomm( curDiffGap ) );
-                    const auto impRes = lixteen::pcb::AnalyzeTraceImpedance( snap, gp );
-                    if( impRes.valid )
-                        zOhm = isDiff ? impRes.zdiff_ohms : impRes.z0_ohms;
+                    struct RouteImpedanceCache
+                    {
+                        const BOARD* brd      = nullptr;
+                        int          cuCount  = 0;
+                        int          thickIU  = 0;
+                        int          layerId  = -1;
+                        bool         isDiff   = false;
+                        int          widthIU  = 0;
+                        int          gapIU    = 0;
+                        double       zOhm     = 0.0;
+                    };
+                    static RouteImpedanceCache s_impCache;
+                    const int effWidthIU = isDiff ? curDiffW : curTrackW;
+                    const int cuCnt      = GetBoard()->GetCopperLayerCount();
+                    const int thickIU    = bds.GetBoardThickness();
+                    if( s_impCache.brd != GetBoard()
+                        || s_impCache.cuCount != cuCnt
+                        || s_impCache.thickIU != thickIU
+                        || s_impCache.layerId != static_cast<int>( activeLyr )
+                        || s_impCache.isDiff != isDiff
+                        || s_impCache.widthIU != effWidthIU
+                        || s_impCache.gapIU != curDiffGap )
+                    {
+                        const lixteen::pcb::StackupSnapshot snap = PANEL_SETUP_BOARD_STACKUP::BuildSnapshotFromBoard( GetBoard() );
+                        const std::string lyrKey = toUtf8( GetBoard()->GetLayerName( activeLyr ) );
+                        lixteen::pcb::ImpedanceGeometryParams gp;
+                        gp.copper_layer_index = lixteen::pcb::ResolveCopperLayerIndexByName( snap, lyrKey );
+                        gp.is_differential    = isDiff;
+                        gp.width_mm           = std::max( 0.025, pcbIUScale.IUTomm( effWidthIU ) );
+                        gp.diff_gap_mm        = std::max( 0.025, pcbIUScale.IUTomm( curDiffGap ) );
+                        const auto impRes     = lixteen::pcb::AnalyzeTraceImpedance( snap, gp );
+                        s_impCache.brd        = GetBoard();
+                        s_impCache.cuCount    = cuCnt;
+                        s_impCache.thickIU    = thickIU;
+                        s_impCache.layerId    = static_cast<int>( activeLyr );
+                        s_impCache.isDiff     = isDiff;
+                        s_impCache.widthIU    = effWidthIU;
+                        s_impCache.gapIU      = curDiffGap;
+                        s_impCache.zOhm       = impRes.valid ? ( isDiff ? impRes.zdiff_ohms : impRes.z0_ohms ) : 0.0;
+                    }
+                    zOhm = s_impCache.zOhm;
                 }
 
                 reply["routing"] = {
@@ -826,6 +1024,7 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                     { "via_drill_mm", pcbIUScale.IUTomm( curViaH ) },
                     { "via_type", viaTypeStr },
                     { "preset_widths_mm", std::move( widthPresets ) },
+                    { "preset_vias", std::move( viaPresets ) },
                     { "diff_presets", std::move( diffPresets ) },
                     { "mode", modeStr },
                     { "corner_mode", cornerStr },
@@ -1165,6 +1364,9 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                 s_summaryCache.revision     = g_lixteenBoardSummaryRevision;
                 s_summaryCache.builtAt      = nowTp;
                 s_summaryCache.summary      = reply["board_summary"];
+                s_summaryCache.hasBoardBox  = LixteenGetBoardContentBoxMm(
+                        s_summaryCache.bMinX, s_summaryCache.bMinY,
+                        s_summaryCache.bMaxX, s_summaryCache.bMaxY );
                 s_summaryCache.valid        = true;
                 }
 
@@ -1177,8 +1379,11 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                     const auto         tbMetrics = lixteen::sch::ComputeTitleBlockLayoutMetrics(
                             pi.GetWidthMM(), pi.GetHeightMM(), tbDefs.config );
 
-                    double bMinX = 0.0, bMinY = 0.0, bMaxX = 0.0, bMaxY = 0.0;
-                    const bool hasBoard = LixteenGetBoardContentBoxMm( bMinX, bMinY, bMaxX, bMaxY );
+                    const bool   hasBoard = s_summaryCache.hasBoardBox;
+                    const double bMinX    = s_summaryCache.bMinX;
+                    const double bMinY    = s_summaryCache.bMinY;
+                    const double bMaxX    = s_summaryCache.bMaxX;
+                    const double bMaxY    = s_summaryCache.bMaxY;
                     const auto colInfo  = lixteen::sch::EvaluateBoardFrameCollision(
                             pi.GetWidthMM(), pi.GetHeightMM(), tbDefs.config, hasBoard,
                             bMinX, bMinY, bMaxX, bMaxY, showFrame );
@@ -1616,8 +1821,30 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                         }
                         reply["fields"] = std::move( fieldsArr );
 
-                        // Export authentic embedded board footprint geometry (pads + silk lines)
-                        // so externally imported boards render real pad previews with zero missing-mod errors.
+                        // Export authentic embedded board footprint geometry (pads + silk lines), cached per selected footprint state.
+                        struct LiveFpGeomCache
+                        {
+                            const FOOTPRINT* fp       = nullptr;
+                            KIID             uuid;
+                            std::string      fpid;
+                            size_t           padCnt   = 0;
+                            size_t           gfxCnt   = 0;
+                            bool             flipped  = false;
+                            nlohmann::json   preview;
+                        };
+                        static LiveFpGeomCache s_fpGeomCache;
+                        const bool curFpFlipped = ( singleFp->GetLayer() == B_Cu );
+                        if( s_fpGeomCache.fp == singleFp
+                            && s_fpGeomCache.uuid == singleFp->m_Uuid
+                            && s_fpGeomCache.fpid == fpFull
+                            && s_fpGeomCache.padCnt == singleFp->Pads().size()
+                            && s_fpGeomCache.gfxCnt == singleFp->GraphicalItems().size()
+                            && s_fpGeomCache.flipped == curFpFlipped
+                            && s_fpGeomCache.preview.is_object() )
+                        {
+                            reply["live_fp_preview"] = s_fpGeomCache.preview;
+                        }
+                        else
                         {
                             const VECTOR2I fpOrg = singleFp->GetPosition();
                             const double fpRad = -singleFp->GetOrientation().AsRadians();
@@ -1702,7 +1929,13 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                             }
 
                             const BOX2I fpBox = singleFp->GetBoundingBox( false );
-                            reply["live_fp_preview"] = {
+                            s_fpGeomCache.fp      = singleFp;
+                            s_fpGeomCache.uuid    = singleFp->m_Uuid;
+                            s_fpGeomCache.fpid    = fpFull;
+                            s_fpGeomCache.padCnt  = singleFp->Pads().size();
+                            s_fpGeomCache.gfxCnt  = singleFp->GraphicalItems().size();
+                            s_fpGeomCache.flipped = curFpFlipped;
+                            s_fpGeomCache.preview = {
                                 { "pads", std::move( padsArr ) },
                                 { "silk", std::move( silkArr ) },
                                 { "body_w_mm", pcbIUScale.IUTomm( fpBox.GetWidth() ) },
@@ -1710,6 +1943,7 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                                 { "smd_count", smdCnt },
                                 { "tht_count", thtCnt },
                             };
+                            reply["live_fp_preview"] = s_fpGeomCache.preview;
                         }
                     }
                 }
@@ -3270,6 +3504,55 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                 {
                     reply["error"] = "当前未选中 PCB 封装器件。";
                 }
+                else if( req.contains( "exchange_footprint" ) && req["exchange_footprint"].is_string() )
+                {
+                    const std::string chosenFpStr = req["exchange_footprint"].get<std::string>();
+                    LIB_ID            newFPID;
+                    newFPID.Parse( wxString::FromUTF8( chosenFpStr ) );
+                    if( !newFPID.IsValid() )
+                    {
+                        reply["error"] = "无效的封装库标识: " + chosenFpStr;
+                    }
+                    else if( FOOTPRINT* newFp = LoadFootprint( newFPID ) )
+                    {
+                        BOARD_COMMIT exchCommit( this );
+                        bool         updated = true;
+                        ExchangeFootprint( fp, newFp, exchCommit,
+                                           false /* deleteExtraTexts */,
+                                           true  /* resetTextLayers */,
+                                           false /* resetTextEffects */,
+                                           true  /* resetTextPositions */,
+                                           false /* resetTextContent */,
+                                           true  /* resetFabricationAttrs */,
+                                           false /* resetClearanceOverrides */,
+                                           true  /* reset3DModels */,
+                                           &updated );
+                        exchCommit.Push( wxString::FromUTF8( "属性面板更换 PCB 封装" ) );
+                        if( selTool && newFp )
+                        {
+                            selTool->ClearSelection();
+                            EDA_ITEMS newSel{ newFp };
+                            selTool->AddItemsToSel( &newSel );
+                        }
+                        OnModify();
+                        if( GetBoard()->GetConnectivity() )
+                            GetBoard()->GetConnectivity()->RecalculateRatsnest();
+                        if( GetCanvas() && GetCanvas()->GetView() )
+                        {
+                            if( newFp )
+                                GetCanvas()->GetView()->Update( newFp, KIGFX::ALL );
+                            GetCanvas()->Refresh();
+                        }
+                        if( EDA_3D_VIEWER_FRAME* v3d = Get3DViewerFrame() )
+                            v3d->ReloadRequest();
+                        UpdateProperties();
+                        reply["ok"] = true;
+                    }
+                    else
+                    {
+                        reply["error"] = "未在当前封装库中找到该封装: " + chosenFpStr;
+                    }
+                }
                 else
                 {
                     BOARD_COMMIT commit( this );
@@ -3449,7 +3732,7 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
             break;
         }
 
-        if( payload == "LIXTEEN_SYNC_THEME:dark" || payload == "LIXTEEN_SYNC_THEME:light"
+        if( payload.rfind( "LIXTEEN_SYNC_THEME:", 0 ) == 0
             || payload == "LIXTEEN_SYNC_PREFS" )
         {
             aHandled = true;

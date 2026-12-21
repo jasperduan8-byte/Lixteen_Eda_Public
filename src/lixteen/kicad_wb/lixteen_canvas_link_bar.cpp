@@ -577,7 +577,7 @@ LIXTEEN_CANVAS_LINK_BAR::LIXTEEN_CANVAS_LINK_BAR(wxWindow* aParent,
     Bind(wxEVT_TIMER, &LIXTEEN_CANVAS_LINK_BAR::onSyncTimer, this, m_syncTimer.GetId());
     Bind(wxEVT_TIMER, &LIXTEEN_CANVAS_LINK_BAR::onTipTimer, this, m_tipTimer.GetId());
     Bind(wxEVT_TIMER, &LIXTEEN_CANVAS_LINK_BAR::onTipWatchTimer, this, m_tipWatchTimer.GetId());
-    m_syncTimer.Start(420, wxTIMER_CONTINUOUS);
+    m_syncTimer.Start(680, wxTIMER_CONTINUOUS);
     m_ownerTlw = wxGetTopLevelParent(this);
     if (m_ownerTlw)
     {
@@ -706,7 +706,6 @@ void LIXTEEN_CANVAS_LINK_BAR::SetContext(const CanvasLinkContext& aContext)
     m_ctx             = aContext;
     m_hasContext      = true;
     m_paintCacheValid = false;
-    syncLiveToolState(false);
     Refresh(false);
 }
 
@@ -1697,7 +1696,7 @@ void LIXTEEN_CANVAS_LINK_BAR::showSchAlignPopup(const wxRect& aRect)
                      MacIconId::DistributeV, MacSemanticTint::Green, false, false, false, true,
                      [h = m_host]() { h->RunEditorAction(FRAME_SCH, "eeschema.Align.distributeVertically", true); }});
     items.push_back({LixteenMenuEntry::Kind::Separator});
-    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("一键智能避让整理位号/数值"), wxString::FromUTF8("Alt+T"),
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("一键对称对齐位号与数值 (C1 || 4.7uF)"), wxString::FromUTF8("Alt+T"),
                      MacIconId::TextLabel, MacSemanticTint::Teal, false, false, false, true,
                      [h = m_host]() { h->RunEditorAction(FRAME_SCH, "eeschema.InteractiveEdit.lixteenSmartFieldAutoTidy", true); }});
     items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("器件属性格式刷 (数值/封装/DNP)"), wxString::FromUTF8("Shift+C"),

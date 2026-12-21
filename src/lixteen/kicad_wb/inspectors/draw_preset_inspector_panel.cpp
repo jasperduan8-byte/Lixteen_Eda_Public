@@ -287,30 +287,37 @@ public:
         m_dropdowns.push_back(m_viaNetDd);
         viaSz->Add(m_viaNetDd, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
 
-        viaSz->Add(makeMuted(viaCard, "常用孔径模板（外径 / 钻孔 mm）"), 0, wxBOTTOM, FromDIP(4));
-        auto* tplGrid = new wxGridSizer(0, 2, FromDIP(5), FromDIP(5));
-        struct ViaTpl { const char* lbl; double d; double h; };
-        const ViaTpl kTpls[] = {
-            {"0.40 / 0.20 (HDI)",  0.40, 0.20},
-            {"0.45 / 0.25 (常用)", 0.45, 0.25},
-            {"0.50 / 0.30 (标准)", 0.50, 0.30},
-            {"0.60 / 0.30 (电源)", 0.60, 0.30},
-            {"0.80 / 0.40 (大流)", 0.80, 0.40},
-            {"1.00 / 0.50 (功率)", 1.00, 0.50},
-        };
-        for (const auto& t : kTpls)
-        {
-            auto* b = new MacToolbarButton(viaCard, wxID_ANY, wxString::FromUTF8(t.lbl),
-                                           MacIconId::None, MacButtonVariant::Capsule);
-            b->SetMinHeightDip(23);
-            b->Bind(wxEVT_BUTTON, [this, d = t.d, h = t.h](wxCommandEvent&) {
-                sendPatch({{"via_diameter_mm", d}, {"via_drill_mm", h}});
-            });
-            m_buttons.push_back(b);
-            m_viaTplBtns.push_back({b, t.d, t.h});
-            tplGrid->Add(b, 1, wxEXPAND);
-        }
-        viaSz->Add(tplGrid, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
+        auto* viaTplHdr = new wxBoxSizer(wxHORIZONTAL);
+        viaTplHdr->Add(makeMuted(viaCard, "过孔预设（钻孔-外径）"), 1, wxALIGN_CENTER_VERTICAL);
+        viaTplHdr->Add(makeMuted(viaCard, "嘉立创 / 规则"), 0, wxALIGN_CENTER_VERTICAL);
+        viaSz->Add(viaTplHdr, 0, wxEXPAND | wxBOTTOM, FromDIP(4));
+
+        m_viaTplPanel = new wxPanel(viaCard, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+        m_viaTplPanel->SetName(wxS("LixteenSkipTheme"));
+        m_viaTplSizer = new wxFlexGridSizer(0, 2, FromDIP(5), FromDIP(5));
+        m_viaTplSizer->AddGrowableCol(0, 1);
+        m_viaTplSizer->AddGrowableCol(1, 1);
+        m_viaTplPanel->SetSizer(m_viaTplSizer);
+        m_viaPresets = defaultJlcViaPresets();
+        rebuildViaTemplateGrid();
+        viaSz->Add(m_viaTplPanel, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
+
+        m_viaRulesBtn = new MacToolbarButton(viaCard, wxID_ANY, wxString::FromUTF8("在规则中管理过孔预设..."),
+                                             MacIconId::None, MacButtonVariant::Capsule);
+        m_viaRulesBtn->SetMinHeightDip(24);
+        m_viaRulesBtn->SetToolTip(wxString::FromUTF8("打开电路板设置 → 预设尺寸，新增或编辑自定义过孔孔径预设"));
+        m_viaRulesBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            if (!m_host) return;
+            m_host->OpenBoardSetupDialog("tracks_vias");
+            if (m_ownerPlayer)
+            {
+                nlohmann::json st;
+                if (m_host->QueryActiveInspectorStateJson(m_ownerPlayer, st))
+                    UpdateFromStateJson(st);
+            }
+        });
+        m_buttons.push_back(m_viaRulesBtn);
+        viaSz->Add(m_viaRulesBtn, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
 
         auto* vdRow = new wxBoxSizer(wxHORIZONTAL);
         auto* vdCol = new wxBoxSizer(wxVERTICAL);
@@ -513,14 +520,42 @@ public:
         SetCheckBoxIfChanged(m_koPadsChk, dp.value("ko_no_pads", false));
         SetCheckBoxIfChanged(m_koFpChk, dp.value("ko_no_footprints", false));
 
-        const double vD = dp.value("via_diameter_mm", 0.50);
-        const double vH = dp.value("via_drill_mm", 0.30);
+        if (dp.contains("preset_vias") && dp["preset_vias"].is_array())
+        {
+            const std::string vsig = dp["preset_vias"].dump();
+            if (vsig != m_lastViaPresetSig)
+            {
+                m_lastViaPresetSig = vsig;
+                m_viaPresets.clear();
+                for (const auto& vp : dp["preset_vias"])
+                {
+                    if (!vp.is_object()) continue;
+                    ViaPresetRow item;
+                    item.dMm        = vp.value("diameter_mm", 0.0);
+                    item.hMm        = vp.value("drill_mm", 0.0);
+                    item.label      = vp.value("label", std::string());
+                    item.fromRule   = (vp.value("source", std::string()) == "rule");
+                    item.builtinJlc = vp.value("builtin_jlc", false);
+                    if (item.dMm > 0.05 && item.hMm > 0.02)
+                        m_viaPresets.push_back(std::move(item));
+                }
+                if (m_viaPresets.empty())
+                    m_viaPresets = defaultJlcViaPresets();
+                rebuildViaTemplateGrid();
+                layoutChanged = true;
+            }
+        }
+
+        const double vD = dp.value("via_diameter_mm", 0.5080);
+        const double vH = dp.value("via_drill_mm", 0.3048);
+        m_curViaD = vD;
+        m_curViaH = vH;
         SetCheckBoxIfChanged(m_viaLockNetChk, dp.value("via_lock_net", false));
         setNum(m_viaDInput.ctrl, vD);
         setNum(m_viaHInput.ctrl, vH);
         m_viaTypeSeg->SetSelectedIndex(std::clamp(dp.value("via_type", 0), 0, 2));
         for (const auto& t : m_viaTplBtns)
-            t.btn->SetActive(std::abs(t.d - vD) < 0.015 && std::abs(t.h - vH) < 0.015);
+            if (t.btn) t.btn->SetActive(std::abs(t.d - vD) <= 0.012 && std::abs(t.h - vH) <= 0.012);
 
         m_syncing = false;
         if (layoutChanged)
@@ -554,6 +589,15 @@ public:
         for (auto* card : m_cards) card->SetCardColours(c.cardBg, c.cardBorder);
         if (m_dynOnlyPanel) m_dynOnlyPanel->SetBackgroundColour(c.cardBg);
         if (m_staticOnlyPanel) m_staticOnlyPanel->SetBackgroundColour(c.cardBg);
+        if (m_viaTplPanel) m_viaTplPanel->SetBackgroundColour(c.cardBg);
+        for (const auto& t : m_viaTplBtns)
+        {
+            if (t.btn)
+            {
+                t.btn->SetBackgroundColour(c.cardBg);
+                t.btn->ApplyTheme(aDark);
+            }
+        }
         for (auto* l : m_mutedLabels)
         {
             l->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -0.5));
@@ -575,6 +619,73 @@ public:
     }
 
 private:
+    struct ViaPresetRow
+    {
+        double      dMm        = 0.5080;
+        double      hMm        = 0.3048;
+        std::string label;
+        bool        fromRule   = false;
+        bool        builtinJlc = false;
+    };
+
+    static std::vector<ViaPresetRow> defaultJlcViaPresets()
+    {
+        return {
+            {0.5080, 0.3048, "12-20", false, true},
+            {0.4064, 0.2540, "10-16", false, true},
+            {0.3048, 0.2032, "8-12",  false, true},
+        };
+    }
+
+    void rebuildViaTemplateGrid()
+    {
+        if (!m_viaTplPanel || !m_viaTplSizer) return;
+        const SequoiaInspectorColors c = GetSequoiaInspectorColors();
+        m_viaTplPanel->Freeze();
+        m_viaTplSizer->Clear(true);
+        m_viaTplBtns.clear();
+
+        for (const auto& vp : m_viaPresets)
+        {
+            std::string shortLbl = vp.label;
+            if (shortLbl.empty())
+            {
+                const double hMil = vp.hMm / 0.0254;
+                const double dMil = vp.dMm / 0.0254;
+                char buf[48]{};
+                if (std::abs(hMil - std::round(hMil)) < 0.15 && std::abs(dMil - std::round(dMil)) < 0.15)
+                    std::snprintf(buf, sizeof(buf), "%.0f-%.0f", std::round(hMil), std::round(dMil));
+                else
+                    std::snprintf(buf, sizeof(buf), "%.2f/%.2f", vp.hMm, vp.dMm);
+                shortLbl = buf;
+            }
+            const wxString btnLbl = vp.builtinJlc
+                ? wxString::Format(wxString::FromUTF8("%s mil (%.2f/%.2f)"),
+                                   wxString::FromUTF8(shortLbl), vp.hMm, vp.dMm)
+                : wxString::Format(wxString::FromUTF8("%s (%.2f/%.2f)"),
+                                   wxString::FromUTF8(shortLbl), vp.hMm, vp.dMm);
+            auto* b = new MacToolbarButton(m_viaTplPanel, wxID_ANY, btnLbl,
+                                           MacIconId::None, MacButtonVariant::Capsule);
+            b->SetMinHeightDip(24);
+            b->SetBackgroundColour(c.cardBg);
+            b->ApplyTheme(m_dark);
+            b->SetActive(std::abs(vp.dMm - m_curViaD) <= 0.012 && std::abs(vp.hMm - m_curViaH) <= 0.012);
+            const char* tag = vp.builtinJlc ? "嘉立创常规" : "板级规则";
+            b->SetToolTip(wxString::Format(
+                wxString::FromUTF8("钻孔 %.1f mil (%.3f mm) / 外径 %.1f mil (%.3f mm) · %s"),
+                vp.hMm / 0.0254, vp.hMm, vp.dMm / 0.0254, vp.dMm, wxString::FromUTF8(tag)));
+            b->Bind(wxEVT_BUTTON, [this, d = vp.dMm, h = vp.hMm](wxCommandEvent&) {
+                sendPatch({{"via_diameter_mm", d}, {"via_drill_mm", h}});
+            });
+            m_viaTplBtns.push_back({b, vp.dMm, vp.hMm});
+            m_viaTplSizer->Add(b, 1, wxEXPAND);
+        }
+
+        m_viaTplPanel->SetBackgroundColour(c.cardBg);
+        m_viaTplPanel->Layout();
+        m_viaTplPanel->Thaw();
+    }
+
     void sendPatch(nlohmann::json aPatch)
     {
         if (m_syncing || !m_host || !m_ownerPlayer) return;
@@ -632,9 +743,16 @@ private:
 
     wxCheckBox*             m_viaLockNetChk  = nullptr;
     MacDropdownButton*      m_viaNetDd       = nullptr;
+    wxPanel*                m_viaTplPanel    = nullptr;
+    wxFlexGridSizer*        m_viaTplSizer    = nullptr;
+    MacToolbarButton*       m_viaRulesBtn    = nullptr;
     RoundedInputBox         m_viaDInput;
     RoundedInputBox         m_viaHInput;
     MacSegmentedControl*    m_viaTypeSeg     = nullptr;
+    double                  m_curViaD        = 0.5080;
+    double                  m_curViaH        = 0.3048;
+    std::string             m_lastViaPresetSig;
+    std::vector<ViaPresetRow> m_viaPresets;
     struct ViaTplBtn { MacToolbarButton* btn; double d; double h; };
     std::vector<ViaTplBtn>  m_viaTplBtns;
 

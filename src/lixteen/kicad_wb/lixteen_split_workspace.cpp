@@ -1257,7 +1257,8 @@ LIXTEEN_SCH_COMPARE_PANE::LIXTEEN_SCH_COMPARE_PANE(wxWindow* aParent) :
     m_darkTheme               = pal.dark;
     SetBackgroundColour(pal.chromeBg);
 
-    m_headerBar = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxSize(-1, FromDIP(34)), wxNO_BORDER);
+    m_headerBar = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxSize(-1, FromDIP(34)),
+                              wxNO_BORDER | wxCLIP_CHILDREN);
     m_headerBar->SetName(wxS("LixteenSkipTheme"));
     m_headerBar->SetBackgroundStyle(wxBG_STYLE_PAINT);
     m_headerBar->SetBackgroundColour(pal.subBarBg);

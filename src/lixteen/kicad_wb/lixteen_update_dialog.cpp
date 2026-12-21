@@ -405,6 +405,10 @@ void LixteenUpdateDialog::setState(State aState)
 void LixteenUpdateDialog::applyCheckResult(const lixteen::update::UpdateCheckResult& aResult)
 {
     m_checkResult = aResult;
+    if (m_options.on_check_completed)
+    {
+        m_options.on_check_completed(aResult);
+    }
     if (!aResult.ok)
     {
         m_statusBadge->SetBadge(wxString::FromUTF8("检查失败"), MacBadgeTone::Danger, true);

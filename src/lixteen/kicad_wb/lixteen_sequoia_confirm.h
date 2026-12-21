@@ -69,7 +69,7 @@ inline SequoiaActionDialogResult ShowSequoiaActionDialog(
 
     wxDialog dlg(aParent, wxID_ANY, wxString::FromUTF8(aSpec.title),
                  wxDefaultPosition, wxDefaultSize,
-                 wxCAPTION | wxCLOSE_BOX | wxSTAY_ON_TOP);
+                 wxCAPTION | wxCLOSE_BOX);
     dlg.SetName(wxS("LixteenSkipTheme"));
     ApplyMacWindowTitlebarTheme(&dlg, isDark);
     dlg.SetBackgroundColour(outerBg);
@@ -272,7 +272,7 @@ inline void ShowSequoiaNotice(wxWindow*          aParent,
 
     wxDialog dlg(aParent, wxID_ANY, wxString::FromUTF8(aTitle),
                  wxDefaultPosition, wxDefaultSize,
-                 wxCAPTION | wxCLOSE_BOX | wxSTAY_ON_TOP);
+                 wxCAPTION | wxCLOSE_BOX);
     dlg.SetName(wxS("LixteenSkipTheme"));
     ApplyMacWindowTitlebarTheme(&dlg, isDark);
     dlg.SetBackgroundColour(outerBg);
@@ -370,7 +370,7 @@ inline bool ShowSequoiaTextPrompt(wxWindow*          aParent,
 
     wxDialog dlg(aParent, wxID_ANY, wxString::FromUTF8(aTitle),
                  wxDefaultPosition, wxDefaultSize,
-                 wxCAPTION | wxCLOSE_BOX | wxSTAY_ON_TOP);
+                 wxCAPTION | wxCLOSE_BOX);
     dlg.SetName(wxS("LixteenSkipTheme"));
     ApplyMacWindowTitlebarTheme(&dlg, isDark);
     dlg.SetBackgroundColour(outerBg);
@@ -468,7 +468,7 @@ inline int ShowSequoiaChoicePrompt(wxWindow*                       aParent,
 
     wxDialog dlg(aParent, wxID_ANY, wxString::FromUTF8(aTitle),
                  wxDefaultPosition, wxDefaultSize,
-                 wxCAPTION | wxCLOSE_BOX | wxRESIZE_BORDER | wxSTAY_ON_TOP);
+                 wxCAPTION | wxCLOSE_BOX | wxRESIZE_BORDER);
     dlg.SetName(wxS("LixteenSkipTheme"));
     ApplyMacWindowTitlebarTheme(&dlg, isDark);
     dlg.SetBackgroundColour(outerBg);

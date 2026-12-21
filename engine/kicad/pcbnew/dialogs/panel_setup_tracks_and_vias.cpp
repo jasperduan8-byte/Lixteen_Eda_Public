@@ -306,6 +306,13 @@ bool PANEL_SETUP_TRACKS_AND_VIAS::TransferDataToWindow()
 
     // Auto-extract from current board whenever track widths or via specs are empty
     extractFromCurrentBoard( true );
+    if( m_viaSizesGrid->GetNumberRows() == 0 )
+    {
+        // Seed JLCPCB manufacturable standard via sizes (8-12, 10-16, 12-20 mil) on empty boards.
+        AppendViaSize( pcbIUScale.MilsToIU( 12 ), pcbIUScale.MilsToIU( 8 ) );
+        AppendViaSize( pcbIUScale.MilsToIU( 16 ), pcbIUScale.MilsToIU( 10 ) );
+        AppendViaSize( pcbIUScale.MilsToIU( 20 ), pcbIUScale.MilsToIU( 12 ) );
+    }
     formatGridValuesCleanly();
 
     if( m_viaTypeChoice )
@@ -864,8 +871,9 @@ void PANEL_SETUP_TRACKS_AND_VIAS::fillCommonStandardPresets()
             AppendTrackWidth( wIu );
     }
 
+    // Includes JLCPCB standard manufacturable vias (8-12, 10-16, 12-20 mil) plus larger power vias.
     static const std::pair<double, double> kStdViasMm[] = {
-        { 0.4064, 0.2032 }, { 0.4572, 0.254 }, { 0.508, 0.254 }, { 0.6096, 0.3048 }, { 0.8128, 0.4064 }
+        { 0.3048, 0.2032 }, { 0.4064, 0.2540 }, { 0.5080, 0.3048 }, { 0.6096, 0.3048 }, { 0.8128, 0.4064 }
     };
     for( const auto& vp : kStdViasMm )
     {
@@ -896,7 +904,7 @@ void PANEL_SETUP_TRACKS_AND_VIAS::fillCommonStandardPresets()
 
     formatGridValuesCleanly();
     if( m_hdiStatusLabel )
-        m_hdiStatusLabel->SetLabel( _( "已填入行业常用线宽 (4~40 mil) 与过孔 (16/8 ~ 32/16 mil) 预设" ) );
+        m_hdiStatusLabel->SetLabel( _( "已填入常用线宽 (4~40 mil) 与嘉立创常规过孔 (8-12 / 10-16 / 12-20 / 12-24 / 16-32 mil) 预设" ) );
 }
 
 

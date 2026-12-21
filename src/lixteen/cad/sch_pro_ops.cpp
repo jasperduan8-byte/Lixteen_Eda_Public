@@ -1232,8 +1232,9 @@ SmartFieldTidyResult PlanSmartFieldAutoTidy(const SmartFieldTidyInput& aInput)
     {
         SchPointI ref_pos;
         SchPointI val_pos;
-        int       justify    = 0;
-        int64_t   base_bonus = 0;  // Lower is more preferred
+        int       ref_justify = 0;
+        int       val_justify = 0;
+        int64_t   base_bonus  = 0;  // Lower is more preferred
     };
 
     auto makeBox = [](const SchPointI& p, int64_t w, int64_t h, int justify) -> SchBoxI
@@ -1253,76 +1254,144 @@ SmartFieldTidyResult PlanSmartFieldAutoTidy(const SmartFieldTidyInput& aInput)
         return SchBoxI{ x0, p.y - h / 2, x1, p.y + h / 2 };
     };
 
-    const std::array<Candidate, 8> candidates = {{
-        // 0: Ref above top, Val below bottom (classic horizontal resistor/capacitor)
+    const bool isHorizTwoPin =
+        (aInput.pin_positions.size() == 2) &&
+        (std::abs(aInput.pin_positions[0].y - aInput.pin_positions[1].y) <= 6350) &&
+        (std::abs(aInput.pin_positions[0].x - aInput.pin_positions[1].x) >= 25400);
+
+    SchBoxI coreBox = body;
+    SchBoxI leadBox = body;
+    bool    useSplitTwoPinBody = false;
+
+    std::vector<Candidate> candidates;
+    candidates.reserve(10);
+
+    if (isHorizTwoPin)
+    {
+        const int64_t leftPinX  = std::min(aInput.pin_positions[0].x, aInput.pin_positions[1].x);
+        const int64_t rightPinX = std::max(aInput.pin_positions[0].x, aInput.pin_positions[1].x);
+        const int64_t pinY      = (aInput.pin_positions[0].y + aInput.pin_positions[1].y) / 2;
+
+        if (aInput.has_core_box && aInput.core_box.max_x > aInput.core_box.min_x)
         {
-            { SnapToGrid(cx, g), SnapToGrid(body.min_y - m - aInput.ref_height_iu / 2, g) },
-            { SnapToGrid(cx, g), SnapToGrid(body.max_y + m + aInput.val_height_iu / 2, g) },
-            0, 0
-        },
-        // 1: Right-side stacked (classic vertical resistor/capacitor/inductor)
-        {
-            { SnapToGrid(body.max_x + m, g), SnapToGrid(cy - gap / 2, g) },
-            { SnapToGrid(body.max_x + m, g), SnapToGrid(cy + gap / 2, g) },
-            -1, 10
-        },
-        // 2: Left-side stacked
-        {
-            { SnapToGrid(body.min_x - m, g), SnapToGrid(cy - gap / 2, g) },
-            { SnapToGrid(body.min_x - m, g), SnapToGrid(cy + gap / 2, g) },
-            1, 20
-        },
-        // 3: Both stacked above top
-        {
-            { SnapToGrid(cx, g), SnapToGrid(body.min_y - m - aInput.val_height_iu / 2 - gap, g) },
-            { SnapToGrid(cx, g), SnapToGrid(body.min_y - m - aInput.val_height_iu / 2, g) },
-            0, 25
-        },
-        // 4: Both stacked below bottom
-        {
-            { SnapToGrid(cx, g), SnapToGrid(body.max_y + m + aInput.ref_height_iu / 2, g) },
-            { SnapToGrid(cx, g), SnapToGrid(body.max_y + m + aInput.ref_height_iu / 2 + gap, g) },
-            0, 30
-        },
-        // 5: Top-right corner
-        {
-            { SnapToGrid(body.max_x + m, g), SnapToGrid(body.min_y - m, g) },
-            { SnapToGrid(body.max_x + m, g), SnapToGrid(body.min_y - m + gap, g) },
-            -1, 40
-        },
-        // 6: Top-left corner
-        {
-            { SnapToGrid(body.min_x - m, g), SnapToGrid(body.min_y - m, g) },
-            { SnapToGrid(body.min_x - m, g), SnapToGrid(body.min_y - m + gap, g) },
-            1, 45
-        },
-        // 7: Bottom-right corner
-        {
-            { SnapToGrid(body.max_x + m, g), SnapToGrid(body.max_y + m, g) },
-            { SnapToGrid(body.max_x + m, g), SnapToGrid(body.max_y + m + gap, g) },
-            -1, 50
+            coreBox = aInput.core_box;
         }
-    }};
+        else
+        {
+            const int64_t estHalfW = std::clamp((rightPinX - leftPinX) / 5, int64_t(6350), int64_t(19050));
+            coreBox = SchBoxI{ cx - estHalfW, body.min_y, cx + estHalfW, body.max_y };
+        }
+        leadBox            = SchBoxI{ leftPinX, pinY - 1524, rightPinX, pinY + 1524 };
+        useSplitTwoPinBody = true;
+
+        const int64_t maxH     = std::max(aInput.ref_height_iu, aInput.val_height_iu);
+        const int64_t sideGapX = 6350;  // 25 mil clear of plates / zig-zag core
+        const int64_t leadGapY = 4445;  // 17.5 mil clear above horizontal lead wire
+        const int64_t flankRefX = coreBox.min_x - sideGapX;
+        const int64_t flankValX = coreBox.max_x + sideGapX;
+        const int64_t topFlankY = pinY - leadGapY - maxH / 2;
+        const int64_t botFlankY = pinY + leadGapY + maxH / 2;
+
+        // Primary AD/Lixteen symmetric flanking style ("C1 | | 4.7uF" / "R1 /\/\/ 100R"):
+        // Ref top-left above left lead (right-aligned) & Value top-right above right lead
+        // (left-aligned) on the exact same horizontal Y baseline!
+        candidates.push_back({
+            { flankRefX, topFlankY },
+            { flankValX, topFlankY },
+            +1, -1, 0
+        });
+        // Symmetric flanking below leads if wires/components block the top side
+        candidates.push_back({
+            { flankRefX, botFlankY },
+            { flankValX, botFlankY },
+            +1, -1, 8
+        });
+    }
+
+    // Classic fallback candidates for vertical passives, multi-pin ICs, and crowded sheets
+    candidates.push_back({
+        // Ref centered above top, Val centered below bottom
+        { SnapToGrid(cx, g), SnapToGrid(coreBox.min_y - m - aInput.ref_height_iu / 2, g) },
+        { SnapToGrid(cx, g), SnapToGrid(coreBox.max_y + m + aInput.val_height_iu / 2, g) },
+        0, 0, isHorizTwoPin ? 14 : 0
+    });
+    candidates.push_back({
+        // Right-side stacked (classic vertical resistor/capacitor/inductor)
+        { SnapToGrid(body.max_x + m, g), SnapToGrid(cy - gap / 2, g) },
+        { SnapToGrid(body.max_x + m, g), SnapToGrid(cy + gap / 2, g) },
+        -1, -1, 10
+    });
+    candidates.push_back({
+        // Left-side stacked
+        { SnapToGrid(body.min_x - m, g), SnapToGrid(cy - gap / 2, g) },
+        { SnapToGrid(body.min_x - m, g), SnapToGrid(cy + gap / 2, g) },
+        +1, +1, 20
+    });
+    candidates.push_back({
+        // Both stacked above top
+        { SnapToGrid(cx, g), SnapToGrid(coreBox.min_y - m - aInput.val_height_iu / 2 - gap, g) },
+        { SnapToGrid(cx, g), SnapToGrid(coreBox.min_y - m - aInput.val_height_iu / 2, g) },
+        0, 0, 25
+    });
+    candidates.push_back({
+        // Both stacked below bottom
+        { SnapToGrid(cx, g), SnapToGrid(coreBox.max_y + m + aInput.ref_height_iu / 2, g) },
+        { SnapToGrid(cx, g), SnapToGrid(coreBox.max_y + m + aInput.ref_height_iu / 2 + gap, g) },
+        0, 0, 30
+    });
+    candidates.push_back({
+        // Top-right corner
+        { SnapToGrid(body.max_x + m, g), SnapToGrid(body.min_y - m, g) },
+        { SnapToGrid(body.max_x + m, g), SnapToGrid(body.min_y - m + gap, g) },
+        -1, -1, 40
+    });
+    candidates.push_back({
+        // Top-left corner
+        { SnapToGrid(body.min_x - m, g), SnapToGrid(body.min_y - m, g) },
+        { SnapToGrid(body.min_x - m, g), SnapToGrid(body.min_y - m + gap, g) },
+        +1, +1, 45
+    });
+    candidates.push_back({
+        // Bottom-right corner
+        { SnapToGrid(body.max_x + m, g), SnapToGrid(body.max_y + m, g) },
+        { SnapToGrid(body.max_x + m, g), SnapToGrid(body.max_y + m + gap, g) },
+        -1, -1, 50
+    });
 
     SmartFieldTidyResult best;
     int64_t              bestScore = std::numeric_limits<int64_t>::max();
+    const int64_t        pinClear  = isHorizTwoPin ? 3810 : 12700;
 
     for (const Candidate& c : candidates)
     {
-        const SchBoxI refBox = makeBox(c.ref_pos, aInput.ref_width_iu, aInput.ref_height_iu, c.justify);
-        const SchBoxI valBox = makeBox(c.val_pos, aInput.val_width_iu, aInput.val_height_iu, c.justify);
+        const SchBoxI refBox = makeBox(c.ref_pos, aInput.ref_width_iu, aInput.ref_height_iu, c.ref_justify);
+        const SchBoxI valBox = makeBox(c.val_pos, aInput.val_width_iu, aInput.val_height_iu, c.val_justify);
 
         int64_t score = c.base_bonus;
 
-        // Heavy penalty for overlapping symbol body
-        score += (BoxOverlapArea(refBox, body) + BoxOverlapArea(valBox, body)) / 1000 * 50;
+        // Heavy penalty for overlapping symbol body (using split core+lead geometry for horizontal 2-pin parts)
+        if (useSplitTwoPinBody)
+        {
+            const int64_t coreOv = BoxOverlapArea(refBox, coreBox) + BoxOverlapArea(valBox, coreBox);
+            const int64_t leadOv = BoxOverlapArea(refBox, leadBox) + BoxOverlapArea(valBox, leadBox);
+            score += (coreOv + leadOv) / 1000 * 50;
+        }
+        else
+        {
+            score += (BoxOverlapArea(refBox, body) + BoxOverlapArea(valBox, body)) / 1000 * 50;
+        }
 
-        // Heavy penalty for touching pins (wires will exit right there!)
+        // Heavy penalty for Ref & Value overlapping each other
+        const int64_t selfOv = BoxOverlapArea(refBox, valBox);
+        if (selfOv > 0)
+            score += 200000 + selfOv / 1000;
+
+        // Heavy penalty for touching pin connection points
         for (const SchPointI& pin : aInput.pin_positions)
         {
-            if (PointInExpandedBox(pin, refBox, 12700))
+            if (PointInExpandedBox(pin, refBox, pinClear))
                 score += 100000;
-            if (PointInExpandedBox(pin, valBox, 12700))
+            if (PointInExpandedBox(pin, valBox, pinClear))
                 score += 100000;
         }
 
@@ -1339,12 +1408,14 @@ SmartFieldTidyResult PlanSmartFieldAutoTidy(const SmartFieldTidyInput& aInput)
 
         if (score < bestScore)
         {
-            bestScore            = score;
-            best.ref_pos         = c.ref_pos;
-            best.val_pos         = c.val_pos;
-            best.horiz_justify   = c.justify;
-            best.angle_deg       = 0;
-            best.collision_score = score;
+            bestScore              = score;
+            best.ref_pos           = c.ref_pos;
+            best.val_pos           = c.val_pos;
+            best.horiz_justify     = (c.ref_justify == c.val_justify) ? c.ref_justify : 0;
+            best.ref_horiz_justify = c.ref_justify;
+            best.val_horiz_justify = c.val_justify;
+            best.angle_deg         = 0;
+            best.collision_score   = score;
         }
     }
 

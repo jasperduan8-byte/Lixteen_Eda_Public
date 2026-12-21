@@ -206,8 +206,11 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::refreshStatusReadout(bool aForce)
 
     const bool lenChanged = (gridLabel.size() != m_gridDisplay.size()) ||
                             (snapLabel.size() != m_snapDisplay.size()) ||
-                            (std::abs(static_cast<int>(coordPart.size()) - static_cast<int>(m_coordDisplay.size())) > 4) ||
+                            (std::abs(static_cast<int>(coordPart.size()) - static_cast<int>(m_coordDisplay.size())) > 10) ||
                             m_lastStatusKey.IsEmpty();
+    const bool onlyCoordsChanged = (!aForce && !lenChanged && !m_coordTextRect.IsEmpty() &&
+                                    gridLabel == m_gridDisplay && snapLabel == m_snapDisplay &&
+                                    snapVer == m_lastSnapVersion);
     m_lastStatusKey   = key;
     m_lastSnapVersion = snapVer;
     m_snapMasterOn    = snapCfg.master_enabled;
@@ -217,7 +220,16 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::refreshStatusReadout(bool aForce)
 
     if (lenChanged)
         recomputeLayout();
-    Refresh(false);
+    if (onlyCoordsChanged)
+    {
+        wxRect dirty = m_coordTextRect;
+        dirty.Inflate(FromDIP(6), FromDIP(2));
+        RefreshRect(dirty, false);
+    }
+    else
+    {
+        Refresh(false);
+    }
 }
 
 void LIXTEEN_EDITOR_BOTTOM_STRIP::rebuildSchematicModel(bool aForce)
@@ -444,7 +456,12 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::recomputeLayout()
         {
             int cw = 0, ch = 0;
             dc.GetTextExtent(m_coordDisplay, &cw, &ch);
-            const int coordW = std::min(cw + FromDIP(14), FromDIP(LixteenScaleUiDip(360)));
+            const int minCoordW = FromDIP(LixteenScaleUiDip(206));
+            const int maxCoordW = FromDIP(LixteenScaleUiDip(360));
+            const int stepPx    = std::max(1, FromDIP(28));
+            const int rawW      = std::max(minCoordW, cw + FromDIP(16));
+            const int quantW    = minCoordW + ((rawW - minCoordW + stepPx - 1) / stepPx) * stepPx;
+            const int coordW    = std::min(quantW, maxCoordW);
             if (rightX - coordW > leftX + FromDIP(240))
             {
                 m_coordTextRect = wxRect(rightX - coordW, btnY, coordW, btnH);
@@ -934,6 +951,17 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onPaint(wxPaintEvent&)
     if (sz.x <= 0 || sz.y <= 0)
         return;
 
+    const wxRect updRect = GetUpdateRegion().GetBox();
+    auto needsPaint = [&updRect](const wxRect& aRect) -> bool {
+        if (aRect.IsEmpty())
+            return false;
+        if (updRect.IsEmpty())
+            return true;
+        wxRect padded = aRect;
+        padded.Inflate(4, 4);
+        return updRect.Intersects(padded);
+    };
+
     const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
     dc.SetBackground(wxBrush(pal.subBarBg));
     dc.Clear();
@@ -981,7 +1009,7 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onPaint(wxPaintEvent&)
     };
 
     // 1. Left chip (Project name in Schematic / Filter selector in PCB)
-    if (!m_leftChipRect.IsEmpty())
+    if (needsPaint(m_leftChipRect))
     {
         const bool hov = (m_hoverHit.kind == HitKind::LeftChip);
         drawPillBox(m_leftChipRect, hov ? pal.btnHoverBg : pal.btnCapsuleBg, pal.btnCapsuleBorder, rad);
@@ -1024,7 +1052,7 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onPaint(wxPaintEvent&)
     }
 
     // 2. Scroll buttons (< >)
-    if (m_showScrollBtns)
+    if (m_showScrollBtns && (needsPaint(m_scrollLeftRect) || needsPaint(m_scrollRightRect)))
     {
         const bool canLeft  = (m_scrollOffsetPx > 0);
         const bool canRight = (m_scrollOffsetPx < std::max(0, m_contentWidthPx - m_viewportRect.width));
@@ -1046,7 +1074,7 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onPaint(wxPaintEvent&)
     }
 
     // 3. Scrollable Tab Viewport (clipped)
-    if (m_viewportRect.width > 0)
+    if (m_viewportRect.width > 0 && needsPaint(m_viewportRect))
     {
         gc->PushState();
         gc->Clip(m_viewportRect.x, 1, m_viewportRect.width, sz.y - 1);
@@ -1220,7 +1248,7 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onPaint(wxPaintEvent&)
     if (m_frameType == FRAME_SCH)
     {
         // Page count pill (green dot + opened / total)
-        if (!m_rightAction2Rect.IsEmpty())
+        if (needsPaint(m_rightAction2Rect))
         {
             const size_t totalCnt = std::max(m_totalSheetCount, m_sheetTabs.size());
             const wxString cntTxt = m_sheetTabs.empty()
@@ -1256,7 +1284,7 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onPaint(wxPaintEvent&)
             }
         }
         // [+] New sheet button
-        if (!m_rightAction1Rect.IsEmpty())
+        if (needsPaint(m_rightAction1Rect))
         {
             const bool hov = (m_hoverHit.kind == HitKind::RightAction1);
             drawPillBox(m_rightAction1Rect, hov ? pal.accentBlueSoftBg : pal.btnCapsuleBg,
@@ -1270,7 +1298,7 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onPaint(wxPaintEvent&)
     else
     {
         // PCB [单层] toggle pill — high-contrast Apple Sequoia active blue tint
-        if (!m_rightAction1Rect.IsEmpty())
+        if (needsPaint(m_rightAction1Rect))
         {
             const bool hov   = (m_hoverHit.kind == HitKind::RightAction1);
             const bool isEye = (pal.mode == LIXTEEN_THEME_MODE::EYECARE);
@@ -1300,7 +1328,7 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onPaint(wxPaintEvent&)
                                 false});
         }
         // PCB [侧栏外观] dock toggle pill
-        if (!m_rightAction2Rect.IsEmpty())
+        if (needsPaint(m_rightAction2Rect))
         {
             const bool hov = (m_hoverHit.kind == HitKind::RightAction2);
             drawPillBox(m_rightAction2Rect, hov ? pal.btnHoverBg : pal.btnCapsuleBg,
@@ -1316,7 +1344,7 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onPaint(wxPaintEvent&)
     }
 
     // 5. Unified Coordinates / Zoom readout + Clickable Grid selector pill
-    if (!m_coordTextRect.IsEmpty() && !m_coordDisplay.IsEmpty())
+    if (needsPaint(m_coordTextRect) && !m_coordDisplay.IsEmpty())
     {
         // Subtle vertical divider separating actions from coordinates/grid
         gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(pal.hairline, 1.0)));
@@ -1332,7 +1360,7 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onPaint(wxPaintEvent&)
                             static_cast<int>(std::lround(m_coordTextRect.y + (m_coordTextRect.height - th) * 0.5)),
                             false});
     }
-    if (!m_snapChipRect.IsEmpty())
+    if (needsPaint(m_snapChipRect))
     {
         const bool hov = (m_hoverHit.kind == HitKind::SnapChip);
         drawPillBox(m_snapChipRect, hov ? pal.btnHoverBg : pal.btnCapsuleBg,
@@ -1360,7 +1388,7 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onPaint(wxPaintEvent&)
                            m_snapChipRect.y + m_snapChipRect.height * 0.5,
                            FromDIP(3), pal.textToolbarIdle, 1.45);
     }
-    if (!m_gridChipRect.IsEmpty())
+    if (needsPaint(m_gridChipRect))
     {
         const bool hov = (m_hoverHit.kind == HitKind::GridChip);
         drawPillBox(m_gridChipRect, hov ? pal.btnHoverBg : pal.btnCapsuleBg,

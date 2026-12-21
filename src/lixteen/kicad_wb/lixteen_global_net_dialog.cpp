@@ -542,12 +542,25 @@ LIXTEEN_GLOBAL_NET_SEARCH_PANE::LIXTEEN_GLOBAL_NET_SEARCH_PANE(
         m_lensPanel    = new MacSearchIcon(m_searchCard, m_themeMode, 13, 1.55);
         inputRow->Add(m_lensPanel, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP(6));
 
+        m_searchDebounceTimer.SetOwner(this);
+        Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+            if (!IsBeingDeleted())
+                applyFilters();
+        }, m_searchDebounceTimer.GetId());
+
         m_queryCtrl = new wxTextCtrl(m_searchCard, wxID_ANY, wxEmptyString,
                                      wxDefaultPosition, wxDefaultSize,
                                      wxBORDER_NONE | wxTE_PROCESS_ENTER);
         m_queryCtrl->SetHint(wxString::FromUTF8("搜索网络 / 器件 / 引脚 / 图纸..."));
-        m_queryCtrl->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { applyFilters(); });
+        m_queryCtrl->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
+            m_searchDebounceTimer.StartOnce(110);
+        });
         m_queryCtrl->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) {
+            if (m_searchDebounceTimer.IsRunning())
+            {
+                m_searchDebounceTimer.Stop();
+                applyFilters();
+            }
             if (m_listBox && !m_filtered.empty())
             {
                 int sel = m_listBox->GetSelection();

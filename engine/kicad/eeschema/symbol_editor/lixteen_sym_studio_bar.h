@@ -517,6 +517,8 @@ private:
         {
             m_frame->GetToolManager()->RunAction( aAction, true );
             syncLiveState();
+            if( m_frame->GetCanvas() && !m_frame->GetCanvas()->HasFocus() )
+                m_frame->GetCanvas()->SetFocus();
         }
     }
 

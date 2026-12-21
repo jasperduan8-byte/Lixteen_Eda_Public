@@ -47,9 +47,46 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
+#include <vector>
 
 namespace KIFONT
 {
+class OUTLINE_FONT;
+
+/**
+ * 8-bit grayscale FreeType bytecode-hinted glyph bitmap for razor-sharp small screen text.
+ * Row stride is 4-byte aligned so both Cairo (CAIRO_FORMAT_A8) and OpenGL (GL_UNPACK_ALIGNMENT=4)
+ * can consume alpha.data() directly with zero intermediate row-repacking copies.
+ */
+struct HintedGlyphBitmap
+{
+    int                  width     = 0;
+    int                  height    = 0;
+    int                  stride    = 0;
+    int                  bearingX  = 0; ///< Pixels right from baseline origin to left bitmap edge
+    int                  bearingY  = 0; ///< Pixels up from baseline origin to top bitmap edge
+    double               advanceEm = 0.0;
+    std::vector<uint8_t> alpha;
+};
+
+/**
+ * Optional fast-path interface implemented by interactive screen GAL backends (e.g. OPENGL_GAL)
+ * to record or emit screen-space bytecode-hinted glyphs from DrawPlainTextDirect without affecting
+ * vector plotters or PDF/SVG print backends.
+ */
+class GAL_API HINTED_TEXT_SINK
+{
+public:
+    virtual ~HINTED_TEXT_SINK() = default;
+
+    virtual bool AcceptsHintedOutlineGlyphs() const = 0;
+
+    virtual void EmitHintedOutlineGlyph( const HintedGlyphQuadDesc& aDesc,
+                                         const VECTOR2D*            aFallbackTris,
+                                         size_t                     aFallbackTriVertCount ) = 0;
+};
+
 /**
  * Class OUTLINE_FONT implements outline font drawing.
  */
@@ -132,6 +169,19 @@ public:
                               const VECTOR2I& aSize, const EDA_ANGLE& aAngle, bool aMirror,
                               const VECTOR2I& aOrigin, TEXT_STYLE_FLAGS aTextStyle ) const;
 
+    /**
+     * Rasterize or fetch a cached bytecode-hinted 8-bit glyph alpha bitmap at exact optical EM
+     * pixel dimensions (aEmPxW x aEmPxH). Thread-safe; always restores master FT_Set_Char_Size.
+     */
+    const HintedGlyphBitmap* GetHintedGlyph( uint32_t aGlyphIndex, int aEmPxW, int aEmPxH,
+                                             bool aSupersub = false ) const;
+
+    static void RegisterOutlineGlyphMeta( OUTLINE_GLYPH*             aGlyph,
+                                          const HintedGlyphQuadDesc& aDesc );
+
+    static bool LookupOutlineGlyphMeta( const OUTLINE_GLYPH* aGlyph,
+                                        HintedGlyphQuadDesc& aOutDesc );
+
     const FT_Face& GetFace() const { return m_face; }
 
     bool HasCharGlyph( wxUniChar aChar ) const;
@@ -194,6 +244,36 @@ private:
 
     // Lock-free BMP codepoint presence cache: 0 = unknown, 1 = present, 2 = missing
     mutable std::unique_ptr<std::array<std::atomic<std::uint8_t>, 65536>> m_bmpGlyphCache;
+
+    struct HintedGlyphCacheKey
+    {
+        uint32_t glyphIndex = 0;
+        uint16_t emPxW      = 0;
+        uint16_t emPxH      = 0;
+        uint8_t  flags      = 0;
+
+        bool operator==( const HintedGlyphCacheKey& aOther ) const
+        {
+            return glyphIndex == aOther.glyphIndex && emPxW == aOther.emPxW
+                   && emPxH == aOther.emPxH && flags == aOther.flags;
+        }
+    };
+
+    struct HintedGlyphCacheKeyHash
+    {
+        std::size_t operator()( const HintedGlyphCacheKey& aKey ) const noexcept
+        {
+            std::size_t h = static_cast<std::size_t>( aKey.glyphIndex ) * 2654435761ULL;
+            h ^= ( static_cast<std::size_t>( aKey.emPxW ) << 16 )
+                 | static_cast<std::size_t>( aKey.emPxH );
+            h ^= ( static_cast<std::size_t>( aKey.flags ) << 29 );
+            return h;
+        }
+    };
+
+    mutable std::unordered_map<HintedGlyphCacheKey, std::unique_ptr<HintedGlyphBitmap>,
+                               HintedGlyphCacheKeyHash>
+            m_hintedGlyphCache;
 
     // The height of the KiCad stroke font is the distance between stroke endpoints for a vertical
     // line of cap-height.  So the cap-height of the font is actually stroke-width taller than its

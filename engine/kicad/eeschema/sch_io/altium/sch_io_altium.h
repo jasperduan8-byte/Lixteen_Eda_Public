@@ -267,6 +267,10 @@ private:
     // Persists across sheets so variant application can match by Altium UniqueId
     std::map<const SCH_SYMBOL*, wxString> m_altiumSymbolToUid;
 
+    // Resolved project root directory and pre-discovered .SchDoc paths for cross-subdir hierarchy
+    wxString                m_projectDir;
+    std::vector<wxFileName> m_projectSchFiles;
+
     // Cache the error messages to avoid duplicate messages
     std::unordered_map<wxString, SEVERITY > m_errorMessages;
 };

@@ -2190,7 +2190,7 @@ void KICAD_MANAGER_FRAME::SyncLeftDockCaption()
     if( pane.caption != nextCap )
     {
         pane.Caption( nextCap );
-        m_auimgr.Update();
+        Refresh( false );
     }
 }
 
@@ -2300,11 +2300,18 @@ void KICAD_MANAGER_FRAME::SetGlobalNetPaneShown( bool aShow )
     wxAuiPaneInfo& pane = m_auimgr.GetPane( m_lixteenLeftDockHost );
     if( pane.IsOk() )
     {
+        const bool wasShown = pane.IsShown();
         if( aShow )
         {
-            if( m_lixteenHost )
-                lixteen::wb::SyncWindowSubtreeExplorerTheme( m_lixteenGlobalNetPane, m_lixteenHost->IsDarkWorkbenchTheme() );
-            m_lixteenGlobalNetPane->ApplyTheme();
+            static int s_lastNetPaneTheme = -1;
+            const int  curTheme           = static_cast<int>( LixteenGetActiveThemeMode() );
+            if( s_lastNetPaneTheme != curTheme )
+            {
+                if( m_lixteenHost )
+                    lixteen::wb::SyncWindowSubtreeExplorerTheme( m_lixteenGlobalNetPane, m_lixteenHost->IsDarkWorkbenchTheme() );
+                m_lixteenGlobalNetPane->ApplyTheme();
+                s_lastNetPaneTheme = curTheme;
+            }
             m_lixteenLeftDockHost->SetActiveTab( lixteen::wb::LeftDockTab::Search, false );
             pane.Show( true );
         }
@@ -2314,7 +2321,8 @@ void KICAD_MANAGER_FRAME::SetGlobalNetPaneShown( bool aShow )
         }
 
         SyncLeftDockCaption();
-        m_auimgr.Update();
+        if( pane.IsShown() != wasShown )
+            m_auimgr.Update();
         if( m_lixteenHost )
             m_lixteenHost->SyncToolbarChromeState();
     }
@@ -2389,13 +2397,17 @@ void KICAD_MANAGER_FRAME::SetCheckInspectorPaneShown( bool aShow )
     wxAuiPaneInfo& pane = m_auimgr.GetPane( m_lixteenLeftDockHost );
     if( pane.IsOk() )
     {
+        const bool wasShown = pane.IsShown();
         if( aShow )
         {
-            if( m_lixteenHost )
+            static int s_lastCheckPaneTheme = -1;
+            const int  curTheme             = static_cast<int>( LixteenGetActiveThemeMode() );
+            if( s_lastCheckPaneTheme != curTheme && m_lixteenHost )
             {
                 lixteen::wb::SyncWindowSubtreeExplorerTheme(
                     m_lixteenCheckInspectorPane, m_lixteenHost->IsDarkWorkbenchTheme() );
                 m_lixteenCheckInspectorPane->ApplyTheme( m_lixteenHost->IsDarkWorkbenchTheme() );
+                s_lastCheckPaneTheme = curTheme;
             }
             m_lixteenCheckInspectorPane->RefreshFromBoard();
             m_lixteenLeftDockHost->SetActiveTab( lixteen::wb::LeftDockTab::Inspector, false );
@@ -2407,7 +2419,8 @@ void KICAD_MANAGER_FRAME::SetCheckInspectorPaneShown( bool aShow )
         }
 
         SyncLeftDockCaption();
-        m_auimgr.Update();
+        if( pane.IsShown() != wasShown )
+            m_auimgr.Update();
         if( m_lixteenHost )
             m_lixteenHost->SyncToolbarChromeState();
     }

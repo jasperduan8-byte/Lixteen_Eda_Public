@@ -3731,7 +3731,8 @@ void SCH_PAINTER::draw( const SCH_FIELD* aField, int aLayer, bool aDimmed )
 
     TEXT_ATTRIBUTES attributes = aField->GetAttributes();
     if( aField->GetParent() && aField->GetParent()->Type() == SCH_SYMBOL_T
-        && ( aField->GetId() == FIELD_T::REFERENCE || aField->GetId() == FIELD_T::VALUE ) )
+        && ( aField->GetId() == FIELD_T::REFERENCE || aField->GetId() == FIELD_T::VALUE )
+        && !aField->IsBold() )
     {
         attributes.m_Bold = false;
     }

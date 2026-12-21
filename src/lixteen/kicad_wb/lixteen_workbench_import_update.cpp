@@ -1,6 +1,9 @@
 #include "kicad_wb/lixteen_workbench_host_internal.h"
 #include "kicad_wb/lixteen_help_center_dialog.h"
+#include "kicad_id.h"
+#include <lixteen_vector_icons.h>
 #include <wx/graphics.h>
+#include <wx/image.h>
 
 using namespace lixteen::wb::host_detail;
 
@@ -22,8 +25,31 @@ SCH_IO_MGR::SCH_FILE_T MapSchImportPlugin(lixteen::import::DesignFormat fmt)
     }
 }
 
-PCB_IO_MGR::PCB_FILE_T MapPcbImportPlugin(lixteen::import::DesignFormat fmt)
+PCB_IO_MGR::PCB_FILE_T MapPcbImportPlugin(
+    lixteen::import::DesignFormat fmt,
+    const std::filesystem::path& pcbPath = {})
 {
+    if (fmt == lixteen::import::DesignFormat::Altium && !pcbPath.empty())
+    {
+        std::string ext = PathToUtf8(pcbPath.extension());
+        for (char& ch : ext)
+        {
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        }
+        if (ext == ".cspcbdoc")
+        {
+            return PCB_IO_MGR::ALTIUM_CIRCUIT_STUDIO;
+        }
+        if (ext == ".cmpcbdoc")
+        {
+            return PCB_IO_MGR::ALTIUM_CIRCUIT_MAKER;
+        }
+        if (ext == ".swpcbdoc")
+        {
+            return PCB_IO_MGR::SOLIDWORKS_PCB;
+        }
+    }
+
     switch (fmt)
     {
     case lixteen::import::DesignFormat::Altium:          return PCB_IO_MGR::ALTIUM_DESIGNER;
@@ -37,13 +63,269 @@ PCB_IO_MGR::PCB_FILE_T MapPcbImportPlugin(lixteen::import::DesignFormat fmt)
     }
 }
 
+std::filesystem::path NormalizeCleanDir(const std::filesystem::path& aDir)
+{
+    std::error_code ec;
+    std::filesystem::path absDir = aDir.empty() ? std::filesystem::path{} : std::filesystem::absolute(aDir, ec);
+    if (ec || absDir.empty())
+    {
+        absDir = aDir;
+    }
+    absDir = absDir.lexically_normal();
+    if (absDir.has_relative_path() && absDir.filename().empty())
+    {
+        absDir = absDir.parent_path();
+    }
+    return absDir;
+}
+
+bool IsUnsafeTargetAnchorRoot(const std::filesystem::path& aDir)
+{
+    const std::filesystem::path norm = NormalizeCleanDir(aDir);
+    if (norm.empty() || norm == norm.root_path() || norm.parent_path() == norm || !norm.has_relative_path())
+    {
+        return true;
+    }
+    std::error_code ec;
+    const std::filesystem::path sysTmp = NormalizeCleanDir(std::filesystem::temp_directory_path(ec));
+    if (!ec && !sysTmp.empty() && NormalizeWorkspacePathKey(norm) == NormalizeWorkspacePathKey(sysTmp))
+    {
+        return true;
+    }
+    std::string leaf = PathToUtf8(norm.filename());
+    for (char& ch : leaf)
+    {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    const std::filesystem::path parent = NormalizeCleanDir(norm.parent_path());
+    std::string parentLeaf = PathToUtf8(parent.filename());
+    for (char& ch : parentLeaf)
+    {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    if (leaf == "users" || parentLeaf == "users" || leaf == "windows" || leaf == "appdata" ||
+        leaf == "program files" || leaf == "program files (x86)" || leaf == "programdata")
+    {
+        return true;
+    }
+    return false;
+}
+
+bool IsDedicatedRoleSubfolderLeaf(const std::filesystem::path& aDir)
+{
+    std::string leaf = PathToUtf8(NormalizeCleanDir(aDir).filename());
+    for (char& ch : leaf)
+    {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    if (leaf.empty())
+    {
+        return false;
+    }
+    std::vector<std::string> tokens;
+    std::string cur;
+    for (unsigned char c : leaf)
+    {
+        if (c >= 'a' && c <= 'z')
+        {
+            cur.push_back(static_cast<char>(c));
+        }
+        else if (!cur.empty())
+        {
+            tokens.push_back(std::move(cur));
+            cur.clear();
+        }
+    }
+    if (!cur.empty())
+    {
+        tokens.push_back(std::move(cur));
+    }
+    for (const auto& t : tokens)
+    {
+        if (t == "sch" || t == "schdoc" || t == "schematic" || t == "schematics" ||
+            t == "pcb" || t == "pcbdoc" || t == "layout" ||
+            t == "prj" || t == "proj" || t == "project" || t == "prjpcb" ||
+            t == "orcad" || t == "allegro" || t == "capture" || t == "dsn")
+        {
+            return true;
+        }
+    }
+    return leaf.find("\xE5\x8E\x9F\xE7\x90\x86\xE5\x9B\xBE") != std::string::npos ||  // 原理图
+           leaf.find("\xE5\xB7\xA5\xE7\xA8\x8B") != std::string::npos;                // 工程
+}
+
+std::filesystem::path ComputeCommonAncestorDir(const std::vector<std::filesystem::path>& aDirs)
+{
+    std::vector<std::vector<std::filesystem::path>> splitDirs;
+    std::string commonRootKey;
+
+    for (const auto& rawDir : aDirs)
+    {
+        const std::filesystem::path norm = NormalizeCleanDir(rawDir);
+        if (norm.empty())
+        {
+            continue;
+        }
+        std::string rootKey = PathToUtf8(norm.root_path());
+        for (char& ch : rootKey)
+        {
+            if (ch == '/') ch = '\\';
+            else ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        }
+        if (splitDirs.empty())
+        {
+            commonRootKey = rootKey;
+        }
+        else if (rootKey != commonRootKey)
+        {
+            return {};
+        }
+
+        std::vector<std::filesystem::path> parts;
+        for (const auto& comp : norm)
+        {
+            parts.push_back(comp);
+        }
+        if (!parts.empty())
+        {
+            splitDirs.push_back(std::move(parts));
+        }
+    }
+
+    if (splitDirs.empty())
+    {
+        return {};
+    }
+
+    std::size_t sharedCount = splitDirs.front().size();
+    for (std::size_t i = 1; i < splitDirs.size(); ++i)
+    {
+        sharedCount = std::min(sharedCount, splitDirs[i].size());
+        std::size_t k = 0;
+        while (k < sharedCount)
+        {
+            std::string a = PathToUtf8(splitDirs[0][k]);
+            std::string b = PathToUtf8(splitDirs[i][k]);
+            for (char& ch : a) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            for (char& ch : b) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (a != b)
+            {
+                break;
+            }
+            ++k;
+        }
+        sharedCount = k;
+    }
+
+    std::filesystem::path out;
+    for (std::size_t k = 0; k < sharedCount; ++k)
+    {
+        out /= splitDirs.front()[k];
+    }
+    return NormalizeCleanDir(out);
+}
+
+std::filesystem::path ResolveImportProjectRootDir(
+    const std::filesystem::path& primaryInput,
+    const std::filesystem::path& anchorSource,
+    const lixteen::import::DiscoveredImportProject& disc,
+    bool includeLibraries = false)
+{
+    std::error_code ec;
+    const std::filesystem::path fallbackBase =
+        (!primaryInput.empty() && std::filesystem::is_directory(primaryInput, ec))
+            ? NormalizeCleanDir(primaryInput)
+            : NormalizeCleanDir(anchorSource.parent_path());
+
+    std::vector<std::filesystem::path> artifactDirs;
+    auto addFileParent = [&](const std::filesystem::path& f)
+    {
+        if (!f.empty())
+        {
+            artifactDirs.push_back(std::filesystem::is_directory(f, ec) ? f : f.parent_path());
+        }
+    };
+
+    if (!primaryInput.empty() && std::filesystem::is_directory(primaryInput, ec))
+    {
+        artifactDirs.push_back(primaryInput);
+    }
+    addFileParent(disc.altium_project_file);
+    addFileParent(disc.project_manifest_file);
+    for (const auto& s : disc.schematic_files)
+    {
+        addFileParent(s);
+    }
+    addFileParent(disc.schematic_entry);
+    addFileParent(disc.pcb_entry);
+    if (includeLibraries)
+    {
+        for (const auto& l : disc.library_files)
+        {
+            addFileParent(l);
+        }
+    }
+
+    const std::filesystem::path common = ComputeCommonAncestorDir(artifactDirs);
+    if (!common.empty() && !IsUnsafeTargetAnchorRoot(common))
+    {
+        // Guard against jumping many levels up to an unrelated drive subfolder if an absolute
+        // external path was referenced far outside the project tree.
+        std::size_t climbSteps = 0;
+        std::filesystem::path walk = fallbackBase;
+        bool isAncestorOfFallback = false;
+        for (int step = 0; step <= 3 && !walk.empty(); ++step)
+        {
+            if (NormalizeWorkspacePathKey(walk) == NormalizeWorkspacePathKey(common))
+            {
+                isAncestorOfFallback = true;
+                climbSteps = static_cast<std::size_t>(step);
+                break;
+            }
+            if (walk == walk.parent_path())
+            {
+                break;
+            }
+            walk = walk.parent_path();
+        }
+
+        if (isAncestorOfFallback && climbSteps <= 2)
+        {
+            if (climbSteps == 0 && IsDedicatedRoleSubfolderLeaf(common))
+            {
+                const std::filesystem::path parent = NormalizeCleanDir(common.parent_path());
+                if (!parent.empty() && !IsUnsafeTargetAnchorRoot(parent) &&
+                    (!primaryInput.empty() && !std::filesystem::is_directory(primaryInput, ec)))
+                {
+                    // Single-role import inside e.g. MyProj/01.SCH/Top.SchDoc: if sibling EDA folders
+                    // exist under MyProj, anchor output at MyProj rather than inside 01.SCH/.
+                    for (auto it = std::filesystem::directory_iterator(parent, ec);
+                         !ec && it != std::filesystem::directory_iterator();
+                         it.increment(ec))
+                    {
+                        if (it->is_directory(ec) &&
+                            NormalizeWorkspacePathKey(it->path()) != NormalizeWorkspacePathKey(common) &&
+                            IsDedicatedRoleSubfolderLeaf(it->path()))
+                        {
+                            return parent;
+                        }
+                    }
+                }
+            }
+            return common;
+        }
+    }
+
+    return fallbackBase;
+}
+
 std::filesystem::path ChooseUniqueTargetDir(
-    const std::filesystem::path& sourcePath,
+    const std::filesystem::path& projectRootDir,
     const std::string& suggestedName)
 {
     std::error_code ec;
     const std::filesystem::path baseParent =
-        std::filesystem::is_directory(sourcePath, ec) ? sourcePath : sourcePath.parent_path();
+        std::filesystem::is_directory(projectRootDir, ec) ? projectRootDir : projectRootDir.parent_path();
     const std::string stem = suggestedName.empty() ? "imported_project" : suggestedName;
     std::filesystem::path candidate = baseParent / PathFromUtf8(stem + "_lixteen_kicad");
 
@@ -339,9 +621,15 @@ void LIXTEEN_WORKBENCH_HOST::showUpdateDialogWithCheck(
     if (aPreloaded != nullptr)
     {
         opts.initial_check = *aPreloaded;
+        applyUpdateCheckBadgeState(*aPreloaded);
     }
+    opts.on_check_completed = [this](const lixteen::update::UpdateCheckResult& aRes) {
+        applyUpdateCheckBadgeState(aRes);
+    };
     opts.on_skip_version = [this](const std::string& aVersion) {
         m_uiPrefs.skipped_update_version = aVersion;
+        m_pendingUpdateBadgeActive       = false;
+        SyncUpdateNotificationBadge();
         SaveUiPreferences();
     };
     opts.on_apply_update_and_restart =
@@ -427,6 +715,204 @@ void LIXTEEN_WORKBENCH_HOST::showUpdateDialogWithCheck(
     dlg.ShowModal();
 }
 
+namespace
+{
+
+wxBitmapBundle MakeUpdateBadgeMenuIconBundle(bool aIncludeBaseIcon, bool aDark)
+{
+    wxVector<wxBitmap> variants;
+    const wxColour     dotCol = aDark ? wxColour(255, 69, 58) : wxColour(255, 59, 48);
+
+    for (int sz : {16, 24, 32})
+    {
+        const int canvasSz = sz * 2;
+        wxImage   img(canvasSz, canvasSz);
+        img.InitAlpha();
+        if (img.GetData())
+        {
+            std::memset(img.GetData(), 0, static_cast<size_t>(canvasSz) * static_cast<size_t>(canvasSz) * 3u);
+        }
+        if (img.GetAlpha())
+        {
+            std::memset(img.GetAlpha(), 0, static_cast<size_t>(canvasSz) * static_cast<size_t>(canvasSz));
+        }
+
+        const double dotR    = static_cast<double>(canvasSz) * (aIncludeBaseIcon ? 0.235 : 0.24);
+        const double cx      = aIncludeBaseIcon
+                                   ? (static_cast<double>(canvasSz) - dotR - static_cast<double>(canvasSz) * 0.03)
+                                   : (static_cast<double>(canvasSz) * 0.5);
+        const double cy      = aIncludeBaseIcon
+                                   ? (dotR + static_cast<double>(canvasSz) * 0.03)
+                                   : (static_cast<double>(canvasSz) * 0.5);
+
+        if (aIncludeBaseIcon)
+        {
+            if (std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(img)); gc)
+            {
+                gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
+                gc->SetInterpolationQuality(wxINTERPOLATION_BEST);
+
+                wxBitmap baseBmp = LixteenTryGetVectorBitmap(BITMAPS::reload, canvasSz, false);
+                if (!baseBmp.IsOk())
+                {
+                    baseBmp = KiBitmapBundle(BITMAPS::reload).GetBitmap(wxSize(canvasSz, canvasSz));
+                }
+                if (baseBmp.IsOk())
+                {
+                    const double drawSz = static_cast<double>(canvasSz) * 0.86;
+                    gc->DrawBitmap(baseBmp, 0.0, static_cast<double>(canvasSz) - drawSz, drawSz, drawSz);
+                }
+            }
+
+            // Punch a clean transparent separation ring directly in alpha (renderer-independent).
+            if (unsigned char* alpha = img.GetAlpha())
+            {
+                const double haloPad = std::max(2.0, static_cast<double>(canvasSz) * 0.065);
+                const double haloR   = dotR + haloPad;
+                for (int y = 0; y < canvasSz; ++y)
+                {
+                    const double dy = (static_cast<double>(y) + 0.5) - cy;
+                    for (int x = 0; x < canvasSz; ++x)
+                    {
+                        const double dx   = (static_cast<double>(x) + 0.5) - cx;
+                        const double dist = std::hypot(dx, dy);
+                        if (dist <= haloR - 1.0)
+                        {
+                            alpha[y * canvasSz + x] = 0;
+                        }
+                        else if (dist < haloR + 1.0)
+                        {
+                            const double keep = std::clamp((dist - (haloR - 1.0)) * 0.5, 0.0, 1.0);
+                            const int    idx  = y * canvasSz + x;
+                            alpha[idx]        = static_cast<unsigned char>(
+                                std::lround(static_cast<double>(alpha[idx]) * keep));
+                        }
+                    }
+                }
+            }
+        }
+
+        if (std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(img)); gc)
+        {
+            gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
+            gc->SetPen(*wxTRANSPARENT_PEN);
+            gc->SetBrush(wxBrush(dotCol));
+            gc->DrawEllipse(cx - dotR, cy - dotR, dotR * 2.0, dotR * 2.0);
+        }
+
+        img = img.Scale(sz, sz, wxIMAGE_QUALITY_BOX_AVERAGE);
+        wxBitmap finalBmp(img, 32);
+        if (finalBmp.IsOk())
+        {
+            variants.push_back(finalBmp);
+        }
+    }
+
+    return variants.empty() ? wxBitmapBundle() : wxBitmapBundle::FromBitmaps(variants);
+}
+
+}  // namespace
+
+void LIXTEEN_WORKBENCH_HOST::applyUpdateCheckBadgeState(const lixteen::update::UpdateCheckResult& aResult)
+{
+    if (!aResult.ok)
+    {
+        return;
+    }
+
+    if (!aResult.update_available)
+    {
+        m_pendingUpdateBadgeActive = false;
+        m_pendingUpdateIsHotfix    = false;
+        m_pendingUpdateHotfixRev   = 0;
+        m_pendingUpdateVersion.clear();
+        SyncUpdateNotificationBadge();
+        return;
+    }
+
+    const std::string releaseKey = lixteen::update::FormatUpdateReleaseKey(
+        aResult.manifest.version, aResult.manifest.hotfix_rev);
+    const bool skipped = !m_uiPrefs.skipped_update_version.empty() &&
+                         (m_uiPrefs.skipped_update_version == releaseKey ||
+                          (!aResult.is_hotfix && m_uiPrefs.skipped_update_version == aResult.manifest.version));
+
+    m_pendingUpdateBadgeActive = !skipped;
+    m_pendingUpdateIsHotfix    = aResult.is_hotfix;
+    m_pendingUpdateHotfixRev   = aResult.manifest.hotfix_rev;
+    m_pendingUpdateVersion     = aResult.manifest.version;
+    SyncUpdateNotificationBadge();
+}
+
+void LIXTEEN_WORKBENCH_HOST::SyncUpdateNotificationBadge()
+{
+    void* frameHwnd = (m_managerFrame && !m_managerFrame->IsBeingDeleted())
+                          ? reinterpret_cast<void*>(m_managerFrame->GetHWND())
+                          : nullptr;
+    LixteenSetPendingUpdateBadge(frameHwnd, m_pendingUpdateBadgeActive);
+
+    if (!m_managerFrame || m_managerFrame->IsBeingDeleted())
+    {
+        return;
+    }
+
+    wxMenuBar* mb = m_managerFrame->GetMenuBar();
+    if (!mb)
+    {
+        return;
+    }
+
+    wxMenuItem* updItem = mb->FindItem(ID_LIXTEEN_CHECK_UPDATES);
+    if (!updItem)
+    {
+        return;
+    }
+
+    wxString wantLabel = wxString::FromUTF8("检查软件更新...");
+    if (m_pendingUpdateBadgeActive)
+    {
+        if (m_pendingUpdateIsHotfix && m_pendingUpdateHotfixRev > 0)
+        {
+            wantLabel = wxString::FromUTF8("检查软件更新...  (有新补丁 #" +
+                                           std::to_string(m_pendingUpdateHotfixRev) + ")");
+        }
+        else if (!m_pendingUpdateVersion.empty())
+        {
+            wantLabel = wxString::FromUTF8("检查软件更新...  (有新版本 v" +
+                                           m_pendingUpdateVersion + ")");
+        }
+        else
+        {
+            wantLabel = wxString::FromUTF8("检查软件更新...  (有可用更新)");
+        }
+    }
+    if (updItem->GetItemLabel() != wantLabel)
+    {
+        updItem->SetItemLabel(wantLabel);
+    }
+
+    const bool useIcons = Pgm().GetCommonSettings() &&
+                          Pgm().GetCommonSettings()->m_Appearance.use_icons_in_menus;
+    if (m_pendingUpdateBadgeActive)
+    {
+        const wxBitmapBundle badged = MakeUpdateBadgeMenuIconBundle(useIcons, m_uiPrefs.dark_ui);
+        if (badged.IsOk())
+        {
+            updItem->SetBitmap(badged);
+        }
+    }
+    else
+    {
+        if (useIcons)
+        {
+            KIUI::AddBitmapToMenuItem(updItem, KiBitmapBundle(BITMAPS::reload));
+        }
+        else
+        {
+            updItem->SetBitmap(wxBitmapBundle());
+        }
+    }
+}
+
 void LIXTEEN_WORKBENCH_HOST::StartStartupUpdateCheck()
 {
     if (m_startupUpdateChecked || !m_managerFrame || m_managerFrame->IsBeingDeleted())
@@ -465,10 +951,39 @@ void LIXTEEN_WORKBENCH_HOST::StartStartupUpdateCheck()
         }
     }
 
+    startBackgroundUpdateCheck(/*aShowModalIfFound=*/true);
+
+    // Silent periodic check every 30 minutes while app remains open:
+    // lights up the red notification dot on "帮助" -> "检查软件更新..." without interrupting active CAD work.
+    if (!m_periodicUpdateTimer)
+    {
+        m_periodicUpdateTimer = std::make_unique<wxTimer>();
+        m_periodicUpdateTimer->Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+            if (!m_appClosing && m_managerFrame && !m_managerFrame->IsBeingDeleted() &&
+                !m_managerFrame->IsClosing())
+            {
+                startBackgroundUpdateCheck(/*aShowModalIfFound=*/false);
+            }
+        });
+    }
+    m_periodicUpdateTimer->Start(30 * 60 * 1000, wxTIMER_CONTINUOUS);
+}
+
+void LIXTEEN_WORKBENCH_HOST::startBackgroundUpdateCheck(bool aShowModalIfFound)
+{
+    if (!m_managerFrame || m_managerFrame->IsBeingDeleted() || m_appClosing)
+    {
+        return;
+    }
+
     if (m_startupUpdateThread.joinable())
     {
         if (m_startupUpdateGuard && !m_startupUpdateGuard->done.load())
         {
+            if (!aShowModalIfFound)
+            {
+                return;  // Already checking in background
+            }
             {
                 std::lock_guard<std::mutex> lk(m_startupUpdateGuard->mutex);
                 m_startupUpdateGuard->cancelled.store(true);
@@ -487,10 +1002,10 @@ void LIXTEEN_WORKBENCH_HOST::StartStartupUpdateCheck()
     const std::string curVer       = std::string(lixteen::kVersion);
     const int         curHotfixRev = lixteen::update::DetectCurrentProcessHotfixRev(curVer);
 
-    m_startupUpdateThread = std::thread([this, alive, guard, curVer, curHotfixRev]() {
+    m_startupUpdateThread = std::thread([this, alive, guard, curVer, curHotfixRev, aShowModalIfFound]() {
         const auto res = lixteen::update::CheckForUpdates(curVer, {}, 6000, curHotfixRev);
         guard->done.store(true);
-        if (!res.ok || !res.update_available)
+        if (!res.ok)
         {
             return;
         }
@@ -501,9 +1016,14 @@ void LIXTEEN_WORKBENCH_HOST::StartStartupUpdateCheck()
         }
         if (wxTheApp)
         {
-            wxTheApp->CallAfter([this, alive, res]() {
+            wxTheApp->CallAfter([this, alive, res, aShowModalIfFound]() {
                 if (!alive || !alive->load() || m_appClosing || !m_managerFrame ||
                     m_managerFrame->IsBeingDeleted() || m_managerFrame->IsClosing())
+                {
+                    return;
+                }
+                applyUpdateCheckBadgeState(res);
+                if (!res.update_available || !aShowModalIfFound)
                 {
                     return;
                 }
@@ -844,7 +1364,16 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
     const std::filesystem::path primaryInput =
         aRequest.source_paths.empty() ? std::filesystem::path{} : aRequest.source_paths.front();
     const auto preSnap = SnapshotMultipleSourceDigests(aRequest.source_paths);
-    const auto disc = lixteen::import::DiscoverImportSources(aRequest.source_paths);
+    auto disc = lixteen::import::DiscoverImportSources(aRequest.source_paths);
+    if (aRequest.exclude_schematic)
+    {
+        disc.schematic_entry.clear();
+        disc.schematic_files.clear();
+    }
+    if (aRequest.exclude_pcb)
+    {
+        disc.pcb_entry.clear();
+    }
     res.detected_format = disc.primary_format;
 
     auto appendImportNote = [&](lixteen::workbench::DiagnosticSeverity sev,
@@ -878,15 +1407,20 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
             "import_ignored_noise", "已忽略非目标/干扰文件", note);
     }
 
-    if (!disc.valid())
+    const bool hasAnyImportTarget =
+        (disc.primary_format == lixteen::import::DesignFormat::KiCad) ||
+        !disc.schematic_entry.empty() || !disc.schematic_files.empty() || !disc.pcb_entry.empty();
+
+    if (!disc.valid() || !hasAnyImportTarget)
     {
-        if (res.diagnostics.empty())
+        if (res.diagnostics.empty() || !hasAnyImportTarget)
         {
             appendImportNote(
                 lixteen::workbench::DiagnosticSeverity::Error,
                 "import_unrecognized",
-                "未识别到受支持的 EDA 源设计文件",
-                "无法识别该设计文件格式: " + PathToUtf8(primaryInput));
+                !hasAnyImportTarget ? "所选导入范围不包含可导入的原理图或 PCB"
+                                    : "未识别到受支持的 EDA 源设计文件",
+                "无法从所选源导入有效图纸: " + PathToUtf8(primaryInput));
         }
 
         m_messagesBoard.ReplaceSource(lixteen::workbench::DiagnosticSource::Import, res.diagnostics);
@@ -1069,10 +1603,12 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
             !customName.empty() ? customName : disc.suggested_project_name;
         const std::filesystem::path anchorSource =
             !disc.root_source.empty() ? disc.root_source : primaryInput;
+        const std::filesystem::path projectRootDir =
+            ResolveImportProjectRootDir(primaryInput, anchorSource, disc, false);
 
         targetDir =
             aRequest.target_dir_override.empty()
-                ? ChooseUniqueTargetDir(anchorSource, effectiveProjName)
+                ? ChooseUniqueTargetDir(projectRootDir, effectiveProjName)
                 : aRequest.target_dir_override;
 
         const auto bundle = lixteen::import::BuildImportBundlePlan(
@@ -1175,12 +1711,13 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
     for (const auto& libPath : disc.library_files)
     {
         const std::string ext = extLower(libPath);
-        if (ext == ".schlib" || ext == ".olb" || ext == ".lbr" || ext == ".kicad_sym")
+        if (ext == ".schlib" || ext == ".intlib" || ext == ".olb" || ext == ".lbr" ||
+            ext == ".kicad_sym" || ext == ".esym" || ext == ".elibz")
         {
             schLibFiles.push_back(libPath);
         }
         if (ext == ".pcblib" || ext == ".lbr" || ext == ".dra" || ext == ".pad" ||
-            ext == ".kicad_mod")
+            ext == ".kicad_mod" || ext == ".efp" || ext == ".efoo" || ext == ".elibz")
         {
             pcbLibFiles.push_back(libPath);
             const wxString nick = PathToWx(libPath.stem());
@@ -1194,11 +1731,16 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
     const wxString sourceFpLibsJoined =
         sourceFpLibNicks.IsEmpty() ? wxString() : IMPORT_PROJ_PROPS::JoinList(sourceFpLibNicks);
 
+    const std::filesystem::path anchorForLibs =
+        !disc.root_source.empty() ? disc.root_source : primaryInput;
+    const std::filesystem::path commonLibRootDir =
+        ResolveImportProjectRootDir(primaryInput, anchorForLibs, disc, true);
+
     auto registerLocalLibs = [&](FRAME_T aFrameType,
                                  const std::vector<std::filesystem::path>& aLibs,
-                                 const std::filesystem::path& aBasisFile)
+                                 const std::filesystem::path& aRootDir)
     {
-        if (aLibs.empty() || aBasisFile.empty())
+        if (aLibs.empty() || aRootDir.empty())
         {
             return;
         }
@@ -1208,7 +1750,9 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
         }
         std::ostringstream libStream;
         const std::filesystem::path absDir =
-            std::filesystem::absolute(aBasisFile, ec).parent_path();
+            std::filesystem::is_directory(aRootDir, ec)
+                ? std::filesystem::absolute(aRootDir, ec)
+                : std::filesystem::absolute(aRootDir, ec).parent_path();
         libStream << PathToUtf8(absDir) << '\n';
         for (const auto& lib : aLibs)
         {
@@ -1235,7 +1779,8 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
         {
             if (KIWAY_PLAYER* schPlayer = m_managerFrame->Kiway().Player(FRAME_SCH, true))
             {
-                registerLocalLibs(FRAME_SCH, schLibFiles, primarySchEntry);
+                registerLocalLibs(FRAME_SCH, schLibFiles,
+                                  !commonLibRootDir.empty() ? commonLibRootDir : primarySchEntry);
 
                 std::ostringstream oss;
                 const bool useAltiumMultiSheet =
@@ -1368,13 +1913,14 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
             entryDet.magic_confirmed && entryDet.format != lixteen::import::DesignFormat::Unknown
                 ? entryDet.format
                 : disc.primary_format;
-        const PCB_IO_MGR::PCB_FILE_T pcbPlugin = MapPcbImportPlugin(effFmt);
+        const PCB_IO_MGR::PCB_FILE_T pcbPlugin = MapPcbImportPlugin(effFmt, disc.pcb_entry);
 
         if (pcbPlugin != PCB_IO_MGR::PCB_FILE_UNKNOWN)
         {
             if (KIWAY_PLAYER* pcbPlayer = m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, true))
             {
-                registerLocalLibs(FRAME_PCB_EDITOR, pcbLibFiles, disc.pcb_entry);
+                registerLocalLibs(FRAME_PCB_EDITOR, pcbLibFiles,
+                                  !commonLibRootDir.empty() ? commonLibRootDir : disc.pcb_entry);
 
                 std::ostringstream oss;
                 oss << static_cast<int>(pcbPlugin) << '\n'
@@ -1385,6 +1931,16 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
                     << PathToUtf8(targetDir / PathFromUtf8(projStem + ".kicad_dru")) << '\n'
                     << IMPORT_PROJ_PROPS::FP_CACHE_NICKNAME << '\n'
                     << SafeUtf8(cacheNick) << '\n';
+                if (!disc.altium_project_file.empty())
+                {
+                    oss << "project_file\n"
+                        << PathToUtf8(std::filesystem::absolute(disc.altium_project_file, ec)) << '\n';
+                }
+                else if (!disc.project_manifest_file.empty())
+                {
+                    oss << "project_file\n"
+                        << PathToUtf8(std::filesystem::absolute(disc.project_manifest_file, ec)) << '\n';
+                }
                 if (!sourceFpLibsJoined.IsEmpty())
                 {
                     oss << IMPORT_PROJ_PROPS::SOURCE_FP_LIBS << '\n'
@@ -1499,11 +2055,11 @@ void LIXTEEN_WORKBENCH_HOST::PromptSmartImportFile()
     }
 
     const wxString wildcard = wxString::FromUTF8(
-        "All Supported EDA Formats|*.PrjPcb;*.SchDoc;*.PcbDoc;*.epro;*.eprj;*.zip;*.json;*.dsn;*.olb;*.brd;*.mcm;*.sip;*.asc;*.txt;*.sch;*.csa;*.cpa|"
-        "Cadence (OrCAD + Allegro) (*.dsn;*.olb;*.brd;*.mcm;*.sip)|*.dsn;*.olb;*.brd;*.mcm;*.sip|"
-        "Altium Designer (*.PrjPcb;*.SchDoc;*.PcbDoc)|*.PrjPcb;*.SchDoc;*.PcbDoc|"
-        "嘉立创 EDA (*.epro;*.eprj;*.zip;*.json)|*.epro;*.eprj;*.zip;*.json|"
-        "PADS / EAGLE / CADSTAR (*.asc;*.txt;*.sch;*.brd;*.csa;*.cpa)|*.asc;*.txt;*.sch;*.brd;*.csa;*.cpa|"
+        "All Supported EDA Formats|*.PrjPcb;*.SchDoc;*.PcbDoc;*.IntLib;*.cspcbdoc;*.cmpcbdoc;*.swpcbdoc;*.epro;*.eprj;*.epro2;*.zip;*.json;*.opj;*.dsn;*.olb;*.brd;*.mcm;*.sip;*.asc;*.txt;*.epf;*.sch;*.csa;*.cpa|"
+        "Cadence (OrCAD + Allegro) (*.opj;*.dsn;*.olb;*.brd;*.mcm;*.sip)|*.opj;*.dsn;*.olb;*.brd;*.mcm;*.sip|"
+        "Altium Designer (*.PrjPcb;*.SchDoc;*.PcbDoc;*.IntLib)|*.PrjPcb;*.SchDoc;*.PcbDoc;*.IntLib;*.cspcbdoc;*.cmpcbdoc;*.swpcbdoc|"
+        "嘉立创 EDA (*.epro;*.eprj;*.epro2;*.zip;*.json)|*.epro;*.eprj;*.epro2;*.zip;*.json|"
+        "PADS / EAGLE / CADSTAR (*.asc;*.txt;*.epf;*.sch;*.brd;*.csa;*.cpa)|*.asc;*.txt;*.epf;*.sch;*.brd;*.csa;*.cpa|"
         "All files (*.*)|*.*");
 
     PromptSmartImportFormat(wildcard);
@@ -1621,11 +2177,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
     dlg.SetBackgroundColour(pal.chromeBg);
     dlg.SetEscapeId(wxID_CANCEL);
     lixteen::wb::ApplyMacWindowTitlebarTheme(&dlg, dark);
-
-    const wxFont titleFont = LixteenMakeUiFont(wxFONTWEIGHT_BOLD, 2.5);
-    const wxFont secFont   = LixteenMakeUiFont(wxFONTWEIGHT_BOLD, 0.0);
-    const wxFont bodyFont  = LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -0.5);
-    const wxFont hintFont  = LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.0);
+    LixteenApplyAppWindowIcon(&dlg);
 
     auto* root = new wxBoxSizer(wxVERTICAL);
 
@@ -1633,7 +2185,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
     auto* hdrRow = new wxBoxSizer(wxHORIZONTAL);
     auto* hdrCol = new wxBoxSizer(wxVERTICAL);
     auto* titleLbl = new wxStaticText(&dlg, wxID_ANY, heading);
-    titleLbl->SetFont(titleFont);
+    LixteenSetWindowFontRole(titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
     titleLbl->SetForegroundColour(pal.textPrimary);
     titleLbl->SetBackgroundColour(pal.chromeBg);
     hdrCol->Add(titleLbl, 0);
@@ -1641,7 +2193,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
     auto* subLbl = new wxStaticText(
         &dlg, wxID_ANY,
         wxString::FromUTF8("同时选择原理图与 PCB 一步合并为单个工程；先选其中一个会自动搜索配对文件，也可跨文件夹分别指定"));
-    subLbl->SetFont(hintFont);
+    LixteenSetWindowFontRole(subLbl, LIXTEEN_FONT_ROLE::CAPTION);
     subLbl->SetForegroundColour(pal.textSecondary);
     subLbl->SetBackgroundColour(pal.chromeBg);
     hdrCol->Add(subLbl, 0, wxTOP, dlg.FromDIP(3));
@@ -1697,9 +2249,9 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
     auto* schTitle = new wxStaticText(
         schCard, wxID_ANY,
         isCadence
-            ? wxString::FromUTF8("1. 原理图文件（OrCAD Capture *.dsn，可选）")
-            : wxString::FromUTF8("1. 原理图文件（OrCAD *.dsn / Altium *.SchDoc / PADS / EAGLE，可选）"));
-    schTitle->SetFont(secFont);
+            ? wxString::FromUTF8("1. 原理图文件（OrCAD Capture *.dsn / *.opj，可选）")
+            : wxString::FromUTF8("1. 原理图文件（OrCAD *.dsn / Altium *.SchDoc / *.PrjPcb / PADS / EAGLE，可选）"));
+    LixteenSetWindowFontRole(schTitle, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_SEMIBOLD);
     schTitle->SetForegroundColour(pal.textPrimary);
     schTitle->SetBackgroundColour(pal.surfaceBg);
     schCardSizer->Add(schTitle, 0, wxLEFT | wxRIGHT | wxTOP, dlg.FromDIP(12));
@@ -1720,7 +2272,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
 
     auto* schInfoLbl = new wxStaticText(
         schCard, wxID_ANY, wxString::FromUTF8("未选择原理图（可留空，仅导入 PCB）"));
-    schInfoLbl->SetFont(hintFont);
+    LixteenSetWindowFontRole(schInfoLbl, LIXTEEN_FONT_ROLE::CAPTION);
     schInfoLbl->SetForegroundColour(pal.textSecondary);
     schInfoLbl->SetBackgroundColour(pal.surfaceBg);
     schCardSizer->Add(schInfoLbl, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, dlg.FromDIP(10));
@@ -1737,7 +2289,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
         isCadence
             ? wxString::FromUTF8("2. PCB 文件（Cadence Allegro *.brd / *.mcm / *.sip，可选）")
             : wxString::FromUTF8("2. PCB 文件（Allegro *.brd / Altium *.PcbDoc / PADS / EAGLE，可选）"));
-    pcbTitle->SetFont(secFont);
+    LixteenSetWindowFontRole(pcbTitle, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_SEMIBOLD);
     pcbTitle->SetForegroundColour(pal.textPrimary);
     pcbTitle->SetBackgroundColour(pal.surfaceBg);
     pcbCardSizer->Add(pcbTitle, 0, wxLEFT | wxRIGHT | wxTOP, dlg.FromDIP(12));
@@ -1758,7 +2310,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
 
     auto* pcbInfoLbl = new wxStaticText(
         pcbCard, wxID_ANY, wxString::FromUTF8("未选择 PCB（先选原理图后将自动扫描同目录及同级 Allegro/PCB 目录）"));
-    pcbInfoLbl->SetFont(hintFont);
+    LixteenSetWindowFontRole(pcbInfoLbl, LIXTEEN_FONT_ROLE::CAPTION);
     pcbInfoLbl->SetForegroundColour(pal.textSecondary);
     pcbInfoLbl->SetBackgroundColour(pal.surfaceBg);
     pcbCardSizer->Add(pcbInfoLbl, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, dlg.FromDIP(10));
@@ -1772,7 +2324,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
 
     auto* tgtTopRow = new wxBoxSizer(wxHORIZONTAL);
     auto* tgtTitle  = new wxStaticText(tgtCard, wxID_ANY, wxString::FromUTF8("3. 导入目标"));
-    tgtTitle->SetFont(secFont);
+    LixteenSetWindowFontRole(tgtTitle, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_SEMIBOLD);
     tgtTitle->SetForegroundColour(pal.textPrimary);
     tgtTitle->SetBackgroundColour(pal.surfaceBg);
     tgtTopRow->Add(tgtTitle, 1, wxALIGN_CENTER_VERTICAL);
@@ -1802,20 +2354,20 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
     newProjGrid->AddGrowableCol(1, 1);
 
     auto* nameLbl = new wxStaticText(newProjPanel, wxID_ANY, wxString::FromUTF8("合并工程名："));
-    nameLbl->SetFont(bodyFont);
+    LixteenSetWindowFontRole(nameLbl, LIXTEEN_FONT_ROLE::BODY_PRIMARY);
     nameLbl->SetForegroundColour(pal.textSecondary);
     nameLbl->SetBackgroundColour(pal.surfaceBg);
     auto* nameCtrl = new wxTextCtrl(newProjPanel, wxID_ANY, wxEmptyString);
-    nameCtrl->SetFont(bodyFont);
+    LixteenSetWindowFontRole(nameCtrl, LIXTEEN_FONT_ROLE::BODY_PRIMARY);
     nameCtrl->SetHint(wxString::FromUTF8("自动取原理图或 PCB 文件名"));
 
     auto* dirLbl = new wxStaticText(newProjPanel, wxID_ANY, wxString::FromUTF8("输出目录（可选）："));
-    dirLbl->SetFont(bodyFont);
+    LixteenSetWindowFontRole(dirLbl, LIXTEEN_FONT_ROLE::BODY_PRIMARY);
     dirLbl->SetForegroundColour(pal.textSecondary);
     dirLbl->SetBackgroundColour(pal.surfaceBg);
     auto* dirRow  = new wxBoxSizer(wxHORIZONTAL);
     auto* dirCtrl = new wxTextCtrl(newProjPanel, wxID_ANY, wxEmptyString);
-    dirCtrl->SetFont(bodyFont);
+    LixteenSetWindowFontRole(dirCtrl, LIXTEEN_FONT_ROLE::BODY_PRIMARY);
     dirCtrl->SetHint(wxString::FromUTF8("留空则默认保存在源文件同级目录"));
     auto* dirBtn = new lixteen::wb::MacToolbarButton(
         newProjPanel, wxID_ANY, wxString::FromUTF8("选择目录..."),
@@ -1839,7 +2391,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
             ? (wxString::FromUTF8("将直接并入当前活动工程：") + PathToWx(activeProPath) +
                wxString::FromUTF8("\n仅替换本次选择的原理图或 PCB，另一半图纸保持不变；已有同名文件将自动备份为 .bak。"))
             : wxString());
-    mergeInfoLbl->SetFont(hintFont);
+    LixteenSetWindowFontRole(mergeInfoLbl, LIXTEEN_FONT_ROLE::CAPTION);
     mergeInfoLbl->SetForegroundColour(pal.textSecondary);
     mergeInfoLbl->SetBackgroundColour(pal.surfaceBg);
     tgtCardSizer->Add(mergeInfoLbl, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, dlg.FromDIP(12));
@@ -1852,7 +2404,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
     auto* btnRow = new wxBoxSizer(wxHORIZONTAL);
     auto* footerNote = new wxStaticText(
         &dlg, wxID_ANY, wxString::FromUTF8("原文件只读不修改；合并后可直接 F4 交叉定位与 3D 联动"));
-    footerNote->SetFont(hintFont);
+    LixteenSetWindowFontRole(footerNote, LIXTEEN_FONT_ROLE::CAPTION);
     footerNote->SetForegroundColour(pal.textSecondary);
     footerNote->SetBackgroundColour(pal.chromeBg);
     btnRow->Add(footerNote, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, dlg.FromDIP(10));
@@ -2022,14 +2574,14 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
     schBrowseBtn->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
         const wxString wc = isCadence
                                 ? wxString::FromUTF8(
-                                      "OrCAD Capture 原理图 (*.dsn)|*.dsn|"
-                                      "全部原理图格式 (*.dsn;*.SchDoc;*.PrjPcb;*.asc;*.txt;*.sch;*.csa;*.epro;*.eprj;*.zip;*.json)|"
-                                      "*.dsn;*.SchDoc;*.PrjPcb;*.asc;*.txt;*.sch;*.csa;*.epro;*.eprj;*.zip;*.json|"
+                                      "OrCAD Capture 原理图 / 工程 (*.dsn;*.opj)|*.dsn;*.opj|"
+                                      "全部原理图格式 (*.dsn;*.opj;*.SchDoc;*.PrjPcb;*.asc;*.txt;*.epf;*.sch;*.csa;*.epro;*.eprj;*.epro2;*.zip;*.json)|"
+                                      "*.dsn;*.opj;*.SchDoc;*.PrjPcb;*.asc;*.txt;*.epf;*.sch;*.csa;*.epro;*.eprj;*.epro2;*.zip;*.json|"
                                       "All files (*.*)|*.*")
                                 : wxString::FromUTF8(
-                                      "全部原理图格式 (*.dsn;*.SchDoc;*.PrjPcb;*.asc;*.txt;*.sch;*.csa;*.epro;*.eprj;*.zip;*.json)|"
-                                      "*.dsn;*.SchDoc;*.PrjPcb;*.asc;*.txt;*.sch;*.csa;*.epro;*.eprj;*.zip;*.json|"
-                                      "OrCAD Capture (*.dsn)|*.dsn|"
+                                      "全部原理图格式 (*.dsn;*.opj;*.SchDoc;*.PrjPcb;*.asc;*.txt;*.epf;*.sch;*.csa;*.epro;*.eprj;*.epro2;*.zip;*.json)|"
+                                      "*.dsn;*.opj;*.SchDoc;*.PrjPcb;*.asc;*.txt;*.epf;*.sch;*.csa;*.epro;*.eprj;*.epro2;*.zip;*.json|"
+                                      "OrCAD Capture (*.dsn;*.opj)|*.dsn;*.opj|"
                                       "All files (*.*)|*.*");
         wxFileDialog fd(&dlg, wxString::FromUTF8("选择原理图源文件"), wxEmptyString, wxEmptyString,
                         wc, wxFD_OPEN | wxFD_FILE_MUST_EXIST);
@@ -2060,6 +2612,16 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
                                                       crossDir),
                                    cands[i].is_backup_or_autosave});
             }
+            if (pcbRows.empty())
+            {
+                const auto bundleProbe = lixteen::import::DiscoverImportSource(picked);
+                if (!bundleProbe.pcb_entry.empty())
+                {
+                    pcbRows.push_back({bundleProbe.pcb_entry,
+                                       makeCandidateLabel(bundleProbe.pcb_entry, true, false, false),
+                                       false});
+                }
+            }
             pcbRows.push_back({{}, wxString::FromUTF8("(不导入 PCB，仅导入原理图)"), false});
             rebuildDropdown(pcbDrop, pcbRows, 0);
         }
@@ -2070,12 +2632,12 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
         const wxString wc = isCadence
                                 ? wxString::FromUTF8(
                                       "Cadence Allegro PCB (*.brd;*.mcm;*.sip)|*.brd;*.mcm;*.sip|"
-                                      "全部 PCB 格式 (*.brd;*.mcm;*.sip;*.PcbDoc;*.asc;*.cpa;*.epro;*.eprj;*.zip;*.json)|"
-                                      "*.brd;*.mcm;*.sip;*.PcbDoc;*.asc;*.cpa;*.epro;*.eprj;*.zip;*.json|"
+                                      "全部 PCB 格式 (*.brd;*.mcm;*.sip;*.PcbDoc;*.cspcbdoc;*.cmpcbdoc;*.swpcbdoc;*.asc;*.cpa;*.epro;*.eprj;*.epro2;*.zip;*.json)|"
+                                      "*.brd;*.mcm;*.sip;*.PcbDoc;*.cspcbdoc;*.cmpcbdoc;*.swpcbdoc;*.asc;*.cpa;*.epro;*.eprj;*.epro2;*.zip;*.json|"
                                       "All files (*.*)|*.*")
                                 : wxString::FromUTF8(
-                                      "全部 PCB 格式 (*.brd;*.mcm;*.sip;*.PcbDoc;*.asc;*.cpa;*.epro;*.eprj;*.zip;*.json)|"
-                                      "*.brd;*.mcm;*.sip;*.PcbDoc;*.asc;*.cpa;*.epro;*.eprj;*.zip;*.json|"
+                                      "全部 PCB 格式 (*.brd;*.mcm;*.sip;*.PcbDoc;*.cspcbdoc;*.cmpcbdoc;*.swpcbdoc;*.asc;*.cpa;*.epro;*.eprj;*.epro2;*.zip;*.json)|"
+                                      "*.brd;*.mcm;*.sip;*.PcbDoc;*.cspcbdoc;*.cmpcbdoc;*.swpcbdoc;*.asc;*.cpa;*.epro;*.eprj;*.epro2;*.zip;*.json|"
                                       "Cadence Allegro (*.brd;*.mcm;*.sip)|*.brd;*.mcm;*.sip|"
                                       "All files (*.*)|*.*");
         wxFileDialog fd(&dlg, wxString::FromUTF8("选择 PCB 源文件"), wxEmptyString, wxEmptyString,
@@ -2107,6 +2669,16 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
                                                       crossDir),
                                    cands[i].is_backup_or_autosave});
             }
+            if (schRows.empty())
+            {
+                const auto bundleProbe = lixteen::import::DiscoverImportSource(picked);
+                if (!bundleProbe.schematic_entry.empty())
+                {
+                    schRows.push_back({bundleProbe.schematic_entry,
+                                       makeCandidateLabel(bundleProbe.schematic_entry, true, false, false),
+                                       false});
+                }
+            }
             schRows.push_back({{}, wxString::FromUTF8("(不导入原理图，仅导入 PCB)"), false});
             rebuildDropdown(schDrop, schRows, 0);
         }
@@ -2124,6 +2696,8 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
         dlg.EndModal(wxID_OK);
     });
 
+    lixteen::wb::SyncWindowSubtreeExplorerTheme(&dlg, dark);
+    LixteenApplyUiFontToWindowTree(&dlg);
     syncSummaryUi();
     dlg.CentreOnParent();
     if (dlg.ShowModal() != wxID_OK)
@@ -2142,6 +2716,8 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
     {
         req.source_paths.push_back(finalPcb);
     }
+    req.exclude_schematic         = finalSch.empty();
+    req.exclude_pcb               = finalPcb.empty();
     req.merge_into_active_project = mergeMode;
     req.backup_existing_on_merge  = true;
     req.open_editors              = false;

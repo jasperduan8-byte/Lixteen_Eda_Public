@@ -92,8 +92,8 @@ struct MacThemePalette
     wxColour accentCopperSoftFg;
 };
 
-MacThemePalette GetMacPalette(LIXTEEN_THEME_MODE aMode);
-MacThemePalette GetMacPalette(bool aDark);
+const MacThemePalette& GetMacPalette(LIXTEEN_THEME_MODE aMode);
+const MacThemePalette& GetMacPalette(bool aDark);
 wxColour        ResolveMorandiTintColour(const MacThemePalette& aPal, MacSemanticTint aTint);
 wxColour        GetProjectAccentColour(int aColorSlot, bool aDark);
 
@@ -342,6 +342,7 @@ public:
     void SetAccentHighlight(bool aAccent);
     void SetSegmentMetricsDip(int aMinSegWidthDip, int aHeightDip);
     void SetFlexibleWidth(bool aFlexible, int aMinTotalWidthDip = 96);
+    void SetProportionalSegments(bool aProportional = true);
     void ApplyTheme(bool aDark);
     void HandleDpiChanged();
 
@@ -349,6 +350,7 @@ protected:
     wxSize DoGetBestSize() const override;
 
 private:
+    void computeSegmentLayout(int aTotalW, std::vector<double>& aOutX, std::vector<double>& aOutW) const;
     int hitTestSegment(const wxPoint& aPos) const;
     void onPaint(wxPaintEvent& aEvt);
     void onMotion(wxMouseEvent& aEvt);
@@ -369,8 +371,10 @@ private:
     int                      m_heightDip = 31;
     bool                     m_flexibleWidth = false;
     int                      m_flexMinWidthDip = 96;
+    bool                     m_proportionalSegments = false;
     mutable int              m_cachedDpiScale100 = 0;
     mutable wxSize           m_cachedBestSize = wxDefaultSize;
+    mutable std::vector<int> m_cachedSegNaturalPx;
     struct SegCacheSlot
     {
         wxBitmap      bmp;
@@ -378,7 +382,8 @@ private:
         std::uint64_t key   = 0;
         bool          valid = false;
     };
-    SegCacheSlot             m_paintCache[3];
+    SegCacheSlot             m_paintCache[4];
+    int                      m_nextCacheSlot = 0;
 };
 
 class MacCardPanel : public wxPanel
@@ -402,8 +407,7 @@ private:
         std::uint64_t key   = 0;
         bool          valid = false;
     };
-    CardCacheSlot m_paintCache[4];
-    int           m_nextCacheSlot = 0;
+    CardCacheSlot m_paintCache;
 };
 
 enum class MacBadgeTone

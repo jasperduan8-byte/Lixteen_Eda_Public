@@ -19,7 +19,8 @@ enum class LIXTEEN_GRAPHICS_PERF_MODE : int
     AUTO         = 0,  // Auto-detect discrete / integrated / software GPU
     SMOOTH       = 1,  // Low VRAM & max smoothness (1x FBO, AA_NONE, 3D AA_NONE)
     HIGH_QUALITY = 2,  // Full discrete-GPU fidelity (4x SSAA 2D, 8x MSAA 3D)
-    SOFTWARE     = 3   // Compatible Cairo software rendering (no OpenGL requirement)
+    SOFTWARE     = 3,  // Compatible Cairo software rendering (no OpenGL requirement)
+    CUSTOM       = 4   // Explicit user-selected renderer & AA from Settings Center
 };
 
 struct KICOMMON_API LIXTEEN_GPU_HARDWARE_INFO
@@ -63,4 +64,6 @@ KICOMMON_API void                               LixteenReportOpenGLRenderer( con
                                                                              const std::string& aRenderer );
 KICOMMON_API void                               LixteenSetGraphicsPerfMode( LIXTEEN_GRAPHICS_PERF_MODE aMode );
 KICOMMON_API LIXTEEN_GRAPHICS_PERF_MODE         LixteenGetGraphicsPerfMode();
+KICOMMON_API void                               LixteenSetCustomGraphicsOverride( int aCanvasType, int aAa2dMode );
+KICOMMON_API void                               LixteenGetCustomGraphicsOverride( int& aOutCanvasType, int& aOutAa2dMode );
 KICOMMON_API LIXTEEN_EFFECTIVE_GRAPHICS_PROFILE LixteenGetEffectiveGraphicsProfile();

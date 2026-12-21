@@ -10,17 +10,22 @@
 #include <lixteen_theme_bridge.h>
 #include <lixteen_ui_fonts.h>
 
+#include <wx/app.h>
 #include <wx/dcbuffer.h>
 #include <wx/dialog.h>
 #include <wx/display.h>
+#include <wx/eventfilter.h>
 #include <wx/frame.h>
 #include <wx/graphics.h>
 #include <wx/panel.h>
 #include <wx/sizer.h>
 #include <wx/slider.h>
 #include <wx/stattext.h>
+#include <wx/weakref.h>
+#include <wx/wupdlock.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <memory>
@@ -411,6 +416,412 @@ private:
     std::function<void(SnapPreset)> m_onSelect;
 };
 
+class LixteenSnapPopoverWindow final : public wxDialog, public wxEventFilter
+{
+public:
+    LixteenSnapPopoverWindow(wxWindow*               aParent,
+                             FRAME_T                 aFrameType,
+                             wxWindow*               aAnchor,
+                             const wxPoint&          aAnchorClientPos,
+                             LIXTEEN_WORKBENCH_HOST* aHost)
+        : wxDialog(aParent, wxID_ANY, wxString::FromUTF8("抓取点设置"),
+                   wxDefaultPosition, wxDefaultSize,
+                   wxBORDER_NONE | wxFRAME_FLOAT_ON_PARENT | wxFRAME_NO_TASKBAR)
+        , m_isPcb(aFrameType == FRAME_PCB_EDITOR || aFrameType == FRAME_FOOTPRINT_EDITOR)
+        , m_anchor(aAnchor)
+        , m_host(aHost)
+    {
+        SetName(wxS("LixteenCustomStyledDialog"));
+        wxWindowUpdateLocker freezeGuard(this);
+
+        const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
+        SetBackgroundColour(pal.cardBg);
+        SetForegroundColour(pal.textPrimary);
+        ApplyMacWindowTitlebarTheme(this, pal.dark);
+
+        auto* outerSz = new wxBoxSizer(wxVERTICAL);
+        m_card        = new MacCardPanel(this, 12);
+        m_card->SetCardColours(pal.cardBg, pal.hairline);
+
+        auto* root = new wxBoxSizer(wxVERTICAL);
+
+        // --- 1. Header Row: Title + Count + Independent/Sync + Master Toggle ---
+        auto* hdrRow   = new wxBoxSizer(wxHORIZONTAL);
+        auto* titleLbl = new wxStaticText(
+            m_card, wxID_ANY,
+            wxString::FromUTF8(m_isPcb ? "PCB 抓取点" : "原理图抓取点"));
+        LixteenSetWindowFontRole(titleLbl, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_BOLD);
+        titleLbl->SetForegroundColour(pal.textPrimary);
+
+        m_countLbl = new wxStaticText(m_card, wxID_ANY, wxS("6/8"));
+        LixteenSetWindowFontRole(m_countLbl, LIXTEEN_FONT_ROLE::MONO_CODE);
+        m_countLbl->SetForegroundColour(pal.textSecondary);
+
+        m_syncBtn = new MacToolbarButton(m_card, wxID_ANY, wxString::FromUTF8("独立配置"),
+                                         MacIconId::None, MacButtonVariant::Capsule);
+        m_syncBtn->SetMinHeightDip(24);
+        m_syncBtn->SetToolTip(wxString::FromUTF8("切换原理图与 PCB 是否独立保存抓取点开关"));
+
+        m_masterSw = new SequoiaToggleSwitch(m_card, true);
+        m_masterSw->SetToolTip(wxString::FromUTF8("对象抓取总开关"));
+
+        hdrRow->Add(titleLbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+        hdrRow->Add(m_countLbl, 0, wxALIGN_CENTER_VERTICAL);
+        hdrRow->AddStretchSpacer(1);
+        hdrRow->Add(m_syncBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+        hdrRow->Add(m_masterSw, 0, wxALIGN_CENTER_VERTICAL);
+        root->Add(hdrRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
+
+        auto* sep1 = new wxPanel(m_card, wxID_ANY, wxDefaultPosition, wxSize(-1, 1));
+        sep1->SetBackgroundColour(pal.hairline);
+        root->Add(sep1, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(10));
+
+        // --- 2. Segmented Presets Row ---
+        m_presetStrip = new SnapPresetStrip(m_card, [this](SnapPreset aPreset)
+        {
+            commitMutation([this, aPreset](SnapConfigState& aCfg)
+            {
+                aCfg.master_enabled = true;
+                ApplySnapPreset(m_isPcb ? aCfg.pcb : aCfg.sch, aPreset, m_isPcb);
+            });
+        });
+        root->Add(m_presetStrip, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(10));
+
+        // --- 3. Symmetric 2-Column Object Snap Grid ---
+        auto* gridSz = new wxGridSizer(0, 2, FromDIP(6), FromDIP(6));
+        auto  addTile = [&](const char* aLabel, const char* aTip, SnapGlyphKind aGlyph,
+                           bool SnapEditorProfile::* aMember)
+        {
+            auto* tile = new SnapOptionTile(
+                m_card, wxString::FromUTF8(aLabel), wxString::FromUTF8(aTip), aGlyph, true,
+                [this, aMember](bool aNewVal)
+                {
+                    commitMutation([this, aMember, aNewVal](SnapConfigState& aCfg)
+                    {
+                        auto& prof = m_isPcb ? aCfg.pcb : aCfg.sch;
+                        prof.*aMember = aNewVal;
+                    });
+                });
+            gridSz->Add(tile, 1, wxEXPAND);
+            m_tiles.push_back({tile, aMember});
+        };
+
+        if (m_isPcb)
+        {
+            addTile("孔中心",     "抓取过孔、插件钻孔与安装孔中心",     SnapGlyphKind::Hole,      &SnapEditorProfile::hole_center);
+            addTile("焊盘中心",   "抓取贴片与插件焊盘中心",             SnapGlyphKind::Pad,       &SnapEditorProfile::pad_center);
+            addTile("器件中心",   "抓取封装原点与主体几何中心",         SnapGlyphKind::Comp,      &SnapEditorProfile::comp_center);
+            addTile("字符 / 丝印", "抓取位号、丝印与文本中心锚点",       SnapGlyphKind::Text,      &SnapEditorProfile::text_char);
+            addTile("线段起终点", "抓取走线与图形线段起终点、角点",     SnapGlyphKind::SegEnd,    &SnapEditorProfile::seg_end);
+            addTile("线段中点",   "抓取走线与图形线段中点",             SnapGlyphKind::SegMid,    &SnapEditorProfile::seg_mid);
+            addTile("圆弧 / 圆心", "抓取圆弧与整圆圆心、象限点",         SnapGlyphKind::ArcCenter, &SnapEditorProfile::arc_center);
+            addTile("交点 / 节点", "抓取走线与图形交叉节点",             SnapGlyphKind::Intersect, &SnapEditorProfile::intersect);
+        }
+        else
+        {
+            addTile("引脚端点",   "抓取器件引脚电气连接端点",           SnapGlyphKind::Pad,       &SnapEditorProfile::pad_center);
+            addTile("器件中心",   "抓取符号原点与主体中心",             SnapGlyphKind::Comp,      &SnapEditorProfile::comp_center);
+            addTile("字符 / 标号", "抓取位号、数值与网络标号锚点",       SnapGlyphKind::Text,      &SnapEditorProfile::text_char);
+            addTile("导线起终点", "抓取导线、总线与图形起终点",         SnapGlyphKind::SegEnd,    &SnapEditorProfile::seg_end);
+            addTile("线段中点",   "抓取导线与图形线段中点",             SnapGlyphKind::SegMid,    &SnapEditorProfile::seg_mid);
+            addTile("交点 / 节点", "抓取导线 T 接点与十字节点",          SnapGlyphKind::Intersect, &SnapEditorProfile::intersect);
+        }
+        root->Add(gridSz, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(12));
+
+        auto* sep2 = new wxPanel(m_card, wxID_ANY, wxDefaultPosition, wxSize(-1, 1));
+        sep2->SetBackgroundColour(pal.hairline);
+        root->Add(sep2, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(10));
+
+        // --- 4. Footer Compact Switches & Radius Slider ---
+        auto addSwitchRow = [&](const char* aTitle, const char* aTip, SequoiaToggleSwitch*& aOutSw)
+        {
+            auto* row = new wxBoxSizer(wxHORIZONTAL);
+            auto* lbl = new wxStaticText(m_card, wxID_ANY, wxString::FromUTF8(aTitle));
+            LixteenSetWindowFontRole(lbl, LIXTEEN_FONT_ROLE::CONTROL);
+            lbl->SetForegroundColour(pal.textPrimary);
+            if (aTip && *aTip) lbl->SetToolTip(wxString::FromUTF8(aTip));
+            aOutSw = new SequoiaToggleSwitch(m_card, true);
+            if (aTip && *aTip) aOutSw->SetToolTip(wxString::FromUTF8(aTip));
+            row->Add(lbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+            row->Add(aOutSw, 0, wxALIGN_CENTER_VERTICAL);
+            root->Add(row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(7));
+        };
+
+        addSwitchRow("背景栅格吸附",         "开启后在无对象抓点时自动步进对齐至背景栅格", m_gridSw);
+        addSwitchRow("文字全框任意字母抓取", "点击字符串任意字母（含首尾与镂空区）均可命中，无需点中心", m_fullTextSw);
+        addSwitchRow("左键按住直接抓起移动", "悬停文字或器件直接按住拖移，空白处拖移仍为框选", m_directDrgSw);
+
+        auto* radRow = new wxBoxSizer(wxHORIZONTAL);
+        auto* radLbl = new wxStaticText(m_card, wxID_ANY, wxString::FromUTF8("吸附半径"));
+        LixteenSetWindowFontRole(radLbl, LIXTEEN_FONT_ROLE::CONTROL);
+        radLbl->SetForegroundColour(pal.textSecondary);
+        m_radSlider = new wxSlider(m_card, wxID_ANY, 18,
+                                   SnapConfigState::kMinSnapRadiusPx,
+                                   SnapConfigState::kMaxSnapRadiusPx,
+                                   wxDefaultPosition, wxSize(FromDIP(128), -1));
+        m_radVal = new wxStaticText(m_card, wxID_ANY, wxS("18px"));
+        LixteenSetWindowFontRole(m_radVal, LIXTEEN_FONT_ROLE::MONO_CODE);
+        m_radVal->SetForegroundColour(pal.textSecondary);
+        m_radVal->SetMinSize(wxSize(FromDIP(38), -1));
+
+        radRow->Add(radLbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+        radRow->Add(m_radSlider, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+        radRow->Add(m_radVal, 0, wxALIGN_CENTER_VERTICAL);
+        root->Add(radRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(8));
+
+        auto* hintLbl = new wxStaticText(
+            m_card, wxID_ANY,
+            wxString::FromUTF8("按住 Alt 临时屏蔽吸附 · 右键底栏快速开关 · Esc 关闭"));
+        LixteenSetWindowFontRole(hintLbl, LIXTEEN_FONT_ROLE::CAPTION);
+        hintLbl->SetForegroundColour(pal.textSecondary);
+        root->Add(hintLbl, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(11));
+
+        m_card->SetSizer(root);
+        outerSz->Add(m_card, 1, wxEXPAND);
+
+        m_masterSw->SetOnChanged([this](bool aVal)
+        {
+            commitMutation([aVal](SnapConfigState& aCfg) { aCfg.master_enabled = aVal; });
+        });
+        m_syncBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
+        {
+            commitMutation([](SnapConfigState& aCfg) { aCfg.sync_sch_pcb = !aCfg.sync_sch_pcb; });
+        });
+        m_gridSw->SetOnChanged([this](bool aVal)
+        {
+            commitMutation([this, aVal](SnapConfigState& aCfg)
+            {
+                (m_isPcb ? aCfg.pcb : aCfg.sch).grid_snap = aVal;
+            });
+        });
+        m_fullTextSw->SetOnChanged([this](bool aVal)
+        {
+            commitMutation([aVal](SnapConfigState& aCfg) { aCfg.full_text_box_pick = aVal; });
+        });
+        m_directDrgSw->SetOnChanged([this](bool aVal)
+        {
+            if (m_host) m_host->ApplyLeftDragDirectMove(aVal);
+        });
+        m_radSlider->Bind(wxEVT_SLIDER, [this](wxCommandEvent&)
+        {
+            const int v = m_radSlider->GetValue();
+            m_radVal->SetLabel(wxString::Format(wxS("%dpx"), v));
+            commitMutation([v](SnapConfigState& aCfg) { aCfg.snap_radius_px = v; });
+        });
+
+        syncUiFromRuntime();
+
+        const int minCardW = std::max(FromDIP(LixteenScaleUiDip(352)),
+                                      hintLbl->GetBestSize().x + FromDIP(28));
+        m_card->SetMinSize(wxSize(minCardW, -1));
+        SetSizerAndFit(outerSz);
+        SyncWindowSubtreeExplorerTheme(this, pal.dark);
+        LixteenApplyUiFontToWindowTree(this);
+        Fit();
+
+        // Anchor cleanly right above the bottom-strip pill (clamped to current monitor)
+        const wxPoint anchorScreen = aAnchor->ClientToScreen(aAnchorClientPos);
+        const wxSize  dlgSz        = GetSize();
+        int           x            = anchorScreen.x - dlgSz.x + FromDIP(96);
+        int           y            = anchorScreen.y - dlgSz.y - FromDIP(6);
+
+        const int    dispIdx = wxDisplay::GetFromWindow(aAnchor);
+        const wxRect area    = (dispIdx != wxNOT_FOUND) ? wxDisplay(dispIdx).GetClientArea()
+                                                        : wxDisplay(0u).GetClientArea();
+        x = std::clamp(x, area.GetLeft() + FromDIP(8),
+                       std::max(area.GetLeft() + FromDIP(8), area.GetRight() - dlgSz.x - FromDIP(8)));
+        if (y < area.GetTop() + FromDIP(8))
+        {
+            y = std::min(area.GetBottom() - dlgSz.y - FromDIP(8),
+                         anchorScreen.y + aAnchor->GetSize().y + FromDIP(6));
+        }
+        SetPosition(wxPoint(x, y));
+
+        Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& aEvt)
+        {
+            if (aEvt.GetKeyCode() == WXK_ESCAPE)
+            {
+                Dismiss();
+                return;
+            }
+            aEvt.Skip();
+        });
+        Bind(wxEVT_ACTIVATE, [this](wxActivateEvent& aEvt)
+        {
+            if (!aEvt.GetActive() && !m_dismissed)
+            {
+                Dismiss();
+            }
+            aEvt.Skip();
+        });
+        Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent&)
+        {
+            Dismiss();
+        });
+
+        wxEvtHandler::AddFilter(this);
+        m_filterInstalled = true;
+    }
+
+    ~LixteenSnapPopoverWindow() override
+    {
+        uninstallFilter();
+    }
+
+    void Dismiss()
+    {
+        if (m_dismissed) return;
+        m_dismissed = true;
+        uninstallFilter();
+        s_lastDismissAt     = std::chrono::steady_clock::now();
+        s_lastDismissAnchor = m_anchor.get();
+        if (s_activePopover.get() == this)
+        {
+            s_activePopover = nullptr;
+        }
+        if (IsShown())
+        {
+            Hide();
+        }
+        if (m_host)
+        {
+            m_host->RefreshEditorBottomStrips(false);
+        }
+        if (wxTheApp)
+        {
+            wxWeakRef<LixteenSnapPopoverWindow> weakSelf(this);
+            wxTheApp->CallAfter([weakSelf]()
+            {
+                if (auto* self = weakSelf.get())
+                {
+                    if (!self->IsBeingDeleted())
+                        self->Destroy();
+                }
+            });
+        }
+    }
+
+    int FilterEvent(wxEvent& aEvent) override
+    {
+        if (m_dismissed || !IsShown())
+        {
+            return Event_Skip;
+        }
+        const wxEventType et = aEvent.GetEventType();
+        if (et == wxEVT_LEFT_DOWN || et == wxEVT_RIGHT_DOWN || et == wxEVT_MIDDLE_DOWN ||
+            et == wxEVT_MENU_OPEN)
+        {
+            if (wxWindow* target = wxDynamicCast(aEvent.GetEventObject(), wxWindow))
+            {
+                if (isDescendantOrSelf(target))
+                {
+                    return Event_Skip;
+                }
+            }
+            // Immediately dismiss and pass the click STRAIGHT THROUGH to canvas / toolbar / dock!
+            Dismiss();
+            return Event_Skip;
+        }
+        return Event_Skip;
+    }
+
+    static wxWeakRef<LixteenSnapPopoverWindow>     s_activePopover;
+    static std::chrono::steady_clock::time_point   s_lastDismissAt;
+    static wxWindow*                               s_lastDismissAnchor;
+
+private:
+    struct TileBinding
+    {
+        SnapOptionTile* tile = nullptr;
+        bool SnapEditorProfile::* member = nullptr;
+    };
+
+    bool isDescendantOrSelf(wxWindow* aWin) const
+    {
+        for (wxWindow* cur = aWin; cur != nullptr; cur = cur->GetParent())
+        {
+            if (cur == static_cast<const wxWindow*>(this))
+                return true;
+        }
+        return false;
+    }
+
+    void uninstallFilter()
+    {
+        if (m_filterInstalled)
+        {
+            wxEvtHandler::RemoveFilter(this);
+            m_filterInstalled = false;
+        }
+    }
+
+    void commitMutation(std::function<void(SnapConfigState&)> aMutator)
+    {
+        SnapConfigState cfg = LixteenGetSnapConfig();
+        aMutator(cfg);
+        if (cfg.sync_sch_pcb)
+        {
+            if (m_isPcb) SyncSnapProfileCommonFields(cfg.pcb, cfg.sch);
+            else SyncSnapProfileCommonFields(cfg.sch, cfg.pcb);
+        }
+        if (m_host)
+        {
+            m_host->ApplyAndPersistSnapConfig(cfg, true);
+        }
+        syncUiFromRuntime();
+    }
+
+    void syncUiFromRuntime()
+    {
+        const SnapConfigState    cfg  = LixteenGetSnapConfig();
+        const SnapEditorProfile& prof = m_isPcb ? cfg.pcb : cfg.sch;
+        const int                cnt  = CountEnabledObjectSnaps(prof, m_isPcb);
+        const int                tot  = TotalObjectSnapCount(m_isPcb);
+
+        m_countLbl->SetLabel(wxString::Format(wxS("%d/%d"), cnt, tot));
+        m_syncBtn->SetLabel(wxString::FromUTF8(cfg.sync_sch_pcb ? "双端同步" : "独立配置"));
+        m_masterSw->SetValue(cfg.master_enabled, false);
+        m_presetStrip->SetActivePreset(DetectSnapPreset(prof, m_isPcb), cfg.master_enabled);
+
+        for (const auto& tb : m_tiles)
+        {
+            if (tb.tile && tb.member)
+                tb.tile->SetChecked(prof.*(tb.member), cfg.master_enabled);
+        }
+
+        m_gridSw->SetValue(prof.grid_snap, false);
+        m_fullTextSw->SetValue(cfg.full_text_box_pick, false);
+        if (m_host)
+        {
+            m_directDrgSw->SetValue(m_host->IsLeftDragDirectMove(), false);
+        }
+        m_radSlider->SetValue(cfg.snap_radius_px);
+        m_radVal->SetLabel(wxString::Format(wxS("%dpx"), cfg.snap_radius_px));
+        m_card->Layout();
+    }
+
+    bool                        m_isPcb           = false;
+    bool                        m_dismissed       = false;
+    bool                        m_filterInstalled = false;
+    wxWeakRef<wxWindow>         m_anchor;
+    LIXTEEN_WORKBENCH_HOST*     m_host            = nullptr;
+    MacCardPanel*               m_card            = nullptr;
+    wxStaticText*               m_countLbl        = nullptr;
+    MacToolbarButton*           m_syncBtn         = nullptr;
+    SequoiaToggleSwitch*        m_masterSw        = nullptr;
+    SnapPresetStrip*            m_presetStrip     = nullptr;
+    std::vector<TileBinding>    m_tiles;
+    SequoiaToggleSwitch*        m_gridSw          = nullptr;
+    SequoiaToggleSwitch*        m_fullTextSw      = nullptr;
+    SequoiaToggleSwitch*        m_directDrgSw     = nullptr;
+    wxSlider*                   m_radSlider       = nullptr;
+    wxStaticText*               m_radVal          = nullptr;
+};
+
+wxWeakRef<LixteenSnapPopoverWindow>   LixteenSnapPopoverWindow::s_activePopover;
+std::chrono::steady_clock::time_point LixteenSnapPopoverWindow::s_lastDismissAt{};
+wxWindow*                             LixteenSnapPopoverWindow::s_lastDismissAnchor = nullptr;
+
 }  // namespace
 
 void ShowLixteenSnapPopover(FRAME_T                 aFrameType,
@@ -420,295 +831,26 @@ void ShowLixteenSnapPopover(FRAME_T                 aFrameType,
 {
     if (!aAnchor || !aHost) return;
 
-    const bool            isPcb = (aFrameType == FRAME_PCB_EDITOR || aFrameType == FRAME_FOOTPRINT_EDITOR);
-    const MacThemePalette pal   = GetMacPalette(LixteenGetActiveThemeMode());
-    wxWindow*             top   = wxGetTopLevelParent(aAnchor);
-
-    wxDialog dlg(top ? top : aAnchor, wxID_ANY, wxString::FromUTF8("抓取点设置"),
-                 wxDefaultPosition, wxDefaultSize,
-                 wxBORDER_NONE | wxFRAME_FLOAT_ON_PARENT | wxFRAME_NO_TASKBAR);
-    dlg.SetBackgroundColour(pal.cardBg);
-    dlg.SetForegroundColour(pal.textPrimary);
-    ApplyMacWindowTitlebarTheme(&dlg, pal.dark);
-
-    auto* outerSz = new wxBoxSizer(wxVERTICAL);
-    auto* card    = new MacCardPanel(&dlg, 12);
-    card->SetCardColours(pal.cardBg, pal.hairline);
-
-    auto* root = new wxBoxSizer(wxVERTICAL);
-
-    // --- 1. Header Row: Title + Count + Independent/Sync + Master Toggle ---
-    auto* hdrRow = new wxBoxSizer(wxHORIZONTAL);
-    auto* titleLbl = new wxStaticText(
-        card, wxID_ANY,
-        wxString::FromUTF8(isPcb ? "PCB 抓取点" : "原理图抓取点"));
-    LixteenSetWindowFontRole(titleLbl, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_BOLD);
-    titleLbl->SetForegroundColour(pal.textPrimary);
-
-    auto* countLbl = new wxStaticText(card, wxID_ANY, wxS("6/8"));
-    LixteenSetWindowFontRole(countLbl, LIXTEEN_FONT_ROLE::MONO_CODE);
-    countLbl->SetForegroundColour(pal.textSecondary);
-
-    auto* syncBtn = new MacToolbarButton(card, wxID_ANY, wxString::FromUTF8("独立配置"),
-                                         MacIconId::None, MacButtonVariant::Capsule);
-    syncBtn->SetMinHeightDip(24);
-    syncBtn->SetToolTip(wxString::FromUTF8("切换原理图与 PCB 是否独立保存抓取点开关"));
-
-    auto* masterSw = new SequoiaToggleSwitch(card, true);
-    masterSw->SetToolTip(wxString::FromUTF8("对象抓取总开关"));
-
-    hdrRow->Add(titleLbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, dlg.FromDIP(6));
-    hdrRow->Add(countLbl, 0, wxALIGN_CENTER_VERTICAL);
-    hdrRow->AddStretchSpacer(1);
-    hdrRow->Add(syncBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, dlg.FromDIP(8));
-    hdrRow->Add(masterSw, 0, wxALIGN_CENTER_VERTICAL);
-    root->Add(hdrRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, dlg.FromDIP(12));
-
-    auto* sep1 = new wxPanel(card, wxID_ANY, wxDefaultPosition, wxSize(-1, 1));
-    sep1->SetBackgroundColour(pal.hairline);
-    root->Add(sep1, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, dlg.FromDIP(10));
-
-    // --- 2. Segmented Presets Row ---
-    SnapPresetStrip* presetStrip = nullptr;
-
-    // --- 3. Symmetric 2-Column Object Snap Grid (PCB 8 items 2x4 / SCH 6 items 2x3) ---
-    struct TileBinding
+    if (auto* existing = LixteenSnapPopoverWindow::s_activePopover.get())
     {
-        SnapOptionTile* tile = nullptr;
-        bool SnapEditorProfile::* member = nullptr;
-    };
-    std::vector<TileBinding> tiles;
-
-    // Forward-declare sync-to-UI lambda
-    std::function<void()> syncUiFromRuntime;
-
-    auto commitMutation = [&](std::function<void(SnapConfigState&)> aMutator)
-    {
-        SnapConfigState cfg = LixteenGetSnapConfig();
-        aMutator(cfg);
-        if (cfg.sync_sch_pcb)
-        {
-            if (isPcb) SyncSnapProfileCommonFields(cfg.pcb, cfg.sch);
-            else SyncSnapProfileCommonFields(cfg.sch, cfg.pcb);
-        }
-        aHost->ApplyAndPersistSnapConfig(cfg, true);
-        if (syncUiFromRuntime) syncUiFromRuntime();
-    };
-
-    presetStrip = new SnapPresetStrip(card, [&](SnapPreset aPreset)
-    {
-        commitMutation([&](SnapConfigState& aCfg)
-        {
-            aCfg.master_enabled = true;
-            ApplySnapPreset(isPcb ? aCfg.pcb : aCfg.sch, aPreset, isPcb);
-        });
-    });
-    root->Add(presetStrip, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, dlg.FromDIP(10));
-
-    auto* gridSz = new wxGridSizer(0, 2, dlg.FromDIP(6), dlg.FromDIP(6));
-    auto addTile = [&](const char* aLabel, const char* aTip, SnapGlyphKind aGlyph,
-                       bool SnapEditorProfile::* aMember)
-    {
-        auto* tile = new SnapOptionTile(
-            card, wxString::FromUTF8(aLabel), wxString::FromUTF8(aTip), aGlyph, true,
-            [&, aMember](bool aNewVal)
-            {
-                commitMutation([&](SnapConfigState& aCfg)
-                {
-                    auto& prof = isPcb ? aCfg.pcb : aCfg.sch;
-                    prof.*aMember = aNewVal;
-                });
-            });
-        gridSz->Add(tile, 1, wxEXPAND);
-        tiles.push_back({tile, aMember});
-    };
-
-    if (isPcb)
-    {
-        addTile("孔中心",     "抓取过孔、插件钻孔与安装孔中心",     SnapGlyphKind::Hole,      &SnapEditorProfile::hole_center);
-        addTile("焊盘中心",   "抓取贴片与插件焊盘中心",             SnapGlyphKind::Pad,       &SnapEditorProfile::pad_center);
-        addTile("器件中心",   "抓取封装原点与主体几何中心",         SnapGlyphKind::Comp,      &SnapEditorProfile::comp_center);
-        addTile("字符 / 丝印", "抓取位号、丝印与文本中心锚点",       SnapGlyphKind::Text,      &SnapEditorProfile::text_char);
-        addTile("线段起终点", "抓取走线与图形线段起终点、角点",     SnapGlyphKind::SegEnd,    &SnapEditorProfile::seg_end);
-        addTile("线段中点",   "抓取走线与图形线段中点",             SnapGlyphKind::SegMid,    &SnapEditorProfile::seg_mid);
-        addTile("圆弧 / 圆心", "抓取圆弧与整圆圆心、象限点",         SnapGlyphKind::ArcCenter, &SnapEditorProfile::arc_center);
-        addTile("交点 / 节点", "抓取走线与图形交叉节点",             SnapGlyphKind::Intersect, &SnapEditorProfile::intersect);
+        existing->Dismiss();
+        return;
     }
-    else
+
+    const auto now = std::chrono::steady_clock::now();
+    if (LixteenSnapPopoverWindow::s_lastDismissAnchor == aAnchor &&
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            now - LixteenSnapPopoverWindow::s_lastDismissAt).count() < 260)
     {
-        addTile("引脚端点",   "抓取器件引脚电气连接端点",           SnapGlyphKind::Pad,       &SnapEditorProfile::pad_center);
-        addTile("器件中心",   "抓取符号原点与主体中心",             SnapGlyphKind::Comp,      &SnapEditorProfile::comp_center);
-        addTile("字符 / 标号", "抓取位号、数值与网络标号锚点",       SnapGlyphKind::Text,      &SnapEditorProfile::text_char);
-        addTile("导线起终点", "抓取导线、总线与图形起终点",         SnapGlyphKind::SegEnd,    &SnapEditorProfile::seg_end);
-        addTile("线段中点",   "抓取导线与图形线段中点",             SnapGlyphKind::SegMid,    &SnapEditorProfile::seg_mid);
-        addTile("交点 / 节点", "抓取导线 T 接点与十字节点",          SnapGlyphKind::Intersect, &SnapEditorProfile::intersect);
+        return;
     }
-    root->Add(gridSz, 0, wxEXPAND | wxLEFT | wxRIGHT, dlg.FromDIP(12));
 
-    auto* sep2 = new wxPanel(card, wxID_ANY, wxDefaultPosition, wxSize(-1, 1));
-    sep2->SetBackgroundColour(pal.hairline);
-    root->Add(sep2, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, dlg.FromDIP(10));
-
-    // --- 4. Footer Compact Switches & Radius Slider ---
-    auto addSwitchRow = [&](const char* aTitle, const char* aTip, SequoiaToggleSwitch*& aOutSw)
-    {
-        auto* row = new wxBoxSizer(wxHORIZONTAL);
-        auto* lbl = new wxStaticText(card, wxID_ANY, wxString::FromUTF8(aTitle));
-        LixteenSetWindowFontRole(lbl, LIXTEEN_FONT_ROLE::CONTROL);
-        lbl->SetForegroundColour(pal.textPrimary);
-        if (aTip && *aTip) lbl->SetToolTip(wxString::FromUTF8(aTip));
-        aOutSw = new SequoiaToggleSwitch(card, true);
-        if (aTip && *aTip) aOutSw->SetToolTip(wxString::FromUTF8(aTip));
-        row->Add(lbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, dlg.FromDIP(8));
-        row->Add(aOutSw, 0, wxALIGN_CENTER_VERTICAL);
-        root->Add(row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, dlg.FromDIP(7));
-    };
-
-    SequoiaToggleSwitch* gridSw      = nullptr;
-    SequoiaToggleSwitch* fullTextSw  = nullptr;
-    SequoiaToggleSwitch* directDrgSw = nullptr;
-    addSwitchRow("背景栅格吸附",         "开启后在无对象抓点时自动步进对齐至背景栅格", gridSw);
-    addSwitchRow("文字全框任意字母抓取", "点击字符串任意字母（含首尾与镂空区）均可命中，无需点中心", fullTextSw);
-    addSwitchRow("左键按住直接抓起移动", "悬停文字或器件直接按住拖移，空白处拖移仍为框选", directDrgSw);
-
-    auto* radRow = new wxBoxSizer(wxHORIZONTAL);
-    auto* radLbl = new wxStaticText(card, wxID_ANY, wxString::FromUTF8("吸附半径"));
-    LixteenSetWindowFontRole(radLbl, LIXTEEN_FONT_ROLE::CONTROL);
-    radLbl->SetForegroundColour(pal.textSecondary);
-    auto* radSlider = new wxSlider(card, wxID_ANY, 18,
-                                   SnapConfigState::kMinSnapRadiusPx,
-                                   SnapConfigState::kMaxSnapRadiusPx,
-                                   wxDefaultPosition, wxSize(dlg.FromDIP(128), -1));
-    auto* radVal = new wxStaticText(card, wxID_ANY, wxS("18px"));
-    LixteenSetWindowFontRole(radVal, LIXTEEN_FONT_ROLE::MONO_CODE);
-    radVal->SetForegroundColour(pal.textSecondary);
-    radVal->SetMinSize(wxSize(dlg.FromDIP(36), -1));
-
-    radRow->Add(radLbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, dlg.FromDIP(8));
-    radRow->Add(radSlider, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, dlg.FromDIP(6));
-    radRow->Add(radVal, 0, wxALIGN_CENTER_VERTICAL);
-    root->Add(radRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, dlg.FromDIP(8));
-
-    auto* hintLbl = new wxStaticText(
-        card, wxID_ANY,
-        wxString::FromUTF8("按住 Alt 临时屏蔽吸附 · 右键底栏按钮快速开关 · Esc 关闭"));
-    LixteenSetWindowFontRole(hintLbl, LIXTEEN_FONT_ROLE::CAPTION);
-    hintLbl->SetForegroundColour(pal.textSecondary);
-    root->Add(hintLbl, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, dlg.FromDIP(11));
-
-    card->SetSizer(root);
-    outerSz->Add(card, 1, wxEXPAND);
-
-    // Wire handlers
-    masterSw->SetOnChanged([&](bool aVal)
-    {
-        commitMutation([aVal](SnapConfigState& aCfg) { aCfg.master_enabled = aVal; });
-    });
-
-    syncBtn->Bind(wxEVT_BUTTON, [&](wxCommandEvent&)
-    {
-        commitMutation([](SnapConfigState& aCfg) { aCfg.sync_sch_pcb = !aCfg.sync_sch_pcb; });
-    });
-
-    gridSw->SetOnChanged([&](bool aVal)
-    {
-        commitMutation([isPcb, aVal](SnapConfigState& aCfg)
-        {
-            (isPcb ? aCfg.pcb : aCfg.sch).grid_snap = aVal;
-        });
-    });
-
-    fullTextSw->SetOnChanged([&](bool aVal)
-    {
-        commitMutation([aVal](SnapConfigState& aCfg) { aCfg.full_text_box_pick = aVal; });
-    });
-
-    directDrgSw->SetOnChanged([aHost](bool aVal)
-    {
-        aHost->ApplyLeftDragDirectMove(aVal);
-    });
-
-    radSlider->Bind(wxEVT_SLIDER, [&](wxCommandEvent&)
-    {
-        const int v = radSlider->GetValue();
-        radVal->SetLabel(wxString::Format(wxS("%dpx"), v));
-        commitMutation([v](SnapConfigState& aCfg) { aCfg.snap_radius_px = v; });
-    });
-
-    syncUiFromRuntime = [&]()
-    {
-        const SnapConfigState    cfg  = LixteenGetSnapConfig();
-        const SnapEditorProfile& prof = isPcb ? cfg.pcb : cfg.sch;
-        const int                cnt  = CountEnabledObjectSnaps(prof, isPcb);
-        const int                tot  = TotalObjectSnapCount(isPcb);
-
-        countLbl->SetLabel(wxString::Format(wxS("%d/%d"), cnt, tot));
-        syncBtn->SetLabel(wxString::FromUTF8(cfg.sync_sch_pcb ? "双端同步" : "独立配置"));
-        masterSw->SetValue(cfg.master_enabled, false);
-        presetStrip->SetActivePreset(DetectSnapPreset(prof, isPcb), cfg.master_enabled);
-
-        for (const auto& tb : tiles)
-        {
-            if (tb.tile && tb.member)
-                tb.tile->SetChecked(prof.*(tb.member), cfg.master_enabled);
-        }
-
-        gridSw->SetValue(prof.grid_snap, false);
-        fullTextSw->SetValue(cfg.full_text_box_pick, false);
-        directDrgSw->SetValue(aHost->IsLeftDragDirectMove(), false);
-        radSlider->SetValue(cfg.snap_radius_px);
-        radVal->SetLabel(wxString::Format(wxS("%dpx"), cfg.snap_radius_px));
-        card->Layout();
-    };
-
-    syncUiFromRuntime();
-
-    card->SetMinSize(wxSize(dlg.FromDIP(LixteenScaleUiDip(312)), -1));
-    dlg.SetSizerAndFit(outerSz);
-    SyncWindowSubtreeExplorerTheme(&dlg, pal.dark);
-    LixteenApplyUiFontToWindowTree(&dlg);
-    dlg.Fit();
-
-    // Anchor cleanly right above the bottom-strip pill (clamped to current monitor)
-    const wxPoint anchorScreen = aAnchor->ClientToScreen(aAnchorClientPos);
-    const wxSize  dlgSz        = dlg.GetSize();
-    int           x            = anchorScreen.x - dlgSz.x + dlg.FromDIP(96);
-    int           y            = anchorScreen.y - dlgSz.y - dlg.FromDIP(6);
-
-    const int    dispIdx = wxDisplay::GetFromWindow(aAnchor);
-    const wxRect area    = (dispIdx != wxNOT_FOUND) ? wxDisplay(dispIdx).GetClientArea()
-                                                    : wxDisplay(0u).GetClientArea();
-    x = std::clamp(x, area.GetLeft() + dlg.FromDIP(8),
-                   std::max(area.GetLeft() + dlg.FromDIP(8), area.GetRight() - dlgSz.x - dlg.FromDIP(8)));
-    if (y < area.GetTop() + dlg.FromDIP(8))
-    {
-        y = std::min(area.GetBottom() - dlgSz.y - dlg.FromDIP(8),
-                     anchorScreen.y + aAnchor->GetSize().y + dlg.FromDIP(6));
-    }
-    dlg.SetPosition(wxPoint(x, y));
-
-    dlg.Bind(wxEVT_CHAR_HOOK, [&](wxKeyEvent& aEvt)
-    {
-        if (aEvt.GetKeyCode() == WXK_ESCAPE)
-        {
-            dlg.EndModal(wxID_CANCEL);
-            return;
-        }
-        aEvt.Skip();
-    });
-    dlg.Bind(wxEVT_ACTIVATE, [&](wxActivateEvent& aEvt)
-    {
-        if (!aEvt.GetActive() && dlg.IsModal())
-        {
-            dlg.CallAfter([&dlg]()
-            {
-                if (dlg.IsModal()) dlg.EndModal(wxID_CANCEL);
-            });
-        }
-        aEvt.Skip();
-    });
-
-    dlg.ShowModal();
+    wxWindow* top = wxGetTopLevelParent(aAnchor);
+    auto*     pop = new LixteenSnapPopoverWindow(
+        top ? top : aAnchor, aFrameType, aAnchor, aAnchorClientPos, aHost);
+    LixteenSnapPopoverWindow::s_activePopover = pop;
+    pop->Show();
+    pop->Raise();
 }
 
 }  // namespace lixteen::wb

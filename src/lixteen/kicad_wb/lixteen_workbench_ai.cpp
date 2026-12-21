@@ -927,11 +927,16 @@ bool LIXTEEN_WORKBENCH_HOST::SyncAntigravityPluginAndMcpSilent(std::string* aOut
     if (!homeDir.empty())
     {
         const std::filesystem::path cfgRoot = homeDir / ".gemini" / "config";
-        if (!lixteen::agent::InstallOrUpdateAntigravityLixteenPlugin(
-                cfgRoot, mcpExe, errMsg, m_mcpSessionFilePath))
+        std::error_code agyEc;
+        // On silent startup sync, only update an already-present Antigravity config root.
+        if (std::filesystem::exists(cfgRoot, agyEc) && !agyEc)
         {
-            okAll = false;
-            if (aOutDiag) *aOutDiag = errMsg;
+            if (!lixteen::agent::InstallOrUpdateAntigravityLixteenPlugin(
+                    cfgRoot, mcpExe, errMsg, m_mcpSessionFilePath))
+            {
+                okAll = false;
+                if (aOutDiag) *aOutDiag = errMsg;
+            }
         }
     }
     if (m_managerFrame->IsProjectActive())
@@ -1072,6 +1077,13 @@ bool LIXTEEN_WORKBENCH_HOST::SyncCodexMcpConfigSilent(std::string* aOutDiag)
     if (codexHome.empty())
     {
         return false;
+    }
+
+    std::error_code cxEc;
+    // On silent startup sync, only update an already-present Codex config home.
+    if (!std::filesystem::exists(codexHome, cxEc) || cxEc)
+    {
+        return true;
     }
 
     const std::filesystem::path mcpExe = FindMcpServerExePath();

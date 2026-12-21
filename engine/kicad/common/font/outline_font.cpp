@@ -22,6 +22,8 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  */
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
 #include <harfbuzz/hb.h>
 #include <harfbuzz/hb-ft.h>
@@ -723,6 +725,191 @@ static const CANONICAL_GLYPH_DATA& getCanonicalGlyphUnlocked(
 }
 
 
+namespace
+{
+const std::array<uint8_t, 256>& getSmallGlyphPerceptualLut()
+{
+    static const std::array<uint8_t, 256> s_lut = []()
+    {
+        std::array<uint8_t, 256> tbl{};
+        tbl[0]   = 0;
+        tbl[255] = 255;
+        for( int i = 1; i < 255; ++i )
+        {
+            const double boosted = std::pow( static_cast<double>( i ) / 255.0, 0.78 ) * 255.0;
+            tbl[static_cast<size_t>( i )] =
+                    static_cast<uint8_t>( std::clamp( std::lround( boosted ), 0L, 255L ) );
+        }
+        return tbl;
+    }();
+    return s_lut;
+}
+
+bool classifyOrthogonalAngle( const EDA_ANGLE& aNormAngle, uint8_t& aOutQuarter )
+{
+    if( aNormAngle.IsZero() )
+    {
+        aOutQuarter = 0;
+        return true;
+    }
+    if( aNormAngle == ANGLE_90 )
+    {
+        aOutQuarter = 1;
+        return true;
+    }
+    if( aNormAngle == ANGLE_180 )
+    {
+        aOutQuarter = 2;
+        return true;
+    }
+    if( aNormAngle == ANGLE_270 )
+    {
+        aOutQuarter = 3;
+        return true;
+    }
+    return false;
+}
+} // namespace
+
+
+void OUTLINE_FONT::RegisterOutlineGlyphMeta( OUTLINE_GLYPH*             aGlyph,
+                                             const HintedGlyphQuadDesc& aDesc )
+{
+    if( aGlyph )
+        aGlyph->SetHintedMeta( aDesc );
+}
+
+
+bool OUTLINE_FONT::LookupOutlineGlyphMeta( const OUTLINE_GLYPH* aGlyph,
+                                           HintedGlyphQuadDesc& aOutDesc )
+{
+    return aGlyph && aGlyph->GetHintedMeta( aOutDesc );
+}
+
+
+const HintedGlyphBitmap* OUTLINE_FONT::GetHintedGlyph( uint32_t aGlyphIndex, int aEmPxW,
+                                                       int aEmPxH, bool aSupersub ) const
+{
+    const int clampedW = std::clamp( aEmPxW, 2, 96 );
+    const int clampedH = std::clamp( aEmPxH, 2, 96 );
+
+    const HintedGlyphCacheKey key{
+        aGlyphIndex,
+        static_cast<uint16_t>( clampedW ),
+        static_cast<uint16_t>( clampedH ),
+        static_cast<uint8_t>( aSupersub ? 1 : 0 )
+    };
+
+    std::lock_guard<std::mutex> guard( m_freeTypeMutex );
+
+    if( !m_face )
+        return nullptr;
+
+    const auto found = m_hintedGlyphCache.find( key );
+    if( found != m_hintedGlyphCache.end() )
+        return found->second.get();
+
+    if( m_hintedGlyphCache.size() > 4096 )
+        m_hintedGlyphCache.clear();
+
+    // Always restore master char size & identity transform before releasing m_freeTypeMutex so
+    // getCanonicalGlyphUnlocked() and HarfBuzz shaping never observe pixel-sized face metrics.
+    struct ScopedMasterFaceRestore
+    {
+        FT_Face face;
+        int     masterCharSize;
+
+        ~ScopedMasterFaceRestore()
+        {
+            FT_Set_Transform( face, nullptr, nullptr );
+            FT_Set_Char_Size( face, 0, masterCharSize, GLYPH_RESOLUTION, 0 );
+        }
+    } restoreGuard{ m_face, faceSize() };
+
+    if( FT_Set_Pixel_Sizes( m_face, static_cast<FT_UInt>( clampedW ),
+                            static_cast<FT_UInt>( clampedH ) ) != 0 )
+    {
+        return nullptr;
+    }
+
+    if( m_fakeItal )
+    {
+        FT_Matrix   matrix;
+        const float angle = static_cast<float>( -M_PI * 12.0f ) / 180.0f;
+        matrix.xx         = static_cast<FT_Fixed>( std::cos( angle ) * 0x10000L );
+        matrix.xy         = static_cast<FT_Fixed>( -std::sin( angle ) * 0x10000L );
+        matrix.yx         = 0;
+        matrix.yy         = 0x10000L;
+        FT_Set_Transform( m_face, &matrix, nullptr );
+    }
+    else
+    {
+        FT_Set_Transform( m_face, nullptr, nullptr );
+    }
+
+    // Use FreeType's modern light auto-hinter (vertical stem/baseline grid-fitting without legacy
+    // 1-bit monochrome TrueType bytecode pinching on serif faces like Times New Roman at < 16 ppem),
+    // and never artificially embolden non-fake-bold outlines so inner counters of '0'/'8'/'e' stay open.
+    const FT_Int32 loadFlags = FT_LOAD_FORCE_AUTOHINT | FT_LOAD_TARGET_LIGHT | FT_LOAD_NO_BITMAP;
+    if( FT_Load_Glyph( m_face, static_cast<FT_UInt>( aGlyphIndex ), loadFlags ) != 0 )
+        return nullptr;
+
+    if( m_face->glyph->format == FT_GLYPH_FORMAT_OUTLINE && m_fakeBold )
+    {
+        const FT_Pos boldStrength = std::max<FT_Pos>( 28, ( clampedH * 64 ) / 22 );
+        FT_Outline_Embolden( &m_face->glyph->outline, boldStrength );
+    }
+
+    if( FT_Render_Glyph( m_face->glyph, FT_RENDER_MODE_NORMAL ) != 0 )
+        return nullptr;
+
+    auto bmp       = std::make_unique<HintedGlyphBitmap>();
+    bmp->bearingX  = m_face->glyph->bitmap_left;
+    bmp->bearingY  = m_face->glyph->bitmap_top;
+    bmp->advanceEm = ( clampedW > 0 )
+                             ? ( static_cast<double>( m_face->glyph->advance.x )
+                                 / ( 64.0 * static_cast<double>( clampedW ) ) )
+                             : 0.0;
+
+    const FT_Bitmap& ftBmp = m_face->glyph->bitmap;
+    if( ftBmp.width > 0 && ftBmp.rows > 0 && ftBmp.buffer
+        && ftBmp.pixel_mode == FT_PIXEL_MODE_GRAY )
+    {
+        bmp->width  = static_cast<int>( ftBmp.width );
+        bmp->height = static_cast<int>( ftBmp.rows );
+        bmp->stride = ( bmp->width + 3 ) & ~3;
+        bmp->alpha.assign( static_cast<size_t>( bmp->stride ) * bmp->height, 0 );
+
+        const bool  applyPerceptualBoost = ( clampedH <= 19 );
+        const auto& lut                  = getSmallGlyphPerceptualLut();
+
+        for( int row = 0; row < bmp->height; ++row )
+        {
+            const unsigned char* srcRow =
+                    ( ftBmp.pitch >= 0 )
+                            ? ( ftBmp.buffer + row * ftBmp.pitch )
+                            : ( ftBmp.buffer + ( bmp->height - 1 - row ) * ( -ftBmp.pitch ) );
+            uint8_t* dstRow = bmp->alpha.data() + static_cast<size_t>( row ) * bmp->stride;
+
+            if( applyPerceptualBoost )
+            {
+                for( int col = 0; col < bmp->width; ++col )
+                    dstRow[col] = lut[srcRow[col]];
+            }
+            else
+            {
+                for( int col = 0; col < bmp->width; ++col )
+                    dstRow[col] = srcRow[col];
+            }
+        }
+    }
+
+    const HintedGlyphBitmap* outPtr = bmp.get();
+    m_hintedGlyphCache.emplace( key, std::move( bmp ) );
+    return outPtr;
+}
+
+
 // Calibrate optical metrics for CJK/rounded UI fonts on CAD canvases:
 // Standard TrueType CJK families have taller cap-height (0.733 vs Arial 0.716) and wider Latin
 // advances (~25.5 vs KiCad osifont 20.8 at 1.4x), causing long FPGA pin names to collide across
@@ -776,9 +963,11 @@ VECTOR2I OUTLINE_FONT::getTextAsGlyphsUnlocked( BOX2I* aBBox,
 
     EDA_ANGLE normAngle = aAngle;
     normAngle.Normalize();
-    const bool   hasRotation = !normAngle.IsZero();
-    double       rotCos      = 1.0;
-    double       rotSin      = 0.0;
+    uint8_t      rotQuarter   = 0;
+    const bool   isOrthogonal = classifyOrthogonalAngle( normAngle, rotQuarter );
+    const bool   hasRotation  = !normAngle.IsZero();
+    double       rotCos       = 1.0;
+    double       rotSin       = 0.0;
     if( hasRotation )
     {
         if( normAngle == ANGLE_90 )        { rotCos = 0.0;  rotSin = 1.0;  }
@@ -855,6 +1044,25 @@ VECTOR2I OUTLINE_FONT::getTextAsGlyphsUnlocked( BOX2I* aBBox,
             }
 
             glyph->CacheTriangulation( false, false );
+
+            if( isOrthogonal && glyph->OutlineCount() > 0 )
+            {
+                const VECTOR2D anchorWorld = transformPt( VECTOR2D( 0.0, 0.0 ) );
+                HintedGlyphQuadDesc desc;
+                desc.font         = this;
+                desc.glyphIndex   = glyphInfo[i].codepoint;
+                desc.rotQuarter   = rotQuarter;
+                desc.mirrored     = aMirror;
+                desc.supersub     = supersub;
+                desc.worldAnchorX = anchorWorld.x;
+                desc.worldAnchorY = anchorWorld.y;
+                desc.worldCapH    = std::abs( glyphSize.y )
+                                    * ( scaler / static_cast<double>( faceSize() ) );
+                desc.worldEmW     = std::abs( scaleFactor.x ) * scaler;
+                desc.worldEmH     = std::abs( scaleFactor.y ) * scaler;
+                RegisterOutlineGlyphMeta( glyph.get(), desc );
+            }
+
             aGlyphs->push_back( std::move( glyph ) );
         }
 
@@ -889,9 +1097,11 @@ void OUTLINE_FONT::DrawPlainTextDirect( KIGFX::GAL* aGal, const wxString& aText,
 
     EDA_ANGLE normAngle = aAngle;
     normAngle.Normalize();
-    const bool hasRotation = !normAngle.IsZero();
-    double     rotCos      = 1.0;
-    double     rotSin      = 0.0;
+    uint8_t    rotQuarter   = 0;
+    const bool isOrthogonal = classifyOrthogonalAngle( normAngle, rotQuarter );
+    const bool hasRotation  = !normAngle.IsZero();
+    double     rotCos       = 1.0;
+    double     rotSin       = 0.0;
     if( hasRotation )
     {
         if( normAngle == ANGLE_90 )        { rotCos = 0.0;  rotSin = 1.0;  }
@@ -900,8 +1110,22 @@ void OUTLINE_FONT::DrawPlainTextDirect( KIGFX::GAL* aGal, const wxString& aText,
         else                               { rotCos = normAngle.Cos(); rotSin = normAngle.Sin(); }
     }
 
-    thread_local std::vector<VECTOR2D> s_triBuf;
+    HINTED_TEXT_SINK* hintedSink =
+            isOrthogonal ? dynamic_cast<HINTED_TEXT_SINK*>( aGal ) : nullptr;
+    if( hintedSink && !hintedSink->AcceptsHintedOutlineGlyphs() )
+        hintedSink = nullptr;
+
+    struct DirectGlyphSpan
+    {
+        HintedGlyphQuadDesc desc;
+        size_t              triOffset = 0;
+        size_t              triCount  = 0;
+    };
+
+    thread_local std::vector<VECTOR2D>        s_triBuf;
+    thread_local std::vector<DirectGlyphSpan> s_glyphSpans;
     s_triBuf.clear();
+    s_glyphSpans.clear();
 
     const bool supersub = IsSuperscript( aTextStyle ) || IsSubscript( aTextStyle );
 
@@ -988,6 +1212,37 @@ void OUTLINE_FONT::DrawPlainTextDirect( KIGFX::GAL* aGal, const wxString& aText,
                         }
                     }
                 }
+
+                if( hintedSink )
+                {
+                    double ax = baseX;
+                    double ay = baseY;
+                    if( aMirror )
+                        ax = aOrigin.x - ( ax - aOrigin.x );
+                    if( hasRotation )
+                    {
+                        const double ox = ax - aOrigin.x;
+                        const double oy = ay - aOrigin.y;
+                        ax              = ( ox * rotCos ) + ( oy * rotSin ) + aOrigin.x;
+                        ay              = ( oy * rotCos ) - ( ox * rotSin ) + aOrigin.y;
+                    }
+
+                    DirectGlyphSpan span;
+                    span.desc.font         = aFont;
+                    span.desc.glyphIndex   = glyphInfo[i].codepoint;
+                    span.desc.rotQuarter   = rotQuarter;
+                    span.desc.mirrored     = aMirror;
+                    span.desc.supersub     = supersub;
+                    span.desc.worldAnchorX = ax;
+                    span.desc.worldAnchorY = ay;
+                    span.desc.worldCapH    = std::abs( static_cast<double>( aSize.y ) )
+                                             * ( scaler / static_cast<double>( aFont->faceSize() ) );
+                    span.desc.worldEmW     = std::abs( scaleFactor.x ) * scaler;
+                    span.desc.worldEmH     = std::abs( scaleFactor.y ) * scaler;
+                    span.triOffset         = base;
+                    span.triCount          = nVerts;
+                    s_glyphSpans.push_back( span );
+                }
             }
 
             cursor.x += static_cast<int>( glyphPos[i].x_advance * GLYPH_SIZE_SCALER );
@@ -1046,7 +1301,16 @@ void OUTLINE_FONT::DrawPlainTextDirect( KIGFX::GAL* aGal, const wxString& aText,
 
     flushRun();
 
-    if( !s_triBuf.empty() )
+    // Emit outside m_freeTypeMutex so immediate-mode GetHintedGlyph() can safely acquire the lock.
+    if( hintedSink )
+    {
+        for( const DirectGlyphSpan& span : s_glyphSpans )
+        {
+            hintedSink->EmitHintedOutlineGlyph( span.desc, s_triBuf.data() + span.triOffset,
+                                                span.triCount );
+        }
+    }
+    else if( !s_triBuf.empty() )
     {
         aGal->DrawTriangles( s_triBuf.data(), s_triBuf.size() );
     }

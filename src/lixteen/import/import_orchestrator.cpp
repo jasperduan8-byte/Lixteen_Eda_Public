@@ -224,20 +224,24 @@ std::string DecodeRawBytesToUtf8(std::span<const std::uint8_t> raw)
     }
 
 #ifdef _WIN32
-    auto tryCodePage = [&](UINT cp) -> std::string
+    auto tryCodePageWithFlags = [&](UINT cp, DWORD flags) -> std::string
     {
-        int wlen = ::MultiByteToWideChar(
-            cp, MB_ERR_INVALID_CHARS, sv.data(), static_cast<int>(sv.size()), nullptr, 0);
-        if (wlen <= 0)
+        if (cp == 0 || cp == CP_UTF8 || cp == 65001)
         {
-            wlen = ::MultiByteToWideChar(cp, 0, sv.data(), static_cast<int>(sv.size()), nullptr, 0);
+            return {};
         }
+        const int wlen = ::MultiByteToWideChar(
+            cp, flags, sv.data(), static_cast<int>(sv.size()), nullptr, 0);
         if (wlen <= 0)
         {
             return {};
         }
         std::wstring wbuf(static_cast<std::size_t>(wlen), L'\0');
-        ::MultiByteToWideChar(cp, 0, sv.data(), static_cast<int>(sv.size()), wbuf.data(), wlen);
+        if (::MultiByteToWideChar(
+                cp, flags, sv.data(), static_cast<int>(sv.size()), wbuf.data(), wlen) <= 0)
+        {
+            return {};
+        }
         const int u8len = ::WideCharToMultiByte(
             CP_UTF8, 0, wbuf.data(), wlen, nullptr, 0, nullptr, nullptr);
         if (u8len <= 0)
@@ -249,14 +253,39 @@ std::string DecodeRawBytesToUtf8(std::span<const std::uint8_t> raw)
         return u8out;
     };
 
-    std::string decoded = tryCodePage(CP_ACP);
-    if (decoded.empty() && ::GetACP() != 936)
+    const UINT acp = ::GetACP();
+    std::vector<UINT> candidates;
+    auto pushUniqueCp = [&](UINT cp)
     {
-        decoded = tryCodePage(936);  // GBK fallback
+        if (cp == 0 || cp == CP_UTF8 || cp == 65001)
+        {
+            return;
+        }
+        if (std::find(candidates.begin(), candidates.end(), cp) == candidates.end())
+        {
+            candidates.push_back(cp);
+        }
+    };
+    pushUniqueCp(936);   // GBK / Simplified Chinese (primary legacy EDA code page)
+    pushUniqueCp(acp);   // Active system ANSI code page when not UTF-8 (65001)
+    pushUniqueCp(950);   // Big5 / Traditional Chinese
+    pushUniqueCp(1252);  // Windows-1252 Western European
+
+    for (const UINT cp : candidates)
+    {
+        std::string decoded = tryCodePageWithFlags(cp, MB_ERR_INVALID_CHARS);
+        if (!decoded.empty())
+        {
+            return decoded;
+        }
     }
-    if (!decoded.empty())
+    for (const UINT cp : candidates)
     {
-        return decoded;
+        std::string decoded = tryCodePageWithFlags(cp, 0);
+        if (!decoded.empty())
+        {
+            return decoded;
+        }
     }
 #endif
     return std::string(sv);
@@ -663,6 +692,64 @@ bool LooksLikeGerberFilename(std::string_view lower_name)
            lower_name.find("drill") != std::string::npos;
 }
 
+bool ClassifyEasyEdaStdZipEntryName(
+    std::string_view raw_entry_name,
+    bool& out_is_sch,
+    bool& out_is_pcb)
+{
+    out_is_sch = false;
+    out_is_pcb = false;
+
+    const std::span<const std::uint8_t> raw_bytes(
+        reinterpret_cast<const std::uint8_t*>(raw_entry_name.data()), raw_entry_name.size());
+    const std::string decoded = ToLowerAscii(DecodeRawBytesToUtf8(raw_bytes));
+    if (!decoded.ends_with(".json"))
+    {
+        return false;
+    }
+
+    const std::size_t slash = decoded.find_last_of("/\\");
+    const std::string_view base =
+        (slash == std::string::npos) ? std::string_view(decoded) : std::string_view(decoded).substr(slash + 1);
+    if (base == "project.json" || base == "package.json" || base == "manifest.json" ||
+        base == "meta.json" || base == "tsconfig.json" || base == "report.json" || base.size() <= 5)
+    {
+        return false;
+    }
+
+    const std::string_view stem = base.substr(0, base.size() - 5);
+    if (stem == "pcb" || stem.starts_with("pcb_") || stem.starts_with("pcb-") ||
+        stem.ends_with("_pcb") || stem.ends_with("-pcb") ||
+        (stem.starts_with("pcb") && stem.size() > 3 &&
+         std::isdigit(static_cast<unsigned char>(stem[3]))))
+    {
+        out_is_pcb = true;
+        return true;
+    }
+    if (stem == "sch" || stem.starts_with("sch_") || stem.starts_with("sch-") ||
+        stem.ends_with("_sch") || stem.ends_with("-sch") ||
+        (stem.starts_with("sch") && stem.size() > 3 &&
+         std::isdigit(static_cast<unsigned char>(stem[3]))) ||
+        stem.find("schematic") != std::string_view::npos ||
+        stem.find("sheet") != std::string_view::npos ||
+        stem.find("\xE5\x8E\x9F\xE7\x90\x86\xE5\x9B\xBE") != std::string_view::npos ||  // 原理图
+        stem.find("\xE7\xBA\xBF\xE8\xB7\xAF\xE5\x9B\xBE") != std::string_view::npos ||  // 线路图
+        stem.find("\xE7\x94\xB5\xE8\xB7\xAF\xE5\x9B\xBE") != std::string_view::npos)    // 电路图
+    {
+        out_is_sch = true;
+        return true;
+    }
+    if (stem.find("pcb") != std::string_view::npos &&
+        (stem.find("board") != std::string_view::npos ||
+         stem.find("layout") != std::string_view::npos ||
+         stem.find("\xE6\x9D\xBF") != std::string_view::npos))  // 板
+    {
+        out_is_pcb = true;
+        return true;
+    }
+    return false;
+}
+
 FormatDetectionResult ClassifyOle2Names(const std::vector<std::string>& names, std::string_view ext_lower)
 {
     const bool has_board6 = HasEntryNamed(names, "board6") || HasEntryNamed(names, "board");
@@ -670,6 +757,18 @@ FormatDetectionResult ClassifyOle2Names(const std::vector<std::string>& names, s
     const bool has_section_keys = HasEntryNamed(names, "sectionkeys");
     const bool has_library = HasEntryNamed(names, "library") || HasEntryNamed(names, "componentparamstoc");
     const bool has_storage = HasEntryNamed(names, "storage") || HasEntryNamed(names, "additional");
+
+    bool has_intlib_streams = false;
+    for (const auto& nm : names)
+    {
+        if (nm == "schlib" || nm == "pcblib" || nm == "modlib" ||
+            nm == "integratedlibrary" || nm == "libpkg" ||
+            nm.ends_with(".schlib") || nm.ends_with(".pcblib") || nm.ends_with(".pcblib3d"))
+        {
+            has_intlib_streams = true;
+            break;
+        }
+    }
 
     const bool has_orcad_sch =
         HasEntryNamed(names, "views") || HasEntryNamed(names, "schematics") ||
@@ -690,15 +789,19 @@ FormatDetectionResult ClassifyOle2Names(const std::vector<std::string>& names, s
     {
         return {DesignFormat::Unknown, false, "OLE2 Microsoft Office compound file (non-EDA)", ArtifactRole::NetlistOrBom};
     }
+    if (has_intlib_streams || (has_file_header && ext_lower == ".intlib"))
+    {
+        return {DesignFormat::Altium, true, "OLE2 CFB confirmed Altium IntLib (SchLib/PcbLib/ModLib)", ArtifactRole::Library};
+    }
     if (has_file_header && has_board6)
     {
         return {DesignFormat::Altium, true, "OLE2 CFB confirmed Altium PcbDoc (Board6/FileHeader)", ArtifactRole::Pcb};
     }
-    if (has_file_header && has_section_keys)
+    if (has_file_header && (has_section_keys || ext_lower == ".schlib"))
     {
         return {DesignFormat::Altium, true, "OLE2 CFB confirmed Altium SchLib (SectionKeys/FileHeader)", ArtifactRole::Library};
     }
-    if (has_file_header && has_library && !has_storage)
+    if (has_file_header && ((has_library && !has_storage) || ext_lower == ".pcblib"))
     {
         return {DesignFormat::Altium, true, "OLE2 CFB confirmed Altium PcbLib (Library/FileHeader)", ArtifactRole::Library};
     }
@@ -718,11 +821,11 @@ FormatDetectionResult ClassifyOle2Names(const std::vector<std::string>& names, s
     if (has_file_header)
     {
         ArtifactRole role = ArtifactRole::Unknown;
-        if (ext_lower == ".pcbdoc")
+        if (ext_lower == ".pcbdoc" || ext_lower == ".cspcbdoc" || ext_lower == ".cmpcbdoc" || ext_lower == ".swpcbdoc")
             role = ArtifactRole::Pcb;
-        else if (ext_lower == ".schdoc")
+        else if (ext_lower == ".schdoc" || ext_lower == ".cschdoc")
             role = ArtifactRole::Schematic;
-        else if (ext_lower == ".schlib" || ext_lower == ".pcblib")
+        else if (ext_lower == ".schlib" || ext_lower == ".pcblib" || ext_lower == ".intlib")
             role = ArtifactRole::Library;
         return {DesignFormat::Altium, true, "OLE2 CFB Altium document (FileHeader)", role};
     }
@@ -740,7 +843,7 @@ FormatDetectionResult ClassifyZipArchive(std::span<const std::uint8_t> buf, std:
     if (!ExtractZipEntries(buf, entries))
     {
         // Preserve compact M0/M1 4-byte buffer smoke contract.
-        if (buf.size() < 30 && (ext_lower == ".epro" || ext_lower == ".eprj"))
+        if (buf.size() < 30 && (ext_lower == ".epro" || ext_lower == ".eprj" || ext_lower == ".epro2"))
         {
             return {DesignFormat::EasyEdaPro, true, "ZIP archive prefix (EasyEDA Pro project)", ArtifactRole::ProjectBundle};
         }
@@ -775,7 +878,8 @@ FormatDetectionResult ClassifyZipArchive(std::span<const std::uint8_t> buf, std:
         {
             has_epro_pcb = true;
         }
-        if (name.starts_with("symbol/") || name.starts_with("footprint/") || name.ends_with(".esym") || name.ends_with(".efp"))
+        if (name.starts_with("symbol/") || name.starts_with("footprint/") ||
+            name.ends_with(".esym") || name.ends_with(".efp") || name.ends_with(".efoo"))
         {
             has_epro_lib = true;
         }
@@ -799,11 +903,14 @@ FormatDetectionResult ClassifyZipArchive(std::span<const std::uint8_t> buf, std:
                     has_easyeda_std_json = true;
                 }
             }
-            else if (name != "project.json" && ext_lower == ".zip" &&
-                     (name.find("schematic") != std::string::npos || name.find("sheet") != std::string::npos ||
-                      name == "pcb.json" || name == "sch.json"))
+            if (!has_easyeda_std_json)
             {
-                has_easyeda_std_json = true;
+                bool is_std_sch = false;
+                bool is_std_pcb = false;
+                if (ClassifyEasyEdaStdZipEntryName(entry.raw_name, is_std_sch, is_std_pcb))
+                {
+                    has_easyeda_std_json = true;
+                }
             }
         }
     }
@@ -812,14 +919,14 @@ FormatDetectionResult ClassifyZipArchive(std::span<const std::uint8_t> buf, std:
     {
         return {DesignFormat::Unknown, false, "OOXML Office spreadsheet/document (.xlsx/.docx BOM), not EDA design", ArtifactRole::NetlistOrBom};
     }
-    if (has_project_json && (has_epro_sheet || has_epro_pcb || has_epro_lib || ext_lower == ".epro" || ext_lower == ".eprj"))
+    if (ext_lower == ".elibz" && (has_project_json || has_epro_lib))
     {
-        ArtifactRole role = ArtifactRole::ProjectBundle;
-        if (!has_epro_pcb && has_epro_sheet)
-        {
-            role = ArtifactRole::ProjectBundle;
-        }
-        return {DesignFormat::EasyEdaPro, true, "ZIP archive confirmed EasyEDA Pro project (project.json)", role};
+        return {DesignFormat::EasyEdaPro, true, "ZIP archive confirmed EasyEDA Pro library (.elibz)", ArtifactRole::Library};
+    }
+    if (has_project_json && (has_epro_sheet || has_epro_pcb || has_epro_lib ||
+                             ext_lower == ".epro" || ext_lower == ".eprj" || ext_lower == ".epro2"))
+    {
+        return {DesignFormat::EasyEdaPro, true, "ZIP archive confirmed EasyEDA Pro project (project.json)", ArtifactRole::ProjectBundle};
     }
     if (has_epro_sheet || has_epro_pcb || has_epro_lib)
     {
@@ -902,14 +1009,64 @@ std::string SanitizeProjectName(std::string_view raw)
     return out;
 }
 
+std::filesystem::path StripTrailingSeparator(const std::filesystem::path& p)
+{
+    std::filesystem::path norm = p.lexically_normal();
+    if (norm.has_relative_path() && norm.filename().empty())
+    {
+        norm = norm.parent_path();
+    }
+    return norm;
+}
+
 bool ShouldSkipDirectoryName(std::string_view lower_name)
 {
-    return lower_name == ".git" || lower_name == ".local" ||
-           lower_name == "history" || lower_name == "__previews" ||
-           lower_name == "__macosx" || lower_name == "node_modules" ||
-           lower_name == "backup" || lower_name == "auto_backups" ||
+    if (lower_name.empty())
+    {
+        return true;
+    }
+    if (lower_name.front() == '.')
+    {
+        return true;  // .git, .svn, .hg, .local, .history, .vs, .vscode, .cache, etc.
+    }
+    if (lower_name.find("_lixteen_kicad") != std::string_view::npos ||
+        lower_name.ends_with(".pretty") ||
+        lower_name.ends_with(".3dshapes"))
+    {
+        return true;
+    }
+    return lower_name == "history" || lower_name == "__previews" || lower_name == "__history" ||
+           lower_name == "__macosx" || lower_name == "__pycache__" || lower_name == "node_modules" ||
+           lower_name == "backup" || lower_name == "backups" || lower_name == "auto_backups" ||
+           lower_name == "autosave" ||
            lower_name.starts_with("project outputs") ||
-           lower_name == "gerber" || lower_name == "cam";
+           lower_name.starts_with("project logs") ||
+           lower_name == "gerber" || lower_name == "gerbers" || lower_name == "cam" ||
+           lower_name == "build" || lower_name.starts_with("cmake-build") ||
+           lower_name == "objects" || lower_name == "listings" ||
+           lower_name == "fp-info-cache";
+}
+
+bool IsCandidateEdaFileExtension(std::string_view ext_lower) noexcept
+{
+    static constexpr std::array<std::string_view, 43> kExts = {
+        ".prjpcb", ".schdoc", ".pcbdoc", ".schlib", ".pcblib", ".intlib",
+        ".cschdoc", ".cspcbdoc", ".cmpcbdoc", ".swpcbdoc",
+        ".opj", ".dsn", ".olb", ".brd", ".mcm", ".sip", ".alg", ".dra", ".pad", ".psm",
+        ".epro", ".eprj", ".epro2", ".elibz", ".esch", ".epcb", ".esym", ".efp", ".efoo",
+        ".zip", ".json",
+        ".asc", ".txt", ".sch", ".pcb", ".epf", ".lbr",
+        ".csa", ".cpa",
+        ".kicad_pro", ".kicad_sch", ".kicad_pcb", ".kicad_sym"
+    };
+    for (const auto e : kExts)
+    {
+        if (ext_lower == e)
+        {
+            return true;
+        }
+    }
+    return ext_lower == ".kicad_mod" || ext_lower == ".pro";
 }
 
 void InspectEasyEdaProZipCapabilities(
@@ -952,7 +1109,8 @@ void InspectEasyEdaProZipCapabilities(
             out_has_pcb = true;
         }
         if (entry.lower_name.starts_with("symbol/") || entry.lower_name.starts_with("footprint/") ||
-            entry.lower_name.ends_with(".esym") || entry.lower_name.ends_with(".efp"))
+            entry.lower_name.ends_with(".esym") || entry.lower_name.ends_with(".efp") ||
+            entry.lower_name.ends_with(".efoo"))
         {
             out_has_lib = true;
         }
@@ -966,7 +1124,62 @@ inline std::string TrimAsciiWhitespace(std::string_view text)
 
 std::string NormalizedPathKey(const std::filesystem::path& p)
 {
-    return ToLowerAscii(PathToUtf8(p.lexically_normal()));
+    std::string k = ToLowerAscii(PathToUtf8(StripTrailingSeparator(p)));
+    std::replace(k.begin(), k.end(), '\\', '/');
+    return k;
+}
+
+bool IsNetworkOrDevicePathSpec(std::string_view raw)
+{
+    std::string s = TrimAsciiWhitespace(raw);
+    if (s.size() >= 2 && ((s.front() == '"' && s.back() == '"') ||
+                          (s.front() == '\'' && s.back() == '\'')))
+    {
+        s = TrimAsciiWhitespace(std::string_view(s).substr(1, s.size() - 2));
+    }
+    if (s.size() >= 2 &&
+        ((s[0] == '\\' || s[0] == '/') && (s[1] == '\\' || s[1] == '/')))
+    {
+        return true;
+    }
+    const std::string low = ToLowerAscii(s);
+    if (low.starts_with("file:") || low.starts_with("http:") || low.starts_with("https:") ||
+        low.starts_with("smb:") || low.starts_with("ftp:"))
+    {
+        return true;
+    }
+    // Reject NTFS alternate data streams (colon past drive letter position 1)
+    const std::size_t colon = s.find(':', 2);
+    if (colon != std::string::npos)
+    {
+        return true;
+    }
+    return false;
+}
+
+std::string CanonicalPathKey(const std::filesystem::path& p)
+{
+    if (p.empty())
+    {
+        return {};
+    }
+    const std::string raw = PathToUtf8(p);
+    if (IsNetworkOrDevicePathSpec(raw))
+    {
+        return NormalizedPathKey(p);
+    }
+    std::error_code ec;
+    std::filesystem::path resolved = std::filesystem::weakly_canonical(p, ec);
+    if (ec || resolved.empty())
+    {
+        ec.clear();
+        resolved = std::filesystem::absolute(p, ec);
+        if (ec || resolved.empty())
+        {
+            resolved = p;
+        }
+    }
+    return NormalizedPathKey(resolved);
 }
 
 bool PathsMatchEquivalent(const std::filesystem::path& a, const std::filesystem::path& b)
@@ -975,8 +1188,65 @@ bool PathsMatchEquivalent(const std::filesystem::path& a, const std::filesystem:
     {
         return true;
     }
+    if (IsNetworkOrDevicePathSpec(PathToUtf8(a)) || IsNetworkOrDevicePathSpec(PathToUtf8(b)))
+    {
+        return false;
+    }
     std::error_code ec;
-    return std::filesystem::equivalent(a, b, ec) && !ec;
+    if (std::filesystem::equivalent(a, b, ec) && !ec)
+    {
+        return true;
+    }
+    return CanonicalPathKey(a) == CanonicalPathKey(b);
+}
+
+std::string NormalizedDirPrefixKey(const std::filesystem::path& p)
+{
+    std::string k = NormalizedPathKey(p);
+    while (k.size() > 1 && k.back() == '/')
+    {
+        k.pop_back();
+    }
+    return k;
+}
+
+bool IsRootDirectoryPath(const std::filesystem::path& norm)
+{
+    return norm.empty() || norm == norm.root_path() || norm.parent_path() == norm ||
+           !norm.has_relative_path();
+}
+
+bool IsUserProfileRootDirectory(const std::filesystem::path& norm)
+{
+    if (IsRootDirectoryPath(norm))
+    {
+        return false;
+    }
+#ifdef _WIN32
+    if (const wchar_t* up = _wgetenv(L"USERPROFILE"))
+    {
+        if (up[0] != L'\0')
+        {
+            const std::filesystem::path up_path = StripTrailingSeparator(std::filesystem::path(up));
+            if (!up_path.empty() && NormalizedDirPrefixKey(norm) == NormalizedDirPrefixKey(up_path))
+            {
+                return true;
+            }
+        }
+    }
+#endif
+    const std::filesystem::path parent = StripTrailingSeparator(norm.parent_path());
+    if (parent.empty())
+    {
+        return false;
+    }
+    const std::string parent_name = ToLowerAscii(PathToUtf8(parent.filename()));
+    if ((parent_name == "users" || parent_name == "home") &&
+        IsRootDirectoryPath(StripTrailingSeparator(parent.parent_path())))
+    {
+        return true;
+    }
+    return false;
 }
 
 bool IsUnsafeBroadDirectory(const std::filesystem::path& dir)
@@ -985,78 +1255,171 @@ bool IsUnsafeBroadDirectory(const std::filesystem::path& dir)
     {
         return true;
     }
-    const std::filesystem::path norm = dir.lexically_normal();
-    if (norm == norm.root_path() || norm.parent_path() == norm)
+    const std::filesystem::path norm = StripTrailingSeparator(dir);
+    if (IsRootDirectoryPath(norm))
     {
         return true;
     }
+
     std::error_code ec;
-    const std::filesystem::path sys_tmp = std::filesystem::temp_directory_path(ec).lexically_normal();
-    if (!ec && !sys_tmp.empty() && NormalizedPathKey(norm) == NormalizedPathKey(sys_tmp))
+    const std::filesystem::path sys_tmp =
+        StripTrailingSeparator(std::filesystem::temp_directory_path(ec));
+    if (!ec && !sys_tmp.empty() && NormalizedDirPrefixKey(norm) == NormalizedDirPrefixKey(sys_tmp))
+    {
+        return true;
+    }
+
+    if (IsUserProfileRootDirectory(norm))
     {
         return true;
     }
 
     const std::string name_lower = ToLowerAscii(PathToUtf8(norm.filename()));
-    static constexpr std::array<std::string_view, 21> kBroadNames = {
-        "desktop", "桌面",
-        "downloads", "下载",
-        "documents", "文档",
-        "temp", "tmp",
-        "users", "appdata", "local", "roaming",
-        "programdata", "program files", "program files (x86)", "windows",
-        ".local", "build", "_dist", "dist", "system32"
+    const std::filesystem::path parent = StripTrailingSeparator(norm.parent_path());
+    const std::string parent_lower = ToLowerAscii(PathToUtf8(parent.filename()));
+    const bool parent_is_root = IsRootDirectoryPath(parent);
+
+    // Always-broad OS / system / user-profile infrastructure directories
+    static constexpr std::array<std::string_view, 9> kSystemNames = {
+        "windows", "system32", "syswow64",
+        "programdata", "program files", "program files (x86)",
+        "appdata", "$recycle.bin", "system volume information"
     };
-    for (const auto bn : kBroadNames)
+    for (const auto sn : kSystemNames)
     {
-        if (name_lower == bn)
+        if (name_lower == sn)
+        {
+            return true;
+        }
+    }
+    if ((name_lower == "users" || name_lower == "home") && parent_is_root)
+    {
+        return true;
+    }
+    if ((name_lower == "local" || name_lower == "roaming" || name_lower == "locallow") &&
+        parent_lower == "appdata")
+    {
+        return true;
+    }
+
+    // Shell folders (Desktop/Downloads/Documents/桌面/下载/文档) are only broad when they are
+    // actual user-profile top folders (or OneDrive root under user profile, or drive-level shell roots),
+    // never when an engineering repo happens to contain a subfolder like D:\SVN\Product\文档\Prj!
+    const bool is_shell_top_name =
+        name_lower == "desktop" || name_lower == "\xE6\xA1\x8C\xE9\x9D\xA2" ||      // 桌面
+        name_lower == "downloads" || name_lower == "\xE4\xB8\x8B\xE8\xBD\xBD" ||    // 下载
+        name_lower == "documents" || name_lower == "\xE6\x96\x87\xE6\xA1\xA3" ||    // 文档
+        name_lower.starts_with("onedrive");
+    if (is_shell_top_name)
+    {
+        const bool under_onedrive_profile =
+            parent_lower.starts_with("onedrive") &&
+            IsUserProfileRootDirectory(StripTrailingSeparator(parent.parent_path()));
+        if (parent_is_root || IsUserProfileRootDirectory(parent) || under_onedrive_profile)
         {
             return true;
         }
     }
 
-    const std::string parent_lower = ToLowerAscii(PathToUtf8(norm.parent_path().filename()));
-    if (parent_lower == "users")
+    // Temp/Tmp are only broad when they are root or OS temp directories (C:\Temp, /tmp, AppData\Local\Temp)
+    if (name_lower == "temp" || name_lower == "tmp")
     {
-        return true;
+        if (parent_is_root || parent_lower == "var" || parent_lower == "local" ||
+            parent_lower == "windows")
+        {
+            return true;
+        }
     }
+
     return false;
+}
+
+std::vector<std::string> ExtractAsciiTokensFromDirName(std::string_view lower_name)
+{
+    std::vector<std::string> tokens;
+    std::string cur;
+    for (std::size_t i = 0; i < lower_name.size(); ++i)
+    {
+        const unsigned char c = static_cast<unsigned char>(lower_name[i]);
+        if (c >= 'a' && c <= 'z')
+        {
+            cur.push_back(static_cast<char>(c));
+        }
+        else
+        {
+            if (!cur.empty())
+            {
+                tokens.push_back(std::move(cur));
+                cur.clear();
+            }
+        }
+    }
+    if (!cur.empty())
+    {
+        tokens.push_back(std::move(cur));
+    }
+    return tokens;
 }
 
 bool IsDedicatedEdaSubdirName(const std::filesystem::path& dir)
 {
-    const std::string name = ToLowerAscii(PathToUtf8(dir.filename()));
+    const std::string name = ToLowerAscii(PathToUtf8(StripTrailingSeparator(dir).filename()));
     if (name.empty())
     {
         return false;
     }
-    static constexpr std::array<std::string_view, 43> kExactNames = {
-        "sch", "schdoc", "schematic", "schematics",
-        "pcb", "pcbdoc", "layout", "pcb_layout", "pcblayout",
-        "prj", "project", "prjpcb", "hardware", "hw",
-        "board", "cad", "eda", "altium", "ad",
-        "src", "design", "doc", "docs",
-        "dsn", "brd", "lib", "libs", "library",
-        "orcad", "allegro", "capture", "cadence",
-        "orcad_sch", "allegro_pcb", "sch_orcad", "pcb_allegro",
-        "原理图", "线路图", "电路图", "制图", "制版", "工程", "硬件"
+
+    static constexpr std::array<std::string_view, 4> kExactOnlyNames = {
+        "src", "design", "doc", "docs"
     };
-    for (const auto exact : kExactNames)
+    for (const auto exact : kExactOnlyNames)
     {
         if (name == exact)
         {
             return true;
         }
     }
-    static constexpr std::array<std::string_view, 25> kSubstrings = {
-        "schematic", "schdoc", "pcbdoc", "layout", "altium",
+
+    static constexpr std::array<std::string_view, 45> kEdaAsciiTokens = {
+        "sch", "schdoc", "schematic", "schematics",
+        "pcb", "pcbdoc", "layout", "pcblayout",
+        "prj", "proj", "project", "projects", "prjpcb",
+        "hardware", "hw", "board", "boards", "cad", "eda",
+        "altium", "ad", "dsn", "brd",
+        "lib", "libs", "library", "libraries", "worklib", "physical",
         "orcad", "allegro", "capture", "cadence",
-        "原理图", "线路图", "电路图", "pcb设计", "原理图设计",
-        "_sch", "-sch", "sch_", "sch-",
-        "_pcb", "-pcb", "pcb_", "pcb-",
-        "_prj", "prj_", "hardware"
+        "pads", "powerpcb", "powerlogic", "logic",
+        "eagle", "easyeda", "lceda", "jlceda", "jlc", "cadstar",
+        "cschdoc", "cspcbdoc"
     };
-    for (const auto sub : kSubstrings)
+    const std::vector<std::string> tokens = ExtractAsciiTokensFromDirName(name);
+    for (const auto& tok : tokens)
+    {
+        for (const auto wanted : kEdaAsciiTokens)
+        {
+            if (tok == wanted)
+            {
+                return true;
+            }
+        }
+    }
+
+    static constexpr std::array<std::string_view, 13> kCjkSubstrings = {
+        "\xE5\x8E\x9F\xE7\x90\x86\xE5\x9B\xBE",  // 原理图
+        "\xE7\xBA\xBF\xE8\xB7\xAF\xE5\x9B\xBE",  // 线路图
+        "\xE7\x94\xB5\xE8\xB7\xAF\xE5\x9B\xBE",  // 电路图
+        "\xE5\x9B\xBE\xE7\xBA\xB8",              // 图纸
+        "\xE5\x88\xB6\xE5\x9B\xBE",              // 制图
+        "\xE5\x88\xB6\xE7\x89\x88",              // 制版
+        "\xE7\x89\x88\xE5\x9B\xBE",              // 版图
+        "\xE5\xB7\xA5\xE7\xA8\x8B",              // 工程
+        "\xE7\xA1\xAC\xE4\xBB\xB6",              // 硬件
+        "\xE5\xB0\x81\xE8\xA3\x85\xE5\xBA\x93",  // 封装库
+        "\xE5\x85\x83\xE4\xBB\xB6\xE5\xBA\x93",  // 元件库
+        "\xE5\x98\x89\xE7\xAB\x8B\xE5\x88\x9B",  // 嘉立创
+        "\xE7\xAB\x8B\xE5\x88\x9B"               // 立创
+    };
+    for (const auto sub : kCjkSubstrings)
     {
         if (name.find(sub) != std::string::npos)
         {
@@ -1064,6 +1427,35 @@ bool IsDedicatedEdaSubdirName(const std::filesystem::path& dir)
         }
     }
     return false;
+}
+
+bool IsProjectManifestSubdirName(const std::filesystem::path& dir)
+{
+    const std::string name = ToLowerAscii(PathToUtf8(StripTrailingSeparator(dir).filename()));
+    if (name.empty())
+    {
+        return false;
+    }
+    static constexpr std::array<std::string_view, 18> kRoleTokens = {
+        "prj", "proj", "project", "projects", "prjpcb",
+        "sch", "schdoc", "schematic", "schematics",
+        "pcb", "pcbdoc", "layout",
+        "orcad", "capture", "dsn", "allegro", "eagle", "pads"
+    };
+    const std::vector<std::string> tokens = ExtractAsciiTokensFromDirName(name);
+    for (const auto& tok : tokens)
+    {
+        for (const auto wanted : kRoleTokens)
+        {
+            if (tok == wanted)
+            {
+                return true;
+            }
+        }
+    }
+    return name.find("\xE5\xB7\xA5\xE7\xA8\x8B") != std::string::npos ||              // 工程
+           name.find("\xE5\x8E\x9F\xE7\x90\x86\xE5\x9B\xBE") != std::string::npos ||  // 原理图
+           name.find("\xE5\x9B\xBE\xE7\xBA\xB8") != std::string::npos;                // 图纸
 }
 
 std::vector<std::filesystem::path> ResolveProjectSearchRoots(
@@ -1078,7 +1470,7 @@ std::vector<std::filesystem::path> ResolveProjectSearchRoots(
         {
             return;
         }
-        const std::filesystem::path norm = d.lexically_normal();
+        const std::filesystem::path norm = StripTrailingSeparator(d);
         std::error_code ec;
         if (!std::filesystem::is_directory(norm, ec) || ec)
         {
@@ -1093,13 +1485,13 @@ std::vector<std::filesystem::path> ResolveProjectSearchRoots(
     pushDir(anchor_dir);
     if (allow_parent_climb && !anchor_dir.empty())
     {
-        const std::filesystem::path p1 = anchor_dir.lexically_normal().parent_path();
+        const std::filesystem::path p1 = StripTrailingSeparator(anchor_dir).parent_path();
         if (!p1.empty() && !IsUnsafeBroadDirectory(p1))
         {
             pushDir(p1);
             if (IsDedicatedEdaSubdirName(anchor_dir) || IsDedicatedEdaSubdirName(p1))
             {
-                const std::filesystem::path p2 = p1.parent_path();
+                const std::filesystem::path p2 = StripTrailingSeparator(p1).parent_path();
                 if (!p2.empty() && !IsUnsafeBroadDirectory(p2))
                 {
                     pushDir(p2);
@@ -1110,13 +1502,42 @@ std::vector<std::filesystem::path> ResolveProjectSearchRoots(
     return roots;
 }
 
+std::string NormalizeManifestPathSpec(std::string_view raw_spec)
+{
+    std::string s = TrimAsciiWhitespace(raw_spec);
+    if (s.size() >= 2 && ((s.front() == '"' && s.back() == '"') ||
+                          (s.front() == '\'' && s.back() == '\'')))
+    {
+        s = TrimAsciiWhitespace(std::string_view(s).substr(1, s.size() - 2));
+    }
+    const std::string low = ToLowerAscii(s);
+    static constexpr std::array<std::string_view, 4> kProjectMacros = {
+        "$projectdir$", "%projectdir%", "$(projectdir)", "${projectdir}"
+    };
+    for (const auto mac : kProjectMacros)
+    {
+        if (low.starts_with(mac))
+        {
+            s.erase(0, mac.size());
+            while (!s.empty() && (s.front() == '\\' || s.front() == '/'))
+            {
+                s.erase(s.begin());
+            }
+            break;
+        }
+    }
+    if (!IsNetworkOrDevicePathSpec(s) && s.size() >= 2 &&
+        (s[0] == '\\' || s[0] == '/') && s[1] != '\\' && s[1] != '/')
+    {
+        // Altium relative paths like "\SCH\top.SchDoc" are anchored at the project folder, not drive root
+        s.erase(s.begin());
+    }
+    return s;
+}
+
 std::filesystem::path PathFromNormalizedRelUtf8(std::string_view rel_utf8)
 {
-    std::string cleaned = TrimAsciiWhitespace(rel_utf8);
-    if (cleaned.size() >= 2 && cleaned.front() == '"' && cleaned.back() == '"')
-    {
-        cleaned = TrimAsciiWhitespace(std::string_view(cleaned).substr(1, cleaned.size() - 2));
-    }
+    std::string cleaned = NormalizeManifestPathSpec(rel_utf8);
     std::replace(cleaned.begin(), cleaned.end(), '\\', '/');
     return PathFromUtf8(cleaned);
 }
@@ -1124,7 +1545,8 @@ std::filesystem::path PathFromNormalizedRelUtf8(std::string_view rel_utf8)
 std::vector<std::string> SplitLowerNormalizedSegments(std::string_view rel_utf8)
 {
     std::string cleaned = TrimAsciiWhitespace(rel_utf8);
-    if (cleaned.size() >= 2 && cleaned.front() == '"' && cleaned.back() == '"')
+    if (cleaned.size() >= 2 && ((cleaned.front() == '"' && cleaned.back() == '"') ||
+                                (cleaned.front() == '\'' && cleaned.back() == '\'')))
     {
         cleaned = TrimAsciiWhitespace(std::string_view(cleaned).substr(1, cleaned.size() - 2));
     }
@@ -1156,28 +1578,6 @@ std::vector<std::string> SplitLowerNormalizedSegments(std::string_view rel_utf8)
     return segs;
 }
 
-std::string NormalizedDirPrefixKey(const std::filesystem::path& p)
-{
-    std::string k = ToLowerAscii(PathToUtf8(p.lexically_normal()));
-    std::replace(k.begin(), k.end(), '\\', '/');
-    while (k.size() > 1 && k.back() == '/')
-    {
-        k.pop_back();
-    }
-    return k;
-}
-
-bool IsNetworkOrDevicePathSpec(std::string_view raw)
-{
-    std::string s = TrimAsciiWhitespace(raw);
-    if (s.size() >= 2 && s.front() == '"' && s.back() == '"')
-    {
-        s = TrimAsciiWhitespace(std::string_view(s).substr(1, s.size() - 2));
-    }
-    return s.size() >= 2 &&
-           ((s[0] == '\\' || s[0] == '/') && (s[1] == '\\' || s[1] == '/'));
-}
-
 bool IsCandidateWithinSearchRoots(const std::filesystem::path& candidate,
                                   const std::vector<std::filesystem::path>& roots)
 {
@@ -1207,243 +1607,150 @@ bool IsCandidateWithinSearchRoots(const std::filesystem::path& candidate,
     return false;
 }
 
-bool TryResolveCrossDirAltiumDoc(
-    const std::filesystem::path& base_dir,
-    const std::vector<std::filesystem::path>& search_roots,
-    std::string_view raw_rel,
-    const std::vector<std::filesystem::path>& scoped_files,
-    std::filesystem::path& out_candidate)
+bool IsSensitiveSystemOrDotPath(
+    const std::filesystem::path& candidate,
+    const std::vector<std::filesystem::path>& project_roots)
 {
-    std::string rel = TrimAsciiWhitespace(raw_rel);
-    if (rel.size() >= 2 && rel.front() == '"' && rel.back() == '"')
+    const std::string cand_utf8 = PathToUtf8(candidate);
+    if (IsNetworkOrDevicePathSpec(cand_utf8))
     {
-        rel = TrimAsciiWhitespace(std::string_view(rel).substr(1, rel.size() - 2));
-    }
-    if (rel.empty())
-    {
-        return false;
-    }
-    std::replace(rel.begin(), rel.end(), '\\', '/');
-
-    // Never touch SMB/UNC/device paths: checking filesystem existence would leak Net-NTLMv2 hashes.
-    if (!IsNetworkOrDevicePathSpec(rel))
-    {
-        // 1. Direct UTF-8 relative / absolute check (confined to project search_roots)
-        const std::filesystem::path cand_utf8 = PathFromUtf8(rel);
-        std::filesystem::path direct =
-            cand_utf8.is_relative() ? (base_dir / cand_utf8).lexically_normal() : cand_utf8.lexically_normal();
-        std::error_code ec;
-        if (IsCandidateWithinSearchRoots(direct, search_roots) &&
-            std::filesystem::is_regular_file(direct, ec) && !ec)
-        {
-            out_candidate = std::move(direct);
-            return true;
-        }
-
-        // 2. Native wide/ANSI path check for legacy non-UTF-8 strings
-        const std::filesystem::path cand_native(rel);
-        std::filesystem::path native_direct =
-            cand_native.is_relative() ? (base_dir / cand_native).lexically_normal() : cand_native.lexically_normal();
-        ec.clear();
-        if (IsCandidateWithinSearchRoots(native_direct, search_roots) &&
-            std::filesystem::is_regular_file(native_direct, ec) && !ec)
-        {
-            out_candidate = std::move(native_direct);
-            return true;
-        }
-    }
-
-    // 3. Cross-directory segment-suffix and basename resolution inside scoped project files
-    const std::vector<std::string> raw_segs = SplitLowerNormalizedSegments(rel);
-    std::vector<std::string> tail_segs;
-    for (const auto& s : raw_segs)
-    {
-        if (s != "..")
-        {
-            tail_segs.push_back(s);
-        }
-    }
-    if (tail_segs.empty())
-    {
-        return false;
-    }
-    const std::string target_fname_lower = tail_segs.back();
-    const std::string base_dir_key = NormalizedPathKey(base_dir);
-
-    int best_score = -1;
-    std::filesystem::path best_path;
-    for (const auto& f : scoped_files)
-    {
-        if (ToLowerAscii(PathToUtf8(f.filename())) != target_fname_lower)
-        {
-            continue;
-        }
-        if (HintLooksLikeAltiumHistory(PathToUtf8(f)))
-        {
-            continue;
-        }
-        const std::vector<std::string> f_segs = SplitLowerNormalizedSegments(PathToUtf8(f));
-        std::size_t suffix_match = 1;
-        while (suffix_match < tail_segs.size() && suffix_match < f_segs.size() &&
-               tail_segs[tail_segs.size() - 1 - suffix_match] == f_segs[f_segs.size() - 1 - suffix_match])
-        {
-            ++suffix_match;
-        }
-        const bool in_base_subtree = NormalizedPathKey(f).starts_with(base_dir_key);
-        const bool in_eda_dir = IsDedicatedEdaSubdirName(f.parent_path());
-        const int score = static_cast<int>(suffix_match) * 100 +
-                          (in_base_subtree ? 25 : 0) +
-                          (in_eda_dir ? 10 : 0);
-        if (score > best_score)
-        {
-            best_score = score;
-            best_path = f;
-        }
-    }
-    if (!best_path.empty())
-    {
-        out_candidate = std::move(best_path);
         return true;
+    }
+
+    const std::filesystem::path norm = candidate.lexically_normal();
+    const std::string cand_key = NormalizedDirPrefixKey(norm);
+
+    // Check if candidate lives inside std::filesystem::temp_directory_path()/<subdir>
+    std::error_code ec;
+    const std::filesystem::path sys_tmp =
+        StripTrailingSeparator(std::filesystem::temp_directory_path(ec));
+    const std::string tmp_key = (!ec && !sys_tmp.empty()) ? NormalizedDirPrefixKey(sys_tmp) : std::string{};
+    const bool under_sys_tmp_subdir =
+        !tmp_key.empty() && cand_key.size() > tmp_key.size() + 1 &&
+        cand_key.compare(0, tmp_key.size(), tmp_key) == 0 &&
+        cand_key[tmp_key.size()] == '/';
+
+    const bool within_project = IsCandidateWithinSearchRoots(norm, project_roots);
+
+    const std::vector<std::string> segs = SplitLowerNormalizedSegments(cand_utf8);
+    if (segs.empty())
+    {
+        return true;
+    }
+
+    // Windows reserved device basenames (CON, PRN, AUX, NUL, COM1..9, LPT1..9)
+    std::string stem = segs.back();
+    const std::size_t dot = stem.find('.');
+    if (dot != std::string::npos)
+    {
+        stem.resize(dot);
+    }
+    if (stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" ||
+        (stem.size() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) &&
+         std::isdigit(static_cast<unsigned char>(stem[3]))))
+    {
+        return true;
+    }
+
+    for (std::size_t i = 0; i + 1 < segs.size(); ++i)
+    {
+        const std::string& seg = segs[i];
+        if (seg.size() > 1 && seg.front() == '.')
+        {
+            return true;  // Dot-config / VCS / credential dirs (.ssh, .gnupg, .aws, .git, .config, etc.)
+        }
+        if (seg == "windows" || seg == "system32" || seg == "syswow64" ||
+            seg == "program files" || seg == "program files (x86)" || seg == "programdata" ||
+            seg == "$recycle.bin" || seg == "system volume information")
+        {
+            return true;
+        }
+        if (!within_project && !under_sys_tmp_subdir &&
+            (seg == "appdata" || seg == "application data" || seg == "local settings" ||
+             (i == 0 && (seg == "etc" || seg == "proc" || seg == "sys" || seg == "dev"))))
+        {
+            return true;
+        }
     }
     return false;
 }
 
-void ParseAltiumPrjPcb(
-    const std::filesystem::path& prj_path,
-    std::vector<std::filesystem::path>& out_docs,
-    std::vector<std::string>& out_warnings)
+bool IsAllowedManifestDocExtension(DesignFormat manifest_fmt, std::string_view ext_lower) noexcept
 {
-    std::string prj_utf8;
-    if (!ReadTextFileUtf8(prj_path, prj_utf8))
+    if (manifest_fmt == DesignFormat::Altium)
     {
-        out_warnings.push_back("Failed to open Altium project file: " + PathToUtf8(prj_path));
-        return;
+        return ext_lower == ".schdoc" || ext_lower == ".pcbdoc" ||
+               ext_lower == ".schlib" || ext_lower == ".pcblib" || ext_lower == ".intlib" ||
+               ext_lower == ".cschdoc" || ext_lower == ".cspcbdoc" ||
+               ext_lower == ".cmpcbdoc" || ext_lower == ".swpcbdoc" ||
+               ext_lower == ".sch" || ext_lower == ".pcb";
     }
-
-    const std::filesystem::path base_dir = prj_path.parent_path();
-    const std::vector<std::filesystem::path> search_roots = ResolveProjectSearchRoots(base_dir, true);
-    std::vector<std::filesystem::path> scoped_files;
-    bool scanned_roots = false;
-    auto ensureScopedFiles = [&]()
+    if (manifest_fmt == DesignFormat::OrCadSchematic)
     {
-        if (scanned_roots)
-        {
-            return;
-        }
-        scanned_roots = true;
-        std::unordered_set<std::string> seen_scanned;
-        for (const auto& root : search_roots)
-        {
-            std::vector<std::filesystem::path> chunk;
-            const int depth = (NormalizedPathKey(root) == NormalizedPathKey(base_dir)) ? 4 : 3;
-            std::error_code ec;
-            auto it = std::filesystem::recursive_directory_iterator(
-                root, std::filesystem::directory_options::skip_permission_denied, ec);
-            auto end = std::filesystem::recursive_directory_iterator();
-            for (; !ec && it != end; it.increment(ec))
-            {
-                if (it.depth() > depth)
-                {
-                    it.disable_recursion_pending();
-                    continue;
-                }
-                std::error_code sec;
-                if (it->is_directory(sec))
-                {
-                    const std::string dname = ToLowerAscii(PathToUtf8(it->path().filename()));
-                    if (dname == ".git" || dname == "__pycache__" || dname == "__macosx" ||
-                        dname == "history" || dname == "project logs for" ||
-                        dname.starts_with("project outputs for") || dname == "node_modules" ||
-                        dname == "backup" || dname == "auto_backups")
-                    {
-                        it.disable_recursion_pending();
-                    }
-                    continue;
-                }
-                if (it->is_regular_file(sec))
-                {
-                    const std::string ext = ExtensionLower(PathToUtf8(it->path()));
-                    if (ext == ".schdoc" || ext == ".pcbdoc" || ext == ".schlib" || ext == ".pcblib" ||
-                        ext == ".intlib" || ext == ".prjpcb")
-                    {
-                        if (seen_scanned.insert(NormalizedPathKey(it->path())).second)
-                        {
-                            scoped_files.push_back(it->path());
-                        }
-                    }
-                }
-                if (scoped_files.size() >= 1024)
-                {
-                    break;
-                }
-            }
-        }
-        std::sort(scoped_files.begin(), scoped_files.end(), [](const auto& a, const auto& b)
-        {
-            return NormalizedPathKey(a) < NormalizedPathKey(b);
-        });
-    };
-
-    std::unordered_set<std::string> seen_docs;
-    std::istringstream iss(prj_utf8);
-    std::string line;
-    while (std::getline(iss, line))
-    {
-        line = TrimAsciiWhitespace(line);
-        const std::string lower = ToLowerAscii(line);
-        constexpr std::string_view kKey = "documentpath=";
-        if (!lower.starts_with(kKey))
-        {
-            continue;
-        }
-        std::string rel = TrimAsciiWhitespace(std::string_view(line).substr(kKey.size()));
-        if (rel.empty())
-        {
-            continue;
-        }
-        if (IsNetworkOrDevicePathSpec(rel))
-        {
-            out_warnings.push_back("Blocked network/UNC Altium DocumentPath in .PrjPcb: " + rel);
-            continue;
-        }
-        std::replace(rel.begin(), rel.end(), '\\', '/');
-
-        std::filesystem::path candidate = PathFromNormalizedRelUtf8(rel);
-        candidate = candidate.is_relative() ? (base_dir / candidate).lexically_normal()
-                                            : candidate.lexically_normal();
-
-        std::error_code ec;
-        const bool inScope = IsCandidateWithinSearchRoots(candidate, search_roots);
-        if (!inScope || !std::filesystem::is_regular_file(candidate, ec) || ec)
-        {
-            ensureScopedFiles();
-            if (!TryResolveCrossDirAltiumDoc(base_dir, search_roots, rel, scoped_files, candidate))
-            {
-                out_warnings.push_back(
-                    (inScope ? "Missing referenced Altium document in .PrjPcb: "
-                             : "Skipped out-of-project Altium DocumentPath in .PrjPcb: ") + rel);
-                continue;
-            }
-        }
-
-        const std::string key = NormalizedPathKey(candidate);
-        if (seen_docs.insert(key).second)
-        {
-            out_docs.push_back(candidate);
-        }
+        return ext_lower == ".dsn" || ext_lower == ".olb" ||
+               ext_lower == ".brd" || ext_lower == ".mcm" || ext_lower == ".sip" ||
+               ext_lower == ".alg" || ext_lower == ".dra" || ext_lower == ".pad";
     }
+    if (manifest_fmt == DesignFormat::EagleXml)
+    {
+        return ext_lower == ".sch" || ext_lower == ".brd" || ext_lower == ".lbr";
+    }
+    return IsCandidateEdaFileExtension(ext_lower);
 }
 
-bool SameStemAsciiInsensitive(const std::filesystem::path& a, const std::filesystem::path& b)
+bool IsBenignAuxiliaryManifestExtension(DesignFormat manifest_fmt, std::string_view ext_lower) noexcept
 {
-    return ToLowerAscii(PathToUtf8(a.stem())) == ToLowerAscii(PathToUtf8(b.stem()));
+    if (manifest_fmt == DesignFormat::Altium)
+    {
+        return ext_lower == ".outjob" || ext_lower == ".bomdoc" || ext_lower == ".cam" ||
+               ext_lower == ".pcbdwf" || ext_lower == ".har" || ext_lower == ".harness" ||
+               ext_lower == ".sim" || ext_lower == ".nsx" || ext_lower == ".PrjGrp" ||
+               ext_lower == ".prjgrp" || ext_lower == ".draftsman" || ext_lower == ".pcbsys";
+    }
+    if (manifest_fmt == DesignFormat::OrCadSchematic)
+    {
+        return ext_lower == ".dat" || ext_lower == ".net" || ext_lower == ".bom" ||
+               ext_lower == ".drc" || ext_lower == ".mnl" || ext_lower == ".swp" ||
+               ext_lower == ".log" || ext_lower == ".rpt" || ext_lower == ".csv" ||
+               ext_lower == ".opj" || ext_lower == ".dbk" || ext_lower == ".DRC";
+    }
+    return false;
+}
+
+ArtifactRole InferExpectedRoleFromExtension(std::string_view ext_lower) noexcept
+{
+    if (ext_lower == ".schdoc" || ext_lower == ".cschdoc" || ext_lower == ".dsn" ||
+        ext_lower == ".sch" || ext_lower == ".csa" || ext_lower == ".esch")
+    {
+        return ArtifactRole::Schematic;
+    }
+    if (ext_lower == ".pcbdoc" || ext_lower == ".cspcbdoc" || ext_lower == ".cmpcbdoc" ||
+        ext_lower == ".swpcbdoc" || ext_lower == ".brd" || ext_lower == ".mcm" ||
+        ext_lower == ".sip" || ext_lower == ".alg" || ext_lower == ".pcb" ||
+        ext_lower == ".cpa" || ext_lower == ".epcb")
+    {
+        return ArtifactRole::Pcb;
+    }
+    if (ext_lower == ".schlib" || ext_lower == ".pcblib" || ext_lower == ".intlib" ||
+        ext_lower == ".olb" || ext_lower == ".lbr" || ext_lower == ".dra" ||
+        ext_lower == ".pad" || ext_lower == ".esym" || ext_lower == ".efp" ||
+        ext_lower == ".efoo" || ext_lower == ".elibz")
+    {
+        return ArtifactRole::Library;
+    }
+    return ArtifactRole::Unknown;
 }
 
 void CollectDirectoryFilesBounded(
     const std::filesystem::path& root,
     std::vector<std::filesystem::path>& out_files,
-    int max_depth = 3)
+    int max_depth = 4,
+    bool eda_extensions_only = true,
+    std::vector<std::filesystem::path>* out_noise_samples = nullptr)
 {
+    constexpr std::size_t kMaxEdaFiles = 4096;
+    constexpr std::size_t kMaxNoiseSamples = 32;
+
     std::error_code ec;
     auto it = std::filesystem::recursive_directory_iterator(
         root, std::filesystem::directory_options::skip_permission_denied, ec);
@@ -1466,13 +1773,554 @@ void CollectDirectoryFilesBounded(
         }
         if (it->is_regular_file(sec))
         {
-            out_files.push_back(it->path());
-            if (out_files.size() >= 1024)
+            const std::string ext = ExtensionLower(PathToUtf8(it->path()));
+            if (IsCandidateEdaFileExtension(ext))
             {
-                break;
+                out_files.push_back(it->path());
+                if (out_files.size() >= kMaxEdaFiles)
+                {
+                    break;
+                }
+            }
+            else if (!eda_extensions_only)
+            {
+                out_files.push_back(it->path());
+                if (out_files.size() >= kMaxEdaFiles)
+                {
+                    break;
+                }
+            }
+            else if (out_noise_samples != nullptr && out_noise_samples->size() < kMaxNoiseSamples)
+            {
+                out_noise_samples->push_back(it->path());
             }
         }
     }
+}
+
+bool SameStemAsciiInsensitive(const std::filesystem::path& a, const std::filesystem::path& b)
+{
+    return ToLowerAscii(PathToUtf8(a.stem())) == ToLowerAscii(PathToUtf8(b.stem()));
+}
+
+bool IsSameDesignFamily(DesignFormat a, DesignFormat b) noexcept
+{
+    return (a == b) ||
+           (a == DesignFormat::OrCadSchematic && b == DesignFormat::CadenceAllegro) ||
+           (a == DesignFormat::CadenceAllegro && b == DesignFormat::OrCadSchematic);
+}
+
+bool TryResolveCrossDirManifestDoc(
+    const std::filesystem::path& base_dir,
+    const std::vector<std::filesystem::path>& search_roots,
+    DesignFormat expected_family,
+    std::string_view normalized_rel,
+    const std::vector<std::filesystem::path>& scoped_files,
+    std::filesystem::path& out_candidate)
+{
+    std::string rel = NormalizeManifestPathSpec(normalized_rel);
+    if (rel.empty() || IsNetworkOrDevicePathSpec(rel))
+    {
+        return false;
+    }
+    std::replace(rel.begin(), rel.end(), '\\', '/');
+
+    auto acceptExistingFile = [&](const std::filesystem::path& cand) -> bool
+    {
+        if (cand.empty() || IsSensitiveSystemOrDotPath(cand, search_roots))
+        {
+            return false;
+        }
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(cand, ec) || ec)
+        {
+            return false;
+        }
+        const FormatDetectionResult det = DetectFormatFromFile(cand);
+        if (!det.magic_confirmed || det.format == DesignFormat::Unknown)
+        {
+            return false;
+        }
+        if (expected_family != DesignFormat::Unknown &&
+            !IsSameDesignFamily(expected_family, det.format))
+        {
+            return false;
+        }
+        out_candidate = cand;
+        return true;
+    };
+
+    // 1. Direct UTF-8 relative / local absolute path check (Stage 1 exact recorded path)
+    {
+        const std::filesystem::path cand_utf8 = PathFromUtf8(rel);
+        const std::filesystem::path direct =
+            cand_utf8.is_relative() ? (base_dir / cand_utf8).lexically_normal()
+                                    : cand_utf8.lexically_normal();
+        if (acceptExistingFile(direct))
+        {
+            return true;
+        }
+    }
+
+    // 2. Native wide/ANSI path check for legacy non-UTF-8 strings
+    {
+        const std::filesystem::path cand_native(rel);
+        const std::filesystem::path native_direct =
+            cand_native.is_relative() ? (base_dir / cand_native).lexically_normal()
+                                      : cand_native.lexically_normal();
+        if (acceptExistingFile(native_direct))
+        {
+            return true;
+        }
+    }
+
+    // 3. Multi-segment path suffix and filename match across scoped project tree (relocated project)
+    const std::vector<std::string> raw_segs = SplitLowerNormalizedSegments(rel);
+    std::vector<std::string> tail_segs;
+    for (const auto& s : raw_segs)
+    {
+        if (s != "..")
+        {
+            tail_segs.push_back(s);
+        }
+    }
+    if (tail_segs.empty())
+    {
+        return false;
+    }
+    const std::string target_fname_lower = tail_segs.back();
+    const std::string base_dir_key = NormalizedDirPrefixKey(base_dir);
+
+    int best_score = -1;
+    std::filesystem::path best_path;
+    for (const auto& f : scoped_files)
+    {
+        if (ToLowerAscii(PathToUtf8(f.filename())) != target_fname_lower)
+        {
+            continue;
+        }
+        if (HintLooksLikeAltiumHistory(PathToUtf8(f)))
+        {
+            continue;
+        }
+        const std::vector<std::string> f_segs = SplitLowerNormalizedSegments(PathToUtf8(f));
+        std::size_t suffix_match = 1;
+        while (suffix_match < tail_segs.size() && suffix_match < f_segs.size() &&
+               tail_segs[tail_segs.size() - 1 - suffix_match] == f_segs[f_segs.size() - 1 - suffix_match])
+        {
+            ++suffix_match;
+        }
+        const std::string f_key = NormalizedPathKey(f);
+        const bool in_base_subtree =
+            !base_dir_key.empty() && f_key.starts_with(base_dir_key) &&
+            (f_key.size() == base_dir_key.size() || f_key[base_dir_key.size()] == '/');
+        const bool in_eda_dir = IsDedicatedEdaSubdirName(f.parent_path());
+        const int score = static_cast<int>(suffix_match) * 100 +
+                          (in_base_subtree ? 25 : 0) +
+                          (in_eda_dir ? 10 : 0);
+        if (score > best_score)
+        {
+            best_score = score;
+            best_path = f;
+        }
+    }
+    if (!best_path.empty() && acceptExistingFile(best_path))
+    {
+        return true;
+    }
+    return false;
+}
+
+struct ManifestResolutionReport
+{
+    std::vector<std::filesystem::path> resolved_docs;
+    int resolved_sch_count     = 0;
+    int resolved_pcb_count     = 0;
+    int unresolved_doc_count   = 0;
+    int unresolved_sch_count   = 0;
+    int unresolved_pcb_count   = 0;
+    int unresolved_lib_count   = 0;
+    int blocked_security_count = 0;
+    int non_blocked_doc_count  = 0;
+};
+
+std::vector<std::filesystem::path> CollectManifestFallbackFiles(
+    const std::filesystem::path& manifest_dir,
+    bool allow_sibling_eda_dirs)
+{
+    std::vector<std::filesystem::path> out;
+    std::unordered_set<std::string> seen;
+    auto addUnique = [&](const std::filesystem::path& p)
+    {
+        if (seen.insert(CanonicalPathKey(p)).second)
+        {
+            out.push_back(p);
+        }
+    };
+
+    // Always index manifest_dir and all its subdirectories recursively
+    std::vector<std::filesystem::path> own;
+    CollectDirectoryFilesBounded(manifest_dir, own, 5, true);
+    for (const auto& f : own)
+    {
+        addUnique(f);
+    }
+
+    // When manifest lives in a dedicated Prj/Project/工程/SCH subfolder, also index safe sibling EDA dirs
+    if (allow_sibling_eda_dirs && !manifest_dir.empty())
+    {
+        const std::filesystem::path p1 = StripTrailingSeparator(manifest_dir).parent_path();
+        if (!p1.empty() && !IsUnsafeBroadDirectory(p1))
+        {
+            std::error_code ec;
+            for (auto it = std::filesystem::directory_iterator(p1, ec);
+                 !ec && it != std::filesystem::directory_iterator();
+                 it.increment(ec))
+            {
+                std::error_code sec;
+                if (it->is_regular_file(sec))
+                {
+                    if (IsCandidateEdaFileExtension(ExtensionLower(PathToUtf8(it->path()))))
+                    {
+                        addUnique(it->path());
+                    }
+                }
+                else if (it->is_directory(sec))
+                {
+                    const std::string dname = ToLowerAscii(PathToUtf8(it->path().filename()));
+                    if (ShouldSkipDirectoryName(dname) || PathsMatchEquivalent(it->path(), manifest_dir))
+                    {
+                        continue;
+                    }
+                    if (IsDedicatedEdaSubdirName(it->path()) || IsProjectManifestSubdirName(manifest_dir))
+                    {
+                        std::vector<std::filesystem::path> sub_files;
+                        CollectDirectoryFilesBounded(it->path(), sub_files, 4, true);
+                        for (const auto& sf : sub_files)
+                        {
+                            addUnique(sf);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b)
+    {
+        return NormalizedPathKey(a) < NormalizedPathKey(b);
+    });
+    return out;
+}
+
+void ResolveManifestEntriesStage1(
+    const std::filesystem::path& manifest_path,
+    DesignFormat manifest_fmt,
+    std::string_view format_label,
+    const std::vector<std::string>& raw_entries,
+    ManifestResolutionReport& out_report,
+    std::vector<std::string>& out_warnings)
+{
+    const std::filesystem::path base_dir = manifest_path.parent_path();
+    const std::vector<std::filesystem::path> search_roots = ResolveProjectSearchRoots(base_dir, true);
+
+    std::vector<std::filesystem::path> scoped_files;
+    bool scanned_roots = false;
+    auto ensureScopedFiles = [&]()
+    {
+        if (scanned_roots)
+        {
+            return;
+        }
+        scanned_roots = true;
+        scoped_files = CollectManifestFallbackFiles(base_dir, true);
+        std::unordered_set<std::string> seen;
+        for (const auto& f : scoped_files)
+        {
+            seen.insert(CanonicalPathKey(f));
+        }
+        for (const auto& root : search_roots)
+        {
+            if (PathsMatchEquivalent(root, base_dir))
+            {
+                continue;
+            }
+            std::vector<std::filesystem::path> extra;
+            CollectDirectoryFilesBounded(root, extra, 3, true);
+            for (const auto& ef : extra)
+            {
+                if (seen.insert(CanonicalPathKey(ef)).second)
+                {
+                    scoped_files.push_back(ef);
+                }
+            }
+        }
+        std::sort(scoped_files.begin(), scoped_files.end(), [](const auto& a, const auto& b)
+        {
+            return NormalizedPathKey(a) < NormalizedPathKey(b);
+        });
+    };
+
+    std::unordered_set<std::string> seen_docs;
+    for (const std::string& raw_item : raw_entries)
+    {
+        const std::string trimmed = TrimAsciiWhitespace(raw_item);
+        if (trimmed.empty())
+        {
+            continue;
+        }
+        if (IsNetworkOrDevicePathSpec(trimmed))
+        {
+            ++out_report.blocked_security_count;
+            out_warnings.push_back(
+                "Blocked network/UNC DocumentPath in " + std::string(format_label) + ": " + trimmed);
+            continue;
+        }
+
+        const std::string rel = NormalizeManifestPathSpec(trimmed);
+        if (rel.empty())
+        {
+            continue;
+        }
+        if (IsNetworkOrDevicePathSpec(rel))
+        {
+            ++out_report.blocked_security_count;
+            out_warnings.push_back(
+                "Blocked network/UNC DocumentPath in " + std::string(format_label) + ": " + trimmed);
+            continue;
+        }
+
+        std::string slash_rel = rel;
+        std::replace(slash_rel.begin(), slash_rel.end(), '\\', '/');
+        std::filesystem::path probe_cand = PathFromUtf8(slash_rel);
+        probe_cand = probe_cand.is_relative() ? (base_dir / probe_cand).lexically_normal()
+                                              : probe_cand.lexically_normal();
+
+        const std::string ext_low = ExtensionLower(slash_rel);
+        if (IsSensitiveSystemOrDotPath(probe_cand, search_roots))
+        {
+            ++out_report.blocked_security_count;
+            out_warnings.push_back(
+                "Skipped sensitive/system DocumentPath in " + std::string(format_label) + ": " + rel);
+            continue;
+        }
+
+        if (!IsAllowedManifestDocExtension(manifest_fmt, ext_low))
+        {
+            if (IsBenignAuxiliaryManifestExtension(manifest_fmt, ext_low))
+            {
+                continue;
+            }
+            ++out_report.blocked_security_count;
+            out_warnings.push_back(
+                "Skipped unsupported/non-EDA DocumentPath in " + std::string(format_label) + ": " + rel);
+            continue;
+        }
+
+        ++out_report.non_blocked_doc_count;
+
+        std::filesystem::path resolved;
+        // Fast path: check exact recorded path first before indexing directory tree
+        std::vector<std::filesystem::path> empty_scoped;
+        bool ok = TryResolveCrossDirManifestDoc(
+            base_dir, search_roots, manifest_fmt, rel, empty_scoped, resolved);
+        if (!ok)
+        {
+            ensureScopedFiles();
+            ok = TryResolveCrossDirManifestDoc(
+                base_dir, search_roots, manifest_fmt, rel, scoped_files, resolved);
+        }
+
+        if (!ok)
+        {
+            ++out_report.unresolved_doc_count;
+            const ArtifactRole expected_role = InferExpectedRoleFromExtension(ext_low);
+            if (expected_role == ArtifactRole::Schematic) ++out_report.unresolved_sch_count;
+            if (expected_role == ArtifactRole::Pcb)       ++out_report.unresolved_pcb_count;
+            if (expected_role == ArtifactRole::Library)   ++out_report.unresolved_lib_count;
+
+            const bool in_scope = IsCandidateWithinSearchRoots(probe_cand, search_roots);
+            out_warnings.push_back(
+                (in_scope ? "Missing referenced document in "
+                          : "Unresolved relocated/external DocumentPath in ") +
+                std::string(format_label) + ": " + rel);
+            continue;
+        }
+
+        if (PathsMatchEquivalent(resolved, manifest_path))
+        {
+            continue;
+        }
+
+        const std::string key = CanonicalPathKey(resolved);
+        if (seen_docs.insert(key).second)
+        {
+            const auto det = DetectFormatFromFile(resolved);
+            if (det.role == ArtifactRole::Schematic) ++out_report.resolved_sch_count;
+            if (det.role == ArtifactRole::Pcb)       ++out_report.resolved_pcb_count;
+            out_report.resolved_docs.push_back(std::move(resolved));
+        }
+    }
+}
+
+void ParseAltiumPrjPcbReport(
+    const std::filesystem::path& prj_path,
+    ManifestResolutionReport& out_report,
+    std::vector<std::string>& out_warnings)
+{
+    out_report = {};
+    std::string prj_utf8;
+    if (!ReadTextFileUtf8(prj_path, prj_utf8))
+    {
+        out_warnings.push_back("Failed to open Altium project file: " + PathToUtf8(prj_path));
+        return;
+    }
+
+    std::vector<std::string> raw_entries;
+    std::string current_section_lower;
+    std::istringstream iss(prj_utf8);
+    std::string line;
+    while (std::getline(iss, line))
+    {
+        line = TrimAsciiWhitespace(line);
+        if (line.empty() || line.front() == ';' || line.front() == '#')
+        {
+            continue;
+        }
+        if (line.size() >= 2 && line.front() == '[' && line.back() == ']')
+        {
+            current_section_lower =
+                ToLowerAscii(TrimAsciiWhitespace(std::string_view(line).substr(1, line.size() - 2)));
+            continue;
+        }
+
+        const bool section_allows_doc =
+            current_section_lower.empty() ||
+            current_section_lower == "design" ||
+            current_section_lower.starts_with("document") ||
+            current_section_lower.starts_with("library");
+        if (!section_allows_doc)
+        {
+            continue;  // Ignore [GeneratedDocument*], [OutputGroup*], [PublishSettings*], etc.
+        }
+
+        const std::size_t eq = line.find('=');
+        if (eq == std::string::npos)
+        {
+            continue;
+        }
+        const std::string key = ToLowerAscii(TrimAsciiWhitespace(std::string_view(line).substr(0, eq)));
+        if (key != "documentpath")
+        {
+            continue;
+        }
+        const std::string val = TrimAsciiWhitespace(std::string_view(line).substr(eq + 1));
+        if (!val.empty())
+        {
+            raw_entries.push_back(val);
+        }
+    }
+
+    ResolveManifestEntriesStage1(
+        prj_path, DesignFormat::Altium, ".PrjPcb", raw_entries, out_report, out_warnings);
+}
+
+void ParseOrCadOpjReport(
+    const std::filesystem::path& opj_path,
+    ManifestResolutionReport& out_report,
+    std::vector<std::string>& out_warnings)
+{
+    out_report = {};
+    std::string opj_utf8;
+    if (!ReadTextFileUtf8(opj_path, opj_utf8))
+    {
+        out_warnings.push_back("Failed to open OrCAD project file: " + PathToUtf8(opj_path));
+        return;
+    }
+
+    // Extract `(File "...")` entries across newlines/whitespace
+    std::vector<std::string> raw_entries;
+    const std::string lower = ToLowerAscii(opj_utf8);
+    std::size_t pos = 0;
+    while (pos < lower.size())
+    {
+        const std::size_t hit = lower.find("(file", pos);
+        if (hit == std::string::npos)
+        {
+            break;
+        }
+        std::size_t cur = hit + 5;
+        if (cur < lower.size() &&
+            !std::isspace(static_cast<unsigned char>(lower[cur])) &&
+            lower[cur] != '"')
+        {
+            pos = cur;
+            continue;
+        }
+        while (cur < lower.size() && std::isspace(static_cast<unsigned char>(lower[cur])))
+        {
+            ++cur;
+        }
+        if (cur < opj_utf8.size() && opj_utf8[cur] == '"')
+        {
+            ++cur;
+            const std::size_t end_q = opj_utf8.find('"', cur);
+            if (end_q != std::string::npos)
+            {
+                const std::string extracted = TrimAsciiWhitespace(
+                    std::string_view(opj_utf8).substr(cur, end_q - cur));
+                if (!extracted.empty())
+                {
+                    raw_entries.push_back(extracted);
+                }
+                pos = end_q + 1;
+                continue;
+            }
+        }
+        pos = cur + 1;
+    }
+
+    ResolveManifestEntriesStage1(
+        opj_path, DesignFormat::OrCadSchematic, ".opj", raw_entries, out_report, out_warnings);
+}
+
+void ParseEagleEpfReport(
+    const std::filesystem::path& epf_path,
+    ManifestResolutionReport& out_report,
+    std::vector<std::string>& out_warnings)
+{
+    out_report = {};
+    std::string epf_utf8;
+    if (!ReadTextFileUtf8(epf_path, epf_utf8))
+    {
+        out_warnings.push_back("Failed to open Eagle project file: " + PathToUtf8(epf_path));
+        return;
+    }
+
+    std::vector<std::string> raw_entries;
+    std::istringstream iss(epf_utf8);
+    std::string line;
+    while (std::getline(iss, line))
+    {
+        line = TrimAsciiWhitespace(line);
+        const std::size_t eq = line.find('=');
+        if (eq == std::string::npos)
+        {
+            continue;
+        }
+        const std::string key = ToLowerAscii(TrimAsciiWhitespace(std::string_view(line).substr(0, eq)));
+        if (key == "file" || key == "schematic" || key == "board" || key == "library")
+        {
+            std::string val = TrimAsciiWhitespace(std::string_view(line).substr(eq + 1));
+            if (!val.empty())
+            {
+                raw_entries.push_back(std::move(val));
+            }
+        }
+    }
+
+    ResolveManifestEntriesStage1(
+        epf_path, DesignFormat::EagleXml, ".epf", raw_entries, out_report, out_warnings);
 }
 
 }  // namespace
@@ -1500,14 +2348,21 @@ FormatDetectionResult DetectFormatFromBuffer(
                 const ArtifactRole role = (ext_lower == ".olb") ? ArtifactRole::Library : ArtifactRole::Schematic;
                 return {DesignFormat::OrCadSchematic, true, "OLE2 CFB compound document (.dsn/.olb)", role};
             }
-            if (ext_lower == ".schdoc" || ext_lower == ".pcbdoc" ||
-                ext_lower == ".schlib" || ext_lower == ".pcblib")
+            if (ext_lower == ".schdoc" || ext_lower == ".cschdoc" ||
+                ext_lower == ".pcbdoc" || ext_lower == ".cspcbdoc" ||
+                ext_lower == ".cmpcbdoc" || ext_lower == ".swpcbdoc" ||
+                ext_lower == ".schlib" || ext_lower == ".pcblib" || ext_lower == ".intlib")
             {
                 ArtifactRole role = ArtifactRole::Schematic;
-                if (ext_lower == ".pcbdoc")
+                if (ext_lower == ".pcbdoc" || ext_lower == ".cspcbdoc" ||
+                    ext_lower == ".cmpcbdoc" || ext_lower == ".swpcbdoc")
+                {
                     role = ArtifactRole::Pcb;
-                else if (ext_lower == ".schlib" || ext_lower == ".pcblib")
+                }
+                else if (ext_lower == ".schlib" || ext_lower == ".pcblib" || ext_lower == ".intlib")
+                {
                     role = ArtifactRole::Library;
+                }
                 return {DesignFormat::Altium, true, "OLE2 CFB compound document (Altium)", role};
             }
         }
@@ -1526,7 +2381,7 @@ FormatDetectionResult DetectFormatFromBuffer(
     if (HasAllegroBinaryMagic(header))
     {
         if (ext_lower == ".brd" || ext_lower == ".mcm" || ext_lower == ".sip" ||
-            ext_lower == ".dra" || ext_lower == ".pad" || ext_lower.empty())
+            ext_lower == ".alg" || ext_lower == ".dra" || ext_lower == ".pad" || ext_lower.empty())
         {
             const ArtifactRole role = (ext_lower == ".dra" || ext_lower == ".pad")
                                           ? ArtifactRole::Library
@@ -1535,116 +2390,143 @@ FormatDetectionResult DetectFormatFromBuffer(
         }
     }
 
-    const std::string text_prefix = ExtractTrimmedAsciiPrefix(header, 4096);
-    if (text_prefix.empty())
+    constexpr std::size_t kMaxManifestScanBytes = 256 * 1024;
+    const std::string text_scan = ExtractTrimmedAsciiPrefix(header, kMaxManifestScanBytes);
+    if (text_scan.empty())
     {
         return {DesignFormat::Unknown, false, "Empty or binary unrecognized header", ArtifactRole::Unknown};
     }
 
+    const std::string_view text_head(
+        text_scan.data(), std::min<std::size_t>(text_scan.size(), 4096));
+    const std::string text_lower = ToLowerAscii(text_scan);
+
     // 4. Reject Specctra DSN before any .dsn fallback
-    if (text_prefix.starts_with("(pcb ") || text_prefix.starts_with("(PCB ") ||
-        text_prefix.starts_with("(pcb\n") || text_prefix.starts_with("(pcb\r") ||
-        text_prefix.starts_with("(pcb\t"))
+    if (text_head.starts_with("(pcb ") || text_head.starts_with("(PCB ") ||
+        text_head.starts_with("(pcb\n") || text_head.starts_with("(pcb\r") ||
+        text_head.starts_with("(pcb\t"))
     {
         return {DesignFormat::Unknown, false, "Specctra DSN autorouter file (not an OrCAD Capture schematic)", ArtifactRole::Unknown};
     }
 
     // 5. Reject LTSpice .asc (Version 4 + SHEET) before PADS ASCII
-    if ((text_prefix.starts_with("Version 4") || text_prefix.starts_with("Version ")) &&
-        ContainsAsciiInsensitive(text_prefix, "SHEET "))
+    if ((text_head.starts_with("Version 4") || text_head.starts_with("Version ")) &&
+        ContainsAsciiInsensitive(text_head, "SHEET "))
     {
         return {DesignFormat::Unknown, false, "LTSpice ASCII schematic (SHEET), excluded from PADS/EDA board import", ArtifactRole::Unknown};
     }
 
     // 6. KiCad native S-expression / JSON
-    if (text_prefix.starts_with("(kicad_sch"))
+    if (text_head.starts_with("(kicad_sch"))
     {
         return {DesignFormat::KiCad, true, "KiCad S-expression schematic", ArtifactRole::Schematic};
     }
-    if (text_prefix.starts_with("(kicad_pcb"))
+    if (text_head.starts_with("(kicad_pcb"))
     {
         return {DesignFormat::KiCad, true, "KiCad S-expression board", ArtifactRole::Pcb};
     }
-    if (text_prefix.starts_with("(kicad_sym") || text_prefix.starts_with("(footprint") || text_prefix.starts_with("(module"))
+    if (text_head.starts_with("(kicad_sym") || text_head.starts_with("(footprint") || text_head.starts_with("(module"))
     {
         return {DesignFormat::KiCad, true, "KiCad S-expression library", ArtifactRole::Library};
     }
-    if (text_prefix.starts_with("EESchema Schematic File"))
+    if (text_head.starts_with("EESchema Schematic File"))
     {
         return {DesignFormat::KiCad, true, "KiCad legacy schematic", ArtifactRole::Schematic};
     }
-    if (text_prefix.starts_with("PCBNEW-BOARD"))
+    if (text_head.starts_with("PCBNEW-BOARD"))
     {
         return {DesignFormat::KiCad, true, "KiCad legacy PCB", ArtifactRole::Pcb};
     }
-    if (text_prefix.starts_with("{") && ext_lower == ".kicad_pro" &&
-        (text_prefix.find("\"board\"") != std::string::npos ||
-         text_prefix.find("\"meta\"") != std::string::npos ||
-         text_prefix.find("\"sheets\"") != std::string::npos))
+    if (text_head.starts_with("{") && ext_lower == ".kicad_pro" &&
+        (text_scan.find("\"board\"") != std::string::npos ||
+         text_scan.find("\"meta\"") != std::string::npos ||
+         text_scan.find("\"sheets\"") != std::string::npos))
     {
         return {DesignFormat::KiCad, true, "KiCad project JSON", ArtifactRole::ProjectBundle};
     }
 
     // 7. CADSTAR Archive (CSA schematic / CPA PCB / Parts library)
-    if (ContainsAsciiInsensitive(text_prefix, "(CADSTARSCH"))
+    if (text_lower.find("(cadstarsch") != std::string::npos)
     {
         return {DesignFormat::CadstarArchive, true, "CADSTAR Schematic Archive (.csa)", ArtifactRole::Schematic};
     }
-    if (ContainsAsciiInsensitive(text_prefix, "(CADSTARPCB"))
+    if (text_lower.find("(cadstarpcb") != std::string::npos)
     {
         return {DesignFormat::CadstarArchive, true, "CADSTAR PCB Archive (.cpa)", ArtifactRole::Pcb};
     }
-    if (ContainsAsciiInsensitive(text_prefix, "(CADSTARPARTS"))
+    if (text_lower.find("(cadstarparts") != std::string::npos)
     {
         return {DesignFormat::CadstarArchive, true, "CADSTAR Parts Library", ArtifactRole::Library};
     }
 
-    // 8. Altium project manifest (.PrjPcb) & ASCII exports
-    if (text_prefix.find("[Design]") != std::string::npos ||
-        text_prefix.find("DocumentPath=") != std::string::npos)
+    // 8a. OrCAD Capture project manifest (.opj)
+    if (text_lower.find("(expressproject") != std::string::npos)
+    {
+        return {DesignFormat::OrCadSchematic, true, "OrCAD Capture .opj project manifest", ArtifactRole::ProjectBundle};
+    }
+
+    // 8b. Autodesk Eagle project manifest (.epf)
+    if (text_lower.starts_with("[eagle]") ||
+        text_lower.find("\n[eagle]") != std::string::npos ||
+        text_lower.find("\r[eagle]") != std::string::npos)
+    {
+        return {DesignFormat::EagleXml, true, "Autodesk Eagle .epf project manifest", ArtifactRole::ProjectBundle};
+    }
+
+    // 8c. Altium project manifest (.PrjPcb) & ASCII exports (scans full 256 KiB manifest buffer)
+    if (text_lower.find("[design]") != std::string::npos ||
+        text_lower.find("documentpath=") != std::string::npos ||
+        text_lower.find("documentpath =") != std::string::npos ||
+        (ext_lower == ".prjpcb" &&
+         (text_lower.find("[document") != std::string::npos ||
+          text_lower.find("[configuration") != std::string::npos ||
+          text_lower.find("[outputgroup") != std::string::npos)))
     {
         return {DesignFormat::Altium, true, "Altium Designer .PrjPcb manifest", ArtifactRole::ProjectBundle};
     }
-    if (ContainsAsciiInsensitive(text_prefix, "|HEADER=Protel for Windows - Schematic") ||
-        ContainsAsciiInsensitive(text_prefix, "|RECORD=31|"))
+    if (text_lower.find("|header=protel for windows - schematic") != std::string::npos ||
+        text_lower.find("|record=31|") != std::string::npos)
     {
         return {DesignFormat::Altium, true, "Altium ASCII Schematic", ArtifactRole::Schematic};
     }
-    if (ContainsAsciiInsensitive(text_prefix, "Protel for Windows - PCB") ||
-        ContainsAsciiInsensitive(text_prefix, "|RECORD=Board|"))
+    if (text_lower.find("protel for windows - pcb") != std::string::npos ||
+        text_lower.find("|record=board|") != std::string::npos)
     {
         return {DesignFormat::Altium, true, "Altium ASCII PCB", ArtifactRole::Pcb};
     }
 
-    // 9. PADS ASCII (PowerPCB Layout vs PowerLogic Schematic)
-    if (ContainsAsciiInsensitive(text_prefix, "*PADS-POWERLOGIC") ||
-        ContainsAsciiInsensitive(text_prefix, "*PADS-LOGIC") ||
-        ContainsAsciiInsensitive(text_prefix, "!PADS-POWERLOGIC"))
+    // 9. PADS ASCII (PowerPCB / PADS2000 Layout vs PowerLogic Schematic)
+    if (text_lower.find("*pads-powerlogic") != std::string::npos ||
+        text_lower.find("*pads-logic") != std::string::npos ||
+        text_lower.find("!pads-powerlogic") != std::string::npos ||
+        text_lower.find("!pads-logic") != std::string::npos)
     {
         return {DesignFormat::PadsAscii, true, "PADS Logic ASCII schematic", ArtifactRole::Schematic};
     }
-    if (ContainsAsciiInsensitive(text_prefix, "*PADS-PCB*") ||
-        ContainsAsciiInsensitive(text_prefix, "*PADS-POWERPCB") ||
-        ContainsAsciiInsensitive(text_prefix, "!PADS-POWERPCB") ||
-        ContainsAsciiInsensitive(text_prefix, "!PADS-PCB"))
+    if (text_lower.find("*pads-pcb*") != std::string::npos ||
+        text_lower.find("*pads-powerpcb") != std::string::npos ||
+        text_lower.find("!pads-powerpcb") != std::string::npos ||
+        text_lower.find("!pads-pcb") != std::string::npos ||
+        text_lower.find("*pads2000") != std::string::npos ||
+        text_lower.find("!pads2000") != std::string::npos)
     {
         return {DesignFormat::PadsAscii, true, "PADS Layout ASCII board", ArtifactRole::Pcb};
     }
 
     // 10. Autodesk Eagle XML (.sch / .brd / .lbr)
-    if (ContainsAsciiInsensitive(text_prefix, "<eagle") ||
-        ContainsAsciiInsensitive(text_prefix, "<!DOCTYPE eagle"))
+    if (text_lower.find("<eagle") != std::string::npos ||
+        text_lower.find("<!doctype eagle") != std::string::npos)
     {
         ArtifactRole role = ArtifactRole::Unknown;
-        if (ContainsAsciiInsensitive(text_prefix, "<schematic") || ext_lower == ".sch")
+        if (text_lower.find("<schematic") != std::string::npos || ext_lower == ".sch")
         {
             role = ArtifactRole::Schematic;
         }
-        else if (ContainsAsciiInsensitive(text_prefix, "<board") || ext_lower == ".brd")
+        else if (text_lower.find("<board") != std::string::npos || ext_lower == ".brd")
         {
             role = ArtifactRole::Pcb;
         }
-        else if (ContainsAsciiInsensitive(text_prefix, "<library") || ext_lower == ".lbr")
+        else if (text_lower.find("<library") != std::string::npos || ext_lower == ".lbr")
         {
             role = ArtifactRole::Library;
         }
@@ -1652,15 +2534,15 @@ FormatDetectionResult DetectFormatFromBuffer(
     }
 
     // 11. EasyEDA Pro single-file JSON-lines (.esch / .epcb / .esym / .efp)
-    if (text_prefix.find("[\"DOCTYPE\"") != std::string::npos ||
-        text_prefix.find("[\"DOCTYPE\",") != std::string::npos)
+    if (text_head.find("[\"DOCTYPE\"") != std::string::npos ||
+        text_head.find("[\"DOCTYPE\",") != std::string::npos)
     {
-        if (text_prefix.find("\"PCB\"") != std::string::npos)
+        if (text_head.find("\"PCB\"") != std::string::npos)
         {
             return {DesignFormat::EasyEdaPro, true, "EasyEDA Pro single-file PCB", ArtifactRole::Pcb};
         }
-        if (text_prefix.find("\"FOOTPRINT\"") != std::string::npos ||
-            text_prefix.find("\"SYMBOL\"") != std::string::npos)
+        if (text_head.find("\"FOOTPRINT\"") != std::string::npos ||
+            text_head.find("\"SYMBOL\"") != std::string::npos)
         {
             return {DesignFormat::EasyEdaPro, true, "EasyEDA Pro single-file library", ArtifactRole::Library};
         }
@@ -1668,23 +2550,23 @@ FormatDetectionResult DetectFormatFromBuffer(
     }
 
     // 12. EasyEDA Standard JSON (.json)
-    if (text_prefix.starts_with("{") &&
-        (text_prefix.find("\"docType\"") != std::string::npos ||
-         (text_prefix.find("\"head\"") != std::string::npos && text_prefix.find("\"editorVersion\"") != std::string::npos) ||
-         (text_prefix.find("\"canvas\"") != std::string::npos && text_prefix.find("\"shape\"") != std::string::npos) ||
-         (text_prefix.find("\"schematics\"") != std::string::npos && text_prefix.find("\"title\"") != std::string::npos)))
+    if (text_head.starts_with("{") &&
+        (text_scan.find("\"docType\"") != std::string::npos ||
+         (text_scan.find("\"head\"") != std::string::npos && text_scan.find("\"editorVersion\"") != std::string::npos) ||
+         (text_scan.find("\"canvas\"") != std::string::npos && text_scan.find("\"shape\"") != std::string::npos) ||
+         (text_scan.find("\"schematics\"") != std::string::npos && text_scan.find("\"title\"") != std::string::npos)))
     {
         ArtifactRole role = ArtifactRole::Schematic;
-        if (text_prefix.find("\"docType\":\"3\"") != std::string::npos ||
-            text_prefix.find("\"docType\":3") != std::string::npos ||
-            text_prefix.find("\"docType\": 3") != std::string::npos)
+        if (text_scan.find("\"docType\":\"3\"") != std::string::npos ||
+            text_scan.find("\"docType\":3") != std::string::npos ||
+            text_scan.find("\"docType\": 3") != std::string::npos)
         {
             role = ArtifactRole::Pcb;
         }
-        else if (text_prefix.find("\"docType\":2") != std::string::npos ||
-                 text_prefix.find("\"docType\": 2") != std::string::npos ||
-                 text_prefix.find("\"docType\":4") != std::string::npos ||
-                 text_prefix.find("\"docType\": 4") != std::string::npos)
+        else if (text_scan.find("\"docType\":2") != std::string::npos ||
+                 text_scan.find("\"docType\": 2") != std::string::npos ||
+                 text_scan.find("\"docType\":4") != std::string::npos ||
+                 text_scan.find("\"docType\": 4") != std::string::npos)
         {
             role = ArtifactRole::Library;
         }
@@ -1726,7 +2608,8 @@ FormatDetectionResult DetectFormatFromFile(const std::filesystem::path& file_pat
         return {DesignFormat::Unknown, false, "Unable to open file for header inspection", ArtifactRole::Unknown};
     }
 
-    // First read 4 KiB to decide whether container tail (ZIP EOCD) or full OLE2 CFB directory scan is needed.
+    // First read 4 KiB to decide whether container tail (ZIP EOCD), full OLE2 CFB directory scan,
+    // or 256 KiB text manifest read (.PrjPcb / .opj / .epf / .json / .asc) is needed.
     const std::size_t initial_cap = static_cast<std::size_t>(std::min<std::uintmax_t>(file_size, 4096));
     std::vector<std::uint8_t> buf(initial_cap);
     file.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(initial_cap));
@@ -1736,6 +2619,7 @@ FormatDetectionResult DetectFormatFromFile(const std::filesystem::path& file_pat
     const bool is_zip = StartsWithBytes(buf, kZipLocalMagic) ||
                         StartsWithBytes(buf, kZipEmptyMagic) ||
                         StartsWithBytes(buf, kZipSpannedMagic);
+    const bool is_allegro = HasAllegroBinaryMagic(buf);
 
     // Bounded full container read up to 32 MiB so OLE2 CFB FAT chains or ZIP EOCD/CD can be inspected reliably.
     if ((is_ole2 || is_zip) && file_size > initial_cap && file_size <= 32ULL * 1024ULL * 1024ULL)
@@ -1747,7 +2631,7 @@ FormatDetectionResult DetectFormatFromFile(const std::filesystem::path& file_pat
     }
     else if ((is_ole2 || is_zip) && file_size > 32ULL * 1024ULL * 1024ULL)
     {
-        // Large ZIP (>32 MiB): read trailing 66 KiB for EOCD + Central Directory check
+        // Large ZIP (>32 MiB): read trailing 256 KiB for EOCD + Central Directory check
         if (is_zip)
         {
             const std::uintmax_t tail_size = std::min<std::uintmax_t>(file_size, 262144ULL);
@@ -1757,19 +2641,42 @@ FormatDetectionResult DetectFormatFromFile(const std::filesystem::path& file_pat
             buf.resize(static_cast<std::size_t>(file.gcount()));
         }
     }
+    else if (!is_ole2 && !is_zip && !is_allegro && file_size > initial_cap)
+    {
+        const bool has_utf16_bom =
+            buf.size() >= 2 &&
+            ((buf[0] == 0xFF && buf[1] == 0xFE) || (buf[0] == 0xFE && buf[1] == 0xFF));
+        bool looks_utf16le = false;
+        if (!has_utf16_bom && buf.size() >= 8)
+        {
+            const std::size_t sample = std::min<std::size_t>(buf.size(), 128) & ~std::size_t{1};
+            std::size_t odd_nuls = 0;
+            std::size_t even_ascii = 0;
+            for (std::size_t i = 0; i < sample; i += 2)
+            {
+                if (buf[i + 1] == 0x00) ++odd_nuls;
+                if (buf[i] >= 0x09 && buf[i] <= 0x7E) ++even_ascii;
+            }
+            looks_utf16le = (odd_nuls >= (sample / 4) && even_ascii >= (sample / 4));
+        }
+        const bool has_no_nuls = (std::find(buf.begin(), buf.end(), std::uint8_t{0}) == buf.end());
+        if (has_utf16_bom || looks_utf16le || has_no_nuls)
+        {
+            const std::size_t text_cap =
+                static_cast<std::size_t>(std::min<std::uintmax_t>(file_size, 262144ULL));
+            buf.resize(text_cap);
+            file.clear();
+            file.seekg(0, std::ios::beg);
+            file.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(text_cap));
+            buf.resize(static_cast<std::size_t>(file.gcount()));
+        }
+    }
 
     return DetectFormatFromBuffer(buf, utf8_name);
 }
 
 namespace
 {
-
-bool IsSameDesignFamily(DesignFormat a, DesignFormat b) noexcept
-{
-    return (a == b) ||
-           (a == DesignFormat::OrCadSchematic && b == DesignFormat::CadenceAllegro) ||
-           (a == DesignFormat::CadenceAllegro && b == DesignFormat::OrCadSchematic);
-}
 
 bool IsBackupOrAutosaveFilename(const std::filesystem::path& p)
 {
@@ -1782,9 +2689,11 @@ bool IsBackupOrAutosaveFilename(const std::filesystem::path& p)
     {
         return true;
     }
-    static constexpr std::array<std::string_view, 11> kTokens = {
+    static constexpr std::array<std::string_view, 13> kTokens = {
         "autosave", "auto_save", "backup", "_bak", "-bak", ".bak",
-        "_old", "-old", "recovery", "_tmp", "-tmp"};
+        "_old", "-old", "recovery", "_tmp", "-tmp", "copy of ",
+        "\xE5\x89\xAF\xE6\x9C\xAC"  // 副本
+    };
     for (const auto tok : kTokens)
     {
         if (low.find(tok) != std::string::npos)
@@ -1820,6 +2729,49 @@ std::int64_t FileMtimeOrder(const std::filesystem::path& p)
         std::chrono::duration_cast<std::chrono::seconds>(ft.time_since_epoch()).count());
 }
 
+bool RankEdaCandidateBetter(
+    const std::filesystem::path& a,
+    const std::filesystem::path& b,
+    const std::filesystem::path& reference_anchor)
+{
+    const bool ba = IsBackupOrAutosaveFilename(a);
+    const bool bb = IsBackupOrAutosaveFilename(b);
+    if (ba != bb)
+    {
+        return ba < bb;  // Non-backup strictly beats backup/autosave!
+    }
+    if (!reference_anchor.empty())
+    {
+        const bool sa = SameStemAsciiInsensitive(a, reference_anchor);
+        const bool sb = SameStemAsciiInsensitive(b, reference_anchor);
+        if (sa != sb)
+        {
+            return sa > sb;
+        }
+        const std::size_t pa = SharedStemPrefixLen(a, reference_anchor);
+        const std::size_t pb = SharedStemPrefixLen(b, reference_anchor);
+        if (pa != pb)
+        {
+            return pa > pb;
+        }
+    }
+    const std::int64_t ma = FileMtimeOrder(a);
+    const std::int64_t mb = FileMtimeOrder(b);
+    if (ma != mb)
+    {
+        return ma > mb;
+    }
+    return NormalizedPathKey(a) < NormalizedPathKey(b);
+}
+
+bool IsMultiSheetSeparateFilesFormat(DesignFormat fmt) noexcept
+{
+    return fmt == DesignFormat::Altium ||
+           fmt == DesignFormat::EasyEdaStandard ||
+           fmt == DesignFormat::EasyEdaPro ||
+           fmt == DesignFormat::KiCad;
+}
+
 std::vector<std::filesystem::path> CollectScopedCompanionFiles(
     const std::filesystem::path& anchor_dir,
     DesignFormat target_format,
@@ -1830,14 +2782,14 @@ std::vector<std::filesystem::path> CollectScopedCompanionFiles(
     std::unordered_set<std::string> seen;
     auto addFile = [&](const std::filesystem::path& p)
     {
-        if (seen.insert(NormalizedPathKey(p)).second)
+        if (seen.insert(CanonicalPathKey(p)).second)
         {
             collected.push_back(p);
         }
     };
 
     std::vector<std::filesystem::path> own_files;
-    CollectDirectoryFilesBounded(anchor_dir, own_files, 3);
+    CollectDirectoryFilesBounded(anchor_dir, own_files, 4, true);
     for (const auto& f : own_files)
     {
         addFile(f);
@@ -1845,7 +2797,7 @@ std::vector<std::filesystem::path> CollectScopedCompanionFiles(
 
     if (allow_parent_climb && !anchor_dir.empty())
     {
-        const std::filesystem::path p1 = anchor_dir.lexically_normal().parent_path();
+        const std::filesystem::path p1 = StripTrailingSeparator(anchor_dir).parent_path();
         if (!p1.empty() && !IsUnsafeBroadDirectory(p1))
         {
             std::error_code dir_ec;
@@ -1854,11 +2806,15 @@ std::vector<std::filesystem::path> CollectScopedCompanionFiles(
                  !dir_ec && it != std::filesystem::directory_iterator();
                  it.increment(dir_ec))
             {
-                if (it->is_regular_file(dir_ec))
+                std::error_code sec;
+                if (it->is_regular_file(sec))
                 {
-                    addFile(it->path());
+                    if (IsCandidateEdaFileExtension(ExtensionLower(PathToUtf8(it->path()))))
+                    {
+                        addFile(it->path());
+                    }
                 }
-                else if (it->is_directory(dir_ec))
+                else if (it->is_directory(sec))
                 {
                     const std::string dname = ToLowerAscii(PathToUtf8(it->path().filename()));
                     if (!ShouldSkipDirectoryName(dname) && !PathsMatchEquivalent(it->path(), anchor_dir))
@@ -1868,59 +2824,65 @@ std::vector<std::filesystem::path> CollectScopedCompanionFiles(
                 }
             }
 
-            if (p1_subdirs.size() <= 24)
+            // Sort dedicated EDA subdirectories first; no `<= 24` subdirectory cliff!
+            std::sort(p1_subdirs.begin(), p1_subdirs.end(), [](const auto& a, const auto& b)
             {
-                std::sort(p1_subdirs.begin(), p1_subdirs.end(), [](const auto& a, const auto& b)
-                {
-                    return NormalizedPathKey(a) < NormalizedPathKey(b);
-                });
-                for (const auto& sub : p1_subdirs)
-                {
-                    const bool dedicated =
-                        IsDedicatedEdaSubdirName(anchor_dir) || IsDedicatedEdaSubdirName(sub);
-                    std::vector<std::filesystem::path> sub_files;
-                    CollectDirectoryFilesBounded(sub, sub_files, 2);
+                const bool da = IsDedicatedEdaSubdirName(a);
+                const bool db = IsDedicatedEdaSubdirName(b);
+                if (da != db) return da > db;
+                return NormalizedPathKey(a) < NormalizedPathKey(b);
+            });
 
-                    bool include_sub = dedicated;
-                    if (!include_sub)
+            for (const auto& sub : p1_subdirs)
+            {
+                if (collected.size() >= 4096)
+                {
+                    break;
+                }
+                const bool dedicated =
+                    IsDedicatedEdaSubdirName(anchor_dir) || IsDedicatedEdaSubdirName(sub);
+                std::vector<std::filesystem::path> sub_files;
+                CollectDirectoryFilesBounded(sub, sub_files, 3, true);
+
+                bool include_sub = dedicated;
+                if (!include_sub)
+                {
+                    bool has_prj = false;
+                    bool has_sch = false;
+                    bool has_pcb = false;
+                    bool has_lib = false;
+                    for (const auto& sf : sub_files)
                     {
-                        bool has_prj = false;
-                        bool has_sch = false;
-                        bool has_pcb = false;
-                        bool has_lib = false;
-                        for (const auto& sf : sub_files)
+                        const auto sdet = DetectFormatFromFile(sf);
+                        if (!sdet.magic_confirmed || sdet.format == DesignFormat::Unknown)
                         {
-                            const auto sdet = DetectFormatFromFile(sf);
-                            if (!sdet.magic_confirmed || sdet.format == DesignFormat::Unknown)
-                            {
-                                continue;
-                            }
-                            const bool same_family =
-                                (target_format == DesignFormat::Unknown) ||
-                                IsSameDesignFamily(target_format, sdet.format);
-                            if (!same_family)
-                            {
-                                continue;
-                            }
-                            if (sdet.role == ArtifactRole::ProjectBundle) has_prj = true;
-                            else if (sdet.role == ArtifactRole::Schematic) has_sch = true;
-                            else if (sdet.role == ArtifactRole::Pcb) has_pcb = true;
-                            else if (sdet.role == ArtifactRole::Library) has_lib = true;
+                            continue;
                         }
-                        if (has_prj ||
-                            (anchor_role == ArtifactRole::Pcb && has_sch && !has_pcb) ||
-                            (anchor_role == ArtifactRole::Schematic && has_pcb && !has_sch) ||
-                            (anchor_role == ArtifactRole::ProjectBundle && (has_sch || has_pcb || has_lib)))
+                        const bool same_family =
+                            (target_format == DesignFormat::Unknown) ||
+                            IsSameDesignFamily(target_format, sdet.format);
+                        if (!same_family)
                         {
-                            include_sub = true;
+                            continue;
                         }
+                        if (sdet.role == ArtifactRole::ProjectBundle) has_prj = true;
+                        else if (sdet.role == ArtifactRole::Schematic) has_sch = true;
+                        else if (sdet.role == ArtifactRole::Pcb) has_pcb = true;
+                        else if (sdet.role == ArtifactRole::Library) has_lib = true;
                     }
-                    if (include_sub)
+                    if (has_prj ||
+                        (anchor_role == ArtifactRole::Pcb && has_sch && !has_pcb) ||
+                        (anchor_role == ArtifactRole::Schematic && has_pcb && !has_sch) ||
+                        (anchor_role == ArtifactRole::ProjectBundle && (has_sch || has_pcb || has_lib)))
                     {
-                        for (const auto& sf : sub_files)
-                        {
-                            addFile(sf);
-                        }
+                        include_sub = true;
+                    }
+                }
+                if (include_sub)
+                {
+                    for (const auto& sf : sub_files)
+                    {
+                        addFile(sf);
                     }
                 }
             }
@@ -1928,23 +2890,28 @@ std::vector<std::filesystem::path> CollectScopedCompanionFiles(
             // Two-level climb when anchor_dir itself is a dedicated EDA subfolder (e.g. Hardware/PCB/main.PcbDoc)
             if (IsDedicatedEdaSubdirName(anchor_dir))
             {
-                const std::filesystem::path p2 = p1.parent_path();
+                const std::filesystem::path p2 = StripTrailingSeparator(p1).parent_path();
                 if (!p2.empty() && !IsUnsafeBroadDirectory(p2))
                 {
                     for (auto it = std::filesystem::directory_iterator(p2, dir_ec);
                          !dir_ec && it != std::filesystem::directory_iterator();
                          it.increment(dir_ec))
                     {
-                        if (it->is_regular_file(dir_ec))
+                        std::error_code sec;
+                        if (it->is_regular_file(sec))
                         {
-                            addFile(it->path());
+                            if (IsCandidateEdaFileExtension(ExtensionLower(PathToUtf8(it->path()))))
+                            {
+                                addFile(it->path());
+                            }
                         }
-                        else if (it->is_directory(dir_ec) &&
+                        else if (it->is_directory(sec) &&
+                                 !ShouldSkipDirectoryName(ToLowerAscii(PathToUtf8(it->path().filename()))) &&
                                  !PathsMatchEquivalent(it->path(), p1) &&
                                  IsDedicatedEdaSubdirName(it->path()))
                         {
                             std::vector<std::filesystem::path> p2_files;
-                            CollectDirectoryFilesBounded(it->path(), p2_files, 2);
+                            CollectDirectoryFilesBounded(it->path(), p2_files, 3, true);
                             for (const auto& pf : p2_files)
                             {
                                 addFile(pf);
@@ -1985,12 +2952,169 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
     std::unordered_set<std::string> seen_valid_keys;
     auto pushValidUnique = [&](const std::filesystem::path& p, const FormatDetectionResult& d)
     {
-        const std::string key = NormalizedPathKey(p);
+        const std::string key = CanonicalPathKey(p);
         if (seen_valid_keys.insert(key).second)
         {
             valid_files.push_back({p, d});
         }
     };
+
+    // Two-stage manifest bundle resolver shared by Altium .PrjPcb, OrCAD .opj, and Eagle .epf
+    auto appendManifestBundle = [&](const std::filesystem::path& manifest_path,
+                                    const FormatDetectionResult& manifest_det)
+    {
+        result.project_manifest_file = manifest_path;
+        if (manifest_det.format == DesignFormat::Altium)
+        {
+            result.altium_project_file = manifest_path;
+        }
+        pushValidUnique(manifest_path, manifest_det);
+
+        ManifestResolutionReport rep;
+        if (manifest_det.format == DesignFormat::Altium)
+        {
+            ParseAltiumPrjPcbReport(manifest_path, rep, result.warnings);
+        }
+        else if (manifest_det.format == DesignFormat::OrCadSchematic)
+        {
+            ParseOrCadOpjReport(manifest_path, rep, result.warnings);
+        }
+        else if (manifest_det.format == DesignFormat::EagleXml)
+        {
+            ParseEagleEpfReport(manifest_path, rep, result.warnings);
+        }
+
+        for (const auto& doc : rep.resolved_docs)
+        {
+            const FormatDetectionResult doc_det = DetectFormatFromFile(doc);
+            if (doc_det.magic_confirmed && IsSameDesignFamily(manifest_det.format, doc_det.format))
+            {
+                pushValidUnique(doc, doc_det);
+            }
+            else
+            {
+                result.ignored_noise_notes.push_back(PathToUtf8(doc.filename()) + ": " + doc_det.reason);
+            }
+        }
+
+        // Security guard: if EVERY entry in the manifest was blocked as a UNC/OS-sensitive path
+        // and there were zero legitimate entries, do NOT perform fallback indexing!
+        if (rep.blocked_security_count > 0 && rep.non_blocked_doc_count == 0)
+        {
+            return;
+        }
+
+        // Stage 2: Current directory + recursive subdirectory fallback indexing
+        // Triggered whenever any recorded document was missing/stale OR 0 schematics OR 0 PCBs resolved.
+        const bool allow_sibling_climb = IsProjectManifestSubdirName(manifest_path.parent_path());
+        const std::vector<std::filesystem::path> fallback_pool =
+            CollectManifestFallbackFiles(manifest_path.parent_path(), allow_sibling_climb);
+
+        const bool need_sch_backfill =
+            (rep.resolved_sch_count == 0) || (rep.unresolved_sch_count > 0) ||
+            (rep.unresolved_doc_count > (rep.unresolved_pcb_count + rep.unresolved_lib_count));
+        const bool need_pcb_backfill = (rep.resolved_pcb_count == 0);
+
+        std::vector<ClassifiedFile> fallback_schs_normal;
+        std::vector<ClassifiedFile> fallback_schs_backup;
+        std::vector<ClassifiedFile> fallback_pcbs;
+        std::vector<ClassifiedFile> fallback_libs;
+
+        for (const auto& cand_path : fallback_pool)
+        {
+            if (PathsMatchEquivalent(cand_path, manifest_path))
+            {
+                continue;
+            }
+            const auto cand_det = DetectFormatFromFile(cand_path);
+            if (!cand_det.magic_confirmed || !IsSameDesignFamily(manifest_det.format, cand_det.format))
+            {
+                continue;
+            }
+            if (cand_det.role == ArtifactRole::Library)
+            {
+                fallback_libs.push_back({cand_path, cand_det});
+            }
+            else if (cand_det.role == ArtifactRole::Schematic && need_sch_backfill)
+            {
+                if (IsBackupOrAutosaveFilename(cand_path))
+                {
+                    fallback_schs_backup.push_back({cand_path, cand_det});
+                }
+                else
+                {
+                    fallback_schs_normal.push_back({cand_path, cand_det});
+                }
+            }
+            else if (cand_det.role == ArtifactRole::Pcb && need_pcb_backfill)
+            {
+                fallback_pcbs.push_back({cand_path, cand_det});
+            }
+        }
+
+        if (need_sch_backfill)
+        {
+            auto& chosen_schs = !fallback_schs_normal.empty() ? fallback_schs_normal : fallback_schs_backup;
+            if (IsMultiSheetSeparateFilesFormat(manifest_det.format))
+            {
+                for (const auto& s : chosen_schs)
+                {
+                    pushValidUnique(s.path, s.det);
+                }
+            }
+            else if (!chosen_schs.empty())
+            {
+                std::sort(chosen_schs.begin(), chosen_schs.end(),
+                          [&](const ClassifiedFile& a, const ClassifiedFile& b)
+                          {
+                              return RankEdaCandidateBetter(a.path, b.path, manifest_path);
+                          });
+                pushValidUnique(chosen_schs.front().path, chosen_schs.front().det);
+                if (chosen_schs.size() > 1)
+                {
+                    std::string others;
+                    for (std::size_t k = 1; k < chosen_schs.size() && k <= 4; ++k)
+                    {
+                        if (!others.empty()) others += ", ";
+                        others += PathToUtf8(chosen_schs[k].path.filename());
+                    }
+                    result.warnings.push_back(
+                        "检测到多个候选原理图文件，已自动选中: " +
+                        PathToUtf8(chosen_schs.front().path.filename()) +
+                        "（其余候选: " + others + "）");
+                }
+            }
+        }
+
+        if (need_pcb_backfill && !fallback_pcbs.empty())
+        {
+            std::sort(fallback_pcbs.begin(), fallback_pcbs.end(),
+                      [&](const ClassifiedFile& a, const ClassifiedFile& b)
+                      {
+                          return RankEdaCandidateBetter(a.path, b.path, manifest_path);
+                      });
+            pushValidUnique(fallback_pcbs.front().path, fallback_pcbs.front().det);
+            if (fallback_pcbs.size() > 1)
+            {
+                std::string others;
+                for (std::size_t k = 1; k < fallback_pcbs.size() && k <= 4; ++k)
+                {
+                    if (!others.empty()) others += ", ";
+                    others += PathToUtf8(fallback_pcbs[k].path.filename());
+                }
+                result.warnings.push_back(
+                    "检测到多个候选 PCB 文件，已自动配对最匹配/最新版本: " +
+                    PathToUtf8(fallback_pcbs.front().path.filename()) +
+                    "（其余候选: " + others + "；如需指定其他版本请使用“组合导入”）");
+            }
+        }
+
+        for (const auto& lib : fallback_libs)
+        {
+            pushValidUnique(lib.path, lib.det);
+        }
+    };
+
     const bool is_dir = std::filesystem::is_directory(source_path, ec);
 
     if (!is_dir)
@@ -2003,119 +3127,98 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
             return result;
         }
 
-        auto collectScopedCompanionFiles =
-            [](const std::filesystem::path& anchor_dir,
-               DesignFormat target_format,
-               ArtifactRole anchor_role,
-               bool allow_parent_climb) -> std::vector<std::filesystem::path>
+        const bool is_manifest_bundle =
+            det.role == ArtifactRole::ProjectBundle &&
+            (det.format == DesignFormat::Altium ||
+             det.format == DesignFormat::OrCadSchematic ||
+             det.format == DesignFormat::EagleXml);
+        const bool is_self_contained_archive =
+            det.role == ArtifactRole::ProjectBundle &&
+            (det.format == DesignFormat::EasyEdaPro ||
+             det.format == DesignFormat::EasyEdaStandard);
+
+        if (is_manifest_bundle)
         {
-            return CollectScopedCompanionFiles(anchor_dir, target_format, anchor_role, allow_parent_climb);
-        };
-
-        auto appendAltiumPrjBundle = [&](const std::filesystem::path& prj_path, const FormatDetectionResult& prj_det)
-        {
-            result.altium_project_file = prj_path;
-            pushValidUnique(prj_path, prj_det);
-
-            std::vector<std::filesystem::path> declared_docs;
-            ParseAltiumPrjPcb(prj_path, declared_docs, result.warnings);
-            bool has_valid_sch = false;
-            bool has_valid_pcb = false;
-            for (const auto& doc : declared_docs)
-            {
-                const FormatDetectionResult doc_det = DetectFormatFromFile(doc);
-                if (doc_det.magic_confirmed && doc_det.format == DesignFormat::Altium)
-                {
-                    if (doc_det.role == ArtifactRole::Schematic) has_valid_sch = true;
-                    if (doc_det.role == ArtifactRole::Pcb)       has_valid_pcb = true;
-                    pushValidUnique(doc, doc_det);
-                }
-                else
-                {
-                    result.ignored_noise_notes.push_back(PathToUtf8(doc.filename()) + ": " + doc_det.reason);
-                }
-            }
-
-            // Search scoped project roots (same dir + SCH/PCB/Lib sibling folders) for local libraries
-            // and backfill any missing Schematic/PCB role omitted or unresolvable in an outdated .PrjPcb.
-            const std::vector<std::filesystem::path> scoped_files = collectScopedCompanionFiles(
-                prj_path.parent_path(), DesignFormat::Altium, ArtifactRole::ProjectBundle, true);
-            for (const auto& cand_path : scoped_files)
-            {
-                if (PathsMatchEquivalent(cand_path, prj_path))
-                {
-                    continue;
-                }
-                const auto cand_det = DetectFormatFromFile(cand_path);
-                if (!cand_det.magic_confirmed || cand_det.format != DesignFormat::Altium)
-                {
-                    continue;
-                }
-                const bool need_missing_role =
-                    (!has_valid_sch && cand_det.role == ArtifactRole::Schematic) ||
-                    (!has_valid_pcb && cand_det.role == ArtifactRole::Pcb);
-                if (cand_det.role == ArtifactRole::Library || need_missing_role)
-                {
-                    pushValidUnique(cand_path, cand_det);
-                }
-            }
-        };
-
-        // If the user selected a project manifest (.PrjPcb), resolve its declared documents.
-        if (det.format == DesignFormat::Altium && det.role == ArtifactRole::ProjectBundle)
-        {
-            appendAltiumPrjBundle(source_path, det);
+            appendManifestBundle(source_path, det);
         }
-        else if (det.format == DesignFormat::Altium &&
-                 (det.role == ArtifactRole::Schematic || det.role == ArtifactRole::Pcb))
+        else if (!is_self_contained_archive)
         {
-            // Check whether a .PrjPcb in the project root or sibling folders references (or parents) this file.
-            bool promoted_from_prj = false;
+            // Check whether a nearby .PrjPcb / .opj / .epf references or parents this file
+            bool promoted_from_manifest = false;
             const std::filesystem::path dir = source_path.parent_path();
             const std::vector<std::filesystem::path> scoped_candidates =
-                collectScopedCompanionFiles(dir, DesignFormat::Altium, det.role, true);
-            std::vector<std::filesystem::path> nearby_prjs;
-            for (const auto& cand_path : scoped_candidates)
+                CollectScopedCompanionFiles(dir, det.format, det.role, true);
+
+            if (det.role == ArtifactRole::Schematic || det.role == ArtifactRole::Pcb)
             {
-                if (ExtensionLower(PathToUtf8(cand_path)) == ".prjpcb")
+                std::vector<std::filesystem::path> nearby_manifests;
+                for (const auto& cand_path : scoped_candidates)
                 {
-                    nearby_prjs.push_back(cand_path);
+                    const std::string cext = ExtensionLower(PathToUtf8(cand_path));
+                    if ((det.format == DesignFormat::Altium && cext == ".prjpcb") ||
+                        ((det.format == DesignFormat::OrCadSchematic ||
+                          det.format == DesignFormat::CadenceAllegro) && cext == ".opj") ||
+                        (det.format == DesignFormat::EagleXml && cext == ".epf"))
+                    {
+                        nearby_manifests.push_back(cand_path);
+                    }
+                }
+
+                for (const auto& mpath : nearby_manifests)
+                {
+                    const auto mdet = DetectFormatFromFile(mpath);
+                    if (!mdet.magic_confirmed || mdet.role != ArtifactRole::ProjectBundle ||
+                        !IsSameDesignFamily(det.format, mdet.format))
+                    {
+                        continue;
+                    }
+                    ManifestResolutionReport probe_rep;
+                    std::vector<std::string> probe_warnings;
+                    if (mdet.format == DesignFormat::Altium)
+                    {
+                        ParseAltiumPrjPcbReport(mpath, probe_rep, probe_warnings);
+                    }
+                    else if (mdet.format == DesignFormat::OrCadSchematic)
+                    {
+                        ParseOrCadOpjReport(mpath, probe_rep, probe_warnings);
+                    }
+                    else if (mdet.format == DesignFormat::EagleXml)
+                    {
+                        ParseEagleEpfReport(mpath, probe_rep, probe_warnings);
+                    }
+
+                    const bool references_source = std::any_of(
+                        probe_rep.resolved_docs.begin(), probe_rep.resolved_docs.end(),
+                        [&](const auto& d) { return PathsMatchEquivalent(d, source_path); });
+                    const bool ancestor_of_dedicated =
+                        IsDedicatedEdaSubdirName(dir) &&
+                        PathsMatchEquivalent(mpath.parent_path(), StripTrailingSeparator(dir).parent_path()) &&
+                        nearby_manifests.size() == 1;
+
+                    if (references_source || ancestor_of_dedicated)
+                    {
+                        // If user explicitly picked a specific PCB or single-file schematic that differs
+                        // from the manifest's entry, make sure the explicitly picked file comes first!
+                        if (det.role == ArtifactRole::Pcb ||
+                            (det.role == ArtifactRole::Schematic && !IsMultiSheetSeparateFilesFormat(det.format)))
+                        {
+                            pushValidUnique(source_path, det);
+                        }
+                        appendManifestBundle(mpath, mdet);
+                        pushValidUnique(source_path, det);
+                        promoted_from_manifest = true;
+                        break;
+                    }
                 }
             }
 
-            for (const auto& prj_path : nearby_prjs)
-            {
-                const auto prj_det = DetectFormatFromFile(prj_path);
-                if (!prj_det.magic_confirmed || prj_det.format != DesignFormat::Altium ||
-                    prj_det.role != ArtifactRole::ProjectBundle)
-                {
-                    continue;
-                }
-                std::vector<std::filesystem::path> probe_docs;
-                std::vector<std::string> probe_warnings;
-                ParseAltiumPrjPcb(prj_path, probe_docs, probe_warnings);
-                const bool references_source = std::any_of(probe_docs.begin(), probe_docs.end(), [&](const auto& d)
-                {
-                    return PathsMatchEquivalent(d, source_path);
-                });
-                const bool ancestor_of_dedicated =
-                    IsDedicatedEdaSubdirName(dir) &&
-                    PathsMatchEquivalent(prj_path.parent_path(), dir.parent_path()) &&
-                    nearby_prjs.size() == 1;
-                if (references_source || ancestor_of_dedicated)
-                {
-                    appendAltiumPrjBundle(prj_path, prj_det);
-                    pushValidUnique(source_path, det);
-                    promoted_from_prj = true;
-                    break;
-                }
-            }
-
-            if (!promoted_from_prj)
+            if (!promoted_from_manifest)
             {
                 pushValidUnique(source_path, det);
-                std::vector<ClassifiedFile> altium_peers;
-                int distinct_pcb_count = 0;
+                std::vector<ClassifiedFile> sch_peers;
+                std::vector<ClassifiedFile> pcb_peers;
+                std::vector<ClassifiedFile> lib_peers;
+
                 for (const auto& cand_path : scoped_candidates)
                 {
                     if (PathsMatchEquivalent(cand_path, source_path))
@@ -2123,115 +3226,119 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
                         continue;
                     }
                     const auto candidate_det = DetectFormatFromFile(cand_path);
-                    if (!candidate_det.magic_confirmed || candidate_det.format != det.format)
+                    if (!candidate_det.magic_confirmed || candidate_det.format == DesignFormat::Unknown ||
+                        candidate_det.role == ArtifactRole::ProjectBundle)
                     {
                         continue;
                     }
-                    if (candidate_det.role == ArtifactRole::Pcb)
+                    if (!IsSameDesignFamily(det.format, candidate_det.format))
                     {
-                        ++distinct_pcb_count;
+                        continue;
                     }
-                    altium_peers.push_back({cand_path, candidate_det});
+                    if (candidate_det.role == ArtifactRole::Schematic)
+                        sch_peers.push_back({cand_path, candidate_det});
+                    else if (candidate_det.role == ArtifactRole::Pcb)
+                        pcb_peers.push_back({cand_path, candidate_det});
+                    else if (candidate_det.role == ArtifactRole::Library)
+                        lib_peers.push_back({cand_path, candidate_det});
                 }
 
-                for (const auto& peer : altium_peers)
+                // Multi-page separate-file formats (Altium .SchDoc, EasyEDA Std .json, EasyEDA Pro .esch):
+                // gather peer schematic pages in the same dir / dedicated EDA subdirs.
+                if (det.role == ArtifactRole::Schematic && IsMultiSheetSeparateFilesFormat(det.format))
                 {
-                    const bool is_lib = (peer.det.role == ArtifactRole::Library);
-                    const bool same_stem = SameStemAsciiInsensitive(peer.path, source_path);
-                    const bool pair_sch_for_pcb =
-                        (det.role == ArtifactRole::Pcb && peer.det.role == ArtifactRole::Schematic);
-                    const bool pair_peer_sch =
-                        (det.role == ArtifactRole::Schematic && peer.det.role == ArtifactRole::Schematic &&
-                         (same_stem || PathsMatchEquivalent(peer.path.parent_path(), dir) ||
-                          IsDedicatedEdaSubdirName(peer.path.parent_path())));
-                    const bool pair_pcb_for_sch =
-                        (det.role == ArtifactRole::Schematic && peer.det.role == ArtifactRole::Pcb &&
-                         (same_stem || distinct_pcb_count == 1));
-                    if (is_lib || pair_sch_for_pcb || pair_peer_sch || pair_pcb_for_sch)
+                    for (const auto& sp : sch_peers)
                     {
-                        pushValidUnique(peer.path, peer.det);
+                        if (IsBackupOrAutosaveFilename(sp.path))
+                        {
+                            continue;
+                        }
+                        if (SameStemAsciiInsensitive(sp.path, source_path) ||
+                            PathsMatchEquivalent(sp.path.parent_path(), dir) ||
+                            IsDedicatedEdaSubdirName(sp.path.parent_path()))
+                        {
+                            pushValidUnique(sp.path, sp.det);
+                        }
                     }
                 }
-            }
-        }
-        else if (det.format != DesignFormat::EasyEdaPro)
-        {
-            pushValidUnique(source_path, det);
-            // Pair same-family libraries, matching-stem siblings, or unique cross-directory SCH/PCB complements.
-            const std::filesystem::path dir = source_path.parent_path();
-            const std::vector<std::filesystem::path> scoped_candidates =
-                collectScopedCompanionFiles(dir, det.format, det.role, true);
-            std::vector<ClassifiedFile> family_peers;
-            std::vector<ClassifiedFile> pcb_peers;
-            int sch_count = 0;
-            for (const auto& cand_path : scoped_candidates)
-            {
-                if (PathsMatchEquivalent(cand_path, source_path))
-                {
-                    continue;
-                }
-                const auto candidate_det = DetectFormatFromFile(cand_path);
-                if (!candidate_det.magic_confirmed || candidate_det.format == DesignFormat::Unknown)
-                {
-                    continue;
-                }
-                if (!IsSameDesignFamily(det.format, candidate_det.format))
-                {
-                    continue;
-                }
-                if (candidate_det.role == ArtifactRole::Schematic) ++sch_count;
-                if (candidate_det.role == ArtifactRole::Pcb)
-                {
-                    pcb_peers.push_back({cand_path, candidate_det});
-                }
-                family_peers.push_back({cand_path, candidate_det});
-            }
-            // Rank PCB peers so Cadence/PADS folders with multiple revisions or autosave.brd
-            // still auto-pair the best non-backup board instead of silently dropping all PCBs.
-            if (det.role == ArtifactRole::Schematic && !pcb_peers.empty())
-            {
-                std::sort(pcb_peers.begin(), pcb_peers.end(), [&](const ClassifiedFile& a, const ClassifiedFile& b)
-                {
-                    const bool sa = SameStemAsciiInsensitive(a.path, source_path);
-                    const bool sb = SameStemAsciiInsensitive(b.path, source_path);
-                    if (sa != sb) return sa > sb;
-                    const bool ba = IsBackupOrAutosaveFilename(a.path);
-                    const bool bb = IsBackupOrAutosaveFilename(b.path);
-                    if (ba != bb) return ba < bb;
-                    const std::size_t pa = SharedStemPrefixLen(a.path, source_path);
-                    const std::size_t pb = SharedStemPrefixLen(b.path, source_path);
-                    if (pa != pb) return pa > pb;
-                    const std::int64_t ma = FileMtimeOrder(a.path);
-                    const std::int64_t mb = FileMtimeOrder(b.path);
-                    if (ma != mb) return ma > mb;
-                    return NormalizedPathKey(a.path) < NormalizedPathKey(b.path);
-                });
 
-                pushValidUnique(pcb_peers.front().path, pcb_peers.front().det);
-                if (pcb_peers.size() > 1)
+                // Universal PCB candidate ranking for any Schematic anchor (Altium, OrCAD, EasyEDA, PADS, Eagle, CADSTAR)
+                if (det.role == ArtifactRole::Schematic && !pcb_peers.empty())
                 {
-                    std::string others;
-                    for (std::size_t k = 1; k < pcb_peers.size() && k <= 4; ++k)
+                    std::sort(pcb_peers.begin(), pcb_peers.end(),
+                              [&](const ClassifiedFile& a, const ClassifiedFile& b)
+                              {
+                                  return RankEdaCandidateBetter(a.path, b.path, source_path);
+                              });
+                    pushValidUnique(pcb_peers.front().path, pcb_peers.front().det);
+                    if (pcb_peers.size() > 1)
                     {
-                        if (!others.empty()) others += ", ";
-                        others += PathToUtf8(pcb_peers[k].path.filename());
+                        std::string others;
+                        for (std::size_t k = 1; k < pcb_peers.size() && k <= 4; ++k)
+                        {
+                            if (!others.empty()) others += ", ";
+                            others += PathToUtf8(pcb_peers[k].path.filename());
+                        }
+                        result.warnings.push_back(
+                            "检测到多个候选 PCB 文件，已自动配对最匹配/最新版本: " +
+                            PathToUtf8(pcb_peers.front().path.filename()) +
+                            "（其余候选: " + others + "；如需指定其他版本请使用“组合导入”）");
                     }
-                    result.warnings.push_back(
-                        "检测到多个候选 PCB 文件，已自动配对最匹配/最新版本: " +
-                        PathToUtf8(pcb_peers.front().path.filename()) +
-                        "（其余候选: " + others + "；如需指定其他版本请使用“组合导入”）");
                 }
-            }
-            for (const auto& peer : family_peers)
-            {
-                const bool is_lib = (peer.det.role == ArtifactRole::Library);
-                const bool same_stem = SameStemAsciiInsensitive(peer.path, source_path);
-                const bool comp_sch =
-                    (det.role == ArtifactRole::Pcb && peer.det.role == ArtifactRole::Schematic &&
-                     (same_stem || sch_count >= 1) && !IsBackupOrAutosaveFilename(peer.path));
-                if (is_lib || comp_sch)
+
+                // Complementary Schematic pairing when user selected a PCB file
+                if (det.role == ArtifactRole::Pcb && !sch_peers.empty())
                 {
-                    pushValidUnique(peer.path, peer.det);
+                    if (IsMultiSheetSeparateFilesFormat(det.format))
+                    {
+                        bool pushed_any = false;
+                        for (const auto& sp : sch_peers)
+                        {
+                            if (!IsBackupOrAutosaveFilename(sp.path))
+                            {
+                                pushValidUnique(sp.path, sp.det);
+                                pushed_any = true;
+                            }
+                        }
+                        if (!pushed_any)
+                        {
+                            for (const auto& sp : sch_peers)
+                            {
+                                pushValidUnique(sp.path, sp.det);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // Single-container schematic formats (.dsn, .sch, .asc, .csa): rank best non-backup!
+                        std::sort(sch_peers.begin(), sch_peers.end(),
+                                  [&](const ClassifiedFile& a, const ClassifiedFile& b)
+                                  {
+                                      return RankEdaCandidateBetter(a.path, b.path, source_path);
+                                  });
+                        if (!IsBackupOrAutosaveFilename(sch_peers.front().path) || sch_peers.size() == 1)
+                        {
+                            pushValidUnique(sch_peers.front().path, sch_peers.front().det);
+                            if (sch_peers.size() > 1)
+                            {
+                                std::string others;
+                                for (std::size_t k = 1; k < sch_peers.size() && k <= 4; ++k)
+                                {
+                                    if (!others.empty()) others += ", ";
+                                    others += PathToUtf8(sch_peers[k].path.filename());
+                                }
+                                result.warnings.push_back(
+                                    "检测到多个候选原理图文件，已自动配对最匹配/最新版本: " +
+                                    PathToUtf8(sch_peers.front().path.filename()) +
+                                    "（其余候选: " + others + "；如需指定其他版本请使用“组合导入”）");
+                            }
+                        }
+                    }
+                }
+
+                for (const auto& lp : lib_peers)
+                {
+                    pushValidUnique(lp.path, lp.det);
                 }
             }
         }
@@ -2243,19 +3350,22 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
     else
     {
         std::vector<std::filesystem::path> all_files;
-        CollectDirectoryFilesBounded(source_path, all_files);
-        if (IsDedicatedEdaSubdirName(source_path) && !IsUnsafeBroadDirectory(source_path.parent_path()))
+        std::vector<std::filesystem::path> noise_samples;
+        CollectDirectoryFilesBounded(source_path, all_files, 5, true, &noise_samples);
+        if (IsDedicatedEdaSubdirName(source_path) &&
+            !IsUnsafeBroadDirectory(StripTrailingSeparator(source_path).parent_path()))
         {
             std::vector<std::filesystem::path> parent_files;
-            CollectDirectoryFilesBounded(source_path.parent_path(), parent_files, 3);
+            CollectDirectoryFilesBounded(
+                StripTrailingSeparator(source_path).parent_path(), parent_files, 4, true);
             std::unordered_set<std::string> seen_dir_files;
             for (const auto& f : all_files)
             {
-                seen_dir_files.insert(NormalizedPathKey(f));
+                seen_dir_files.insert(CanonicalPathKey(f));
             }
             for (const auto& pf : parent_files)
             {
-                if (seen_dir_files.insert(NormalizedPathKey(pf)).second)
+                if (seen_dir_files.insert(CanonicalPathKey(pf)).second)
                 {
                     all_files.push_back(pf);
                 }
@@ -2265,6 +3375,11 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
         {
             return NormalizedPathKey(a) < NormalizedPathKey(b);
         });
+        for (const auto& nf : noise_samples)
+        {
+            const auto ndet = DetectFormatFromFile(nf);
+            result.ignored_noise_notes.push_back(PathToUtf8(nf.filename()) + ": " + ndet.reason);
+        }
         for (const auto& f : all_files)
         {
             const auto det = DetectFormatFromFile(f);
@@ -2276,51 +3391,33 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
             pushValidUnique(f, det);
         }
 
-        // If the directory contains an Altium .PrjPcb, preserve its declared document order first.
-        std::filesystem::path prj_path;
-        FormatDetectionResult prj_det;
+        // If the directory contains a project manifest (.PrjPcb / .opj / .epf), resolve its declared
+        // cross-directory documents and preserve its declared sheet order first!
+        std::filesystem::path manifest_path;
+        FormatDetectionResult manifest_det;
         for (const auto& vf : valid_files)
         {
-            if (vf.det.format == DesignFormat::Altium && vf.det.role == ArtifactRole::ProjectBundle)
+            if (vf.det.role == ArtifactRole::ProjectBundle &&
+                (vf.det.format == DesignFormat::Altium ||
+                 vf.det.format == DesignFormat::OrCadSchematic ||
+                 vf.det.format == DesignFormat::EagleXml))
             {
-                prj_path = vf.path;
-                prj_det  = vf.det;
+                manifest_path = vf.path;
+                manifest_det  = vf.det;
                 break;
             }
         }
-        if (!prj_path.empty())
+        if (!manifest_path.empty())
         {
-            result.altium_project_file = prj_path;
-            std::vector<std::filesystem::path> declared_docs;
-            ParseAltiumPrjPcb(prj_path, declared_docs, result.warnings);
+            std::vector<ClassifiedFile> discovered_in_dir = std::move(valid_files);
+            valid_files.clear();
+            seen_valid_keys.clear();
 
-            std::vector<ClassifiedFile> ordered;
-            std::unordered_set<std::string> ordered_keys;
-            auto appendOrdered = [&](const std::filesystem::path& p, const FormatDetectionResult& d)
+            appendManifestBundle(manifest_path, manifest_det);
+            for (const auto& vf : discovered_in_dir)
             {
-                if (ordered_keys.insert(NormalizedPathKey(p)).second)
-                {
-                    ordered.push_back({p, d});
-                }
-            };
-            appendOrdered(prj_path, prj_det);
-            for (const auto& doc : declared_docs)
-            {
-                const FormatDetectionResult doc_det = DetectFormatFromFile(doc);
-                if (doc_det.magic_confirmed && doc_det.format == DesignFormat::Altium)
-                {
-                    appendOrdered(doc, doc_det);
-                }
-                else
-                {
-                    result.ignored_noise_notes.push_back(PathToUtf8(doc.filename()) + ": " + doc_det.reason);
-                }
+                pushValidUnique(vf.path, vf.det);
             }
-            for (const auto& vf : valid_files)
-            {
-                appendOrdered(vf.path, vf.det);
-            }
-            valid_files = std::move(ordered);
         }
     }
 
@@ -2330,10 +3427,10 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
         return result;
     }
 
-    // Choose primary format (priority: ProjectBundle > Altium > EasyEdaPro > OrCad/Allegro > Eagle > PadsAscii > EasyEdaStd > Cadstar > KiCad).
+    // Choose primary format (priority: ProjectBundle > Altium > EasyEdaPro > OrCad/Allegro > PadsAscii > Eagle > EasyEdaStd > Cadstar > KiCad).
     auto format_priority = [](DesignFormat f, ArtifactRole role) -> int
     {
-        int bonus = (role == ArtifactRole::ProjectBundle) ? 100 : 0;
+        const int bonus = (role == ArtifactRole::ProjectBundle) ? 100 : 0;
         switch (f)
         {
         case DesignFormat::Altium:          return bonus + 90;
@@ -2367,14 +3464,26 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
     bool paired_orcad_allegro = false;
     if (chosen == DesignFormat::OrCadSchematic || chosen == DesignFormat::CadenceAllegro)
     {
+        bool has_orcad_any = (chosen == DesignFormat::OrCadSchematic);
+        bool has_allegro_any = (chosen == DesignFormat::CadenceAllegro);
         for (const auto& vf : valid_files)
         {
             if (vf.det.format == DesignFormat::OrCadSchematic && vf.det.role == ArtifactRole::Schematic)
             {
-                chosen = DesignFormat::OrCadSchematic;
-                paired_orcad_allegro = true;
-                break;
+                has_orcad_any = true;
             }
+            if (vf.det.format == DesignFormat::CadenceAllegro && vf.det.role == ArtifactRole::Pcb)
+            {
+                has_allegro_any = true;
+            }
+        }
+        if (has_orcad_any)
+        {
+            chosen = DesignFormat::OrCadSchematic;
+        }
+        if (has_orcad_any && has_allegro_any)
+        {
+            paired_orcad_allegro = true;
         }
     }
 
@@ -2383,15 +3492,23 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
     result.root_source = valid_files[best_idx].path;
 
     std::unordered_set<std::string> seen_sch_keys;
+    std::unordered_set<std::string> seen_lib_keys;
     auto pushUniqueSch = [&](const std::filesystem::path& p)
     {
-        if (seen_sch_keys.insert(NormalizedPathKey(p)).second)
+        if (seen_sch_keys.insert(CanonicalPathKey(p)).second)
         {
             if (result.schematic_entry.empty())
             {
                 result.schematic_entry = p;
             }
             result.schematic_files.push_back(p);
+        }
+    };
+    auto pushUniqueLib = [&](const std::filesystem::path& p)
+    {
+        if (seen_lib_keys.insert(CanonicalPathKey(p)).second)
+        {
+            result.library_files.push_back(p);
         }
     };
 
@@ -2408,8 +3525,10 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
             continue;
         }
 
+        const std::string vf_ext = ExtensionLower(PathToUtf8(vf.path));
         if (vf.det.format == DesignFormat::EasyEdaPro &&
-            (vf.det.role == ArtifactRole::ProjectBundle || ExtensionLower(PathToUtf8(vf.path)) == ".epro" || ExtensionLower(PathToUtf8(vf.path)) == ".eprj"))
+            (vf.det.role == ArtifactRole::ProjectBundle ||
+             vf_ext == ".epro" || vf_ext == ".eprj" || vf_ext == ".epro2"))
         {
             result.root_source = vf.path;
             bool has_sheet = false, has_pcb = false, has_lib = false;
@@ -2427,7 +3546,7 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
 
         if (vf.det.format == DesignFormat::EasyEdaStandard &&
             vf.det.role == ArtifactRole::ProjectBundle &&
-            ExtensionLower(PathToUtf8(vf.path)) == ".zip")
+            vf_ext == ".zip")
         {
             result.root_source = vf.path;
             bool has_sch = false;
@@ -2467,14 +3586,19 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
                                     has_sch = true;
                                 }
                             }
-                            else if (ze.lower_name == "pcb.json" ||
-                                     ze.lower_name.find("_pcb.json") != std::string::npos)
-                            {
-                                has_pcb = true;
-                            }
                             else
                             {
-                                has_sch = true;
+                                bool entry_sch = false;
+                                bool entry_pcb = false;
+                                if (ClassifyEasyEdaStdZipEntryName(ze.raw_name, entry_sch, entry_pcb))
+                                {
+                                    if (entry_pcb) has_pcb = true;
+                                    if (entry_sch) has_sch = true;
+                                }
+                                else
+                                {
+                                    has_sch = true;
+                                }
                             }
                         }
                     }
@@ -2495,13 +3619,24 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
         {
         case ArtifactRole::ProjectBundle:
             result.root_source = vf.path;
+            if (result.project_manifest_file.empty())
+            {
+                result.project_manifest_file = vf.path;
+            }
             if (vf.det.format == DesignFormat::Altium && result.altium_project_file.empty())
             {
                 result.altium_project_file = vf.path;
             }
             break;
         case ArtifactRole::Schematic:
-            pushUniqueSch(vf.path);
+            if (!IsMultiSheetSeparateFilesFormat(chosen) && !result.schematic_entry.empty())
+            {
+                result.auxiliary_files.push_back(vf.path);
+            }
+            else
+            {
+                pushUniqueSch(vf.path);
+            }
             break;
         case ArtifactRole::Pcb:
             if (result.pcb_entry.empty())
@@ -2514,7 +3649,7 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
             }
             break;
         case ArtifactRole::Library:
-            result.library_files.push_back(vf.path);
+            pushUniqueLib(vf.path);
             break;
         default:
             result.auxiliary_files.push_back(vf.path);
@@ -2522,15 +3657,61 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
         }
     }
 
-    // If directory scan yielded multiple PCBs (e.g. V1.0.brd + V1.1.brd + autosave.brd),
-    // prefer non-backup and newest revision as pcb_entry.
-    if (is_dir)
+    // If directory scan (without an explicit manifest PCB/SCH lock) yielded multiple PCBs or
+    // multiple single-container schematics (.dsn / .sch / .asc / .csa), rank best non-backup!
+    if (is_dir && result.project_manifest_file.empty())
     {
+        if (!IsMultiSheetSeparateFilesFormat(chosen) && !result.schematic_entry.empty())
+        {
+            std::vector<std::filesystem::path> dir_schs = {result.schematic_entry};
+            std::vector<std::filesystem::path> kept_aux;
+            for (const auto& aux : result.auxiliary_files)
+            {
+                const auto adet = DetectFormatFromFile(aux);
+                if (adet.magic_confirmed && adet.role == ArtifactRole::Schematic && adet.format == chosen)
+                {
+                    dir_schs.push_back(aux);
+                }
+                else
+                {
+                    kept_aux.push_back(aux);
+                }
+            }
+            if (dir_schs.size() > 1)
+            {
+                const std::filesystem::path refAnchor =
+                    !result.pcb_entry.empty() ? result.pcb_entry : StripTrailingSeparator(source_path);
+                std::sort(dir_schs.begin(), dir_schs.end(), [&](const auto& a, const auto& b)
+                {
+                    return RankEdaCandidateBetter(a, b, refAnchor);
+                });
+                result.schematic_entry = dir_schs.front();
+                result.schematic_files = {dir_schs.front()};
+                for (std::size_t k = 1; k < dir_schs.size(); ++k)
+                {
+                    kept_aux.push_back(dir_schs[k]);
+                }
+                result.auxiliary_files = std::move(kept_aux);
+
+                std::string others;
+                for (std::size_t k = 1; k < dir_schs.size() && k <= 4; ++k)
+                {
+                    if (!others.empty()) others += ", ";
+                    others += PathToUtf8(dir_schs[k].filename());
+                }
+                result.warnings.push_back(
+                    "目录中存在多个原理图文件，已优先选中: " +
+                    PathToUtf8(result.schematic_entry.filename()) +
+                    "（其余候选: " + others + "；如需切换请使用“组合导入”）");
+            }
+        }
+
         std::vector<std::filesystem::path> dir_pcbs;
         if (!result.pcb_entry.empty())
         {
             dir_pcbs.push_back(result.pcb_entry);
         }
+        std::vector<std::filesystem::path> non_pcb_aux;
         for (const auto& aux : result.auxiliary_files)
         {
             const auto adet = DetectFormatFromFile(aux);
@@ -2539,32 +3720,26 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
             {
                 dir_pcbs.push_back(aux);
             }
+            else
+            {
+                non_pcb_aux.push_back(aux);
+            }
         }
         if (dir_pcbs.size() > 1)
         {
-            const std::filesystem::path refStem = !result.schematic_entry.empty()
-                                                      ? result.schematic_entry
-                                                      : result.root_source;
+            const std::filesystem::path refStem =
+                !result.schematic_entry.empty() ? result.schematic_entry : StripTrailingSeparator(source_path);
             std::sort(dir_pcbs.begin(), dir_pcbs.end(), [&](const auto& a, const auto& b)
             {
-                const bool ba = IsBackupOrAutosaveFilename(a);
-                const bool bb = IsBackupOrAutosaveFilename(b);
-                if (ba != bb) return ba < bb;
-                if (!refStem.empty())
-                {
-                    const bool sa = SameStemAsciiInsensitive(a, refStem);
-                    const bool sb = SameStemAsciiInsensitive(b, refStem);
-                    if (sa != sb) return sa > sb;
-                    const std::size_t pa = SharedStemPrefixLen(a, refStem);
-                    const std::size_t pb = SharedStemPrefixLen(b, refStem);
-                    if (pa != pb) return pa > pb;
-                }
-                const std::int64_t ma = FileMtimeOrder(a);
-                const std::int64_t mb = FileMtimeOrder(b);
-                if (ma != mb) return ma > mb;
-                return NormalizedPathKey(a) < NormalizedPathKey(b);
+                return RankEdaCandidateBetter(a, b, refStem);
             });
             result.pcb_entry = dir_pcbs.front();
+            for (std::size_t k = 1; k < dir_pcbs.size(); ++k)
+            {
+                non_pcb_aux.push_back(dir_pcbs[k]);
+            }
+            result.auxiliary_files = std::move(non_pcb_aux);
+
             std::string others;
             for (std::size_t k = 1; k < dir_pcbs.size() && k <= 4; ++k)
             {
@@ -2587,11 +3762,45 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
         result.root_source = !result.schematic_entry.empty() ? result.schematic_entry : result.pcb_entry;
     }
 
-    const std::filesystem::path name_basis =
-        !result.root_source.empty()
-            ? result.root_source
-            : (!result.pcb_entry.empty() ? result.pcb_entry : result.schematic_entry);
-    result.suggested_project_name = SanitizeProjectName(PathToUtf8(name_basis.stem()));
+    // Derive clean suggested_project_name:
+    // 1. Project manifest (.PrjPcb / .opj / .epf unless named "eagle.epf") stem
+    // 2. For directory import without manifest: folder name (or parent folder if user selected a dedicated SCH/PCB subfolder)
+    // 3. Single-file import: root_source / pcb_entry / schematic_entry stem
+    std::string raw_proj_stem;
+    if (!result.project_manifest_file.empty())
+    {
+        const std::string mstem = PathToUtf8(result.project_manifest_file.stem());
+        if (ToLowerAscii(mstem) == "eagle" &&
+            !IsRootDirectoryPath(StripTrailingSeparator(result.project_manifest_file.parent_path())))
+        {
+            raw_proj_stem = PathToUtf8(StripTrailingSeparator(result.project_manifest_file.parent_path()).filename());
+        }
+        else
+        {
+            raw_proj_stem = mstem;
+        }
+    }
+    else if (is_dir)
+    {
+        const std::filesystem::path norm_dir = StripTrailingSeparator(source_path);
+        if (IsDedicatedEdaSubdirName(norm_dir) && !IsUnsafeBroadDirectory(norm_dir.parent_path()))
+        {
+            raw_proj_stem = PathToUtf8(StripTrailingSeparator(norm_dir.parent_path()).filename());
+        }
+        else
+        {
+            raw_proj_stem = PathToUtf8(norm_dir.filename());
+        }
+    }
+    if (raw_proj_stem.empty())
+    {
+        const std::filesystem::path name_basis =
+            !result.root_source.empty()
+                ? result.root_source
+                : (!result.pcb_entry.empty() ? result.pcb_entry : result.schematic_entry);
+        raw_proj_stem = PathToUtf8(name_basis.stem());
+    }
+    result.suggested_project_name = SanitizeProjectName(raw_proj_stem);
     return result;
 }
 
@@ -2605,7 +3814,7 @@ DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem:
         {
             continue;
         }
-        if (seen_inputs.insert(NormalizedPathKey(p)).second)
+        if (seen_inputs.insert(CanonicalPathKey(p)).second)
         {
             unique_paths.push_back(p);
         }
@@ -2629,10 +3838,12 @@ DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem:
     bool has_allegro_pcb = false;
     bool has_sch = false;
     bool has_pcb = false;
+    bool has_explicit_pcb = false;
+    bool has_explicit_single_sch = false;
 
     auto pushSch = [&](const std::filesystem::path& p)
     {
-        if (seen_sch.insert(NormalizedPathKey(p)).second)
+        if (seen_sch.insert(CanonicalPathKey(p)).second)
         {
             if (result.schematic_entry.empty())
             {
@@ -2644,9 +3855,37 @@ DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem:
     };
     auto pushLib = [&](const std::filesystem::path& p)
     {
-        if (seen_lib.insert(NormalizedPathKey(p)).second)
+        if (seen_lib.insert(CanonicalPathKey(p)).second)
         {
             result.library_files.push_back(p);
+        }
+    };
+    auto setPcbEntry = [&](const std::filesystem::path& p, bool is_explicit)
+    {
+        if (p.empty())
+        {
+            return;
+        }
+        if (result.pcb_entry.empty())
+        {
+            result.pcb_entry = p;
+            has_pcb = true;
+            if (is_explicit) has_explicit_pcb = true;
+        }
+        else if (is_explicit && !has_explicit_pcb)
+        {
+            // Explicit PCB chosen by user overrides implicit PCB from a manifest or directory!
+            if (!PathsMatchEquivalent(result.pcb_entry, p))
+            {
+                result.auxiliary_files.push_back(result.pcb_entry);
+            }
+            result.pcb_entry = p;
+            has_pcb = true;
+            has_explicit_pcb = true;
+        }
+        else if (!PathsMatchEquivalent(result.pcb_entry, p))
+        {
+            result.auxiliary_files.push_back(p);
         }
     };
 
@@ -2671,6 +3910,7 @@ DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem:
 
     int best_score = -1;
     DesignFormat chosen = DesignFormat::Unknown;
+    std::vector<std::filesystem::path> explicit_sch_inputs;
 
     for (const auto& p : unique_paths)
     {
@@ -2683,13 +3923,22 @@ DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem:
         if (std::filesystem::is_directory(p, ec))
         {
             const auto sub = DiscoverImportSource(p);
-            for (const auto& s : sub.schematic_files) pushSch(s);
-            if (result.pcb_entry.empty() && !sub.pcb_entry.empty())
+            for (const auto& s : sub.schematic_files)
             {
-                result.pcb_entry = sub.pcb_entry;
-                has_pcb = true;
+                if (!has_explicit_single_sch || IsMultiSheetSeparateFilesFormat(sub.primary_format))
+                {
+                    pushSch(s);
+                }
+            }
+            if (!sub.pcb_entry.empty())
+            {
+                setPcbEntry(sub.pcb_entry, false);
             }
             for (const auto& l : sub.library_files) pushLib(l);
+            if (!sub.altium_project_file.empty() && result.altium_project_file.empty())
+                result.altium_project_file = sub.altium_project_file;
+            if (!sub.project_manifest_file.empty() && result.project_manifest_file.empty())
+                result.project_manifest_file = sub.project_manifest_file;
             if (sub.primary_format == DesignFormat::OrCadSchematic && !sub.schematic_entry.empty())
                 has_orcad_sch = true;
             if (!sub.pcb_entry.empty() &&
@@ -2729,45 +3978,33 @@ DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem:
             has_allegro_pcb = true;
         }
 
-        if (det.format == DesignFormat::Altium && det.role == ArtifactRole::ProjectBundle)
+        if (det.role == ArtifactRole::Schematic)
         {
-            if (result.altium_project_file.empty())
+            explicit_sch_inputs.push_back(p);
+            if (!IsMultiSheetSeparateFilesFormat(det.format))
             {
-                result.altium_project_file = p;
-            }
-            std::vector<std::filesystem::path> declared_docs;
-            ParseAltiumPrjPcb(p, declared_docs, result.warnings);
-            for (const auto& doc : declared_docs)
-            {
-                const auto doc_det = DetectFormatFromFile(doc);
-                if (!doc_det.magic_confirmed || doc_det.format != DesignFormat::Altium)
+                if (!has_explicit_single_sch)
                 {
-                    continue;
+                    // Explicit single-container schematic overrides any implicit manifest schematic
+                    result.schematic_entry = p;
+                    result.schematic_files.clear();
+                    seen_sch.clear();
+                    pushSch(p);
+                    has_explicit_single_sch = true;
                 }
-                if (doc_det.role == ArtifactRole::Schematic) pushSch(doc);
-                else if (doc_det.role == ArtifactRole::Pcb && result.pcb_entry.empty())
+                else
                 {
-                    result.pcb_entry = doc;
-                    has_pcb = true;
+                    result.auxiliary_files.push_back(p);
                 }
-                else if (doc_det.role == ArtifactRole::Library) pushLib(doc);
-            }
-        }
-        else if (det.role == ArtifactRole::Schematic)
-        {
-            pushSch(p);
-        }
-        else if (det.role == ArtifactRole::Pcb)
-        {
-            if (result.pcb_entry.empty())
-            {
-                result.pcb_entry = p;
-                has_pcb = true;
             }
             else
             {
-                result.auxiliary_files.push_back(p);
+                pushSch(p);
             }
+        }
+        else if (det.role == ArtifactRole::Pcb)
+        {
+            setPcbEntry(p, true);
         }
         else if (det.role == ArtifactRole::Library)
         {
@@ -2776,35 +4013,75 @@ DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem:
         else if (det.role == ArtifactRole::ProjectBundle)
         {
             const auto single = DiscoverImportSource(p);
-            for (const auto& s : single.schematic_files) pushSch(s);
-            if (result.pcb_entry.empty() && !single.pcb_entry.empty())
+            if (!single.altium_project_file.empty() && result.altium_project_file.empty())
+                result.altium_project_file = single.altium_project_file;
+            if (!single.project_manifest_file.empty() && result.project_manifest_file.empty())
+                result.project_manifest_file = single.project_manifest_file;
+            for (const auto& w : single.warnings)
+                result.warnings.push_back(w);
+            for (const auto& s : single.schematic_files)
             {
-                result.pcb_entry = single.pcb_entry;
-                has_pcb = true;
+                if (!has_explicit_single_sch || IsMultiSheetSeparateFilesFormat(single.primary_format))
+                {
+                    pushSch(s);
+                }
             }
+            if (!single.pcb_entry.empty())
+            {
+                setPcbEntry(single.pcb_entry, false);
+                if (DetectFormatFromFile(single.pcb_entry).format == DesignFormat::CadenceAllegro)
+                    has_allegro_pcb = true;
+            }
+            if (single.primary_format == DesignFormat::OrCadSchematic && !single.schematic_entry.empty())
+                has_orcad_sch = true;
             for (const auto& l : single.library_files) pushLib(l);
         }
 
-        // Harvest immediate-directory same-family libraries (.olb/.SchLib/.PcbLib/.dra/.pad/.lbr)
-        const std::filesystem::path parent_dir = p.parent_path();
-        if (!parent_dir.empty() && !IsUnsafeBroadDirectory(parent_dir))
+        // Harvest same-family libraries in immediate & dedicated sibling Lib directories
+        const std::vector<std::filesystem::path> scoped_libs =
+            CollectScopedCompanionFiles(p.parent_path(), det.format, det.role, true);
+        for (const auto& lc : scoped_libs)
         {
-            std::error_code lec;
-            for (auto it = std::filesystem::directory_iterator(parent_dir, lec);
-                 !lec && it != std::filesystem::directory_iterator();
-                 it.increment(lec))
+            if (PathsMatchEquivalent(lc, p))
             {
-                if (!it->is_regular_file(lec) || PathsMatchEquivalent(it->path(), p))
-                {
-                    continue;
-                }
-                const auto ldet = DetectFormatFromFile(it->path());
-                if (ldet.magic_confirmed && ldet.role == ArtifactRole::Library &&
-                    IsSameDesignFamily(det.format, ldet.format))
-                {
-                    pushLib(it->path());
-                }
+                continue;
             }
+            const auto ldet = DetectFormatFromFile(lc);
+            if (ldet.magic_confirmed && ldet.role == ArtifactRole::Library &&
+                IsSameDesignFamily(det.format, ldet.format))
+            {
+                pushLib(lc);
+            }
+        }
+    }
+
+    // If user paired 1 Altium .SchDoc + 1 explicit .PcbDoc (e.g. Combined Import Dialog),
+    // promote peer .SchDoc sheets from the project while preserving the explicit .PcbDoc override!
+    if (chosen == DesignFormat::Altium && explicit_sch_inputs.size() == 1 && has_explicit_pcb)
+    {
+        const auto expanded = DiscoverImportSource(explicit_sch_inputs.front());
+        if (!expanded.altium_project_file.empty() && result.altium_project_file.empty())
+            result.altium_project_file = expanded.altium_project_file;
+        if (!expanded.project_manifest_file.empty() && result.project_manifest_file.empty())
+            result.project_manifest_file = expanded.project_manifest_file;
+        for (const auto& s : expanded.schematic_files)
+        {
+            pushSch(s);
+        }
+        for (const auto& l : expanded.library_files)
+        {
+            pushLib(l);
+        }
+    }
+
+    // If user Ctrl-selected multiple .SchDoc sheets (or EasyEDA Std .json sheets) without selecting a PCB,
+    // auto-pair the cross-directory companion PCB!
+    if (!has_pcb && !explicit_sch_inputs.empty() && IsMultiSheetSeparateFilesFormat(chosen))
+    {
+        const auto pcb_cands = FindCompanionCandidates(explicit_sch_inputs.front(), ArtifactRole::Pcb);
+        if (!pcb_cands.empty() && (!pcb_cands.front().is_backup_or_autosave || pcb_cands.size() == 1))
+        {
+            setPcbEntry(pcb_cands.front().path, false);
         }
     }
 
@@ -2812,6 +4089,17 @@ DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem:
     {
         result.warnings.push_back("No supported EDA schematic, PCB, or project files discovered.");
         return result;
+    }
+
+    if (!result.pcb_entry.empty() &&
+        DetectFormatFromFile(result.pcb_entry).format == DesignFormat::CadenceAllegro)
+    {
+        has_allegro_pcb = true;
+    }
+    if (!result.schematic_entry.empty() &&
+        DetectFormatFromFile(result.schematic_entry).format == DesignFormat::OrCadSchematic)
+    {
+        has_orcad_sch = true;
     }
 
     if (has_orcad_sch && has_allegro_pcb)
@@ -2828,6 +4116,10 @@ DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem:
     if (!result.altium_project_file.empty())
     {
         result.root_source = result.altium_project_file;
+    }
+    else if (!result.project_manifest_file.empty())
+    {
+        result.root_source = result.project_manifest_file;
     }
     else if (has_sch)
     {
@@ -2872,14 +4164,69 @@ std::vector<CompanionCandidate> FindCompanionCandidates(
         anchor_det.magic_confirmed ? anchor_det.role : ArtifactRole::Unknown,
         !is_dir);
 
+    // Honor .PrjPcb / .opj / .epf declared companion paths first!
+    std::unordered_set<std::string> manifest_declared_keys;
+    std::vector<std::filesystem::path> manifest_declared_paths;
+    auto collectFromManifest = [&](const std::filesystem::path& mpath, const FormatDetectionResult& mdet)
+    {
+        ManifestResolutionReport rep;
+        std::vector<std::string> dummy_warnings;
+        if (mdet.format == DesignFormat::Altium)
+            ParseAltiumPrjPcbReport(mpath, rep, dummy_warnings);
+        else if (mdet.format == DesignFormat::OrCadSchematic)
+            ParseOrCadOpjReport(mpath, rep, dummy_warnings);
+        else if (mdet.format == DesignFormat::EagleXml)
+            ParseEagleEpfReport(mpath, rep, dummy_warnings);
+
+        const bool relevant =
+            is_dir || PathsMatchEquivalent(mpath, anchor_path) ||
+            std::any_of(rep.resolved_docs.begin(), rep.resolved_docs.end(),
+                        [&](const auto& d) { return PathsMatchEquivalent(d, anchor_path); }) ||
+            (IsDedicatedEdaSubdirName(anchor_dir) &&
+             PathsMatchEquivalent(mpath.parent_path(), StripTrailingSeparator(anchor_dir).parent_path()));
+        if (!relevant)
+        {
+            return;
+        }
+        for (const auto& doc : rep.resolved_docs)
+        {
+            if (manifest_declared_keys.insert(CanonicalPathKey(doc)).second)
+            {
+                manifest_declared_paths.push_back(doc);
+            }
+        }
+    };
+
+    if (!is_dir && anchor_det.magic_confirmed && anchor_det.role == ArtifactRole::ProjectBundle)
+    {
+        collectFromManifest(anchor_path, anchor_det);
+    }
+    for (const auto& sp : scoped)
+    {
+        const std::string ext = ExtensionLower(PathToUtf8(sp));
+        if (ext == ".prjpcb" || ext == ".opj" || ext == ".epf")
+        {
+            const auto mdet = DetectFormatFromFile(sp);
+            if (mdet.magic_confirmed && mdet.role == ArtifactRole::ProjectBundle &&
+                (!anchor_det.magic_confirmed || anchor_det.format == DesignFormat::Unknown ||
+                 IsSameDesignFamily(anchor_det.format, mdet.format)))
+            {
+                collectFromManifest(sp, mdet);
+            }
+        }
+    }
+
+    std::vector<std::filesystem::path> candidate_pool = manifest_declared_paths;
+    candidate_pool.insert(candidate_pool.end(), scoped.begin(), scoped.end());
+
     std::unordered_set<std::string> seen;
-    for (const auto& cand_path : scoped)
+    for (const auto& cand_path : candidate_pool)
     {
         if (!is_dir && PathsMatchEquivalent(cand_path, anchor_path))
         {
             continue;
         }
-        if (!seen.insert(NormalizedPathKey(cand_path)).second)
+        if (!seen.insert(CanonicalPathKey(cand_path)).second)
         {
             continue;
         }
@@ -2910,9 +4257,12 @@ std::vector<CompanionCandidate> FindCompanionCandidates(
 
     std::sort(out.begin(), out.end(), [&](const CompanionCandidate& a, const CompanionCandidate& b)
     {
-        if (a.same_stem != b.same_stem) return a.same_stem > b.same_stem;
+        const bool ma = manifest_declared_keys.contains(CanonicalPathKey(a.path));
+        const bool mb = manifest_declared_keys.contains(CanonicalPathKey(b.path));
+        if (ma != mb) return ma > mb;
         if (a.is_backup_or_autosave != b.is_backup_or_autosave)
             return a.is_backup_or_autosave < b.is_backup_or_autosave;
+        if (a.same_stem != b.same_stem) return a.same_stem > b.same_stem;
         if (!is_dir)
         {
             const std::size_t pa = SharedStemPrefixLen(a.path, anchor_path);

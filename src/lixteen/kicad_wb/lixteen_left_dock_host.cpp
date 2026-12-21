@@ -625,6 +625,11 @@ void LIXTEEN_LEFT_DOCK_HOST::syncVisiblePages()
             const bool showThis = (!builtInActive && i == m_activeExtraIdx &&
                                    IsExtraTabVisibleInScope(m_extraTabs[static_cast<size_t>(i)].key));
             w->Show(showThis);
+            if (showThis)
+            {
+                w->Layout();
+                w->Refresh(false);
+            }
         }
     }
     if (m_tabStrip)
@@ -732,9 +737,10 @@ void LIXTEEN_LEFT_DOCK_HOST::SetActiveTab(LeftDockTab aTab, bool aNotify)
     {
         m_builtInVisible[tabIdx] = true;
     }
-    const bool changed = (m_activeTab != aTab) || (m_activeExtraIdx >= 0);
-    m_activeTab        = aTab;
-    m_activeExtraIdx   = -1;
+    const int  prevExtraIdx = m_activeExtraIdx;
+    const bool changed      = (m_activeTab != aTab) || (m_activeExtraIdx >= 0);
+    m_activeTab             = aTab;
+    m_activeExtraIdx        = -1;
 
     syncVisiblePages();
 
@@ -742,7 +748,7 @@ void LIXTEEN_LEFT_DOCK_HOST::SetActiveTab(LeftDockTab aTab, bool aNotify)
     {
         m_onTabChanged(aTab);
     }
-    if (changed && aNotify && m_onExtraTabChanged)
+    if (prevExtraIdx >= 0 && aNotify && m_onExtraTabChanged)
     {
         m_onExtraTabChanged(std::string());
     }

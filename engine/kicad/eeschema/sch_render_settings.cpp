@@ -53,6 +53,7 @@ SCH_RENDER_SETTINGS::SCH_RENDER_SETTINGS() :
         m_Transform()
 {
     SetDefaultPenWidth( DEFAULT_LINE_WIDTH_MILS * schIUScale.IU_PER_MILS );
+    m_drawingSheetLineWidth = static_cast<float>( schIUScale.mmToIU( 0.16 ) );
     SetDashLengthRatio( 12 );       // From ISO 128-2
     SetGapLengthRatio( 3 );         // From ISO 128-2
 

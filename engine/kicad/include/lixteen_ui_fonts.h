@@ -57,6 +57,9 @@ KICOMMON_API double                LixteenGetFontRoleDeltaPt( LIXTEEN_FONT_ROLE 
 KICOMMON_API wxFontWeight          LixteenGetFontRoleDefaultWeight( LIXTEEN_FONT_ROLE aRole );
 KICOMMON_API wxFont                LixteenMakeUiFont( wxFontWeight aWeight  = wxFONTWEIGHT_NORMAL,
                                                       double       aDeltaPt = 0.0 );
+KICOMMON_API wxFont                LixteenMakeUiFontForBasePt( double       aBasePt,
+                                                               wxFontWeight aWeight  = wxFONTWEIGHT_NORMAL,
+                                                               double       aDeltaPt = 0.0 );
 KICOMMON_API wxFont                LixteenScaleFontForMemoryDC( const wxWindow* aWin,
                                                                 const wxDC&     aMemDc,
                                                                 const wxFont&   aFont );

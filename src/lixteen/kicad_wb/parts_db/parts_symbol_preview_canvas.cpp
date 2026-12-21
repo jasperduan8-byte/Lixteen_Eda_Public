@@ -15,9 +15,11 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace lixteen::wb
@@ -633,11 +635,102 @@ bool TryParseKiCadSymFileForPreview(const std::string&      aSymLibPathUtf8,
                                     RealKiCadSymbolGeom&    aOutGeom)
 {
     if (aSymLibPathUtf8.empty() || aTargetSymName.empty()) return false;
-    std::ifstream ifs(std::filesystem::u8path(aSymLibPathUtf8), std::ios::binary);
-    if (!ifs.is_open()) return false;
-    const std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-    if (content.empty()) return false;
-    return ParseKiCadSymBlockFromContent(content, aTargetSymName, aOutSpec, aOutGeom, 0);
+
+    std::error_code ec;
+    const auto      symPath    = std::filesystem::u8path(aSymLibPathUtf8);
+    const auto      fSize      = std::filesystem::file_size(symPath, ec);
+    if (ec || fSize == 0) return false;
+    const auto      fMtime     = std::filesystem::last_write_time(symPath, ec);
+    const auto      mtimeTicks = (!ec) ? static_cast<std::int64_t>(fMtime.time_since_epoch().count()) : 0;
+
+    struct ParsedSymCacheEntry
+    {
+        std::uint64_t          sizeBytes  = 0;
+        std::int64_t           mtimeTicks = 0;
+        bool                   ok         = false;
+        agent::SynthSymbolSpec spec;
+        RealKiCadSymbolGeom    geom;
+    };
+    struct SymFileCacheEntry
+    {
+        std::string   path;
+        std::uint64_t sizeBytes  = 0;
+        std::int64_t  mtimeTicks = 0;
+        std::string   content;
+    };
+    static std::mutex                                              s_symCacheMutex;
+    static std::unordered_map<std::string, ParsedSymCacheEntry>    s_parsedSymCache;
+    static std::vector<SymFileCacheEntry>                          s_fileContentCache;
+
+    const std::string cacheKey = aSymLibPathUtf8 + "|" + aTargetSymName;
+    {
+        std::lock_guard<std::mutex> lk(s_symCacheMutex);
+        if (auto it = s_parsedSymCache.find(cacheKey);
+            it != s_parsedSymCache.end() &&
+            it->second.sizeBytes == static_cast<std::uint64_t>(fSize) &&
+            it->second.mtimeTicks == mtimeTicks)
+        {
+            if (it->second.ok)
+            {
+                aOutSpec = it->second.spec;
+                aOutGeom = it->second.geom;
+            }
+            return it->second.ok;
+        }
+    }
+
+    std::string content;
+    {
+        std::lock_guard<std::mutex> lk(s_symCacheMutex);
+        for (const auto& fc : s_fileContentCache)
+        {
+            if (fc.path == aSymLibPathUtf8 &&
+                fc.sizeBytes == static_cast<std::uint64_t>(fSize) &&
+                fc.mtimeTicks == mtimeTicks)
+            {
+                content = fc.content;
+                break;
+            }
+        }
+    }
+
+    if (content.empty())
+    {
+        std::ifstream ifs(symPath, std::ios::binary);
+        if (!ifs.is_open()) return false;
+        content.resize(static_cast<size_t>(fSize));
+        ifs.read(content.data(), static_cast<std::streamsize>(fSize));
+        const std::streamsize got = ifs.gcount();
+        if (got <= 0) return false;
+        content.resize(static_cast<size_t>(got));
+
+        // Cache up to 4 recently accessed .kicad_sym library files (<= 24 MB each) in RAM
+        if (content.size() <= 24u * 1024u * 1024u)
+        {
+            std::lock_guard<std::mutex> lk(s_symCacheMutex);
+            s_fileContentCache.erase(
+                std::remove_if(s_fileContentCache.begin(), s_fileContentCache.end(),
+                               [&](const SymFileCacheEntry& e) { return e.path == aSymLibPathUtf8; }),
+                s_fileContentCache.end());
+            if (s_fileContentCache.size() >= 4)
+            {
+                s_fileContentCache.erase(s_fileContentCache.begin());
+            }
+            s_fileContentCache.push_back(
+                {aSymLibPathUtf8, static_cast<std::uint64_t>(fSize), mtimeTicks, content});
+        }
+    }
+
+    const bool ok = ParseKiCadSymBlockFromContent(content, aTargetSymName, aOutSpec, aOutGeom, 0);
+    {
+        std::lock_guard<std::mutex> lk(s_symCacheMutex);
+        if (s_parsedSymCache.size() > 128)
+        {
+            s_parsedSymCache.clear();
+        }
+        s_parsedSymCache[cacheKey] = {static_cast<std::uint64_t>(fSize), mtimeTicks, ok, aOutSpec, aOutGeom};
+    }
+    return ok;
 }
 
 bool IsBuiltinStandardSymLibNick(std::string_view libNick)

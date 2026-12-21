@@ -34,6 +34,7 @@
 #include <gal/cairo/cairo_gal.h>
 #include <gal/cairo/cairo_compositor.h>
 #include <gal/definitions.h>
+#include <font/outline_font.h>
 #include <geometry/shape_poly_set.h>
 #include <math/vector2wx.h>
 #include <math/util.h> // for KiROUND
@@ -189,6 +190,74 @@ static double roundp( double x )
 }
 
 
+namespace
+{
+inline bool isAxisAlignedScreenSeg( const VECTOR2D& aA, const VECTOR2D& aB )
+{
+    return std::abs( aB.x - aA.x ) < 1e-3 || std::abs( aB.y - aA.y ) < 1e-3;
+}
+
+inline double snapScreenCoord( double aVal, bool aOddWidth )
+{
+    return aOddWidth ? ::roundp( aVal ) : std::floor( aVal + 0.5 );
+}
+
+// Axis-aware polyline vertex snapping: snaps horizontal/vertical wire & symbol-box segments
+// cleanly to pixel centers while keeping diagonal polyline vertices (such as zoomed-out 6-peak
+// IEEE resistor zig-zags, op-amp triangles, and 45-deg entries) at exact sub-pixel positions.
+inline VECTOR2D snapPolyScreenVertex( const VECTOR2D& aCur, const VECTOR2D* aPrev,
+                                      const VECTOR2D* aNext, bool aOddWidth, bool aSnapEnabled )
+{
+    if( !aSnapEnabled )
+        return aCur;
+
+    bool snapX = false;
+    bool snapY = false;
+
+    auto checkNeighbor = [&]( const VECTOR2D& aOther )
+    {
+        const double dx = std::abs( aOther.x - aCur.x );
+        const double dy = std::abs( aOther.y - aCur.y );
+        if( dx < 1e-3 && dy >= 1e-3 )
+            snapX = true;
+        if( dy < 1e-3 && dx >= 1e-3 )
+            snapY = true;
+    };
+
+    if( aPrev )
+        checkNeighbor( *aPrev );
+    if( aNext )
+        checkNeighbor( *aNext );
+
+    // At terminal endpoints of an axis-aligned segment, also snap the longitudinal endpoint.
+    if( !aPrev && aNext && isAxisAlignedScreenSeg( aCur, *aNext ) )
+    {
+        snapX = true;
+        snapY = true;
+    }
+    else if( !aNext && aPrev && isAxisAlignedScreenSeg( *aPrev, aCur ) )
+    {
+        snapX = true;
+        snapY = true;
+    }
+
+    return VECTOR2D( snapX ? snapScreenCoord( aCur.x, aOddWidth ) : aCur.x,
+                     snapY ? snapScreenCoord( aCur.y, aOddWidth ) : aCur.y );
+}
+
+inline double getCairoScreenDpiScale( const CAIRO_GAL_BASE* aGalBase )
+{
+    if( const auto* screenGal = dynamic_cast<const CAIRO_GAL*>( aGalBase ) )
+    {
+        return std::clamp( std::max<double>( screenGal->GetContentScaleFactor(),
+                                             screenGal->GetDPIScaleFactor() ),
+                           1.0, 2.25 );
+    }
+    return 1.0;
+}
+} // namespace
+
+
 const VECTOR2D CAIRO_GAL_BASE::roundp( const VECTOR2D& v )
 {
     if( m_lineWidthIsOdd )
@@ -202,8 +271,13 @@ void CAIRO_GAL_BASE::DrawLine( const VECTOR2D& aStartPoint, const VECTOR2D& aEnd
 {
     syncLineWidth();
 
-    VECTOR2D p0 = roundp( xform( aStartPoint ) );
-    VECTOR2D p1 = roundp( xform( aEndPoint ) );
+    VECTOR2D p0 = xform( aStartPoint );
+    VECTOR2D p1 = xform( aEndPoint );
+    if( isAxisAlignedScreenSeg( p0, p1 ) )
+    {
+        p0 = roundp( p0 );
+        p1 = roundp( p1 );
+    }
 
     cairo_move_to( m_currentContext, p0.x, p0.y );
     cairo_line_to( m_currentContext, p1.x, p1.y );
@@ -214,24 +288,15 @@ void CAIRO_GAL_BASE::DrawLine( const VECTOR2D& aStartPoint, const VECTOR2D& aEnd
 
 void CAIRO_GAL_BASE::syncLineWidth( bool aForceWidth, double aWidth )
 {
-    double w = floor( xform( aForceWidth ? aWidth : m_lineWidth ) + 0.5 );
+    const double rawW     = xform( aForceWidth ? aWidth : m_lineWidth );
+    const double dpiScale = getCairoScreenDpiScale( this );
+    const double minW     = std::max( 1.0, std::floor( dpiScale + 0.35 ) );
+    const double w        = std::max( minW, std::floor( rawW + 0.5 ) );
 
-    if( w <= 1.0 )
-    {
-        w = 1.0;
-        cairo_set_line_join( m_currentContext, CAIRO_LINE_JOIN_MITER );
-        cairo_set_line_cap( m_currentContext, CAIRO_LINE_CAP_BUTT );
-        cairo_set_line_width( m_currentContext, 1.0 );
-        m_lineWidthIsOdd = true;
-    }
-    else
-    {
-        cairo_set_line_join( m_currentContext, CAIRO_LINE_JOIN_ROUND );
-        cairo_set_line_cap( m_currentContext, CAIRO_LINE_CAP_ROUND );
-        cairo_set_line_width( m_currentContext, w );
-        m_lineWidthIsOdd = ( (int) w % 2 ) == 1;
-    }
-
+    cairo_set_line_join( m_currentContext, CAIRO_LINE_JOIN_ROUND );
+    cairo_set_line_cap( m_currentContext, CAIRO_LINE_CAP_ROUND );
+    cairo_set_line_width( m_currentContext, w );
+    m_lineWidthIsOdd    = ( static_cast<int>( w ) % 2 ) == 1;
     m_lineWidthInPixels = w;
 }
 
@@ -262,8 +327,13 @@ void CAIRO_GAL_BASE::DrawSegment( const VECTOR2D& aStartPoint, const VECTOR2D& a
     {
         syncLineWidth( true, aWidth );
 
-        VECTOR2D p0 = roundp( xform( aStartPoint ) );
-        VECTOR2D p1 = roundp( xform( aEndPoint ) );
+        VECTOR2D p0 = xform( aStartPoint );
+        VECTOR2D p1 = xform( aEndPoint );
+        if( isAxisAlignedScreenSeg( p0, p1 ) )
+        {
+            p0 = roundp( p0 );
+            p1 = roundp( p1 );
+        }
 
         cairo_move_to( m_currentContext, p0.x, p0.y );
         cairo_line_to( m_currentContext, p1.x, p1.y );
@@ -869,8 +939,9 @@ void CAIRO_GAL_BASE::DrawGroup( int aGroupNumber )
 
         case CMD_SET_LINE_WIDTH:
         {
-            // Make lines appear at least 1 pixel wide, no matter of zoom
-            double x = 1.0, y = 1.0;
+            // Make lines appear at least minDevicePx wide on HiDPI screens, no matter of zoom
+            const double minPx = std::max( 1.0, std::floor( getCairoScreenDpiScale( this ) + 0.35 ) );
+            double       x = minPx, y = minPx;
             cairo_device_to_user_distance( m_currentContext, &x, &y );
             double minWidth = std::min( fabs( x ), fabs( y ) );
             cairo_set_line_width( m_currentContext,
@@ -1242,20 +1313,26 @@ void CAIRO_GAL_BASE::drawPoly( const std::deque<VECTOR2D>& aPointList )
     if( aPointList.size() <= 1 )
         return;
 
-    // Iterate over the point list and draw the segments
-    std::deque<VECTOR2D>::const_iterator it = aPointList.begin();
-
     syncLineWidth();
 
-    const VECTOR2D p = roundp( xform( it->x, it->y ) );
+    const size_t n           = aPointList.size();
+    const bool   snapEnabled = m_isStrokeEnabled;
 
-    cairo_move_to( m_currentContext, p.x, p.y );
+    thread_local std::vector<VECTOR2D> s_screenPts;
+    s_screenPts.resize( n );
+    for( size_t i = 0; i < n; ++i )
+        s_screenPts[i] = xform( aPointList[i].x, aPointList[i].y );
 
-    for( ++it; it != aPointList.end(); ++it )
+    const VECTOR2D p0 = snapPolyScreenVertex( s_screenPts[0], nullptr, &s_screenPts[1],
+                                              m_lineWidthIsOdd, snapEnabled );
+    cairo_move_to( m_currentContext, p0.x, p0.y );
+
+    for( size_t i = 1; i < n; ++i )
     {
-        const VECTOR2D p2 = roundp( xform( it->x, it->y ) );
-
-        cairo_line_to( m_currentContext, p2.x, p2.y );
+        const VECTOR2D* nextPtr = ( i + 1 < n ) ? &s_screenPts[i + 1] : nullptr;
+        const VECTOR2D  pi      = snapPolyScreenVertex( s_screenPts[i], &s_screenPts[i - 1],
+                                                        nextPtr, m_lineWidthIsOdd, snapEnabled );
+        cairo_line_to( m_currentContext, pi.x, pi.y );
     }
 
     flushPath();
@@ -1268,20 +1345,26 @@ void CAIRO_GAL_BASE::drawPoly( const std::vector<VECTOR2D>& aPointList )
     if( aPointList.size() <= 1 )
         return;
 
-    // Iterate over the point list and draw the segments
-    std::vector<VECTOR2D>::const_iterator it = aPointList.begin();
-
     syncLineWidth();
 
-    const VECTOR2D p = roundp( xform( it->x, it->y ) );
+    const size_t n           = aPointList.size();
+    const bool   snapEnabled = m_isStrokeEnabled;
 
-    cairo_move_to( m_currentContext, p.x, p.y );
+    thread_local std::vector<VECTOR2D> s_screenPts;
+    s_screenPts.resize( n );
+    for( size_t i = 0; i < n; ++i )
+        s_screenPts[i] = xform( aPointList[i].x, aPointList[i].y );
 
-    for( ++it; it != aPointList.end(); ++it )
+    const VECTOR2D p0 = snapPolyScreenVertex( s_screenPts[0], nullptr, &s_screenPts[1],
+                                              m_lineWidthIsOdd, snapEnabled );
+    cairo_move_to( m_currentContext, p0.x, p0.y );
+
+    for( size_t i = 1; i < n; ++i )
     {
-        const VECTOR2D p2 = roundp( xform( it->x, it->y ) );
-
-        cairo_line_to( m_currentContext, p2.x, p2.y );
+        const VECTOR2D* nextPtr = ( i + 1 < n ) ? &s_screenPts[i + 1] : nullptr;
+        const VECTOR2D  pi      = snapPolyScreenVertex( s_screenPts[i], &s_screenPts[i - 1],
+                                                        nextPtr, m_lineWidthIsOdd, snapEnabled );
+        cairo_line_to( m_currentContext, pi.x, pi.y );
     }
 
     flushPath();
@@ -1294,19 +1377,26 @@ void CAIRO_GAL_BASE::drawPoly( const VECTOR2D aPointList[], int aListSize )
     if( aListSize <= 1 )
         return;
 
-    // Iterate over the point list and draw the segments
-    const VECTOR2D* ptr = aPointList;
-
     syncLineWidth();
 
-    const VECTOR2D p = roundp( xform( ptr->x, ptr->y ) );
-    cairo_move_to( m_currentContext, p.x, p.y );
+    const size_t n           = static_cast<size_t>( aListSize );
+    const bool   snapEnabled = m_isStrokeEnabled;
 
-    for( int i = 1; i < aListSize; ++i )
+    thread_local std::vector<VECTOR2D> s_screenPts;
+    s_screenPts.resize( n );
+    for( size_t i = 0; i < n; ++i )
+        s_screenPts[i] = xform( aPointList[i].x, aPointList[i].y );
+
+    const VECTOR2D p0 = snapPolyScreenVertex( s_screenPts[0], nullptr, &s_screenPts[1],
+                                              m_lineWidthIsOdd, snapEnabled );
+    cairo_move_to( m_currentContext, p0.x, p0.y );
+
+    for( size_t i = 1; i < n; ++i )
     {
-        ++ptr;
-        const VECTOR2D p2 = roundp( xform( ptr->x, ptr->y ) );
-        cairo_line_to( m_currentContext, p2.x, p2.y );
+        const VECTOR2D* nextPtr = ( i + 1 < n ) ? &s_screenPts[i + 1] : nullptr;
+        const VECTOR2D  pi      = snapPolyScreenVertex( s_screenPts[i], &s_screenPts[i - 1],
+                                                        nextPtr, m_lineWidthIsOdd, snapEnabled );
+        cairo_line_to( m_currentContext, pi.x, pi.y );
     }
 
     flushPath();
@@ -1321,20 +1411,31 @@ void CAIRO_GAL_BASE::drawPoly( const SHAPE_LINE_CHAIN& aLineChain )
 
     syncLineWidth();
 
-    auto numPoints = aLineChain.PointCount();
-
+    int numPoints = aLineChain.PointCount();
     if( aLineChain.IsClosed() )
         numPoints += 1;
 
-    const VECTOR2I start = aLineChain.CPoint( 0 );
-    const VECTOR2D p = roundp( xform( start.x, start.y ) );
-    cairo_move_to( m_currentContext, p.x, p.y );
+    const size_t n           = static_cast<size_t>( numPoints );
+    const bool   snapEnabled = m_isStrokeEnabled;
 
-    for( int i = 1; i < numPoints; ++i )
+    thread_local std::vector<VECTOR2D> s_screenPts;
+    s_screenPts.resize( n );
+    for( int i = 0; i < numPoints; ++i )
     {
         const VECTOR2I& pw = aLineChain.CPoint( i );
-        const VECTOR2D  ps = roundp( xform( pw.x, pw.y ) );
-        cairo_line_to( m_currentContext, ps.x, ps.y );
+        s_screenPts[static_cast<size_t>( i )] = xform( pw.x, pw.y );
+    }
+
+    const VECTOR2D p0 = snapPolyScreenVertex( s_screenPts[0], nullptr, &s_screenPts[1],
+                                              m_lineWidthIsOdd, snapEnabled );
+    cairo_move_to( m_currentContext, p0.x, p0.y );
+
+    for( size_t i = 1; i < n; ++i )
+    {
+        const VECTOR2D* nextPtr = ( i + 1 < n ) ? &s_screenPts[i + 1] : nullptr;
+        const VECTOR2D  pi      = snapPolyScreenVertex( s_screenPts[i], &s_screenPts[i - 1],
+                                                        nextPtr, m_lineWidthIsOdd, snapEnabled );
+        cairo_line_to( m_currentContext, pi.x, pi.y );
     }
 
     flushPath();
@@ -1893,42 +1994,161 @@ void CAIRO_GAL_BASE::DrawGlyph( const KIFONT::GLYPH& aGlyph, int aNth, int aTota
 
         if( aNth == 0 )
         {
-            cairo_close_path( m_currentContext );
-            flushPath();
-
+            storePath();
             cairo_new_path( m_currentContext );
-            SetIsFill( true );
-            SetIsStroke( false );
         }
 
-        // eventually glyphs should not be drawn as polygons at all,
-        // but as bitmaps with antialiasing, this is just a stopgap measure
-        // of getting some form of outline font display
+        // Screen-space FreeType bytecode-hinted A8 bitmap fast-path ONLY on interactive screen
+        // CAIRO_GAL (never on CAIRO_PRINT_GAL / PDF / SVG / grouped replay paths).
+        const bool isInteractiveScreen =
+                ( dynamic_cast<const CAIRO_GAL*>( this ) != nullptr ) && !m_isGrouping
+                && m_currentContext
+                && ( cairo_surface_get_type( cairo_get_target( m_currentContext ) )
+                     == CAIRO_SURFACE_TYPE_IMAGE );
 
+        if( isInteractiveScreen )
+        {
+            const double axisSkew = std::abs( m_currentWorld2Screen.xy )
+                                    + std::abs( m_currentWorld2Screen.yx );
+            const double scaleX   = std::hypot( m_currentWorld2Screen.xx, m_currentWorld2Screen.yx );
+            const double scaleY   = std::hypot( m_currentWorld2Screen.xy, m_currentWorld2Screen.yy );
+            const bool   orthoW2S = ( axisSkew < 1e-6 * std::max( scaleX, scaleY ) )
+                                    || ( ( std::abs( m_currentWorld2Screen.xx )
+                                           + std::abs( m_currentWorld2Screen.yy ) )
+                                         < 1e-6 * std::max( scaleX, scaleY ) );
+
+            KIFONT::HintedGlyphQuadDesc desc;
+            if( orthoW2S && scaleY > 0.0
+                && KIFONT::OUTLINE_FONT::LookupOutlineGlyphMeta( &glyph, desc ) )
+            {
+                const double capPx = desc.worldCapH * scaleY;
+                if( capPx >= 3.0 && capPx <= 32.0 )
+                {
+                    const int emPxW = std::clamp( KiROUND( desc.worldEmW * scaleX ), 3, 64 );
+                    const int emPxH = std::clamp( KiROUND( desc.worldEmH * scaleY ), 3, 64 );
+
+                    if( const KIFONT::HintedGlyphBitmap* bmp =
+                                desc.font->GetHintedGlyph( desc.glyphIndex, emPxW, emPxH,
+                                                           desc.supersub ) )
+                    {
+                        if( bmp->width > 0 && bmp->height > 0 && !bmp->alpha.empty() )
+                        {
+                            const double ux = desc.mirrored ? -1.0 : 1.0;
+                            VECTOR2D     wDirX( ux, 0.0 );
+                            VECTOR2D     wDirY( 0.0, 1.0 );
+                            if( desc.rotQuarter == 1 )
+                            {
+                                wDirX = VECTOR2D( 0.0, -ux );
+                                wDirY = VECTOR2D( 1.0, 0.0 );
+                            }
+                            else if( desc.rotQuarter == 2 )
+                            {
+                                wDirX = VECTOR2D( -ux, 0.0 );
+                                wDirY = VECTOR2D( 0.0, -1.0 );
+                            }
+                            else if( desc.rotQuarter == 3 )
+                            {
+                                wDirX = VECTOR2D( 0.0, ux );
+                                wDirY = VECTOR2D( -1.0, 0.0 );
+                            }
+
+                            auto snapAxisUnit = []( double dx, double dy ) -> VECTOR2D
+                            {
+                                if( std::abs( dx ) >= std::abs( dy ) )
+                                    return VECTOR2D( dx >= 0.0 ? 1.0 : -1.0, 0.0 );
+                                return VECTOR2D( 0.0, dy >= 0.0 ? 1.0 : -1.0 );
+                            };
+
+                            const VECTOR2D eX = snapAxisUnit(
+                                    m_currentWorld2Screen.xx * wDirX.x
+                                            + m_currentWorld2Screen.xy * wDirX.y,
+                                    m_currentWorld2Screen.yx * wDirX.x
+                                            + m_currentWorld2Screen.yy * wDirX.y );
+                            const VECTOR2D eY = snapAxisUnit(
+                                    m_currentWorld2Screen.xx * wDirY.x
+                                            + m_currentWorld2Screen.xy * wDirY.y,
+                                    m_currentWorld2Screen.yx * wDirY.x
+                                            + m_currentWorld2Screen.yy * wDirY.y );
+
+                            const VECTOR2D anchorScreen =
+                                    xform( desc.worldAnchorX, desc.worldAnchorY );
+                            const VECTOR2D snapAnchor( std::floor( anchorScreen.x + 0.5 ),
+                                                       std::floor( anchorScreen.y + 0.5 ) );
+                            const VECTOR2D originPx =
+                                    snapAnchor + eX * static_cast<double>( bmp->bearingX )
+                                    - eY * static_cast<double>( bmp->bearingY );
+
+                            cairo_surface_t* a8Surf = cairo_image_surface_create_for_data(
+                                    const_cast<unsigned char*>( bmp->alpha.data() ),
+                                    CAIRO_FORMAT_A8, bmp->width, bmp->height, bmp->stride );
+
+                            if( cairo_surface_status( a8Surf ) == CAIRO_STATUS_SUCCESS )
+                            {
+                                cairo_save( m_currentContext );
+                                cairo_matrix_t maskMat;
+                                cairo_matrix_init( &maskMat, eX.x, eX.y, eY.x, eY.y, originPx.x,
+                                                   originPx.y );
+                                cairo_set_matrix( m_currentContext, &maskMat );
+                                cairo_set_source_rgba( m_currentContext, m_fillColor.r,
+                                                       m_fillColor.g, m_fillColor.b,
+                                                       m_fillColor.a );
+
+                                cairo_pattern_t* maskPat =
+                                        cairo_pattern_create_for_surface( a8Surf );
+                                cairo_pattern_set_filter( maskPat, CAIRO_FILTER_NEAREST );
+                                cairo_mask( m_currentContext, maskPat );
+                                cairo_pattern_destroy( maskPat );
+                                cairo_restore( m_currentContext );
+                            }
+
+                            cairo_surface_destroy( a8Surf );
+                        }
+
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Vector fallback (> 32 px zoomed-in glyphs, arbitrary rotation angles, grouped paths,
+        // and CAIRO_PRINT_GAL PDF/SVG exports): never half-pixel snap filled triangle vertices,
+        // and accumulate all triangles of the glyph before a single analytic cairo_fill().
+        cairo_new_path( m_currentContext );
         glyph.Triangulate(
                 [&]( const VECTOR2D& aVertex1, const VECTOR2D& aVertex2, const VECTOR2D& aVertex3 )
                 {
-                    syncLineWidth();
-
-                    const VECTOR2D p0 = roundp( xform( aVertex1 ) );
-                    const VECTOR2D p1 = roundp( xform( aVertex2 ) );
-                    const VECTOR2D p2 = roundp( xform( aVertex3 ) );
+                    const VECTOR2D p0 = xform( aVertex1 );
+                    const VECTOR2D p1 = xform( aVertex2 );
+                    const VECTOR2D p2 = xform( aVertex3 );
 
                     cairo_move_to( m_currentContext, p0.x, p0.y );
                     cairo_line_to( m_currentContext, p1.x, p1.y );
                     cairo_line_to( m_currentContext, p2.x, p2.y );
                     cairo_close_path( m_currentContext );
-                    cairo_set_fill_rule( m_currentContext, CAIRO_FILL_RULE_EVEN_ODD );
-                    flushPath();
-                    cairo_fill( m_currentContext );
                 } );
 
-        if( aNth == aTotal - 1 )
+        const cairo_fill_rule_t prevFillRule = cairo_get_fill_rule( m_currentContext );
+        cairo_set_fill_rule( m_currentContext, CAIRO_FILL_RULE_EVEN_ODD );
+
+        if( m_isGrouping )
         {
-            flushPath();
-            SetIsFill( false );
-            SetIsStroke( true );
-            m_isElementAdded = true;
+            const bool prevFill   = m_isFillEnabled;
+            const bool prevStroke = m_isStrokeEnabled;
+            m_isFillEnabled       = true;
+            m_isStrokeEnabled     = false;
+            m_isElementAdded      = true;
+            storePath();
+            m_isFillEnabled   = prevFill;
+            m_isStrokeEnabled = prevStroke;
         }
+        else
+        {
+            cairo_set_source_rgba( m_currentContext, m_fillColor.r, m_fillColor.g, m_fillColor.b,
+                                   m_fillColor.a );
+            cairo_fill( m_currentContext );
+            m_isElementAdded = false;
+        }
+
+        cairo_set_fill_rule( m_currentContext, prevFillRule );
     }
 }

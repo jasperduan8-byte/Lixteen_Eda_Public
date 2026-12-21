@@ -14,6 +14,8 @@ void LIXTEEN_PARTS_DB_DIALOG::SetFootprintFilter(const std::string& aMount,
                                                  double             aPitchMm,
                                                  const std::string& aQuery)
 {
+    m_pendingSearchMask &= ~1u;
+    if (m_pendingSearchMask == 0) m_searchDebounceTimer.Stop();
     m_fpMount   = aMount;
     m_fpFamily  = aFamily;
     m_fpPinMin  = aPinBucketMin;
@@ -30,11 +32,14 @@ void LIXTEEN_PARTS_DB_DIALOG::SetPartFilter(const std::string& aCategory,
                                             bool               aBasicOnly,
                                             const std::string& aQuery)
 {
-    m_partCategory  = aCategory;
-    m_partBasicOnly = aBasicOnly;
-    m_partSourceMode = aBasicOnly ? 1 : 0;
-    m_partFavOnly   = false;
-    m_partQuery     = aQuery;
+    m_pendingSearchMask &= ~2u;
+    if (m_pendingSearchMask == 0) m_searchDebounceTimer.Stop();
+    m_partsTabPopulated = true;
+    m_partCategory      = aCategory;
+    m_partBasicOnly     = aBasicOnly;
+    m_partSourceMode    = aBasicOnly ? 1 : 0;
+    m_partFavOnly       = false;
+    m_partQuery         = aQuery;
     m_partPackageFilter.clear();
     m_partValueFilter.clear();
     m_partVinFilter.clear();
@@ -60,12 +65,22 @@ void LIXTEEN_PARTS_DB_DIALOG::SetPartEditMode(bool aEditMode)
 
 void LIXTEEN_PARTS_DB_DIALOG::RefreshDatabaseViews()
 {
-    rebuildCategoryTree();
-    rebuildGlobalSymbolList();
+    m_searchDebounceTimer.Stop();
+    m_pendingSearchMask = 0;
     rebuildFootprintDynamicFacets();
     rebuildFootprintList();
-    rebuildDynamicCategoryFilters();
-    rebuildPartList();
+    if (m_mode == Mode::Studio || m_symTabPopulated)
+    {
+        m_symTabPopulated = true;
+        rebuildGlobalSymbolList();
+    }
+    if (m_mode == Mode::Studio || m_partsTabPopulated)
+    {
+        m_partsTabPopulated = true;
+        rebuildCategoryTree();
+        rebuildDynamicCategoryFilters();
+        rebuildPartList();
+    }
     if (m_mode == Mode::Studio) reloadSchematicRows();
     updateActiveTabLayout();
 }
@@ -76,196 +91,215 @@ void LIXTEEN_PARTS_DB_DIALOG::RefreshDatabaseViews()
 void LIXTEEN_PARTS_DB_DIALOG::rebuildDynamicCategoryFilters()
 {
     if (!m_host || !m_dynFilterPanel || !m_dynFilterSizer) return;
-    SafeClearSizer(m_dynFilterSizer);
-    m_partMatchBadge   = nullptr;
-    m_partNativeSymBtn = nullptr;
 
-    const MacThemePalette pal = GetMacPalette(m_dark);
+    constexpr std::size_t kMaxPartDynFacets = 12;
+    const MacThemePalette pal               = GetMacPalette(m_dark);
 
-    library::PartFilterQuery scopeQ;
-    scopeQ.category     = m_partCategory;
-    scopeQ.search_query = m_partQuery;
-    const auto facets   = m_host->GetPartsDatabase().ComputePartFacets(scopeQ);
+    wxWindowUpdateLocker locker(m_dynFilterPanel);
+    bool                 layoutDirty = false;
 
-    for (const auto& fg : facets)
-    {
-        if (fg.options.empty()) continue;
-
-        std::string curDisp;
-        std::string curRawVal;
-        bool        isAct = false;
+    auto resolvePartFacetState = [&](const library::FacetGroup& fg,
+                                     std::string&               outDisp,
+                                     std::string&               outRawVal) -> bool {
+        outDisp.clear();
+        outRawVal.clear();
         if (fg.key == "package" && !m_partPackageFilter.empty())
         {
-            curDisp   = m_partPackageFilter;
-            curRawVal = m_partPackageFilter;
-            isAct     = true;
+            outDisp = outRawVal = m_partPackageFilter;
+            return true;
         }
-        else if (fg.key == "spec_tag" && !m_partSpecTag.empty())
+        if (fg.key == "spec_tag" && !m_partSpecTag.empty())
         {
-            curDisp   = m_partSpecTag;
-            curRawVal = m_partSpecTag;
-            isAct     = true;
+            outDisp = outRawVal = m_partSpecTag;
+            return true;
         }
-        else if (fg.key == "vin" && !m_partVinFilter.empty())
+        if (fg.key == "vin" && !m_partVinFilter.empty())
         {
-            curDisp   = m_partVinFilter;
-            curRawVal = m_partVinFilter;
-            isAct     = true;
+            outDisp = outRawVal = m_partVinFilter;
+            return true;
         }
-        else if (fg.key == "vout" && !m_partVoutFilter.empty())
+        if (fg.key == "vout" && !m_partVoutFilter.empty())
         {
-            curDisp   = m_partVoutFilter;
-            curRawVal = m_partVoutFilter;
-            isAct     = true;
+            outDisp = outRawVal = m_partVoutFilter;
+            return true;
         }
-        else if (fg.key == "verify_status" && !m_partVerifyFilter.empty())
+        if (fg.key == "verify_status" && !m_partVerifyFilter.empty())
         {
-            curDisp   = VerifyStatusLabel(m_partVerifyFilter);
-            curRawVal = m_partVerifyFilter;
-            isAct     = true;
+            outDisp   = VerifyStatusLabel(m_partVerifyFilter);
+            outRawVal = m_partVerifyFilter;
+            return true;
         }
-        else if (fg.key == "voltage_v" && m_partMinVoltageV > 0.0)
+        if (fg.key == "voltage_v" && m_partMinVoltageV > 0.0)
         {
-            curDisp = "≥" + FormatMm(m_partMinVoltageV) + "V";
-            isAct   = true;
+            outDisp = "≥" + FormatMm(m_partMinVoltageV) + "V";
+            return true;
         }
-        else if (fg.key == "current_a" && m_partMinCurrentA > 0.0)
+        if (fg.key == "current_a" && m_partMinCurrentA > 0.0)
         {
-            curDisp = "≥" + FormatMm(m_partMinCurrentA) + "A";
-            isAct   = true;
+            outDisp = "≥" + FormatMm(m_partMinCurrentA) + "A";
+            return true;
         }
-        else if (fg.key == "dcr_mohm" && m_partMaxDcrMohm > 0.0)
+        if (fg.key == "dcr_mohm" && m_partMaxDcrMohm > 0.0)
         {
-            curDisp = "≤" + FormatMm(m_partMaxDcrMohm) + "mΩ";
-            isAct   = true;
+            outDisp = "≤" + FormatMm(m_partMaxDcrMohm) + "mΩ";
+            return true;
         }
-        else if (fg.key == "efficiency_pct" && m_partMinEffPct > 0.0)
+        if (fg.key == "efficiency_pct" && m_partMinEffPct > 0.0)
         {
-            curDisp = "≥" + FormatMm(m_partMinEffPct) + "%";
-            isAct   = true;
+            outDisp = "≥" + FormatMm(m_partMinEffPct) + "%";
+            return true;
         }
-        else if (fg.key == "tolerance_pct" && m_partMaxTolPct > 0.0)
+        if (fg.key == "tolerance_pct" && m_partMaxTolPct > 0.0)
         {
-            curDisp = "≤" + FormatMm(m_partMaxTolPct) + "%";
-            isAct   = true;
+            outDisp = "≤" + FormatMm(m_partMaxTolPct) + "%";
+            return true;
         }
-        else if (fg.key == "temp_max_c" && m_partMinTempC > 0)
+        if (fg.key == "temp_max_c" && m_partMinTempC > 0)
         {
-            curDisp = "≥" + std::to_string(m_partMinTempC) + "°C";
-            isAct   = true;
+            outDisp = "≥" + std::to_string(m_partMinTempC) + "°C";
+            return true;
         }
-        else if (fg.key == "ripple_mv" && m_partMaxRippleMv > 0.0)
+        if (fg.key == "ripple_mv" && m_partMaxRippleMv > 0.0)
         {
-            curDisp = "≤" + FormatMm(m_partMaxRippleMv) + "mV";
-            isAct   = true;
+            outDisp = "≤" + FormatMm(m_partMaxRippleMv) + "mV";
+            return true;
         }
-        else if (fg.key == "height_mm" && m_partMaxHeightMm > 0.0)
+        if (fg.key == "height_mm" && m_partMaxHeightMm > 0.0)
         {
-            curDisp = "≤" + FormatMm(m_partMaxHeightMm) + "mm";
-            isAct   = true;
+            outDisp = "≤" + FormatMm(m_partMaxHeightMm) + "mm";
+            return true;
         }
-        else if (fg.key.rfind("extra:", 0) == 0)
+        if (fg.key.rfind("extra:", 0) == 0)
         {
             const std::string ek = fg.key.substr(6);
             if (auto it = m_partExtraFacets.find(ek); it != m_partExtraFacets.end() && !it->second.empty())
             {
-                curDisp   = it->second;
-                curRawVal = it->second;
-                isAct     = true;
+                outDisp = outRawVal = it->second;
+                return true;
             }
         }
+        return false;
+    };
 
-        auto* btn = new MacToolbarButton(m_dynFilterPanel, wxID_ANY,
-                                         Wx(isAct ? (fg.label + ": " + curDisp) : fg.label),
-                                         MacIconId::None, MacButtonVariant::Capsule);
-        btn->SetHasDropdown(true);
-        btn->SetMinHeightDip(22);
-        btn->SetBackgroundColour(pal.surfaceBg);
-        btn->ApplyTheme(m_dark);
-        btn->SetActive(isAct);
-
-        wxWeakRef<MacToolbarButton> weakBtn(btn);
-        btn->Bind(wxEVT_BUTTON, [this, weakBtn, fg, isAct, curRawVal](wxCommandEvent&) {
-            if (!weakBtn || IsBeingDeleted()) return;
-            std::vector<LixteenMenuEntry> items;
-            auto applyVal = [this, key = fg.key](const std::string& chosenVal) {
-                if (key == "package") m_partPackageFilter = chosenVal;
-                else if (key == "spec_tag") m_partSpecTag = chosenVal;
-                else if (key == "vin") m_partVinFilter = chosenVal;
-                else if (key == "vout") m_partVoutFilter = chosenVal;
-                else if (key == "verify_status") m_partVerifyFilter = chosenVal;
-                else if (key == "voltage_v") m_partMinVoltageV = chosenVal.empty() ? 0.0 : std::atof(chosenVal.c_str());
-                else if (key == "current_a") m_partMinCurrentA = chosenVal.empty() ? 0.0 : std::atof(chosenVal.c_str());
-                else if (key == "dcr_mohm") m_partMaxDcrMohm = chosenVal.empty() ? 0.0 : std::atof(chosenVal.c_str());
-                else if (key == "efficiency_pct") m_partMinEffPct = chosenVal.empty() ? 0.0 : std::atof(chosenVal.c_str());
-                else if (key == "tolerance_pct") m_partMaxTolPct = chosenVal.empty() ? 0.0 : std::atof(chosenVal.c_str());
-                else if (key == "temp_max_c") m_partMinTempC = chosenVal.empty() ? 0 : std::atoi(chosenVal.c_str());
-                else if (key == "ripple_mv") m_partMaxRippleMv = chosenVal.empty() ? 0.0 : std::atof(chosenVal.c_str());
-                else if (key == "height_mm") m_partMaxHeightMm = chosenVal.empty() ? 0.0 : std::atof(chosenVal.c_str());
-                else if (key.rfind("extra:", 0) == 0)
-                {
-                    const std::string ek = key.substr(6);
-                    if (chosenVal.empty()) m_partExtraFacets.erase(ek);
-                    else m_partExtraFacets[ek] = chosenVal;
-                }
-                PostToUiIfAlive(m_uiAlive, this, [](LIXTEEN_PARTS_DB_DIALOG* self) {
-                    self->rebuildDynamicCategoryFilters();
-                    self->rebuildPartList();
-                });
-            };
-
-            {
-                LixteenMenuEntry allE;
-                allE.label     = Wx("全部 (" + fg.label + ")");
-                allE.checkable = true;
-                allE.radio     = true;
-                allE.checked   = !isAct;
-                allE.action    = [applyVal]() { applyVal(""); };
-                items.push_back(std::move(allE));
-            }
-            for (size_t i = 0; i < fg.options.size() && i < 40; ++i)
-            {
-                const auto& opt = fg.options[i];
-                bool isSel = (!curRawVal.empty() && curRawVal == opt.value);
-                if (!isSel && isAct)
-                {
-                    const double dv = std::atof(opt.value.c_str());
-                    if (fg.key == "voltage_v") isSel = (std::abs(m_partMinVoltageV - dv) < 0.01);
-                    else if (fg.key == "current_a") isSel = (std::abs(m_partMinCurrentA - dv) < 0.01);
-                    else if (fg.key == "dcr_mohm") isSel = (std::abs(m_partMaxDcrMohm - dv) < 0.01);
-                    else if (fg.key == "efficiency_pct") isSel = (std::abs(m_partMinEffPct - dv) < 0.01);
-                    else if (fg.key == "tolerance_pct") isSel = (std::abs(m_partMaxTolPct - dv) < 0.01);
-                    else if (fg.key == "temp_max_c") isSel = (m_partMinTempC == std::atoi(opt.value.c_str()));
-                    else if (fg.key == "ripple_mv") isSel = (std::abs(m_partMaxRippleMv - dv) < 0.01);
-                    else if (fg.key == "height_mm") isSel = (std::abs(m_partMaxHeightMm - dv) < 0.01);
-                }
-                LixteenMenuEntry e;
-                e.label        = Wx(opt.label);
-                e.shortcutHint = Wx(std::to_string(opt.count));
-                e.checkable    = true;
-                e.radio        = true;
-                e.checked      = isSel;
-                e.action       = [applyVal, v = opt.value]() { applyVal(v); };
-                items.push_back(std::move(e));
-            }
-            ShowLixteenPopupMenu(weakBtn.get(), items, wxPoint(0, weakBtn->GetSize().y + 2));
-        });
-        m_dynFilterSizer->Add(btn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
-    }
-
-    // Source dropdown (All / Basic / Extended / User)
+    // Allocate persistent facet button pool + fixed tail controls once (zero HWND churn on search!)
+    if (!m_partSourceBtn)
     {
-        static const char* kSrcShort[] = {"来源", "基础库", "扩展库", "自建"};
-        auto* srcBtn = new MacToolbarButton(m_dynFilterPanel, wxID_ANY,
-                                            Wx(kSrcShort[std::clamp(m_partSourceMode, 0, 3)]),
-                                            MacIconId::None, MacButtonVariant::Capsule);
-        srcBtn->SetHasDropdown(true);
-        srcBtn->SetMinHeightDip(22);
-        srcBtn->SetBackgroundColour(pal.surfaceBg);
-        srcBtn->ApplyTheme(m_dark);
-        srcBtn->SetActive(m_partSourceMode != 0);
-        wxWeakRef<MacToolbarButton> weakSrc(srcBtn);
-        srcBtn->Bind(wxEVT_BUTTON, [this, weakSrc](wxCommandEvent&) {
+        layoutDirty = true;
+
+        m_partDynFacetBtns.clear();
+        m_partDynFacetBtns.reserve(kMaxPartDynFacets);
+        for (std::size_t slotIdx = 0; slotIdx < kMaxPartDynFacets; ++slotIdx)
+        {
+            auto* btn = new MacToolbarButton(m_dynFilterPanel, wxID_ANY, wxEmptyString,
+                                             MacIconId::None, MacButtonVariant::Capsule);
+            btn->SetHasDropdown(true);
+            btn->SetMinHeightDip(22);
+            btn->Hide();
+            wxWeakRef<MacToolbarButton> weakBtn(btn);
+            btn->Bind(wxEVT_BUTTON, [this, weakBtn, slotIdx](wxCommandEvent&) {
+                if (!weakBtn || IsBeingDeleted() || slotIdx >= m_partActiveFacets.size()) return;
+                const auto  fg = m_partActiveFacets[slotIdx];
+                std::string curDisp;
+                std::string curRawVal;
+                bool        isAct = false;
+                if (fg.key == "package" && !m_partPackageFilter.empty()) { curRawVal = m_partPackageFilter; isAct = true; }
+                else if (fg.key == "spec_tag" && !m_partSpecTag.empty()) { curRawVal = m_partSpecTag; isAct = true; }
+                else if (fg.key == "vin" && !m_partVinFilter.empty()) { curRawVal = m_partVinFilter; isAct = true; }
+                else if (fg.key == "vout" && !m_partVoutFilter.empty()) { curRawVal = m_partVoutFilter; isAct = true; }
+                else if (fg.key == "verify_status" && !m_partVerifyFilter.empty()) { curRawVal = m_partVerifyFilter; isAct = true; }
+                else if (fg.key == "voltage_v" && m_partMinVoltageV > 0.0) isAct = true;
+                else if (fg.key == "current_a" && m_partMinCurrentA > 0.0) isAct = true;
+                else if (fg.key == "dcr_mohm" && m_partMaxDcrMohm > 0.0) isAct = true;
+                else if (fg.key == "efficiency_pct" && m_partMinEffPct > 0.0) isAct = true;
+                else if (fg.key == "tolerance_pct" && m_partMaxTolPct > 0.0) isAct = true;
+                else if (fg.key == "temp_max_c" && m_partMinTempC > 0) isAct = true;
+                else if (fg.key == "ripple_mv" && m_partMaxRippleMv > 0.0) isAct = true;
+                else if (fg.key == "height_mm" && m_partMaxHeightMm > 0.0) isAct = true;
+                else if (fg.key.rfind("extra:", 0) == 0)
+                {
+                    const std::string ek = fg.key.substr(6);
+                    if (auto it = m_partExtraFacets.find(ek); it != m_partExtraFacets.end() && !it->second.empty())
+                    {
+                        curRawVal = it->second;
+                        isAct     = true;
+                    }
+                }
+                (void)curDisp;
+
+                std::vector<LixteenMenuEntry> items;
+                auto applyVal = [this, key = fg.key](const std::string& chosenVal) {
+                    if (key == "package") m_partPackageFilter = chosenVal;
+                    else if (key == "spec_tag") m_partSpecTag = chosenVal;
+                    else if (key == "vin") m_partVinFilter = chosenVal;
+                    else if (key == "vout") m_partVoutFilter = chosenVal;
+                    else if (key == "verify_status") m_partVerifyFilter = chosenVal;
+                    else if (key == "voltage_v") m_partMinVoltageV = chosenVal.empty() ? 0.0 : std::atof(chosenVal.c_str());
+                    else if (key == "current_a") m_partMinCurrentA = chosenVal.empty() ? 0.0 : std::atof(chosenVal.c_str());
+                    else if (key == "dcr_mohm") m_partMaxDcrMohm = chosenVal.empty() ? 0.0 : std::atof(chosenVal.c_str());
+                    else if (key == "efficiency_pct") m_partMinEffPct = chosenVal.empty() ? 0.0 : std::atof(chosenVal.c_str());
+                    else if (key == "tolerance_pct") m_partMaxTolPct = chosenVal.empty() ? 0.0 : std::atof(chosenVal.c_str());
+                    else if (key == "temp_max_c") m_partMinTempC = chosenVal.empty() ? 0 : std::atoi(chosenVal.c_str());
+                    else if (key == "ripple_mv") m_partMaxRippleMv = chosenVal.empty() ? 0.0 : std::atof(chosenVal.c_str());
+                    else if (key == "height_mm") m_partMaxHeightMm = chosenVal.empty() ? 0.0 : std::atof(chosenVal.c_str());
+                    else if (key.rfind("extra:", 0) == 0)
+                    {
+                        const std::string ek = key.substr(6);
+                        if (chosenVal.empty()) m_partExtraFacets.erase(ek);
+                        else m_partExtraFacets[ek] = chosenVal;
+                    }
+                    PostToUiIfAlive(m_uiAlive, this, [](LIXTEEN_PARTS_DB_DIALOG* self) {
+                        self->rebuildDynamicCategoryFilters();
+                        self->rebuildPartList();
+                    });
+                };
+
+                {
+                    LixteenMenuEntry allE;
+                    allE.label     = Wx("全部 (" + fg.label + ")");
+                    allE.checkable = true;
+                    allE.radio     = true;
+                    allE.checked   = !isAct;
+                    allE.action    = [applyVal]() { applyVal(""); };
+                    items.push_back(std::move(allE));
+                }
+                for (size_t i = 0; i < fg.options.size() && i < 40; ++i)
+                {
+                    const auto& opt = fg.options[i];
+                    bool isSel = (!curRawVal.empty() && curRawVal == opt.value);
+                    if (!isSel && isAct)
+                    {
+                        const double dv = std::atof(opt.value.c_str());
+                        if (fg.key == "voltage_v") isSel = (std::abs(m_partMinVoltageV - dv) < 0.01);
+                        else if (fg.key == "current_a") isSel = (std::abs(m_partMinCurrentA - dv) < 0.01);
+                        else if (fg.key == "dcr_mohm") isSel = (std::abs(m_partMaxDcrMohm - dv) < 0.01);
+                        else if (fg.key == "efficiency_pct") isSel = (std::abs(m_partMinEffPct - dv) < 0.01);
+                        else if (fg.key == "tolerance_pct") isSel = (std::abs(m_partMaxTolPct - dv) < 0.01);
+                        else if (fg.key == "temp_max_c") isSel = (m_partMinTempC == std::atoi(opt.value.c_str()));
+                        else if (fg.key == "ripple_mv") isSel = (std::abs(m_partMaxRippleMv - dv) < 0.01);
+                        else if (fg.key == "height_mm") isSel = (std::abs(m_partMaxHeightMm - dv) < 0.01);
+                    }
+                    LixteenMenuEntry e;
+                    e.label        = Wx(opt.label);
+                    e.shortcutHint = Wx(std::to_string(opt.count));
+                    e.checkable    = true;
+                    e.radio        = true;
+                    e.checked      = isSel;
+                    e.action       = [applyVal, v = opt.value]() { applyVal(v); };
+                    items.push_back(std::move(e));
+                }
+                ShowLixteenPopupMenu(weakBtn.get(), items, wxPoint(0, weakBtn->GetSize().y + 2));
+            });
+            m_dynFilterSizer->Add(btn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
+            m_partDynFacetBtns.push_back(btn);
+        }
+
+        // Source dropdown
+        m_partSourceBtn = new MacToolbarButton(m_dynFilterPanel, wxID_ANY, Wx("来源"),
+                                               MacIconId::None, MacButtonVariant::Capsule);
+        m_partSourceBtn->SetHasDropdown(true);
+        m_partSourceBtn->SetMinHeightDip(22);
+        wxWeakRef<MacToolbarButton> weakSrc(m_partSourceBtn);
+        m_partSourceBtn->Bind(wxEVT_BUTTON, [this, weakSrc](wxCommandEvent&) {
             if (!weakSrc || IsBeingDeleted()) return;
             static const char* kOpts[] = {"全部来源", "基础库", "扩展库", "自建"};
             std::vector<LixteenMenuEntry> items;
@@ -288,40 +322,27 @@ void LIXTEEN_PARTS_DB_DIALOG::rebuildDynamicCategoryFilters()
             }
             ShowLixteenPopupMenu(weakSrc.get(), items, wxPoint(0, weakSrc->GetSize().y + 2));
         });
-        m_dynFilterSizer->Add(srcBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
-    }
+        m_dynFilterSizer->Add(m_partSourceBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
 
-    // In-stock toggle
-    {
-        auto* stockBtn = new MacToolbarButton(m_dynFilterPanel, wxID_ANY, Wx("有库存"),
+        // In-stock toggle
+        m_partStockBtn = new MacToolbarButton(m_dynFilterPanel, wxID_ANY, Wx("有库存"),
                                               MacIconId::None, MacButtonVariant::Capsule);
-        stockBtn->SetMinHeightDip(22);
-        stockBtn->SetBackgroundColour(pal.surfaceBg);
-        stockBtn->ApplyTheme(m_dark);
-        stockBtn->SetActive(m_partInStockOnly);
-        stockBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        m_partStockBtn->SetMinHeightDip(22);
+        m_partStockBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
             m_partInStockOnly = !m_partInStockOnly;
             PostToUiIfAlive(m_uiAlive, this, [](LIXTEEN_PARTS_DB_DIALOG* self) {
                 self->rebuildDynamicCategoryFilters();
                 self->rebuildPartList();
             });
         });
-        m_dynFilterSizer->Add(stockBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
-    }
+        m_dynFilterSizer->Add(m_partStockBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
 
-    // Active reuse chip (exact label format for GUI stress test!)
-    if (!m_partSymbolReuseFilter.empty() || !m_partFootprintReuseFilter.empty())
-    {
-        const std::string tagLbl = !m_partSymbolReuseFilter.empty()
-                                       ? ("复用符号: " + m_partSymbolReuseFilter + " ×")
-                                       : ("复用封装: " + m_partFootprintReuseFilter + " ×");
-        auto* reuseChip = new MacToolbarButton(m_dynFilterPanel, wxID_ANY, Wx(tagLbl),
-                                               MacIconId::None, MacButtonVariant::Capsule);
-        reuseChip->SetMinHeightDip(22);
-        reuseChip->SetBackgroundColour(pal.surfaceBg);
-        reuseChip->ApplyTheme(m_dark);
-        reuseChip->SetActive(true);
-        reuseChip->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        // Active reuse chip
+        m_partReuseChipBtn = new MacToolbarButton(m_dynFilterPanel, wxID_ANY, wxEmptyString,
+                                                  MacIconId::None, MacButtonVariant::Capsule);
+        m_partReuseChipBtn->SetMinHeightDip(22);
+        m_partReuseChipBtn->Hide();
+        m_partReuseChipBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
             PostToUiIfAlive(m_uiAlive, this, [](LIXTEEN_PARTS_DB_DIALOG* self) {
                 self->m_partSymbolReuseFilter.clear();
                 self->m_partFootprintReuseFilter.clear();
@@ -329,79 +350,150 @@ void LIXTEEN_PARTS_DB_DIALOG::rebuildDynamicCategoryFilters()
                 self->rebuildPartList();
             });
         });
-        m_dynFilterSizer->Add(reuseChip, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
+        m_dynFilterSizer->Add(m_partReuseChipBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
+
+        // Reset button
+        m_partResetBtn = new MacToolbarButton(m_dynFilterPanel, wxID_ANY, Wx("重置"),
+                                              MacIconId::None, MacButtonVariant::Ghost);
+        m_partResetBtn->SetMinHeightDip(22);
+        m_partResetBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            PostToUiIfAlive(m_uiAlive, this, [](LIXTEEN_PARTS_DB_DIALOG* self) {
+                self->m_pendingSearchMask &= ~2u;
+                if (self->m_pendingSearchMask == 0) self->m_searchDebounceTimer.Stop();
+                self->m_partQuery.clear();
+                self->m_partCategory.clear();
+                self->m_partPackageFilter.clear();
+                self->m_partValueFilter.clear();
+                self->m_partVinFilter.clear();
+                self->m_partVoutFilter.clear();
+                self->m_partVerifyFilter.clear();
+                self->m_partSymbolReuseFilter.clear();
+                self->m_partFootprintReuseFilter.clear();
+                self->m_partSourceMode    = 0;
+                self->m_partBasicOnly     = false;
+                self->m_partFavOnly       = false;
+                self->m_partMinVoltageV   = 0.0;
+                self->m_partMinCurrentA   = 0.0;
+                self->m_partMaxDcrMohm    = 0.0;
+                self->m_partMinEffPct     = 0.0;
+                self->m_partMaxTolPct     = 0.0;
+                self->m_partMaxRippleMv   = 0.0;
+                self->m_partMaxHeightMm   = 0.0;
+                self->m_partMinTempC      = 0;
+                self->m_partSpecTag.clear();
+                self->m_partExtraFacets.clear();
+                self->m_partInStockOnly   = false;
+                if (self->m_partSearchCtrl) self->m_partSearchCtrl->ChangeValue(wxEmptyString);
+                self->rebuildCategoryTree();
+                self->rebuildDynamicCategoryFilters();
+                self->rebuildPartList();
+            });
+        });
+        m_dynFilterSizer->Add(m_partResetBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
+
+        m_partMatchBadge = new MacStatusBadge(m_dynFilterPanel, Wx("0 项"), MacBadgeTone::Accent, false);
+        m_dynFilterSizer->Add(m_partMatchBadge, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
+
+        m_partNativeSymBtn = new MacToolbarButton(m_dynFilterPanel, wxID_ANY, Wx("原生库 (A)"),
+                                                  MacIconId::PlaceComponent, MacButtonVariant::Ghost);
+        m_partNativeSymBtn->SetMinHeightDip(22);
+        m_partNativeSymBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            PostToUiIfAlive(m_uiAlive, this, [](LIXTEEN_PARTS_DB_DIALOG* self) {
+                auto* host = self->m_host;
+                if (!host) return;
+                if (self->IsModal())
+                {
+                    if (self->m_uiAlive) self->m_uiAlive->RequestClose();
+                    self->EndModal(wxID_CANCEL);
+                }
+                else
+                {
+                    self->Hide();
+                }
+                host->RunEditorAction(FRAME_SCH, "eeschema.InteractiveDrawing.placeSymbol", true);
+            });
+        });
+        m_dynFilterSizer->Add(m_partNativeSymBtn, 0, wxALIGN_CENTER_VERTICAL | wxBOTTOM, FromDIP(4));
     }
 
-    // Reset button (exact label "重置" for GUI stress test!)
-    auto* resetBtn = new MacToolbarButton(m_dynFilterPanel, wxID_ANY, Wx("重置"),
-                                          MacIconId::None, MacButtonVariant::Ghost);
-    resetBtn->SetMinHeightDip(22);
-    resetBtn->SetBackgroundColour(pal.surfaceBg);
-    resetBtn->ApplyTheme(m_dark);
-    resetBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-        PostToUiIfAlive(m_uiAlive, this, [](LIXTEEN_PARTS_DB_DIALOG* self) {
-            self->m_partQuery.clear();
-            self->m_partCategory.clear();
-            self->m_partPackageFilter.clear();
-            self->m_partValueFilter.clear();
-            self->m_partVinFilter.clear();
-            self->m_partVoutFilter.clear();
-            self->m_partVerifyFilter.clear();
-            self->m_partSymbolReuseFilter.clear();
-            self->m_partFootprintReuseFilter.clear();
-            self->m_partSourceMode    = 0;
-            self->m_partBasicOnly     = false;
-            self->m_partFavOnly       = false;
-            self->m_partMinVoltageV   = 0.0;
-            self->m_partMinCurrentA   = 0.0;
-            self->m_partMaxDcrMohm    = 0.0;
-            self->m_partMinEffPct     = 0.0;
-            self->m_partMaxTolPct     = 0.0;
-            self->m_partMaxRippleMv   = 0.0;
-            self->m_partMaxHeightMm   = 0.0;
-            self->m_partMinTempC      = 0;
-            self->m_partSpecTag.clear();
-            self->m_partExtraFacets.clear();
-            self->m_partInStockOnly   = false;
-            if (self->m_partSearchCtrl) self->m_partSearchCtrl->ChangeValue(wxEmptyString);
-            self->rebuildCategoryTree();
-            self->rebuildDynamicCategoryFilters();
-            self->rebuildPartList();
-        });
-    });
-    m_dynFilterSizer->Add(resetBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
+    auto syncBtn = [&](MacToolbarButton* btn, bool show, const wxString& wantLbl, bool active) {
+        if (!btn) return;
+        if (btn->IsShown() != show)
+        {
+            btn->Show(show);
+            layoutDirty = true;
+        }
+        if (!show) return;
+        if (btn->GetLabel() != wantLbl)
+        {
+            btn->SetLabel(wantLbl);
+            layoutDirty = true;
+        }
+        btn->SetBackgroundColour(pal.surfaceBg);
+        btn->SetActive(active);
+        btn->ApplyTheme(m_dark);
+    };
 
-    m_partMatchBadge = new MacStatusBadge(m_dynFilterPanel, Wx("0 项"), MacBadgeTone::Accent, false);
-    m_partMatchBadge->SetBackgroundColour(pal.surfaceBg);
-    m_partMatchBadge->ApplyTheme(m_dark);
-    m_dynFilterSizer->Add(m_partMatchBadge, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
+    library::PartFilterQuery scopeQ;
+    scopeQ.category     = m_partCategory;
+    scopeQ.search_query = m_partQuery;
+    const auto facets   = m_host->GetPartsDatabase().ComputePartFacets(scopeQ);
 
-    m_partNativeSymBtn = new MacToolbarButton(m_dynFilterPanel, wxID_ANY, Wx("原生库 (A)"),
-                                              MacIconId::PlaceComponent, MacButtonVariant::Ghost);
-    m_partNativeSymBtn->SetMinHeightDip(22);
-    m_partNativeSymBtn->SetBackgroundColour(pal.surfaceBg);
-    m_partNativeSymBtn->ApplyTheme(m_dark);
-    m_partNativeSymBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-        PostToUiIfAlive(m_uiAlive, this, [](LIXTEEN_PARTS_DB_DIALOG* self) {
-            auto* host = self->m_host;
-            if (!host) return;
-            if (self->IsModal())
-            {
-                if (self->m_uiAlive) self->m_uiAlive->RequestClose();
-                self->EndModal(wxID_CANCEL);
-            }
-            else
-            {
-                self->Hide();
-            }
-            host->RunEditorAction(FRAME_SCH, "eeschema.InteractiveDrawing.placeSymbol", true);
-        });
-    });
-    m_dynFilterSizer->Add(m_partNativeSymBtn, 0, wxALIGN_CENTER_VERTICAL | wxBOTTOM, FromDIP(4));
+    m_partActiveFacets.clear();
+    for (const auto& fg : facets)
+    {
+        if (fg.options.empty()) continue;
+        if (m_partActiveFacets.size() < m_partDynFacetBtns.size())
+        {
+            m_partActiveFacets.push_back(fg);
+        }
+    }
 
-    m_dynFilterPanel->Layout();
-    if (m_paramFilterCard) m_paramFilterCard->Layout();
-    if (m_partsPage) m_partsPage->Layout();
+    for (std::size_t i = 0; i < m_partDynFacetBtns.size(); ++i)
+    {
+        if (i >= m_partActiveFacets.size())
+        {
+            syncBtn(m_partDynFacetBtns[i], false, wxEmptyString, false);
+            continue;
+        }
+        const auto& fg = m_partActiveFacets[i];
+        std::string curDisp;
+        std::string curRawVal;
+        const bool  isAct = resolvePartFacetState(fg, curDisp, curRawVal);
+        syncBtn(m_partDynFacetBtns[i],
+                true,
+                Wx(isAct ? (fg.label + ": " + curDisp) : fg.label),
+                isAct);
+    }
+
+    static const char* kSrcShort[] = {"来源", "基础库", "扩展库", "自建"};
+    syncBtn(m_partSourceBtn, true, Wx(kSrcShort[std::clamp(m_partSourceMode, 0, 3)]), m_partSourceMode != 0);
+    syncBtn(m_partStockBtn, true, Wx("有库存"), m_partInStockOnly);
+
+    const bool hasReuse = !m_partSymbolReuseFilter.empty() || !m_partFootprintReuseFilter.empty();
+    wxString   reuseLbl;
+    if (hasReuse)
+    {
+        reuseLbl = Wx(!m_partSymbolReuseFilter.empty()
+                          ? ("复用符号: " + m_partSymbolReuseFilter + " ×")
+                          : ("复用封装: " + m_partFootprintReuseFilter + " ×"));
+    }
+    syncBtn(m_partReuseChipBtn, hasReuse, reuseLbl, true);
+    syncBtn(m_partResetBtn, true, Wx("重置"), false);
+
+    if (m_partMatchBadge)
+    {
+        m_partMatchBadge->SetBackgroundColour(pal.surfaceBg);
+        m_partMatchBadge->ApplyTheme(m_dark);
+    }
+    syncBtn(m_partNativeSymBtn, true, Wx("原生库 (A)"), false);
+
+    if (layoutDirty)
+    {
+        m_dynFilterPanel->Layout();
+        if (m_paramFilterCard) m_paramFilterCard->Layout();
+        if (m_partsPage) m_partsPage->Layout();
+    }
 }
 
 void LIXTEEN_PARTS_DB_DIALOG::rebuildPartList()
@@ -489,10 +581,8 @@ void LIXTEEN_PARTS_DB_DIALOG::rebuildPartAvlCard(const library::PartRecord& aPar
         }
         auto* lbl = new wxStaticText(m_partAvlListPanel, wxID_ANY, Wx(txt),
                                      wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-        wxFont lf = lbl->GetFont();
-        lf.SetPointSize(8);
-        if (a.is_primary) lf.SetWeight(wxFONTWEIGHT_BOLD);
-        lbl->SetFont(lf);
+        LixteenSetWindowFontRole(lbl, LIXTEEN_FONT_ROLE::CAPTION,
+                                 a.is_primary ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL);
         lbl->SetBackgroundColour(pal.surfaceBg);
         lbl->SetForegroundColour(a.is_primary ? pal.textPrimary : pal.textSecondary);
         rowSz->Add(lbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));

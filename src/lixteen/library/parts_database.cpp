@@ -39,6 +39,8 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace lixteen::library
@@ -103,6 +105,12 @@ void PartsDatabase::Close()
     closeLocked();
 }
 
+void PartsDatabase::invalidateReuseCacheLocked() const
+{
+    std::lock_guard<std::mutex> clk(m_reuseCacheMutex);
+    m_reuseCacheDirty = true;
+}
+
 void PartsDatabase::closeLocked()
 {
 #if defined(LIXTEEN_HAS_SQLITE3)
@@ -112,8 +120,13 @@ void PartsDatabase::closeLocked()
         m_sqlite = nullptr;
     }
 #endif
-    m_open         = false;
-    m_sqliteBacked = false;
+    m_open                       = false;
+    m_sqliteBacked               = false;
+    m_lastGlobalScanTime         = {};
+    m_lastGlobalScanRoot.clear();
+    m_lastExternalPrettyScanTime = {};
+    m_lastExternalPrettyDirs.clear();
+    invalidateReuseCacheLocked();
 }
 
 bool PartsDatabase::Open(const std::filesystem::path& sqlite_path, std::string* out_err)
@@ -140,6 +153,7 @@ bool PartsDatabase::Open(const std::filesystem::path& sqlite_path, std::string* 
     }
     m_sqliteBacked = true;
     m_open         = true;
+    invalidateReuseCacheLocked();
     return true;
 #else
     m_sqliteBacked = false;
@@ -153,6 +167,7 @@ bool PartsDatabase::Open(const std::filesystem::path& sqlite_path, std::string* 
     syncPartHeightsFromFootprintsLocked();
     seedPrimaryAlternatesIfEmpty();
     m_open = true;
+    invalidateReuseCacheLocked();
     saveJsonFallback();
     return true;
 #endif
@@ -450,6 +465,7 @@ bool PartsDatabase::isBuiltinDeletedLocked(std::string_view kind, std::string_vi
 
 bool PartsDatabase::deleteAlternatesForPartLocked(std::string_view part_id)
 {
+    invalidateReuseCacheLocked();
     const std::string low = ToLowerAscii(TrimAscii(part_id));
     m_alternates.erase(
         std::remove_if(m_alternates.begin(), m_alternates.end(),
@@ -474,6 +490,7 @@ bool PartsDatabase::deleteAlternatesForPartLocked(std::string_view part_id)
 
 bool PartsDatabase::persistSymbolRow(const SymbolRecord& rec, std::string* out_err)
 {
+    invalidateReuseCacheLocked();
 #if defined(LIXTEEN_HAS_SQLITE3)
     sqlite3* db = static_cast<sqlite3*>(m_sqlite);
     if (!db) return false;
@@ -526,6 +543,7 @@ bool PartsDatabase::persistSymbolRow(const SymbolRecord& rec, std::string* out_e
 
 bool PartsDatabase::deleteSymbolRow(std::string_view symbol_id, std::string* out_err)
 {
+    invalidateReuseCacheLocked();
 #if defined(LIXTEEN_HAS_SQLITE3)
     sqlite3* db = static_cast<sqlite3*>(m_sqlite);
     if (!db) return false;
@@ -553,6 +571,7 @@ bool PartsDatabase::deleteSymbolRow(std::string_view symbol_id, std::string* out
 
 bool PartsDatabase::deleteFootprintRow(std::string_view footprint_id, std::string* out_err)
 {
+    invalidateReuseCacheLocked();
 #if defined(LIXTEEN_HAS_SQLITE3)
     sqlite3* db = static_cast<sqlite3*>(m_sqlite);
     if (!db) return false;
@@ -580,6 +599,7 @@ bool PartsDatabase::deleteFootprintRow(std::string_view footprint_id, std::strin
 
 bool PartsDatabase::persistFootprintRow(const FootprintRecord& rec, std::string* out_err)
 {
+    invalidateReuseCacheLocked();
 #if defined(LIXTEEN_HAS_SQLITE3)
     sqlite3* db = static_cast<sqlite3*>(m_sqlite);
     if (!db)
@@ -646,6 +666,7 @@ bool PartsDatabase::persistFootprintRow(const FootprintRecord& rec, std::string*
 
 bool PartsDatabase::persistPartRow(const PartRecord& rec, std::string* out_err)
 {
+    invalidateReuseCacheLocked();
 #if defined(LIXTEEN_HAS_SQLITE3)
     sqlite3* db = static_cast<sqlite3*>(m_sqlite);
     if (!db)
@@ -734,6 +755,7 @@ bool PartsDatabase::persistPartRow(const PartRecord& rec, std::string* out_err)
 
 bool PartsDatabase::deletePartRow(std::string_view part_id, std::string* out_err)
 {
+    invalidateReuseCacheLocked();
 #if defined(LIXTEEN_HAS_SQLITE3)
     sqlite3* db = static_cast<sqlite3*>(m_sqlite);
     if (!db)
@@ -789,14 +811,31 @@ bool PartsDatabase::loadJsonFallback()
 void PartsDatabase::ScanExternalPrettyDirectories(
     const std::vector<std::pair<std::string, std::filesystem::path>>& nick_and_pretty_dirs)
 {
+    ScanExternalPrettyDirectories(nick_and_pretty_dirs, false);
+}
+
+void PartsDatabase::ScanExternalPrettyDirectories(
+    const std::vector<std::pair<std::string, std::filesystem::path>>& nick_and_pretty_dirs,
+    bool                                                              force)
+{
     std::unique_lock<std::shared_mutex> lk(m_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    if (!force &&
+        m_lastExternalPrettyScanTime != std::chrono::steady_clock::time_point{} &&
+        m_lastExternalPrettyDirs == nick_and_pretty_dirs &&
+        (now - m_lastExternalPrettyScanTime) < std::chrono::seconds(3))
+    {
+        return;
+    }
+
     // Remove previous transient project-scanned records while keeping builtin + user records
     m_footprints.erase(
         std::remove_if(m_footprints.begin(), m_footprints.end(),
                        [](const FootprintRecord& r) { return r.source_kind == "project"; }),
         m_footprints.end());
 
-    std::set<std::string> knownFpids;
+    std::unordered_set<std::string> knownFpids;
+    knownFpids.reserve(m_footprints.size() * 2 + 16);
     for (const auto& f : m_footprints)
     {
         knownFpids.insert(ToLowerAscii(f.footprint_id));
@@ -881,9 +920,18 @@ void PartsDatabase::ScanExternalPrettyDirectories(
             m_footprints.push_back(std::move(rec));
         }
     }
+    m_lastExternalPrettyDirs     = nick_and_pretty_dirs;
+    m_lastExternalPrettyScanTime = std::chrono::steady_clock::now();
+    invalidateReuseCacheLocked();
 }
 
 void PartsDatabase::ScanGlobalUserLibraries(const std::filesystem::path& user_lib_root)
+{
+    ScanGlobalUserLibraries(user_lib_root, false);
+}
+
+void PartsDatabase::ScanGlobalUserLibraries(const std::filesystem::path& user_lib_root,
+                                            bool                         force)
 {
     if (user_lib_root.empty()) return;
     std::error_code ec;
@@ -893,6 +941,14 @@ void PartsDatabase::ScanGlobalUserLibraries(const std::filesystem::path& user_li
     }
 
     std::unique_lock<std::shared_mutex> lk(m_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    if (!force &&
+        m_lastGlobalScanTime != std::chrono::steady_clock::time_point{} &&
+        m_lastGlobalScanRoot == user_lib_root &&
+        (now - m_lastGlobalScanTime) < std::chrono::seconds(3))
+    {
+        return;
+    }
 
     // 1. Scan global user `.kicad_sym` files (root and `symbols/` subfolder)
     std::vector<std::filesystem::path> symFiles;
@@ -908,10 +964,11 @@ void PartsDatabase::ScanGlobalUserLibraries(const std::filesystem::path& user_li
     collectSymDir(user_lib_root);
     collectSymDir(user_lib_root / "symbols");
 
-    std::set<std::string> knownSymIds;
-    for (const auto& s : m_symbols)
+    std::unordered_map<std::string, std::size_t> symIdxByLowId;
+    symIdxByLowId.reserve(m_symbols.size() * 2 + 16);
+    for (std::size_t i = 0; i < m_symbols.size(); ++i)
     {
-        knownSymIds.insert(ToLowerAscii(s.symbol_id));
+        symIdxByLowId.emplace(ToLowerAscii(m_symbols[i].symbol_id), i);
     }
 
     for (const auto& symFile : symFiles)
@@ -988,22 +1045,16 @@ void PartsDatabase::ScanGlobalUserLibraries(const std::filesystem::path& user_li
             {
                 continue;
             }
-            if (knownSymIds.count(lowFull) != 0)
+            if (const auto symIt = symIdxByLowId.find(lowFull); symIt != symIdxByLowId.end())
             {
-                for (auto& existing : m_symbols)
-                {
-                    if (ToLowerAscii(existing.symbol_id) == lowFull)
-                    {
-                        bool changed = false;
-                        if (existing.disk_sym_lib_path != symFile) { existing.disk_sym_lib_path = symFile; changed = true; }
-                        if (pinCnt > 0 && existing.pin_count != pinCnt) { existing.pin_count = pinCnt; changed = true; }
-                        if (unitCnt > 0 && existing.unit_count != unitCnt) { existing.unit_count = unitCnt; changed = true; }
-                        if (!defFpProp.empty() && existing.default_footprint_id.empty()) { existing.default_footprint_id = defFpProp; changed = true; }
-                        if (existing.category.empty() || existing.category == "user") { existing.category = autoCat; changed = true; }
-                        if (changed) (void)persistSymbolRow(existing, nullptr);
-                        break;
-                    }
-                }
+                auto& existing = m_symbols[symIt->second];
+                bool  changed  = false;
+                if (existing.disk_sym_lib_path != symFile) { existing.disk_sym_lib_path = symFile; changed = true; }
+                if (pinCnt > 0 && existing.pin_count != pinCnt) { existing.pin_count = pinCnt; changed = true; }
+                if (unitCnt > 0 && existing.unit_count != unitCnt) { existing.unit_count = unitCnt; changed = true; }
+                if (!defFpProp.empty() && existing.default_footprint_id.empty()) { existing.default_footprint_id = defFpProp; changed = true; }
+                if (existing.category.empty() || existing.category == "user") { existing.category = autoCat; changed = true; }
+                if (changed) (void)persistSymbolRow(existing, nullptr);
                 continue;
             }
 
@@ -1022,9 +1073,9 @@ void PartsDatabase::ScanGlobalUserLibraries(const std::filesystem::path& user_li
             rec.keywords             = ToLowerAscii(symName + " " + libNick + " " + autoCat + " " + rec.description);
             rec.source_kind          = isBuiltinLib ? "builtin" : "user";
             rec.disk_sym_lib_path    = symFile;
-            knownSymIds.insert(lowFull);
             (void)persistSymbolRow(rec, nullptr);
             m_symbols.push_back(std::move(rec));
+            symIdxByLowId[lowFull] = m_symbols.size() - 1;
         }
     }
 
@@ -1044,11 +1095,34 @@ void PartsDatabase::ScanGlobalUserLibraries(const std::filesystem::path& user_li
     collectPrettyDir(user_lib_root);
     collectPrettyDir(user_lib_root / "footprints");
 
-    std::set<std::string> knownFpids;
-    for (const auto& f : m_footprints)
+    std::unordered_set<std::string>              knownFpids;
+    std::unordered_map<std::string, std::size_t> fpIdxByFullId;
+    std::unordered_map<std::string, std::size_t> builtinFpIdxByStem;
+    std::unordered_map<std::string, std::size_t> userFpIdxByStem;
+    knownFpids.reserve(m_footprints.size() * 2 + 32);
+    fpIdxByFullId.reserve(m_footprints.size() * 2 + 16);
+    builtinFpIdxByStem.reserve(m_footprints.size() + 16);
+    userFpIdxByStem.reserve(m_footprints.size() + 16);
+
+    for (std::size_t i = 0; i < m_footprints.size(); ++i)
     {
-        knownFpids.insert(ToLowerAscii(f.footprint_id));
-        if (!f.kicad_fpid.empty()) knownFpids.insert(ToLowerAscii(f.kicad_fpid));
+        const auto&       f       = m_footprints[i];
+        const std::string lowFpId = ToLowerAscii(f.footprint_id);
+        knownFpids.insert(lowFpId);
+        if (f.source_kind == "builtin")
+        {
+            builtinFpIdxByStem.emplace(lowFpId, i);
+        }
+        else
+        {
+            userFpIdxByStem.emplace(lowFpId, i);
+        }
+        if (!f.kicad_fpid.empty())
+        {
+            const std::string lowKicadId = ToLowerAscii(f.kicad_fpid);
+            knownFpids.insert(lowKicadId);
+            fpIdxByFullId.emplace(lowKicadId, i);
+        }
     }
 
     auto resolveModel3dForMod = [&](const std::filesystem::path& modPath,
@@ -1123,43 +1197,51 @@ void PartsDatabase::ScanGlobalUserLibraries(const std::filesystem::path& user_li
             {
                 continue;
             }
-            if (knownFpids.count(ToLowerAscii(fullId)) != 0 ||
-                (isBuiltinFpLib && knownFpids.count(ToLowerAscii(fpStem)) != 0))
+            const std::string lowFull = ToLowerAscii(fullId);
+            const std::string lowStem = ToLowerAscii(fpStem);
+            if (knownFpids.count(lowFull) != 0 ||
+                (isBuiltinFpLib && knownFpids.count(lowStem) != 0))
             {
-                for (auto& existing : m_footprints)
+                // Strict library isolation in O(1): match by full `libNick:fpStem`, OR allow bare stem ONLY
+                // when BOTH the disk file and DB entry belong to the same builtin vs user domain.
+                std::size_t matchedIdx = m_footprints.size();
+                if (const auto fullIt = fpIdxByFullId.find(lowFull); fullIt != fpIdxByFullId.end())
                 {
-                    // Strict library isolation: match by full `libNick:fpStem`, OR allow bare stem ONLY
-                    // when BOTH the disk file and DB entry belong to the same builtin vs user domain.
-                    const bool fullMatch = (ToLowerAscii(existing.kicad_fpid) == ToLowerAscii(fullId));
-                    const bool sameDomainStemMatch =
-                        (ToLowerAscii(existing.footprint_id) == ToLowerAscii(fpStem)) &&
-                        ((existing.source_kind == "builtin") == isBuiltinFpLib);
-                    if (fullMatch || sameDomainStemMatch)
+                    matchedIdx = fullIt->second;
+                }
+                else
+                {
+                    const auto& domainMap = isBuiltinFpLib ? builtinFpIdxByStem : userFpIdxByStem;
+                    if (const auto stemIt = domainMap.find(lowStem); stemIt != domainMap.end())
                     {
-                        bool changed = false;
-                        if (existing.disk_mod_path != entry.path())
+                        matchedIdx = stemIt->second;
+                    }
+                }
+                if (matchedIdx < m_footprints.size())
+                {
+                    auto& existing = m_footprints[matchedIdx];
+                    bool  changed  = false;
+                    if (existing.disk_mod_path != entry.path())
+                    {
+                        existing.disk_mod_path = entry.path();
+                        changed = true;
+                    }
+                    if (existing.model_3d_path.empty() || !std::filesystem::exists(existing.model_3d_path, ec))
+                    {
+                        const auto resolved3d = resolveModel3dForMod(entry.path(), nick, fpStem);
+                        if (!resolved3d.empty() && existing.model_3d_path != resolved3d)
                         {
-                            existing.disk_mod_path = entry.path();
+                            existing.model_3d_path = resolved3d;
                             changed = true;
                         }
-                        if (existing.model_3d_path.empty() || !std::filesystem::exists(existing.model_3d_path, ec))
-                        {
-                            const auto resolved3d = resolveModel3dForMod(entry.path(), nick, fpStem);
-                            if (!resolved3d.empty() && existing.model_3d_path != resolved3d)
-                            {
-                                existing.model_3d_path = resolved3d;
-                                changed = true;
-                            }
-                        }
-                        if (changed) (void)persistFootprintRow(existing, nullptr);
-                        break;
                     }
+                    if (changed) (void)persistFootprintRow(existing, nullptr);
                 }
                 continue;
             }
             // Avoid colliding a user footprint ID with an existing builtin footprint_id (e.g. LX_FP_User:SOT-23-5 vs builtin SOT-23-5)
             const std::string resolvedFpId =
-                (!isBuiltinFpLib && knownFpids.count(ToLowerAscii(fpStem)) != 0) ? fullId : fpStem;
+                (!isBuiltinFpLib && knownFpids.count(lowStem) != 0) ? fullId : fpStem;
             FootprintPreviewGeometry geom;
             bool hasSmd = false, hasTht = false;
             if (!ParseKicadModFilePreview(entry.path(), geom, hasSmd, hasTht)) continue;
@@ -1184,12 +1266,21 @@ void PartsDatabase::ScanGlobalUserLibraries(const std::filesystem::path& user_li
             rec.source_kind       = isBuiltinFpLib ? "builtin" : "user";
             rec.disk_mod_path     = entry.path();
             rec.model_3d_path     = resolveModel3dForMod(entry.path(), nick, fpStem);
-            knownFpids.insert(ToLowerAscii(fullId));
-            knownFpids.insert(ToLowerAscii(fpStem));
+            const std::string lowResolved = ToLowerAscii(resolvedFpId);
+            knownFpids.insert(lowFull);
+            knownFpids.insert(lowStem);
+            knownFpids.insert(lowResolved);
             (void)persistFootprintRow(rec, nullptr);
             m_footprints.push_back(std::move(rec));
+            const std::size_t newIdx = m_footprints.size() - 1;
+            fpIdxByFullId[lowFull]   = newIdx;
+            if (isBuiltinFpLib) builtinFpIdxByStem[lowResolved] = newIdx;
+            else userFpIdxByStem[lowResolved] = newIdx;
         }
     }
+    m_lastGlobalScanRoot = user_lib_root;
+    m_lastGlobalScanTime = std::chrono::steady_clock::now();
+    invalidateReuseCacheLocked();
 }
 
 bool PartsDatabase::UpsertGlobalSymbol(const SymbolRecord& rec, std::string* out_err)
@@ -1232,6 +1323,8 @@ bool PartsDatabase::UpsertGlobalSymbol(const SymbolRecord& rec, std::string* out
     }
     clearDeletedBuiltinLocked("symbol", clean.symbol_id);
     clearDeletedBuiltinLocked("symbol", clean.symbol_name);
+    m_lastGlobalScanTime = {};
+    invalidateReuseCacheLocked();
     return persistSymbolRow(clean, out_err);
 }
 
@@ -1364,6 +1457,8 @@ bool PartsDatabase::DeleteGlobalSymbol(std::string_view             symbol_id,
     }
 
     m_symbols.erase(it);
+    m_lastGlobalScanTime = {};
+    invalidateReuseCacheLocked();
     return deleteSymbolRow(recCopy.symbol_id, out_err);
 }
 
@@ -1431,6 +1526,9 @@ bool PartsDatabase::DeleteGlobalFootprint(std::string_view             footprint
     }
 
     m_footprints.erase(it);
+    m_lastGlobalScanTime         = {};
+    m_lastExternalPrettyScanTime = {};
+    invalidateReuseCacheLocked();
     return deleteFootprintRow(recCopy.footprint_id, out_err);
 }
 
@@ -1527,6 +1625,9 @@ bool PartsDatabase::upsertCustomFootprintLocked(const FootprintRecord& rec, std:
         clearDeletedBuiltinLocked("footprint", clean.kicad_fpid);
         clearDeletedBuiltinLocked("footprint", StripLibPrefix(clean.kicad_fpid));
     }
+    m_lastGlobalScanTime         = {};
+    m_lastExternalPrettyScanTime = {};
+    invalidateReuseCacheLocked();
     return persistFootprintRow(clean, out_err);
 }
 
@@ -1580,6 +1681,7 @@ bool PartsDatabase::upsertCustomPartLocked(const PartRecord& rec, std::string* o
         m_parts.insert(m_parts.begin(), clean);
     }
     clearDeletedBuiltinLocked("part", clean.part_id);
+    invalidateReuseCacheLocked();
     return persistPartRow(clean, out_err);
 }
 
@@ -1812,6 +1914,7 @@ bool PartsDatabase::DeleteCustomPart(std::string_view part_id, std::string* out_
     }
     m_parts.erase(it);
     (void)deleteAlternatesForPartLocked(exactId);
+    invalidateReuseCacheLocked();
     return deletePartRow(exactId, out_err);
 }
 
@@ -1923,6 +2026,9 @@ bool PartsDatabase::RestoreAllDeletedBuiltins(const std::filesystem::path& lib_r
     seedBuiltinsIntoMemoryAndDb();
     syncPartHeightsFromFootprintsLocked();
     seedPrimaryAlternatesIfEmpty();
+    m_lastGlobalScanTime         = {};
+    m_lastExternalPrettyScanTime = {};
+    invalidateReuseCacheLocked();
     if (out_restored_count) *out_restored_count = prevCount;
     return true;
 }
@@ -2250,6 +2356,7 @@ void PartsDatabase::syncPartHeightsFromFootprintsLocked()
 
 bool PartsDatabase::persistAlternateRow(PartAlternateRecord& rec, std::string* out_err)
 {
+    invalidateReuseCacheLocked();
 #if defined(LIXTEEN_HAS_SQLITE3)
     sqlite3* db = static_cast<sqlite3*>(m_sqlite);
     if (!db)
@@ -2305,6 +2412,7 @@ bool PartsDatabase::persistAlternateRow(PartAlternateRecord& rec, std::string* o
 
 bool PartsDatabase::deleteAlternateRow(std::int64_t alt_id, std::string* out_err)
 {
+    invalidateReuseCacheLocked();
 #if defined(LIXTEEN_HAS_SQLITE3)
     sqlite3* db = static_cast<sqlite3*>(m_sqlite);
     if (!db) return true;
@@ -2344,6 +2452,17 @@ std::vector<PartAlternateRecord> PartsDatabase::GetPartAlternates(std::string_vi
         return a.alt_id < b.alt_id;
     });
     return out;
+}
+
+int PartsDatabase::CountPartAlternates(std::string_view part_id) const
+{
+    std::shared_lock<std::shared_mutex> lk(m_mutex);
+    ensureReuseCacheLocked();
+    const std::string low = ToLowerAscii(TrimAscii(part_id));
+    if (low.empty()) return 0;
+    std::lock_guard<std::mutex> clk(m_reuseCacheMutex);
+    const auto it = m_cachedAltCounts.find(low);
+    return (it != m_cachedAltCounts.end()) ? it->second : 0;
 }
 
 bool PartsDatabase::UpsertPartAlternate(const PartAlternateRecord& alt,

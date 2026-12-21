@@ -1050,11 +1050,19 @@ LIXTEEN_CHECK_INSPECTOR_PANE::LIXTEEN_CHECK_INSPECTOR_PANE(
     m_searchIcon    = new FilterIconCtrl(m_filterCard, m_themeMode);
     filterRow->Add(m_searchIcon, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP(4));
 
+    m_filterDebounceTimer.SetOwner(this);
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+        if (!IsBeingDeleted())
+            RefreshFromBoard();
+    }, m_filterDebounceTimer.GetId());
+
     m_searchInput = new wxTextCtrl(m_filterCard, wxID_ANY, wxEmptyString,
                                    wxDefaultPosition, wxSize(FromDIP(64), -1), wxBORDER_NONE);
     LixteenSetWindowFontRole(m_searchInput, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
     m_searchInput->SetHint(wxString::FromUTF8("过滤规则或位号…"));
-    m_searchInput->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { RefreshFromBoard(); });
+    m_searchInput->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
+        m_filterDebounceTimer.StartOnce(120);
+    });
     filterRow->Add(m_searchInput, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
 
     m_severityBtn = new MacToolbarButton(

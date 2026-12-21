@@ -19,6 +19,7 @@
 #include <wx/sizer.h>
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
+#include <wx/timer.h>
 #include <wx/vlbox.h>
 #include <wx/weakref.h>
 
@@ -309,6 +310,22 @@ std::string FormatVoltageNumber(double aV)
     return std::string(buf);
 }
 
+class QuickSwapDebounceHolder : public wxClientData
+{
+public:
+    wxTimer timer;
+    bool    needSyncFromFields = false;
+
+    explicit QuickSwapDebounceHolder(wxEvtHandler* aOwner)
+        : timer(aOwner)
+    {
+    }
+    ~QuickSwapDebounceHolder() override
+    {
+        timer.Stop();
+    }
+};
+
 }  // namespace
 
 // ============================================================================
@@ -331,6 +348,37 @@ LIXTEEN_QUICK_PART_SWAP_DIALOG::LIXTEEN_QUICK_PART_SWAP_DIALOG(
     , m_dark(aHost ? aHost->IsDarkWorkbenchTheme() : true)
     , m_writeback(aPayload.writeback_to_local_db)
 {
+    auto* debounceHolder = new QuickSwapDebounceHolder(this);
+    SetClientObject(debounceHolder);
+    Bind(wxEVT_TIMER, [this, debounceHolder](wxTimerEvent&) {
+        if (IsBeingDeleted() || m_syncingFilters) return;
+        if (debounceHolder->needSyncFromFields)
+        {
+            debounceHolder->needSyncFromFields = false;
+            syncFiltersFromCurrentFields(true);
+        }
+        refreshCandidates();
+    }, debounceHolder->timer.GetId());
+
+    auto scheduleFilterDebounce = [this, debounceHolder](bool aSyncFromFields, bool aImmediate) {
+        if (m_syncingFilters) return;
+        if (aSyncFromFields) debounceHolder->needSyncFromFields = true;
+        if (aImmediate)
+        {
+            debounceHolder->timer.Stop();
+            if (debounceHolder->needSyncFromFields)
+            {
+                debounceHolder->needSyncFromFields = false;
+                syncFiltersFromCurrentFields(true);
+            }
+            refreshCandidates();
+        }
+        else
+        {
+            debounceHolder->timer.StartOnce(120);
+        }
+    };
+
     auto* root = new wxBoxSizer(wxVERTICAL);
 
     // 1. Header
@@ -375,7 +423,7 @@ LIXTEEN_QUICK_PART_SWAP_DIALOG::LIXTEEN_QUICK_PART_SWAP_DIALOG(
         {
             auto* st = new wxStaticText(m_fieldsCard, wxID_ANY, wxString::FromUTF8(lbl));
             grid->Add(st, 0, wxALIGN_CENTER_VERTICAL);
-            ctrl = new wxTextCtrl(m_fieldsCard, wxID_ANY, Wx(val));
+            ctrl = new wxTextCtrl(m_fieldsCard, wxID_ANY, Wx(val), wxDefaultPosition, wxDefaultSize, wxTE_PROCESS_ENTER);
             ctrl->SetMinSize(FromDIP(wxSize(140, 26)));
             grid->Add(ctrl, 1, wxEXPAND);
         };
@@ -479,7 +527,9 @@ LIXTEEN_QUICK_PART_SWAP_DIALOG::LIXTEEN_QUICK_PART_SWAP_DIALOG(
         m_resetFltBtn = new MacToolbarButton(m_candCard, wxID_ANY, wxString::FromUTF8("按当前值重填"),
                                              MacIconId::Refresh, MacButtonVariant::Capsule);
         m_resetFltBtn->SetMinHeightDip(24);
-        m_resetFltBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        m_resetFltBtn->Bind(wxEVT_BUTTON, [this, debounceHolder](wxCommandEvent&) {
+            debounceHolder->timer.Stop();
+            debounceHolder->needSyncFromFields = false;
             syncFiltersFromCurrentFields(true);
             refreshCandidates();
         });
@@ -488,7 +538,9 @@ LIXTEEN_QUICK_PART_SWAP_DIALOG::LIXTEEN_QUICK_PART_SWAP_DIALOG(
         m_relaxFltBtn = new MacToolbarButton(m_candCard, wxID_ANY, wxString::FromUTF8("清空筛选"),
                                              MacIconId::None, MacButtonVariant::Ghost);
         m_relaxFltBtn->SetMinHeightDip(24);
-        m_relaxFltBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        m_relaxFltBtn->Bind(wxEVT_BUTTON, [this, debounceHolder](wxCommandEvent&) {
+            debounceHolder->timer.Stop();
+            debounceHolder->needSyncFromFields = false;
             m_syncingFilters = true;
             setFilterCategoryIndex(0);
             if (m_fltValCtrl) m_fltValCtrl->ChangeValue(wxEmptyString);
@@ -544,17 +596,19 @@ LIXTEEN_QUICK_PART_SWAP_DIALOG::LIXTEEN_QUICK_PART_SWAP_DIALOG(
         fltRow->Add(m_fltCatBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
 
         addFltLabel("值:");
-        m_fltValCtrl = new wxTextCtrl(m_candCard, wxID_ANY, wxEmptyString);
+        m_fltValCtrl = new wxTextCtrl(m_candCard, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_PROCESS_ENTER);
         m_fltValCtrl->SetMinSize(FromDIP(wxSize(68, 24)));
         m_fltValCtrl->SetHint(wxString::FromUTF8("如 22uF"));
-        m_fltValCtrl->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { if (!m_syncingFilters) refreshCandidates(); });
+        m_fltValCtrl->Bind(wxEVT_TEXT, [scheduleFilterDebounce](wxCommandEvent&) { scheduleFilterDebounce(false, false); });
+        m_fltValCtrl->Bind(wxEVT_TEXT_ENTER, [scheduleFilterDebounce](wxCommandEvent&) { scheduleFilterDebounce(false, true); });
         fltRow->Add(m_fltValCtrl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
 
         addFltLabel("封装:");
-        m_fltPkgCtrl = new wxTextCtrl(m_candCard, wxID_ANY, wxEmptyString);
+        m_fltPkgCtrl = new wxTextCtrl(m_candCard, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_PROCESS_ENTER);
         m_fltPkgCtrl->SetMinSize(FromDIP(wxSize(64, 24)));
         m_fltPkgCtrl->SetHint(wxString::FromUTF8("0805"));
-        m_fltPkgCtrl->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { if (!m_syncingFilters) refreshCandidates(); });
+        m_fltPkgCtrl->Bind(wxEVT_TEXT, [scheduleFilterDebounce](wxCommandEvent&) { scheduleFilterDebounce(false, false); });
+        m_fltPkgCtrl->Bind(wxEVT_TEXT_ENTER, [scheduleFilterDebounce](wxCommandEvent&) { scheduleFilterDebounce(false, true); });
         fltRow->Add(m_fltPkgCtrl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
 
         addFltLabel("耐压:");
@@ -587,31 +641,36 @@ LIXTEEN_QUICK_PART_SWAP_DIALOG::LIXTEEN_QUICK_PART_SWAP_DIALOG(
         });
         fltRow->Add(m_fltVoltModeBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(3));
 
-        m_fltVoltCtrl = new wxTextCtrl(m_candCard, wxID_ANY, wxEmptyString);
+        m_fltVoltCtrl = new wxTextCtrl(m_candCard, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_PROCESS_ENTER);
         m_fltVoltCtrl->SetMinSize(FromDIP(wxSize(48, 24)));
         m_fltVoltCtrl->SetHint(wxString::FromUTF8("25V"));
-        m_fltVoltCtrl->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
+        m_fltVoltCtrl->Bind(wxEVT_TEXT, [this, scheduleFilterDebounce](wxCommandEvent&) {
             if (m_syncingFilters) return;
             const std::string vt = Utf8(m_fltVoltCtrl->GetValue());
             if (!vt.empty() && m_fltVoltModeIdx == 0)
             {
                 setFilterVoltModeIndex(1); // auto-activate Exact "=" when user types a voltage
             }
-            refreshCandidates();
+            scheduleFilterDebounce(false, false);
+        });
+        m_fltVoltCtrl->Bind(wxEVT_TEXT_ENTER, [scheduleFilterDebounce](wxCommandEvent&) {
+            scheduleFilterDebounce(false, true);
         });
         fltRow->Add(m_fltVoltCtrl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
 
         addFltLabel("介质:");
-        m_fltSpecCtrl = new wxTextCtrl(m_candCard, wxID_ANY, wxEmptyString);
+        m_fltSpecCtrl = new wxTextCtrl(m_candCard, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_PROCESS_ENTER);
         m_fltSpecCtrl->SetMinSize(FromDIP(wxSize(56, 24)));
         m_fltSpecCtrl->SetHint(wxString::FromUTF8("X5R/C0G"));
-        m_fltSpecCtrl->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { if (!m_syncingFilters) refreshCandidates(); });
+        m_fltSpecCtrl->Bind(wxEVT_TEXT, [scheduleFilterDebounce](wxCommandEvent&) { scheduleFilterDebounce(false, false); });
+        m_fltSpecCtrl->Bind(wxEVT_TEXT_ENTER, [scheduleFilterDebounce](wxCommandEvent&) { scheduleFilterDebounce(false, true); });
         fltRow->Add(m_fltSpecCtrl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
 
-        m_candSearchCtrl = new wxTextCtrl(m_candCard, wxID_ANY, wxEmptyString);
+        m_candSearchCtrl = new wxTextCtrl(m_candCard, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_PROCESS_ENTER);
         m_candSearchCtrl->SetMinSize(FromDIP(wxSize(100, 24)));
         m_candSearchCtrl->SetHint(wxString::FromUTF8("关键词/LCSC/MPN..."));
-        m_candSearchCtrl->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { if (!m_syncingFilters) refreshCandidates(); });
+        m_candSearchCtrl->Bind(wxEVT_TEXT, [scheduleFilterDebounce](wxCommandEvent&) { scheduleFilterDebounce(false, false); });
+        m_candSearchCtrl->Bind(wxEVT_TEXT_ENTER, [scheduleFilterDebounce](wxCommandEvent&) { scheduleFilterDebounce(false, true); });
         fltRow->Add(m_candSearchCtrl, 1, wxALIGN_CENTER_VERTICAL);
 
         cs->Add(fltRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
@@ -678,22 +737,20 @@ LIXTEEN_QUICK_PART_SWAP_DIALOG::LIXTEEN_QUICK_PART_SWAP_DIALOG(
 
     if (m_valCtrl)
     {
-        m_valCtrl->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
-            if (!m_syncingFilters)
-            {
-                syncFiltersFromCurrentFields(true);
-                refreshCandidates();
-            }
+        m_valCtrl->Bind(wxEVT_TEXT, [scheduleFilterDebounce](wxCommandEvent&) {
+            scheduleFilterDebounce(true, false);
+        });
+        m_valCtrl->Bind(wxEVT_TEXT_ENTER, [scheduleFilterDebounce](wxCommandEvent&) {
+            scheduleFilterDebounce(true, true);
         });
     }
     if (m_fpCtrl)
     {
-        m_fpCtrl->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
-            if (!m_syncingFilters)
-            {
-                syncFiltersFromCurrentFields(true);
-                refreshCandidates();
-            }
+        m_fpCtrl->Bind(wxEVT_TEXT, [scheduleFilterDebounce](wxCommandEvent&) {
+            scheduleFilterDebounce(true, false);
+        });
+        m_fpCtrl->Bind(wxEVT_TEXT_ENTER, [scheduleFilterDebounce](wxCommandEvent&) {
+            scheduleFilterDebounce(true, true);
         });
     }
 
@@ -861,8 +918,17 @@ void LIXTEEN_QUICK_PART_SWAP_DIALOG::buildQuickPackagePills()
     m_pickFpBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
         if (!m_host) return;
         std::string chosen;
-        bool fallback = false;
-        if (m_host->ShowFootprintPickerModal(this, Utf8(m_fpCtrl->GetValue()), m_payload.ref, chosen, &fallback) &&
+        bool        fallback = false;
+        const std::string curFp  = m_fpCtrl ? Utf8(m_fpCtrl->GetValue()) : m_payload.footprint;
+        const std::string curVal = m_valCtrl ? Utf8(m_valCtrl->GetValue()) : m_payload.value;
+        const std::string ctxPayload = "@LIXTEEN_CTX:" + nlohmann::json({
+            {"ref", m_payload.ref},
+            {"lib_id", m_payload.lib_id},
+            {"value", curVal},
+            {"footprint", curFp},
+            {"pin_count", m_payload.pin_count}
+        }).dump();
+        if (m_host->ShowFootprintPickerModal(this, curFp, ctxPayload, chosen, &fallback) &&
             !chosen.empty())
         {
             m_fpCtrl->SetValue(Wx(chosen));

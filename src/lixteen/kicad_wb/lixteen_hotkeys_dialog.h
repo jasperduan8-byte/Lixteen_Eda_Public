@@ -4,6 +4,7 @@
 #include "lixteen/workbench/hotkey_keymap.h"
 
 #include <wx/dialog.h>
+#include <wx/timer.h>
 
 #include <string>
 #include <vector>
@@ -132,6 +133,7 @@ private:
     MacToolbarButton*   m_exportBtn           = nullptr;
     MacToolbarButton*   m_resetAllBtn         = nullptr;
     MacToolbarButton*   m_doneBtn             = nullptr;
+    wxTimer             m_searchDebounceTimer;
 
     friend class HotkeyListBox;
 };

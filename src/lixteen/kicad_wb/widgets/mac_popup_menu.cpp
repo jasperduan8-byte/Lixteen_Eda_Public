@@ -194,7 +194,6 @@ public:
         }
         relayoutForFontPt(m_popupBasePt, false);
         Refresh(false);
-        Update();
     }
 
     void CloseCard()
@@ -227,15 +226,7 @@ private:
 
     wxFont makePopupFontForPt(double aBasePt, wxFontWeight aWeight, double aDeltaPt) const
     {
-        LixteenEnsurePrivateUiFontsLoaded();
-        const double targetPt = std::max(7.0, aBasePt + aDeltaPt);
-        wxFont       f(wxFontInfo(targetPt).Family(wxFONTFAMILY_SWISS).Weight(aWeight));
-        const wxString face = LixteenGetUiFontFaceName();
-        if (!face.IsEmpty())
-        {
-            f.SetFaceName(face);
-        }
-        return f;
+        return LixteenMakeUiFontForBasePt(aBasePt, aWeight, aDeltaPt);
     }
 
     wxFont makePopupFont(wxFontWeight aWeight, double aDeltaPt) const
@@ -735,7 +726,6 @@ private:
                 relayoutForFontPt(clamped, false);
             }
             Refresh(false);
-            Update();
             if (r.entry.onSliderChanged)
             {
                 r.entry.onSliderChanged(clamped, true);
@@ -833,7 +823,6 @@ private:
                         }
                     }
                     Refresh(false);
-                    Update();
                 }
             }
             return;
@@ -914,7 +903,6 @@ private:
         m_session->DismissFromDepth(m_depth + 1);
         m_openSubmenuRow = aRowIdx;
         Refresh(false);
-        Update();
 
         const wxPoint origin = GetScreenPosition();
         const wxSize  sz     = GetSize();
@@ -1000,10 +988,13 @@ private:
         const bool isGroupHdrHover =
             (idx >= 0 && idx < static_cast<int>(m_rows.size()) &&
              m_rows[static_cast<size_t>(idx)].entry.isGroupHeader);
-        SetCursor((nextTrackHover >= 0 || nextResetHover >= 0 || nextSegIdx >= 0 ||
-                   nextTrailingHover >= 0 || isGroupHdrHover)
-                      ? wxCursor(wxCURSOR_HAND)
-                      : wxNullCursor);
+        const bool wantHand = (nextTrackHover >= 0 || nextResetHover >= 0 || nextSegIdx >= 0 ||
+                               nextTrailingHover >= 0 || isGroupHdrHover);
+        if (wantHand != m_cursorIsHand)
+        {
+            m_cursorIsHand = wantHand;
+            SetCursor(wantHand ? wxCursor(wxCURSOR_HAND) : wxNullCursor);
+        }
 
         if (idx != m_hoverIndex || sliderHoverChanged || segHoverChanged || trailingHoverChanged)
         {
@@ -1098,7 +1089,7 @@ private:
         if (next != m_scrollY)
         {
             m_scrollY = next;
-            Refresh();
+            Refresh(false);
         }
     }
 
@@ -1798,6 +1789,7 @@ private:
     bool                                     m_pendingSliderCommit = false;
     int                                      m_pendingSliderRow = -1;
     bool                                     m_mousePressedInside = false;
+    bool                                     m_cursorIsHand = false;
     wxTimer                                  m_hoverTimer;
     wxTimer                                  m_sliderApplyTimer;
 };

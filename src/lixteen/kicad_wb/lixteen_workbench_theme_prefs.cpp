@@ -113,6 +113,12 @@ void LIXTEEN_WORKBENCH_HOST::LoadUiPreferences()
     m_uiPrefs.ergonomic_zoom_v1     = parsed.value("ergonomic_zoom_v1", false);
     m_uiPrefs.net_search_dock_left    = parsed.value("net_search_dock_left", false);
     {
+        const int cCanvas = (parsed.value("custom_canvas_type", 1) == 2) ? 2 : 1;
+        const int cAa     = std::clamp(parsed.value("custom_aa_mode", 2), 0, 2);
+        m_uiPrefs.custom_canvas_type = cCanvas;
+        m_uiPrefs.custom_aa_mode     = cAa;
+        LixteenSetCustomGraphicsOverride(cCanvas, cAa);
+
         const LIXTEEN_GRAPHICS_PERF_MODE gm = LixteenGraphicsPerfModeFromKey(
             parsed.value("graphics_perf_mode", std::string("auto")));
         m_uiPrefs.graphics_perf_mode = LixteenGraphicsPerfModeKey(gm);
@@ -222,23 +228,52 @@ void LIXTEEN_WORKBENCH_HOST::LoadUiPreferences()
     m_uiPrefs.theme_mode          = LixteenThemeModeKey(mode);
     m_uiPrefs.dark_ui             = (mode == LIXTEEN_THEME_MODE::DARK);
 
-    if (!rawColorTheme.empty())
-    {
-        m_uiPrefs.color_theme = rawColorTheme;
-    }
-    else
-    {
-        m_uiPrefs.color_theme = SafeUtf8(
-            mode == LIXTEEN_THEME_MODE::DARK
-                ? COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_DARK
-                : (mode == LIXTEEN_THEME_MODE::EYECARE
-                       ? COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_EYECARE
-                       : COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_LIGHT));
-    }
+    const std::string builtinThemeForMode = SafeUtf8(
+        mode == LIXTEEN_THEME_MODE::DARK
+            ? COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_DARK
+            : (mode == LIXTEEN_THEME_MODE::EYECARE
+                   ? COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_EYECARE
+                   : COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_LIGHT));
+    const bool isBuiltinLixteenTheme =
+        rawColorTheme.empty() ||
+        rawColorTheme == SafeUtf8(COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_LIGHT) ||
+        rawColorTheme == SafeUtf8(COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_DARK) ||
+        rawColorTheme == SafeUtf8(COLOR_SETTINGS::COLOR_BUILTIN_LIXTEEN_EYECARE);
+    // Always keep built-in Lixteen canvas color theme synchronized with theme_mode so Dark / EyeCare
+    // never get stuck with a warm-paper _lixteen_ad_light schematic canvas from stale prefs.
+    m_uiPrefs.color_theme = isBuiltinLixteenTheme ? builtinThemeForMode : rawColorTheme;
     LixteenSetActiveThemeMode(mode);
 }
 
-bool LIXTEEN_WORKBENCH_HOST::SaveUiPreferences() const
+bool LIXTEEN_WORKBENCH_HOST::SaveUiPreferences(bool aImmediate) const
+{
+    if (!aImmediate && m_managerFrame && !m_appClosing && !isAutoTestModeActive())
+    {
+        m_prefsSaveDirty = true;
+        if (!m_prefsSaveTimer)
+        {
+            m_prefsSaveTimer = new wxTimer();
+            m_prefsSaveTimer->Bind(wxEVT_TIMER, [this](wxTimerEvent&)
+            {
+                if (m_prefsSaveDirty && !m_appClosing)
+                {
+                    m_prefsSaveDirty = false;
+                    writeUiPreferencesNow();
+                }
+            });
+        }
+        m_prefsSaveTimer->StartOnce(650);
+        return true;
+    }
+    m_prefsSaveDirty = false;
+    if (m_prefsSaveTimer && m_prefsSaveTimer->IsRunning())
+    {
+        m_prefsSaveTimer->Stop();
+    }
+    return writeUiPreferencesNow();
+}
+
+bool LIXTEEN_WORKBENCH_HOST::writeUiPreferencesNow() const
 {
     const std::filesystem::path prefsPath =
         std::filesystem::path(PATHS::GetUserSettingsPath().wc_str()) / "lixteen_ui_prefs.json";
@@ -282,6 +317,8 @@ bool LIXTEEN_WORKBENCH_HOST::SaveUiPreferences() const
         {"ergonomic_zoom_v1", m_uiPrefs.ergonomic_zoom_v1},
         {"net_search_dock_left", m_uiPrefs.net_search_dock_left},
         {"graphics_perf_mode", m_uiPrefs.graphics_perf_mode},
+        {"custom_canvas_type", m_uiPrefs.custom_canvas_type},
+        {"custom_aa_mode", m_uiPrefs.custom_aa_mode},
         {"skipped_update_version", m_uiPrefs.skipped_update_version},
         {"auto_save_enabled", m_uiPrefs.auto_save_enabled},
         {"auto_save_interval_min", m_uiPrefs.auto_save_interval_min},
@@ -384,7 +421,7 @@ void LIXTEEN_WORKBENCH_HOST::SetAiQuickCommands(std::vector<LixteenAiQuickComman
     m_uiPrefs.ai_quick_commands = std::move(sanitized);
     if (aPersist)
     {
-        SaveUiPreferences();
+        SaveUiPreferences(true);
     }
     if (m_agentPane)
     {
@@ -914,7 +951,8 @@ void LIXTEEN_WORKBENCH_HOST::syncEmbeddedPlayerChrome(KIWAY_PLAYER* aPlayer)
 
     if (aPlayer->GetFrameType() == FRAME_SCH || aPlayer->GetFrameType() == FRAME_PCB_EDITOR)
     {
-        if (EnsurePropLibDockHost(aPlayer) != nullptr)
+        const bool hadHost = (m_propLibDockHosts.find(aPlayer) != m_propLibDockHosts.end());
+        if (EnsurePropLibDockHost(aPlayer) != nullptr && !hadHost)
         {
             changed = true;
         }
@@ -1284,11 +1322,25 @@ void LIXTEEN_WORKBENCH_HOST::syncEmbeddedPlayerTheme(KIWAY_PLAYER* aPlayer, bool
 
     // Must run AFTER pane backgrounds (including m_panelLayers) are updated
     if (m_managerFrame &&
-        (aPlayer->GetFrameType() == FRAME_PCB_EDITOR || aPlayer->GetFrameType() == FRAME_SCH))
+        (aPlayer->GetFrameType() == FRAME_PCB_EDITOR || aPlayer->GetFrameType() == FRAME_SCH ||
+         aPlayer->GetFrameType() == FRAME_SCH_SYMBOL_EDITOR ||
+         aPlayer->GetFrameType() == FRAME_FOOTPRINT_EDITOR))
     {
-        std::string syncPayload = aDark ? "LIXTEEN_SYNC_THEME:dark" : "LIXTEEN_SYNC_THEME:light";
-        m_managerFrame->Kiway().ExpressMail(
-            aPlayer->GetFrameType(), MAIL_LIXTEEN_RUN_CHECK, syncPayload, m_managerFrame);
+        const LIXTEEN_THEME_MODE syncMode = GetWorkbenchThemeMode();
+        std::string syncPayload =
+            (syncMode == LIXTEEN_THEME_MODE::DARK)
+                ? "LIXTEEN_SYNC_THEME:dark"
+                : (syncMode == LIXTEEN_THEME_MODE::EYECARE ? "LIXTEEN_SYNC_THEME:eyecare"
+                                                           : "LIXTEEN_SYNC_THEME:light");
+        if (aPlayer->GetFrameType() == FRAME_PCB_EDITOR || aPlayer->GetFrameType() == FRAME_SCH)
+        {
+            m_managerFrame->Kiway().ExpressMail(
+                aPlayer->GetFrameType(), MAIL_LIXTEEN_RUN_CHECK, syncPayload, m_managerFrame);
+        }
+        else
+        {
+            aPlayer->CommonSettingsChanged(0);
+        }
     }
 
     if (LIXTEEN_EDITOR_TAB_PANEL* tab = FindTabByFrameType(aPlayer->GetFrameType()))
@@ -1361,13 +1413,15 @@ void LIXTEEN_WORKBENCH_HOST::ApplyUiPreferences(bool aPersist)
                                     (m_lastAppliedCjkFallbackFont != m_uiPrefs.cjk_fallback_font) ||
                                     (m_lastAppliedBadge != m_uiPrefs.show_footprint_badge);
     const LIXTEEN_GRAPHICS_PERF_MODE curGfxMode = GetGraphicsPerfMode();
-    const bool               gfxModeChanged = !m_hasAppliedUiTheme ||
-                                    (m_lastAppliedGfxPerfMode != curGfxMode);
-
     LixteenSetActiveThemeMode(curMode);
     LixteenSetUiFontPt(m_uiPrefs.ui_font_pt);
+    LixteenSetCustomGraphicsOverride(m_uiPrefs.custom_canvas_type, m_uiPrefs.custom_aa_mode);
     LixteenSetGraphicsPerfMode(curGfxMode);
     const LIXTEEN_EFFECTIVE_GRAPHICS_PROFILE effGfx = LixteenGetEffectiveGraphicsProfile();
+    const bool gfxModeChanged = !m_hasAppliedUiTheme ||
+                                (m_lastAppliedGfxPerfMode != curGfxMode) ||
+                                (m_lastAppliedCanvasType != effGfx.canvasType) ||
+                                (m_lastAppliedAaMode != effGfx.aa2dMode);
     if (themeChanged)
     {
         lixteen::wb::SetMacRuntimeDarkTheme(m_uiPrefs.dark_ui);
@@ -1498,6 +1552,7 @@ void LIXTEEN_WORKBENCH_HOST::ApplyUiPreferences(bool aPersist)
                     LixteenRefreshActionMenuIcons(mb->GetMenu(i));
                 }
             }
+            SyncUpdateNotificationBadge();
             StyleStatusBarMac(m_managerFrame->GetStatusBar(), pal);
 
             if (PROJECT_TREE_PANE* treePane = m_managerFrame->GetProjectTreePane())
@@ -1538,6 +1593,7 @@ void LIXTEEN_WORKBENCH_HOST::ApplyUiPreferences(bool aPersist)
                         LixteenRefreshActionMenuIcons(mb->GetMenu(i));
                     }
                 }
+                SyncUpdateNotificationBadge();
             }
             SyncAllFloatingFramesChrome(this, m_uiPrefs.dark_ui);
             if (m_welcomePanel &&
@@ -1565,7 +1621,7 @@ void LIXTEEN_WORKBENCH_HOST::ApplyUiPreferences(bool aPersist)
         }
 
         KIWAY_PLAYER* activePl = ActivePlayer();
-        for (FRAME_T ft : {FRAME_SCH, FRAME_PCB_EDITOR})
+        for (FRAME_T ft : {FRAME_SCH, FRAME_SCH_SYMBOL_EDITOR, FRAME_PCB_EDITOR, FRAME_FOOTPRINT_EDITOR})
         {
             if (KIWAY_PLAYER* pl = m_managerFrame->Kiway().Player(ft, false))
             {
@@ -1633,7 +1689,7 @@ void LIXTEEN_WORKBENCH_HOST::ApplyUiPreferences(bool aPersist)
                         flushPlayerThemeIfNeeded(pl);
                     }
                 }
-                if (fontOrBadgeChanged)
+                if (fontOrBadgeChanged && (ft == FRAME_SCH || ft == FRAME_PCB_EDITOR))
                 {
                     std::string prefsPayload = "LIXTEEN_SYNC_PREFS";
                     m_managerFrame->Kiway().ExpressMail(
@@ -1701,6 +1757,7 @@ void LIXTEEN_WORKBENCH_HOST::ApplyUiPreferences(bool aPersist)
                         LixteenRefreshActionMenuIcons(mb->GetMenu(i));
                     }
                 }
+                SyncUpdateNotificationBadge();
             }
             SyncAllFloatingFramesChrome(this, m_uiPrefs.dark_ui);
         }
@@ -1718,6 +1775,8 @@ void LIXTEEN_WORKBENCH_HOST::ApplyUiPreferences(bool aPersist)
     m_lastAppliedCjkFallbackFont = m_uiPrefs.cjk_fallback_font;
     m_lastAppliedBadge           = m_uiPrefs.show_footprint_badge;
     m_lastAppliedGfxPerfMode     = curGfxMode;
+    m_lastAppliedCanvasType      = effGfx.canvasType;
+    m_lastAppliedAaMode          = effGfx.aa2dMode;
 
     if (themeChanged || fontOrBadgeChanged)
     {
@@ -1729,7 +1788,7 @@ void LIXTEEN_WORKBENCH_HOST::ApplyUiPreferences(bool aPersist)
 
     if (aPersist)
     {
-        SaveUiPreferences();
+        SaveUiPreferences(true);
     }
 }
 
@@ -1866,7 +1925,7 @@ void LIXTEEN_WORKBENCH_HOST::SetUiFontPt(double aPt, bool aPersist, bool aMarkCu
     m_uiPrefs.ui_font_scale = LixteenUiFontScaleKey(LixteenGetUiFontScale());
     if (aPersist)
     {
-        SaveUiPreferences();
+        SaveUiPreferences(true);
     }
     if (!changed && !aPersist)
     {

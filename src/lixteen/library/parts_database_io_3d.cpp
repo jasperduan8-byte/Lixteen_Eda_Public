@@ -1235,10 +1235,48 @@ FootprintPreviewGeometry PartsDatabase::GetFootprintPreview(std::string_view foo
     const FootprintRecord* rec = findFootprintLocked(trimmedInput);
     if (rec && !rec->disk_mod_path.empty())
     {
+        struct ModPreviewCacheEntry
+        {
+            std::uint64_t            sizeBytes = 0;
+            std::int64_t             mtimeTicks = 0;
+            FootprintPreviewGeometry geom;
+        };
+        static std::mutex                                            s_modCacheMutex;
+        static std::unordered_map<std::wstring, ModPreviewCacheEntry> s_modCache;
+
+        std::error_code   ec;
+        const auto&       fpPath     = rec->disk_mod_path;
+        const auto        fSize      = std::filesystem::file_size(fpPath, ec);
+        const bool        sizeOk     = !ec;
+        const auto        fMtime     = std::filesystem::last_write_time(fpPath, ec);
+        const auto        mtimeTicks = (!ec) ? static_cast<std::int64_t>(fMtime.time_since_epoch().count()) : 0;
+        const std::wstring cacheKey  = fpPath.generic_wstring();
+
+        if (sizeOk)
+        {
+            std::lock_guard<std::mutex> cacheLk(s_modCacheMutex);
+            if (auto it = s_modCache.find(cacheKey);
+                it != s_modCache.end() && it->second.sizeBytes == fSize && it->second.mtimeTicks == mtimeTicks)
+            {
+                FootprintPreviewGeometry cached = it->second.geom;
+                if (rec->pitch_mm > 0.05 && cached.pitch_mm <= 0.05) cached.pitch_mm = rec->pitch_mm;
+                return cached;
+            }
+        }
+
         FootprintPreviewGeometry geom;
         bool                     hasSmd = false, hasTht = false;
         if (ParseKicadModFilePreview(rec->disk_mod_path, geom, hasSmd, hasTht))
         {
+            if (sizeOk)
+            {
+                std::lock_guard<std::mutex> cacheLk(s_modCacheMutex);
+                if (s_modCache.size() > 128)
+                {
+                    s_modCache.clear();
+                }
+                s_modCache[cacheKey] = {static_cast<std::uint64_t>(fSize), mtimeTicks, geom};
+            }
             if (rec->pitch_mm > 0.05 && geom.pitch_mm <= 0.05) geom.pitch_mm = rec->pitch_mm;
             return geom;
         }

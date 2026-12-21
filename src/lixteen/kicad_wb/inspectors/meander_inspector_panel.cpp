@@ -191,8 +191,8 @@ public:
             auto* inc = new MacToolbarButton(p, wxID_ANY, wxS("+"), MacIconId::None, MacButtonVariant::QuickChip);
             dec->SetMinHeightDip(24);
             inc->SetMinHeightDip(24);
-            dec->SetMinSize(FromDIP(wxSize(24, 24)));
-            inc->SetMinSize(FromDIP(wxSize(24, 24)));
+            dec->SetMinSize(FromDIP(wxSize(28, 24)));
+            inc->SetMinSize(FromDIP(wxSize(28, 24)));
             dec->Bind(wxEVT_BUTTON, [aOnStep](wxCommandEvent&) { aOnStep(-1); });
             inc->Bind(wxEVT_BUTTON, [aOnStep](wxCommandEvent&) { aOnStep(+1); });
             m_stepBtns.push_back(dec);

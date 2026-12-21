@@ -4,6 +4,56 @@ namespace lixteen::wb
 {
 using namespace lixteen::wb::parts_db_detail;
 
+namespace
+{
+
+int DrawGdiPillBadge(wxDC&           aDc,
+                     const wxFont&   aFont,
+                     const wxString& aText,
+                     int             aX,
+                     int             aY,
+                     int             aHeightPx,
+                     const wxColour& aBg,
+                     const wxColour& aBorder,
+                     const wxColour& aFg,
+                     int             aPadXPx)
+{
+    if (aText.IsEmpty()) return 0;
+    aDc.SetFont(aFont);
+    const wxSize tsz   = aDc.GetTextExtent(aText);
+    const int    pillW = (std::max)(aHeightPx, tsz.x + aPadXPx * 2);
+    aDc.SetBrush(wxBrush(aBg));
+    aDc.SetPen(aBorder.IsOk() ? wxPen(aBorder, 1) : *wxTRANSPARENT_PEN);
+    aDc.DrawRoundedRectangle(aX, aY, pillW, aHeightPx, aHeightPx * 0.5);
+    aDc.SetBackgroundMode(wxTRANSPARENT);
+    aDc.SetTextForeground(aFg);
+    aDc.DrawText(aText, aX + (pillW - tsz.x) / 2, aY + (aHeightPx - tsz.y) / 2);
+    return pillW;
+}
+
+void DrawEllipsizedGdiText(wxDC&           aDc,
+                           const wxFont&   aFont,
+                           const wxColour& aFg,
+                           const wxString& aText,
+                           int             aX,
+                           int             aY,
+                           int             aMaxWidthPx,
+                           int*            aOutLineHeight = nullptr)
+{
+    aDc.SetFont(aFont);
+    aDc.SetBackgroundMode(wxTRANSPARENT);
+    aDc.SetTextForeground(aFg);
+    if (aOutLineHeight)
+    {
+        *aOutLineHeight = aDc.GetCharHeight();
+    }
+    if (aText.IsEmpty() || aMaxWidthPx <= 4) return;
+    const wxString clipped = wxControl::Ellipsize(aText, aDc, wxELLIPSIZE_END, aMaxWidthPx);
+    aDc.DrawText(clipped, aX, aY);
+}
+
+}  // namespace
+
 // ============================================================================
 // CategoryTreeListBox
 // ============================================================================
@@ -84,16 +134,14 @@ void CategoryTreeListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) 
     const MacThemePalette pal = GetMacPalette(m_owner->m_dark);
     const bool            sel = IsSelected(aN);
 
-    std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(aDc));
-    if (!gc) return;
-    gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
+    aDc.SetBackgroundMode(wxTRANSPARENT);
 
     if (sel)
     {
-        gc->SetBrush(wxBrush(pal.accent));
-        gc->SetPen(*wxTRANSPARENT_PEN);
-        gc->DrawRoundedRectangle(aRect.x + FromDIP(3), aRect.y + FromDIP(5),
-                                 FromDIP(3), aRect.height - FromDIP(10), 1.5);
+        aDc.SetBrush(wxBrush(pal.accent));
+        aDc.SetPen(*wxTRANSPARENT_PEN);
+        aDc.DrawRoundedRectangle(aRect.x + FromDIP(3), aRect.y + FromDIP(5),
+                                 FromDIP(3), (std::max)(4, aRect.height - FromDIP(10)), 1.5);
     }
 
     const int indent = FromDIP(row.depth > 0 ? 22 : 8);
@@ -104,27 +152,28 @@ void CategoryTreeListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) 
     if (row.has_children)
     {
         const wxFont chevF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
-        gc->SetFont(chevF, pal.textSecondary);
-        gc->DrawText(Wx(row.expanded ? "▾" : "▸"), aRect.x + indent, aRect.y + FromDIP(6));
+        aDc.SetFont(chevF);
+        aDc.SetTextForeground(pal.textSecondary);
+        aDc.DrawText(Wx(row.expanded ? "▾" : "▸"), aRect.x + indent, aRect.y + FromDIP(6));
     }
 
     // Count pill on right
     const wxString cntTxt = wxString::Format("%d", row.part_count);
-    const wxFont cntF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BADGE_MICRO, wxFONTWEIGHT_NORMAL);
-    gc->SetFont(cntF, sel ? pal.accentSoftFg : pal.textSecondary);
-    double cw = 0, ch = 0, cd = 0, ce = 0;
-    gc->GetTextExtent(cntTxt, &cw, &ch, &cd, &ce);
-    const double rightX = aRect.GetRight() - cw - FromDIP(10);
-    gc->DrawText(cntTxt, rightX, aRect.y + (aRect.height - ch) * 0.5);
+    const wxFont   cntF   = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BADGE_MICRO, wxFONTWEIGHT_NORMAL);
+    aDc.SetFont(cntF);
+    const wxSize cntSz  = aDc.GetTextExtent(cntTxt);
+    const int    rightX = aRect.GetRight() - cntSz.x - FromDIP(10);
+    aDc.SetTextForeground(sel ? pal.accentSoftFg : pal.textSecondary);
+    aDc.DrawText(cntTxt, rightX, aRect.y + (aRect.height - cntSz.y) / 2);
 
-    const double textX = aRect.x + indent + (row.depth == 0 ? FromDIP(13) : FromDIP(4));
-    const double clipW = (std::max)(20.0, rightX - textX - FromDIP(6));
-    gc->SetFont(fn, sel ? pal.accentSoftFg : (row.depth > 0 ? pal.textToolbarIdle : pal.textPrimary));
-    gc->Clip(textX, aRect.y, clipW, aRect.height);
-    double tw = 0, th = 0;
-    gc->GetTextExtent(Wx(row.display_name), &tw, &th, &cd, &ce);
-    gc->DrawText(Wx(row.display_name), textX, aRect.y + (aRect.height - th) * 0.5);
-    gc->ResetClip();
+    const int textX = aRect.x + indent + (row.depth == 0 ? FromDIP(13) : FromDIP(4));
+    const int clipW = (std::max)(20, rightX - textX - FromDIP(6));
+    aDc.SetFont(fn);
+    const int textH = aDc.GetCharHeight();
+    DrawEllipsizedGdiText(aDc, fn,
+                          sel ? pal.accentSoftFg : (row.depth > 0 ? pal.textToolbarIdle : pal.textPrimary),
+                          Wx(row.display_name),
+                          textX, aRect.y + (aRect.height - textH) / 2, clipW);
 }
 
 // ============================================================================
@@ -199,16 +248,12 @@ void GlobalSymbolListBox::OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_
     aDc.DrawRectangle(aRect);
     if (IsSelected(aN))
     {
-        if (std::unique_ptr<wxGraphicsContext> gc{wxGraphicsContext::CreateFromUnknownDC(aDc)})
-        {
-            gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
-            gc->SetBrush(wxBrush(pal.accentSoftBg));
-            gc->SetPen(*wxTRANSPARENT_PEN);
-            gc->DrawRoundedRectangle(aRect.x + FromDIP(6), aRect.y + FromDIP(2),
-                                     std::max(4, aRect.width - FromDIP(12)),
-                                     std::max(4, aRect.height - FromDIP(4)),
-                                     FromDIP(8));
-        }
+        aDc.SetBrush(wxBrush(pal.accentSoftBg));
+        aDc.SetPen(*wxTRANSPARENT_PEN);
+        aDc.DrawRoundedRectangle(aRect.x + FromDIP(6), aRect.y + FromDIP(2),
+                                 std::max(4, aRect.width - FromDIP(12)),
+                                 std::max(4, aRect.height - FromDIP(4)),
+                                 FromDIP(8));
     }
     else
     {
@@ -224,27 +269,22 @@ void GlobalSymbolListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) 
     const auto&           rec = m_owner->m_filteredSymbols[aN];
     const MacThemePalette pal = GetMacPalette(m_owner->m_dark);
 
-    std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(aDc));
-    if (!gc) return;
-    gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
+    const wxFont      badgeFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BADGE_MICRO);
+    const std::string pfx       = rec.reference_prefix.empty() ? "U" : rec.reference_prefix;
+    const int         bw        = DrawGdiPillBadge(
+        aDc, badgeFont, Wx(pfx),
+        aRect.x + FromDIP(12), aRect.y + FromDIP(8), FromDIP(18),
+        pal.accentSoftBg, wxColour(), pal.accentSoftFg, FromDIP(6));
 
-    const wxFont badgeFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BADGE_MICRO);
-
-    const std::string pfx = rec.reference_prefix.empty() ? "U" : rec.reference_prefix;
-    double bw = 0.0;
-    DrawPillBadge(*gc, badgeFont, Wx(pfx),
-                  aRect.x + FromDIP(12), aRect.y + FromDIP(8), FromDIP(18),
-                  pal.accentSoftBg, wxColour(), pal.accentSoftFg, FromDIP(6), &bw);
-
-    double rightCursor = aRect.GetRight() - FromDIP(8);
+    int rightCursor = aRect.GetRight() - FromDIP(8);
     auto pushRightPill = [&](const std::string& txt, const wxColour& bg, const wxColour& bd, const wxColour& fg) {
-        gc->SetFont(badgeFont, fg);
-        double tw = 0, th = 0, td = 0, te = 0;
-        gc->GetTextExtent(Wx(txt), &tw, &th, &td, &te);
-        const double w = tw + FromDIP(12);
-        rightCursor -= w;
-        DrawPillBadge(*gc, badgeFont, Wx(txt), rightCursor, aRect.y + FromDIP(8), FromDIP(17),
-                      bg, bd, fg, FromDIP(6));
+        const wxString wxTxt = Wx(txt);
+        aDc.SetFont(badgeFont);
+        const wxSize tsz   = aDc.GetTextExtent(wxTxt);
+        const int    pillH = FromDIP(17);
+        const int    pillW = (std::max)(pillH, tsz.x + FromDIP(12));
+        rightCursor -= pillW;
+        DrawGdiPillBadge(aDc, badgeFont, wxTxt, rightCursor, aRect.y + FromDIP(8), pillH, bg, bd, fg, FromDIP(6));
         rightCursor -= FromDIP(5);
     };
 
@@ -280,25 +320,18 @@ void GlobalSymbolListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) 
 
     wxFont titleFont = GetFont();
     titleFont.SetWeight(wxFONTWEIGHT_BOLD);
-    gc->SetFont(titleFont, pal.textPrimary);
-    double t1w = 0.0, t1h = 0.0;
-    gc->GetTextExtent(Wx(rec.display_name), &t1w, &t1h);
-    const double y1    = aRect.y + FromDIP(7);
-    const double clipW = (std::max)(24.0, rightCursor - (aRect.x + FromDIP(16) + bw) - FromDIP(6));
-    gc->Clip(aRect.x + FromDIP(16) + bw, aRect.y + FromDIP(2), clipW, t1h + FromDIP(8));
-    gc->DrawText(Wx(rec.display_name), aRect.x + FromDIP(16) + bw, y1);
-    gc->ResetClip();
+    const int textLeft = aRect.x + FromDIP(16) + bw;
+    const int y1       = aRect.y + FromDIP(7);
+    const int clipW1   = (std::max)(24, rightCursor - textLeft - FromDIP(6));
+    int       t1h      = 0;
+    DrawEllipsizedGdiText(aDc, titleFont, pal.textPrimary, Wx(rec.display_name), textLeft, y1, clipW1, &t1h);
 
     const wxFont subFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
-    gc->SetFont(subFont, pal.textSecondary);
-    std::string sub = rec.symbol_id + " · " + std::to_string(rec.pin_count) + "P";
+    std::string  sub     = rec.symbol_id + " · " + std::to_string(rec.pin_count) + "P";
     if (!rec.default_footprint_id.empty()) sub += " · " + StripLibPrefix(rec.default_footprint_id);
-    const double y2 = y1 + t1h + FromDIP(4);
-    gc->Clip(aRect.x + FromDIP(16) + bw, y2 - FromDIP(2),
-             (std::max)(24.0, static_cast<double>(aRect.width) - bw - FromDIP(26)),
-             (std::max)(16.0, aRect.GetBottom() - y2 + FromDIP(2)));
-    gc->DrawText(Wx(sub), aRect.x + FromDIP(16) + bw, y2);
-    gc->ResetClip();
+    const int y2     = y1 + t1h + FromDIP(4);
+    const int clipW2 = (std::max)(24, aRect.width - bw - FromDIP(26));
+    DrawEllipsizedGdiText(aDc, subFont, pal.textSecondary, Wx(sub), textLeft, y2, clipW2);
 }
 
 // ============================================================================
@@ -373,16 +406,12 @@ void FootprintListBox::OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t a
     aDc.DrawRectangle(aRect);
     if (IsSelected(aN))
     {
-        if (std::unique_ptr<wxGraphicsContext> gc{wxGraphicsContext::CreateFromUnknownDC(aDc)})
-        {
-            gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
-            gc->SetBrush(wxBrush(pal.accentSoftBg));
-            gc->SetPen(*wxTRANSPARENT_PEN);
-            gc->DrawRoundedRectangle(aRect.x + FromDIP(6), aRect.y + FromDIP(2),
-                                     std::max(4, aRect.width - FromDIP(12)),
-                                     std::max(4, aRect.height - FromDIP(4)),
-                                     FromDIP(8));
-        }
+        aDc.SetBrush(wxBrush(pal.accentSoftBg));
+        aDc.SetPen(*wxTRANSPARENT_PEN);
+        aDc.DrawRoundedRectangle(aRect.x + FromDIP(6), aRect.y + FromDIP(2),
+                                 std::max(4, aRect.width - FromDIP(12)),
+                                 std::max(4, aRect.height - FromDIP(4)),
+                                 FromDIP(8));
     }
     else
     {
@@ -398,10 +427,6 @@ void FootprintListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) con
     const auto&           rec = m_owner->m_filteredFootprints[aN];
     const MacThemePalette pal = GetMacPalette(m_owner->m_dark);
 
-    std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(aDc));
-    if (!gc) return;
-    gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
-
     const wxFont badgeFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BADGE_MICRO);
 
     wxColour mountBg = pal.accentSoftBg;
@@ -411,20 +436,20 @@ void FootprintListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) con
         mountBg = m_owner->m_dark ? wxColour(64, 48, 18) : wxColour(254, 243, 199);
         mountFg = m_owner->m_dark ? wxColour(251, 191, 36) : wxColour(180, 83, 9);
     }
-    double bw = 0.0;
-    DrawPillBadge(*gc, badgeFont, Wx(rec.mount_type),
-                  aRect.x + FromDIP(12), aRect.y + FromDIP(8), FromDIP(18),
-                  mountBg, wxColour(), mountFg, FromDIP(6), &bw);
+    const int bw = DrawGdiPillBadge(
+        aDc, badgeFont, Wx(rec.mount_type),
+        aRect.x + FromDIP(12), aRect.y + FromDIP(8), FromDIP(18),
+        mountBg, wxColour(), mountFg, FromDIP(6));
 
-    double rightCursor = aRect.GetRight() - FromDIP(8);
+    int rightCursor = aRect.GetRight() - FromDIP(8);
     auto pushRightPill = [&](const std::string& txt, const wxColour& bg, const wxColour& bd, const wxColour& fg) {
-        gc->SetFont(badgeFont, fg);
-        double tw = 0, th = 0, td = 0, te = 0;
-        gc->GetTextExtent(Wx(txt), &tw, &th, &td, &te);
-        const double w = tw + FromDIP(12);
-        rightCursor -= w;
-        DrawPillBadge(*gc, badgeFont, Wx(txt), rightCursor, aRect.y + FromDIP(8), FromDIP(17),
-                      bg, bd, fg, FromDIP(6));
+        const wxString wxTxt = Wx(txt);
+        aDc.SetFont(badgeFont);
+        const wxSize tsz   = aDc.GetTextExtent(wxTxt);
+        const int    pillH = FromDIP(17);
+        const int    pillW = (std::max)(pillH, tsz.x + FromDIP(12));
+        rightCursor -= pillW;
+        DrawGdiPillBadge(aDc, badgeFont, wxTxt, rightCursor, aRect.y + FromDIP(8), pillH, bg, bd, fg, FromDIP(6));
         rightCursor -= FromDIP(5);
     };
 
@@ -458,29 +483,22 @@ void FootprintListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) con
 
     wxFont titleFont = GetFont();
     titleFont.SetWeight(wxFONTWEIGHT_BOLD);
-    gc->SetFont(titleFont, pal.textPrimary);
-    double t1w = 0.0, t1h = 0.0;
-    gc->GetTextExtent(Wx(rec.standard_code), &t1w, &t1h);
-    const double y1    = aRect.y + FromDIP(7);
-    const double clipW = (std::max)(24.0, rightCursor - (aRect.x + FromDIP(16) + bw) - FromDIP(6));
-    gc->Clip(aRect.x + FromDIP(16) + bw, aRect.y + FromDIP(2), clipW, t1h + FromDIP(8));
-    gc->DrawText(Wx(rec.standard_code), aRect.x + FromDIP(16) + bw, y1);
-    gc->ResetClip();
+    const int textLeft = aRect.x + FromDIP(16) + bw;
+    const int y1       = aRect.y + FromDIP(7);
+    const int clipW1   = (std::max)(24, rightCursor - textLeft - FromDIP(6));
+    int       t1h      = 0;
+    DrawEllipsizedGdiText(aDc, titleFont, pal.textPrimary, Wx(rec.standard_code), textLeft, y1, clipW1, &t1h);
 
     const wxFont subFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
-    gc->SetFont(subFont, pal.textSecondary);
-    std::string sub = std::to_string(rec.pin_count) + "P";
+    std::string  sub     = std::to_string(rec.pin_count) + "P";
     if (rec.pitch_mm > 0.05) sub += " · P" + FormatMm(rec.pitch_mm) + "mm";
     if (rec.body_w_mm > 0.05 && rec.body_h_mm > 0.05)
         sub += " · " + FormatMm(rec.body_w_mm) + "×" + FormatMm(rec.body_h_mm) + "mm";
     if (!rec.kicad_fpid.empty() && rec.kicad_fpid != rec.standard_code)
         sub += " · " + rec.kicad_fpid;
-    const double y2 = y1 + t1h + FromDIP(4);
-    gc->Clip(aRect.x + FromDIP(16) + bw, y2 - FromDIP(2),
-             (std::max)(24.0, static_cast<double>(aRect.width) - bw - FromDIP(24)),
-             (std::max)(16.0, aRect.GetBottom() - y2 + FromDIP(2)));
-    gc->DrawText(Wx(sub), aRect.x + FromDIP(16) + bw, y2);
-    gc->ResetClip();
+    const int y2     = y1 + t1h + FromDIP(4);
+    const int clipW2 = (std::max)(24, aRect.width - bw - FromDIP(24));
+    DrawEllipsizedGdiText(aDc, subFont, pal.textSecondary, Wx(sub), textLeft, y2, clipW2);
 }
 
 // ============================================================================
@@ -540,7 +558,13 @@ PartsListBox::PartsListBox(LIXTEEN_PARTS_DB_DIALOG* aOwner, wxWindow* aParent)
             SetSelection(hit);
             m_owner->updatePartInspector(true);
         }
-        if (m_owner) m_owner->placeSelectedPartOnSchematicCanvas(false);
+        if (m_owner)
+        {
+            if (m_owner->m_mode == LIXTEEN_PARTS_DB_DIALOG::Mode::FootprintPicker)
+                m_owner->applySelectedFootprintOrPick();
+            else
+                m_owner->placeSelectedPartOnSchematicCanvas(false);
+        }
     });
 }
 
@@ -569,16 +593,12 @@ void PartsListBox::OnDrawBackground(wxDC& aDc, const wxRect& aRect, size_t aN) c
     aDc.DrawRectangle(aRect);
     if (IsSelected(aN))
     {
-        if (std::unique_ptr<wxGraphicsContext> gc{wxGraphicsContext::CreateFromUnknownDC(aDc)})
-        {
-            gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
-            gc->SetBrush(wxBrush(pal.accentSoftBg));
-            gc->SetPen(*wxTRANSPARENT_PEN);
-            gc->DrawRoundedRectangle(aRect.x + FromDIP(6), aRect.y + FromDIP(2),
-                                     std::max(4, aRect.width - FromDIP(12)),
-                                     std::max(4, aRect.height - FromDIP(4)),
-                                     FromDIP(8));
-        }
+        aDc.SetBrush(wxBrush(pal.accentSoftBg));
+        aDc.SetPen(*wxTRANSPARENT_PEN);
+        aDc.DrawRoundedRectangle(aRect.x + FromDIP(6), aRect.y + FromDIP(2),
+                                 std::max(4, aRect.width - FromDIP(12)),
+                                 std::max(4, aRect.height - FromDIP(4)),
+                                 FromDIP(8));
     }
     else
     {
@@ -594,21 +614,17 @@ void PartsListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) const
     const auto&           p   = m_owner->m_filteredParts[aN];
     const MacThemePalette pal = GetMacPalette(m_owner->m_dark);
 
-    std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(aDc));
-    if (!gc) return;
-    gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
-
     const wxFont badgeFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BADGE_MICRO);
 
-    double rightCursor = aRect.GetRight() - FromDIP(8);
+    int rightCursor = aRect.GetRight() - FromDIP(8);
     auto pushRightPill = [&](const std::string& txt, const wxColour& bg, const wxColour& bd, const wxColour& fg) {
-        gc->SetFont(badgeFont, fg);
-        double tw = 0, th = 0, td = 0, te = 0;
-        gc->GetTextExtent(Wx(txt), &tw, &th, &td, &te);
-        const double w = tw + FromDIP(12);
-        rightCursor -= w;
-        DrawPillBadge(*gc, badgeFont, Wx(txt), rightCursor, aRect.y + FromDIP(8), FromDIP(17),
-                      bg, bd, fg, FromDIP(6));
+        const wxString wxTxt = Wx(txt);
+        aDc.SetFont(badgeFont);
+        const wxSize tsz   = aDc.GetTextExtent(wxTxt);
+        const int    pillH = FromDIP(17);
+        const int    pillW = (std::max)(pillH, tsz.x + FromDIP(12));
+        rightCursor -= pillW;
+        DrawGdiPillBadge(aDc, badgeFont, wxTxt, rightCursor, aRect.y + FromDIP(8), pillH, bg, bd, fg, FromDIP(6));
         rightCursor -= FromDIP(5);
     };
 
@@ -638,52 +654,46 @@ void PartsListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) const
     // Clickable shortcut favorite star (★ / ☆) at left column
     {
         const wxFont starFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_NORMAL);
-        gc->SetFont(starFont, p.is_favorite ? wxColour(245, 158, 11) : pal.textSecondary);
-        gc->DrawText(Wx(p.is_favorite ? "★" : "☆"), aRect.x + FromDIP(11), aRect.y + FromDIP(7));
+        aDc.SetFont(starFont);
+        aDc.SetBackgroundMode(wxTRANSPARENT);
+        aDc.SetTextForeground(p.is_favorite ? wxColour(245, 158, 11) : pal.textSecondary);
+        aDc.DrawText(Wx(p.is_favorite ? "★" : "☆"), aRect.x + FromDIP(11), aRect.y + FromDIP(7));
     }
 
     // Line 1: Bold clean component name ONLY
-    const int textLeft = aRect.x + FromDIP(31);
-    const wxFont titleFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_PRIMARY, wxFONTWEIGHT_BOLD);
-    gc->SetFont(titleFont, pal.textPrimary);
-    const std::string head = FormatCleanPartDisplayName(p);
-    double h1w = 0.0, h1h = 0.0;
-    gc->GetTextExtent(Wx(head), &h1w, &h1h);
-    const double y1    = aRect.y + FromDIP(7);
-    const double clipW = (std::max)(24.0, rightCursor - textLeft - FromDIP(6));
-    gc->Clip(textLeft, aRect.y + FromDIP(2), clipW, h1h + FromDIP(8));
-    gc->DrawText(Wx(head), textLeft, y1);
-    gc->ResetClip();
+    const int          textLeft  = aRect.x + FromDIP(31);
+    const wxFont       titleFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_PRIMARY, wxFONTWEIGHT_BOLD);
+    const std::string  head      = FormatCleanPartDisplayName(p);
+    const int          y1        = aRect.y + FromDIP(7);
+    const int          clipW1    = (std::max)(24, rightCursor - textLeft - FromDIP(6));
+    int                h1h       = 0;
+    DrawEllipsizedGdiText(aDc, titleFont, pal.textPrimary, Wx(head), textLeft, y1, clipW1, &h1h);
 
-    // Line 2: [Package] + concise specs + AVL vendor count
-    const double y2 = y1 + h1h + FromDIP(4);
+    // Line 2: [Package] + concise specs + O(1) AVL vendor count
+    const int         y2     = y1 + h1h + FromDIP(4);
     const std::string pkgTxt = p.package_code.empty() ? StripLibPrefix(p.footprint_id) : p.package_code;
-    double pkgW = 0.0;
+    int               pkgW   = 0;
     if (!pkgTxt.empty())
     {
-        DrawPillBadge(*gc, badgeFont, Wx(pkgTxt),
-                      textLeft, y2, FromDIP(LixteenScaleUiDip(16)),
-                      pal.btnCapsuleBg, pal.btnCapsuleBorder, pal.accentSoftFg, FromDIP(5), &pkgW);
+        pkgW = DrawGdiPillBadge(aDc, badgeFont, Wx(pkgTxt),
+                                textLeft, y2, FromDIP(LixteenScaleUiDip(16)),
+                                pal.btnCapsuleBg, pal.btnCapsuleBorder, pal.accentSoftFg, FromDIP(5));
         pkgW += FromDIP(6);
     }
 
     const wxFont subFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
-    gc->SetFont(subFont, pal.textSecondary);
-    std::string sub = FormatCleanPartSubtitle(p);
+    std::string  sub     = FormatCleanPartSubtitle(p);
     if (m_owner->m_host)
     {
-        const auto alts = m_owner->m_host->GetPartsDatabase().GetPartAlternates(p.part_id);
-        if (alts.size() > 1)
+        const int altCnt = m_owner->m_host->GetPartsDatabase().CountPartAlternates(p.part_id);
+        if (altCnt > 1)
         {
             if (!sub.empty()) sub += " · ";
-            sub += "含 " + std::to_string(alts.size()) + " 家厂商";
+            sub += "含 " + std::to_string(altCnt) + " 家厂商";
         }
     }
-    gc->Clip(textLeft + pkgW, y2 - FromDIP(2),
-             (std::max)(20.0, static_cast<double>(aRect.width) - FromDIP(31) - pkgW - FromDIP(10)),
-             (std::max)(16.0, aRect.GetBottom() - y2 + FromDIP(2)));
-    gc->DrawText(Wx(sub), textLeft + pkgW, y2);
-    gc->ResetClip();
+    const int clipW2 = (std::max)(20, aRect.width - FromDIP(31) - pkgW - FromDIP(10));
+    DrawEllipsizedGdiText(aDc, subFont, pal.textSecondary, Wx(sub), textLeft + pkgW, y2, clipW2);
 }
 
 // ============================================================================
@@ -734,10 +744,6 @@ void SchParamsListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) con
     const auto&           row = m_owner->m_schRows[m_owner->m_filteredSchIndices[aN]];
     const MacThemePalette pal = GetMacPalette(m_owner->m_dark);
 
-    std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(aDc));
-    if (!gc) return;
-    gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
-
     const int x0     = aRect.x + FromDIP(10);
     const int wRef   = FromDIP(60);
     const int wSheet = FromDIP(90);
@@ -758,14 +764,11 @@ void SchParamsListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) con
 
     wxFont boldFont = GetFont();
     boldFont.SetWeight(wxFONTWEIGHT_SEMIBOLD);
-    wxFont normFont = GetFont();
-    const wxFont smFont = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_SECONDARY);
+    wxFont       normFont = GetFont();
+    const wxFont smFont   = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_SECONDARY);
 
     auto drawCell = [&](const std::string& txt, int cx, int cw, const wxFont& fn, const wxColour& fg) {
-        gc->SetFont(fn, fg);
-        gc->Clip(cx, aRect.y, cw - FromDIP(6), aRect.height);
-        gc->DrawText(Wx(txt), cx, aRect.y + FromDIP(11));
-        gc->ResetClip();
+        DrawEllipsizedGdiText(aDc, fn, fg, Wx(txt), cx, aRect.y + FromDIP(11), cw - FromDIP(6));
     };
 
     drawCell(row.ref, xRef, wRef, boldFont, row.is_selected ? pal.accent : pal.textPrimary);
@@ -777,9 +780,9 @@ void SchParamsListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) con
                                  : (m_owner->m_dark ? wxColour(64, 42, 16) : wxColour(254, 243, 199));
     const wxColour fpBd  = hasFp ? pal.btnCapsuleBorder : pal.statusAmber;
     const wxColour fpFg  = hasFp ? pal.textPrimary : pal.statusAmber;
-    gc->SetBrush(wxBrush(fpBg));
-    gc->SetPen(wxPen(fpBd, 1.0));
-    gc->DrawRoundedRectangle(xFp, aRect.y + FromDIP(7), wFp - FromDIP(10), FromDIP(24), FromDIP(6));
+    aDc.SetBrush(wxBrush(fpBg));
+    aDc.SetPen(wxPen(fpBd, 1));
+    aDc.DrawRoundedRectangle(xFp, aRect.y + FromDIP(7), wFp - FromDIP(10), FromDIP(24), FromDIP(6));
     const std::string fpDisp = StripLibPrefix(row.footprint);
     drawCell(hasFp ? fpDisp : "未指派 · 点选", xFp + FromDIP(7), wFp - FromDIP(16), smFont, fpFg);
 
@@ -818,8 +821,8 @@ void SchParamsListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) con
         statBg  = m_owner->m_dark ? wxColour(18, 56, 36) : wxColour(220, 252, 231);
         statFg  = pal.statusGreen;
     }
-    DrawPillBadge(*gc, smFont, Wx(statTxt),
-                  xStat, aRect.y + FromDIP(9), FromDIP(20), statBg, wxColour(), statFg, FromDIP(8));
+    DrawGdiPillBadge(aDc, smFont, Wx(statTxt),
+                     xStat, aRect.y + FromDIP(9), FromDIP(20), statBg, wxColour(), statFg, FromDIP(8));
 }
 
 void SchParamsListBox::onLeftDown(wxMouseEvent& aEvt)

@@ -142,7 +142,7 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
             break;
         }
 
-        if( payload == "LIXTEEN_SYNC_THEME:dark" || payload == "LIXTEEN_SYNC_THEME:light"
+        if( payload.rfind( "LIXTEEN_SYNC_THEME:", 0 ) == 0
             || payload == "LIXTEEN_SYNC_PREFS" )
         {
             aHandled = true;
@@ -165,16 +165,23 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                     }
 
                     if( EESCHEMA_SETTINGS* cfg = eeconfig() )
+                    {
                         cfg->m_Appearance.default_font = KIFONT::FONT::GetPreferredDefaultFontName();
+                        Pgm().GetSettingsManager().Save( cfg );
+                    }
 
                     if( KIGFX::GAL* gal = canvas->GetGAL() )
                     {
                         if( cs )
                         {
+                            gal->SetClearColor( cs->GetColor( LAYER_SCHEMATIC_BACKGROUND ) );
                             gal->SetGridColor( cs->GetColor( LAYER_SCHEMATIC_GRID ) );
                             gal->SetAxesColor( cs->GetColor( LAYER_SCHEMATIC_GRID_AXES ) );
+                            gal->SetCursorColor( cs->GetColor( LAYER_SCHEMATIC_CURSOR ) );
                         }
                     }
+
+                    view->UpdateAllLayersColor();
 
                     if( payload == "LIXTEEN_SYNC_PREFS" )
                     {
@@ -989,6 +996,15 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                         m_toolManager->RunAction<EDA_ITEMS*>( ACTIONS::selectItems, &selItems );
                     }
                     m_toolManager->PostAction( SCH_ACTIONS::lixteenQuickSwapPart );
+                    reply["ok"] = true;
+                    payload     = reply.dump();
+                    break;
+                }
+
+                if( req.value( "trigger_auto_tidy_fields", false ) && m_toolManager )
+                {
+                    m_toolManager->RunAction( SCH_ACTIONS::lixteenSmartFieldAutoTidy, true );
+                    EmitLixteenSchLinkContext( this );
                     reply["ok"] = true;
                     payload     = reply.dump();
                     break;
@@ -2098,17 +2114,19 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                 reply["drag_is_move"] = cfg->m_Input.drag_is_move;
                 reply["esc_clears_net_highlight"] = cfg->m_Input.esc_clears_net_highlight;
                 reply["allow_unconstrained_pin_swaps"] = cfg->m_Input.allow_unconstrained_pin_swaps;
+                cfg->SanitizeDrawingMilFields();
                 reply["autoplace_enable"] = cfg->m_AutoplaceFields.enable;
                 reply["autoplace_align"] = cfg->m_AutoplaceFields.align_to_grid;
-                reply["repeat_offset_x_mil"] = schIUScale.IUToMils( cfg->m_Drawing.default_repeat_offset_x );
-                reply["repeat_offset_y_mil"] = schIUScale.IUToMils( cfg->m_Drawing.default_repeat_offset_y );
+                // EESCHEMA_SETTINGS::m_Drawing stores these dimensions directly in integer MILS.
+                reply["repeat_offset_x_mil"] = cfg->m_Drawing.default_repeat_offset_x;
+                reply["repeat_offset_y_mil"] = cfg->m_Drawing.default_repeat_offset_y;
                 reply["repeat_label_inc"] = cfg->m_Drawing.repeat_label_increment;
                 reply["junction_size_choice"] = cfg->m_Drawing.junction_size_choice;
-                reply["default_junction_size_mil"] = schIUScale.IUToMils( cfg->m_Drawing.default_junction_size );
+                reply["default_junction_size_mil"] = cfg->m_Drawing.default_junction_size;
                 reply["hop_over_size_choice"] = cfg->m_Drawing.hop_over_size_choice;
-                reply["default_text_size_mil"] = schIUScale.IUToMils( cfg->m_Drawing.default_text_size );
-                reply["default_wire_thickness_mil"] = schIUScale.IUToMils( cfg->m_Drawing.default_wire_thickness );
-                reply["default_bus_thickness_mil"] = schIUScale.IUToMils( cfg->m_Drawing.default_bus_thickness );
+                reply["default_text_size_mil"] = cfg->m_Drawing.default_text_size;
+                reply["default_wire_thickness_mil"] = cfg->m_Drawing.default_wire_thickness;
+                reply["default_bus_thickness_mil"] = cfg->m_Drawing.default_bus_thickness;
                 reply["new_power_symbols"] = static_cast<int>( cfg->m_Drawing.new_power_symbols );
                 reply["field_names"] = toUtf8( cfg->m_Drawing.field_names );
                 reply["color_theme"] = toUtf8( cfg->m_ColorTheme );
@@ -2166,24 +2184,28 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                     cfg->m_AutoplaceFields.enable = req["autoplace_enable"].get<bool>();
                 if( req.contains( "autoplace_align" ) )
                     cfg->m_AutoplaceFields.align_to_grid = req["autoplace_align"].get<bool>();
+                // EESCHEMA_SETTINGS::m_Drawing stores these dimensions directly in integer MILS (NOT IU).
                 if( req.contains( "repeat_offset_x_mil" ) )
-                    cfg->m_Drawing.default_repeat_offset_x = schIUScale.MilsToIU( req["repeat_offset_x_mil"].get<double>() );
+                    cfg->m_Drawing.default_repeat_offset_x = std::clamp( KiROUND( req["repeat_offset_x_mil"].get<double>() ), -2000, 2000 );
                 if( req.contains( "repeat_offset_y_mil" ) )
-                    cfg->m_Drawing.default_repeat_offset_y = schIUScale.MilsToIU( req["repeat_offset_y_mil"].get<double>() );
+                    cfg->m_Drawing.default_repeat_offset_y = std::clamp( KiROUND( req["repeat_offset_y_mil"].get<double>() ), -2000, 2000 );
                 if( req.contains( "repeat_label_inc" ) )
                     cfg->m_Drawing.repeat_label_increment = req["repeat_label_inc"].get<int>();
                 if( req.contains( "junction_size_choice" ) )
                     cfg->m_Drawing.junction_size_choice = std::clamp( req["junction_size_choice"].get<int>(), 0, 5 );
                 if( req.contains( "default_junction_size_mil" ) )
-                    cfg->m_Drawing.default_junction_size = schIUScale.MilsToIU( req["default_junction_size_mil"].get<double>() );
+                    cfg->m_Drawing.default_junction_size = std::clamp( KiROUND( req["default_junction_size_mil"].get<double>() ), 0, 200 );
                 if( req.contains( "hop_over_size_choice" ) )
                     cfg->m_Drawing.hop_over_size_choice = std::clamp( req["hop_over_size_choice"].get<int>(), 0, 4 );
                 if( req.contains( "default_text_size_mil" ) )
-                    cfg->m_Drawing.default_text_size = schIUScale.MilsToIU( std::max( 10.0, req["default_text_size_mil"].get<double>() ) );
+                    cfg->m_Drawing.default_text_size = std::clamp( KiROUND( req["default_text_size_mil"].get<double>() ), 15, 250 );
                 if( req.contains( "default_wire_thickness_mil" ) )
-                    cfg->m_Drawing.default_wire_thickness = schIUScale.MilsToIU( std::max( 1.0, req["default_wire_thickness_mil"].get<double>() ) );
+                    cfg->m_Drawing.default_wire_thickness = std::clamp( KiROUND( req["default_wire_thickness_mil"].get<double>() ), 1, 100 );
                 if( req.contains( "default_bus_thickness_mil" ) )
-                    cfg->m_Drawing.default_bus_thickness = schIUScale.MilsToIU( std::max( 2.0, req["default_bus_thickness_mil"].get<double>() ) );
+                    cfg->m_Drawing.default_bus_thickness = std::clamp( KiROUND( req["default_bus_thickness_mil"].get<double>() ), 2, 150 );
+                cfg->SanitizeDrawingMilFields();
+                Schematic().Settings().m_DefaultTextSize = schIUScale.MilsToIU( cfg->m_Drawing.default_text_size );
+                Schematic().Settings().m_DefaultLineWidth = schIUScale.MilsToIU( cfg->m_Drawing.default_line_thickness );
                 if( req.contains( "new_power_symbols" ) )
                     cfg->m_Drawing.new_power_symbols = static_cast<POWER_SYMBOLS>( std::clamp( req["new_power_symbols"].get<int>(), 0, 2 ) );
                 if( req.contains( "field_names" ) && req["field_names"].is_string() )

@@ -196,6 +196,33 @@ struct AppleCtrlState
     bool pressed       = false;
     bool trackingMouse = false;
     bool popupOpen     = false;
+    int  lastFontH     = -1;
+
+    // Reusable GDI backbuffer for Edit client-area keystroke/caret painting (0 allocs per keystroke)
+    HDC     clientMemDc  = nullptr;
+    HBITMAP clientMemBmp = nullptr;
+    int     clientBmpW   = 0;
+    int     clientBmpH   = 0;
+
+    // 3-state (0=idle, 1=hover, 2=focused) cached NC rounded frame bitmaps
+    wxBitmap      ncCacheBmp[3];
+    int           ncCacheW[3]   = { 0, 0, 0 };
+    int           ncCacheH[3]   = { 0, 0, 0 };
+    std::uint64_t ncCacheKey[3] = { 0, 0, 0 };
+
+    ~AppleCtrlState()
+    {
+        if( clientMemBmp )
+        {
+            ::DeleteObject( clientMemBmp );
+            clientMemBmp = nullptr;
+        }
+        if( clientMemDc )
+        {
+            ::DeleteDC( clientMemDc );
+            clientMemDc = nullptr;
+        }
+    }
 };
 
 void EnsureTrackMouseLeave( HWND aHwnd, AppleCtrlState* aState )
@@ -314,7 +341,7 @@ void EraseAppleEditInnerBorder( HDC aDc, const RECT& aRc, HBRUSH aFillBrush )
     ::FillRect( aDc, &rgtRc, aFillBrush );
 }
 
-void PaintAppleEditNcFrame( HWND aHwnd, HDC aWinDc, const AppleCtrlState* aState )
+void PaintAppleEditNcFrame( HWND aHwnd, HDC aWinDc, AppleCtrlState* aState )
 {
     if( !aWinDc )
     {
@@ -352,85 +379,122 @@ void PaintAppleEditNcFrame( HWND aHwnd, HDC aWinDc, const AppleCtrlState* aState
     const bool                hovered  = enabled && aState && aState->hovered;
     const wxColour            fillBg   = ResolveAppleEditFillBg( aHwnd );
 
-    wxBitmap    bmp( winW, winH );
-    wxMemoryDC  memDc( bmp );
-    if( std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( memDc ) ); gc )
+    const int     slotIdx = ( focused && !readOnly ) ? 2 : ( ( hovered && !readOnly ) ? 1 : 0 );
+    std::uint64_t ncKey   = 14695981039346656037ULL;
+    auto          mixNc   = [&]( std::uint64_t v ) {
+        ncKey ^= v;
+        ncKey *= 1099511628211ULL;
+    };
+    mixNc( static_cast<std::uint64_t>( pal.mode ) );
+    mixNc( static_cast<std::uint64_t>( parentBg.GetRGBA() ) );
+    mixNc( static_cast<std::uint64_t>( fillBg.GetRGBA() ) );
+    mixNc( ( enabled ? 1ULL : 0ULL ) | ( readOnly ? 2ULL : 0ULL ) | ( focused ? 4ULL : 0ULL ) | ( hovered ? 8ULL : 0ULL ) );
+
+    wxBitmap localBmp;
+    wxBitmap* targetBmp = &localBmp;
+    bool      cacheHit  = false;
+    if( aState )
     {
-        gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
-
-        // Blend outer corners cleanly into parent surface
-        gc->SetBrush( wxBrush( parentBg ) );
-        gc->SetPen( *wxTRANSPARENT_PEN );
-        gc->DrawRectangle( 0.0, 0.0, static_cast<double>( winW ), static_cast<double>( winH ) );
-
-        const double inset = 1.5;
-        const double rw    = std::max( 2.0, static_cast<double>( winW ) - 2.0 * inset );
-        const double rh    = std::max( 2.0, static_cast<double>( winH ) - 2.0 * inset );
-        const double rad   = std::clamp( static_cast<double>( winH ) * 0.28, 5.0, 8.0 );
-
-        if( focused && !readOnly )
+        targetBmp = &aState->ncCacheBmp[slotIdx];
+        if( targetBmp->IsOk() &&
+            aState->ncCacheW[slotIdx] == winW &&
+            aState->ncCacheH[slotIdx] == winH &&
+            aState->ncCacheKey[slotIdx] == ncKey )
         {
-            DrawAppleFocusRing( gc.get(), inset, inset, rw, rh, rad, pal.accentBlue, pal.dark );
+            cacheHit = true;
         }
-
-        // Light/EyeCare subtle bottom elevation lip (macOS NSTextField signature)
-        if( !pal.dark && !focused )
-        {
-            gc->SetBrush( *wxTRANSPARENT_BRUSH );
-            gc->SetPen( wxPen( wxColour( 0, 0, 0, 14 ), 1.0 ) );
-            gc->DrawRoundedRectangle( inset, inset + 0.6, rw, rh, rad );
-        }
-
-        // Fill rounded input capsule
-        gc->SetBrush( wxBrush( fillBg ) );
-        gc->SetPen( *wxTRANSPARENT_PEN );
-        gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
-
-        // Inner top subtle recess hairline for tactile depth
-        if( !pal.dark && enabled && !readOnly && !focused )
-        {
-            gc->SetBrush( *wxTRANSPARENT_BRUSH );
-            gc->SetPen( wxPen( wxColour( 0, 0, 0, 10 ), 1.0 ) );
-            gc->DrawRoundedRectangle( inset + 0.6, inset + 0.6, std::max( 1.0, rw - 1.2 ),
-                                      std::max( 1.0, rh - 1.2 ), std::max( 2.0, rad - 0.6 ) );
-        }
-
-        // Crisp anti-aliased rounded border
-        wxColour borderCol;
-        double   borderW = 1.0;
-        if( focused && !readOnly )
-        {
-            borderCol = pal.accentBlue;
-            borderW   = 1.35;
-        }
-        else if( hovered && !readOnly )
-        {
-            borderCol = pal.dark ? wxColour( 98, 98, 104 )
-                                 : ( pal.mode == LIXTEEN_THEME_MODE::EYECARE ? wxColour( 154, 174, 162 )
-                                                                             : wxColour( 178, 178, 186 ) );
-            borderW = 1.15;
-        }
-        else
-        {
-            borderCol = pal.dark ? wxColour( 62, 62, 68 )
-                                 : ( pal.mode == LIXTEEN_THEME_MODE::EYECARE ? wxColour( 188, 200, 192 )
-                                                                             : wxColour( 210, 210, 216 ) );
-            if( !enabled )
-            {
-                borderCol = pal.dark ? wxColour( 48, 48, 52 ) : wxColour( 224, 224, 230 );
-            }
-        }
-        gc->SetBrush( *wxTRANSPARENT_BRUSH );
-        gc->SetPen( wxPen( borderCol, borderW ) );
-        gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
     }
 
-    const int saved = ::SaveDC( aWinDc );
+    if( !cacheHit )
+    {
+        *targetBmp = wxBitmap( winW, winH );
+        wxMemoryDC memDc( *targetBmp );
+        if( std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( memDc ) ); gc )
+        {
+            gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
+
+            // Blend outer corners cleanly into parent surface
+            gc->SetBrush( wxBrush( parentBg ) );
+            gc->SetPen( *wxTRANSPARENT_PEN );
+            gc->DrawRectangle( 0.0, 0.0, static_cast<double>( winW ), static_cast<double>( winH ) );
+
+            const double inset = 1.5;
+            const double rw    = std::max( 2.0, static_cast<double>( winW ) - 2.0 * inset );
+            const double rh    = std::max( 2.0, static_cast<double>( winH ) - 2.0 * inset );
+            const double rad   = std::clamp( static_cast<double>( winH ) * 0.28, 5.0, 8.0 );
+
+            if( focused && !readOnly )
+            {
+                DrawAppleFocusRing( gc.get(), inset, inset, rw, rh, rad, pal.accentBlue, pal.dark );
+            }
+
+            // Light/EyeCare subtle bottom elevation lip (macOS NSTextField signature)
+            if( !pal.dark && !focused )
+            {
+                gc->SetBrush( *wxTRANSPARENT_BRUSH );
+                gc->SetPen( wxPen( wxColour( 0, 0, 0, 14 ), 1.0 ) );
+                gc->DrawRoundedRectangle( inset, inset + 0.6, rw, rh, rad );
+            }
+
+            // Fill rounded input capsule
+            gc->SetBrush( wxBrush( fillBg ) );
+            gc->SetPen( *wxTRANSPARENT_PEN );
+            gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
+
+            // Inner top subtle recess hairline for tactile depth
+            if( !pal.dark && enabled && !readOnly && !focused )
+            {
+                gc->SetBrush( *wxTRANSPARENT_BRUSH );
+                gc->SetPen( wxPen( wxColour( 0, 0, 0, 10 ), 1.0 ) );
+                gc->DrawRoundedRectangle( inset + 0.6, inset + 0.6, std::max( 1.0, rw - 1.2 ),
+                                          std::max( 1.0, rh - 1.2 ), std::max( 2.0, rad - 0.6 ) );
+            }
+
+            // Crisp anti-aliased rounded border
+            wxColour borderCol;
+            double   borderW = 1.0;
+            if( focused && !readOnly )
+            {
+                borderCol = pal.accentBlue;
+                borderW   = 1.35;
+            }
+            else if( hovered && !readOnly )
+            {
+                borderCol = pal.dark ? wxColour( 98, 98, 104 )
+                                     : ( pal.mode == LIXTEEN_THEME_MODE::EYECARE ? wxColour( 154, 174, 162 )
+                                                                                 : wxColour( 178, 178, 186 ) );
+                borderW = 1.15;
+            }
+            else
+            {
+                borderCol = pal.dark ? wxColour( 62, 62, 68 )
+                                     : ( pal.mode == LIXTEEN_THEME_MODE::EYECARE ? wxColour( 188, 200, 192 )
+                                                                                 : wxColour( 210, 210, 216 ) );
+                if( !enabled )
+                {
+                    borderCol = pal.dark ? wxColour( 48, 48, 52 ) : wxColour( 224, 224, 230 );
+                }
+            }
+            gc->SetBrush( *wxTRANSPARENT_BRUSH );
+            gc->SetPen( wxPen( borderCol, borderW ) );
+            gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
+        }
+        memDc.SelectObject( wxNullBitmap );
+        if( aState )
+        {
+            aState->ncCacheW[slotIdx]   = winW;
+            aState->ncCacheH[slotIdx]   = winH;
+            aState->ncCacheKey[slotIdx] = ncKey;
+        }
+    }
+
+    wxMemoryDC blitDc( *targetBmp );
+    const int  saved = ::SaveDC( aWinDc );
     if( cliInWin.right > cliInWin.left && cliInWin.bottom > cliInWin.top )
     {
         ::ExcludeClipRect( aWinDc, cliInWin.left, cliInWin.top, cliInWin.right, cliInWin.bottom );
     }
-    ::BitBlt( aWinDc, 0, 0, winW, winH, static_cast<HDC>( memDc.GetHDC() ), 0, 0, SRCCOPY );
+    ::BitBlt( aWinDc, 0, 0, winW, winH, static_cast<HDC>( blitDc.GetHDC() ), 0, 0, SRCCOPY );
     if( saved )
     {
         ::RestoreDC( aWinDc, saved );
@@ -515,8 +579,35 @@ LRESULT CALLBACK AppleEditSubclassProc( HWND      aHwnd,
                 HDC         hdc = ::BeginPaint( aHwnd, &ps );
                 if( hdc )
                 {
-                    HDC     memDc  = ::CreateCompatibleDC( hdc );
-                    HBITMAP memBmp = memDc ? ::CreateCompatibleBitmap( hdc, cw, ch ) : nullptr;
+                    HDC     memDc      = nullptr;
+                    HBITMAP memBmp     = nullptr;
+                    bool    ownScratch = false;
+                    if( st )
+                    {
+                        if( !st->clientMemDc )
+                        {
+                            st->clientMemDc = ::CreateCompatibleDC( hdc );
+                        }
+                        if( st->clientMemDc && ( !st->clientMemBmp || st->clientBmpW != cw || st->clientBmpH != ch ) )
+                        {
+                            if( st->clientMemBmp )
+                            {
+                                ::DeleteObject( st->clientMemBmp );
+                                st->clientMemBmp = nullptr;
+                            }
+                            st->clientMemBmp = ::CreateCompatibleBitmap( hdc, cw, ch );
+                            st->clientBmpW   = cw;
+                            st->clientBmpH   = ch;
+                        }
+                        memDc  = st->clientMemDc;
+                        memBmp = st->clientMemBmp;
+                    }
+                    else
+                    {
+                        memDc      = ::CreateCompatibleDC( hdc );
+                        memBmp     = memDc ? ::CreateCompatibleBitmap( hdc, cw, ch ) : nullptr;
+                        ownScratch = true;
+                    }
                     const wxColour fillBg = ResolveAppleEditFillBg( aHwnd );
                     HBRUSH         fillBr = ::CreateSolidBrush( ToColorRef( fillBg ) );
                     if( memDc && memBmp )
@@ -550,13 +641,12 @@ LRESULT CALLBACK AppleEditSubclassProc( HWND      aHwnd,
                     {
                         ::DeleteObject( fillBr );
                     }
-                    if( memBmp )
+                    if( ownScratch )
                     {
-                        ::DeleteObject( memBmp );
-                    }
-                    if( memDc )
-                    {
-                        ::DeleteDC( memDc );
+                        if( memBmp )
+                            ::DeleteObject( memBmp );
+                        if( memDc )
+                            ::DeleteDC( memDc );
                     }
                     ::EndPaint( aHwnd, &ps );
                 }
@@ -672,9 +762,15 @@ LRESULT CALLBACK AppleEditSubclassProc( HWND      aHwnd,
     }
     else if( aMsg == WM_SETFONT )
     {
-        const LRESULT lr = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
-        ::SetWindowPos( aHwnd, nullptr, 0, 0, 0, 0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED );
+        const LRESULT lr   = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
+        const int     newH = MeasureEditFontHeight( aHwnd );
+        if( !st || st->lastFontH != newH )
+        {
+            if( st )
+                st->lastFontH = newH;
+            ::SetWindowPos( aHwnd, nullptr, 0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED );
+        }
         return lr;
     }
 
@@ -1176,7 +1272,6 @@ LRESULT CALLBACK AppleButtonSubclassProc( HWND      aHwnd,
         }
         const LRESULT lr = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
         ::InvalidateRect( aHwnd, nullptr, FALSE );
-        ::UpdateWindow( aHwnd );
         return lr;
     }
     else if( aMsg == WM_LBUTTONUP || aMsg == WM_CAPTURECHANGED )
@@ -1187,7 +1282,6 @@ LRESULT CALLBACK AppleButtonSubclassProc( HWND      aHwnd,
         }
         const LRESULT lr = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
         ::InvalidateRect( aHwnd, nullptr, FALSE );
-        ::UpdateWindow( aHwnd );
         return lr;
     }
     else if( aMsg == BM_SETSTATE || aMsg == WM_SETFOCUS || aMsg == WM_KILLFOCUS ||
@@ -1556,22 +1650,47 @@ private:
         boldFont.SetWeight( wxFONTWEIGHT_SEMIBOLD );
 
         wxClientDC infoDc( this );
-        const wxFont measFont = LixteenScaleFontForMemoryDC( this, infoDc, boldFont );
-        infoDc.SetFont( measFont );
+        m_cachedNormFont = LixteenScaleFontForMemoryDC( this, infoDc, m_baseFont );
+        m_cachedBoldFont = LixteenScaleFontForMemoryDC( this, infoDc, boldFont );
+        infoDc.SetFont( m_cachedBoldFont );
 
         int maxTextW   = 0;
         int maxTextH   = ScaleDpi( 16, m_dpi );
         int maxSwatchW = 0;
-        for( const auto& it : m_items )
+        if( m_items.size() <= 64 )
         {
-            int tw = 0;
-            int th = 0;
-            infoDc.GetTextExtent( it.label, &tw, &th );
-            maxTextW = std::max( maxTextW, tw );
-            maxTextH = std::max( maxTextH, th );
-            if( it.bitmap.IsOk() )
+            for( const auto& it : m_items )
             {
-                maxSwatchW = std::max( maxSwatchW, it.bitmap.GetWidth() );
+                int tw = 0;
+                int th = 0;
+                infoDc.GetTextExtent( it.label, &tw, &th );
+                maxTextW = std::max( maxTextW, tw );
+                maxTextH = std::max( maxTextH, th );
+                if( it.bitmap.IsOk() )
+                {
+                    maxSwatchW = std::max( maxSwatchW, it.bitmap.GetWidth() );
+                }
+            }
+        }
+        else
+        {
+            // Fast top-K longest-string width estimation for huge dropdown lists (up to 4096 items)
+            std::vector<size_t> idxs( m_items.size() );
+            for( size_t i = 0; i < m_items.size(); ++i )
+            {
+                idxs[i] = i;
+                if( m_items[i].bitmap.IsOk() )
+                    maxSwatchW = std::max( maxSwatchW, m_items[i].bitmap.GetWidth() );
+            }
+            const size_t sampleN = std::min<size_t>( 20, idxs.size() );
+            std::partial_sort( idxs.begin(), idxs.begin() + sampleN, idxs.end(),
+                               [&]( size_t a, size_t b ) { return m_items[a].label.length() > m_items[b].label.length(); } );
+            for( size_t k = 0; k < sampleN; ++k )
+            {
+                int tw = 0, th = 0;
+                infoDc.GetTextExtent( m_items[idxs[k]].label, &tw, &th );
+                maxTextW = std::max( maxTextW, tw );
+                maxTextH = std::max( maxTextH, th );
             }
         }
 
@@ -1712,15 +1831,34 @@ private:
         const int hit = hitTestRow( aEvt.GetPosition() );
         if( hit != m_hoverIdx )
         {
-            m_hoverIdx = hit;
-            SetCursor( hit >= 0 ? wxCursor( wxCURSOR_HAND ) : wxNullCursor );
-            Refresh( false );
+            const int prev = m_hoverIdx;
+            m_hoverIdx     = hit;
+            if( ( hit >= 0 ) != m_cursorIsHand )
+            {
+                m_cursorIsHand = ( hit >= 0 );
+                SetCursor( m_cursorIsHand ? wxCursor( wxCURSOR_HAND ) : wxNullCursor );
+            }
+            const int w = GetClientSize().x;
+            if( prev >= 0 )
+            {
+                const int ry = m_pad + prev * m_rowH - m_scrollY;
+                RefreshRect( wxRect( 0, ry - 2, w, m_rowH + 4 ), false );
+            }
+            if( hit >= 0 )
+            {
+                const int ry = m_pad + hit * m_rowH - m_scrollY;
+                RefreshRect( wxRect( 0, ry - 2, w, m_rowH + 4 ), false );
+            }
         }
     }
 
     void onLeave( wxMouseEvent& )
     {
-        SetCursor( wxNullCursor );
+        if( m_cursorIsHand )
+        {
+            m_cursorIsHand = false;
+            SetCursor( wxNullCursor );
+        }
     }
 
     void onLeftDown( wxMouseEvent& aEvt )
@@ -1756,13 +1894,26 @@ private:
         dc.SetBackground( wxBrush( pal.cardBg ) );
         dc.Clear();
 
-        wxFont normFont = LixteenScaleFontForMemoryDC( this, dc, m_baseFont );
-        wxFont boldFont = normFont;
-        boldFont.SetWeight( wxFONTWEIGHT_SEMIBOLD );
+        const wxFont& normFont = m_cachedNormFont.IsOk() ? m_cachedNormFont : m_baseFont;
+        const wxFont& boldFont = m_cachedBoldFont.IsOk() ? m_cachedBoldFont : normFont;
+        if( m_ellipsizeCacheW != sz.x )
+        {
+            m_ellipsizeCacheW = sz.x;
+            m_ellipsizedLabels.clear();
+            m_ellipsizedLabels.resize( m_items.size() );
+            m_cachedRowTextH = 0;
+        }
+        if( m_cachedRowTextH <= 0 )
+        {
+            dc.SetFont( normFont );
+            int tw = 0, th = 0;
+            dc.GetTextExtent( wxS( "Ag中" ), &tw, &th );
+            m_cachedRowTextH = std::max( 10, th );
+        }
 
         struct TextItem
         {
-            wxString text;
+            int      idx  = 0;
             wxColour col;
             bool     bold = false;
             int      x    = 0;
@@ -1786,7 +1937,13 @@ private:
             const int    textX    = pillX + innerPad + m_checkColW + m_swatchW;
             const int    textMaxW = std::max( 20, pillX + pillW - textX - ScaleDpi( 10, m_dpi ) );
 
-            for( int i = 0; i < static_cast<int>( m_items.size() ); ++i )
+            const int safeRowH = std::max( 1, m_rowH );
+            const int firstIdx = std::max( 0, ( m_scrollY - m_pad ) / safeRowH );
+            const int lastIdx  = std::min( static_cast<int>( m_items.size() ) - 1,
+                                           ( m_scrollY + sz.y - m_pad ) / safeRowH + 1 );
+            textRuns.reserve( static_cast<size_t>( std::max( 0, lastIdx - firstIdx + 1 ) ) );
+
+            for( int i = firstIdx; i <= lastIdx; ++i )
             {
                 const int ry = m_pad + i * m_rowH - m_scrollY;
                 if( ry + m_rowH < 0 || ry > sz.y )
@@ -1839,12 +1996,8 @@ private:
 
                 const bool     useBold = isSel;
                 const wxColour fgCol   = ( isHov || isSel ) ? pal.accentBlueSoftFg : pal.textPrimary;
-                dc.SetFont( useBold ? boldFont : normFont );
-                int tw = 0;
-                int th = 0;
-                dc.GetTextExtent( m_items[static_cast<size_t>( i )].label, &tw, &th );
-                textRuns.push_back( { m_items[static_cast<size_t>( i )].label, fgCol, useBold,
-                                      textX, ry + ( m_rowH - th ) / 2, textMaxW } );
+                textRuns.push_back( { i, fgCol, useBold,
+                                      textX, ry + ( m_rowH - m_cachedRowTextH ) / 2, textMaxW } );
             }
 
             // Sleek Sequoia pill scrollbar thumb when scrollable
@@ -1878,8 +2031,13 @@ private:
         {
             dc.SetFont( run.bold ? boldFont : normFont );
             dc.SetTextForeground( run.col );
-            const wxString clipped = wxControl::Ellipsize( run.text, dc, wxELLIPSIZE_END, run.maxW );
-            dc.DrawText( clipped, run.x, run.y );
+            wxString& cachedLbl = m_ellipsizedLabels[static_cast<size_t>( run.idx )];
+            if( cachedLbl.IsEmpty() && !m_items[static_cast<size_t>( run.idx )].label.IsEmpty() )
+            {
+                cachedLbl = wxControl::Ellipsize( m_items[static_cast<size_t>( run.idx )].label,
+                                                  dc, wxELLIPSIZE_END, run.maxW );
+            }
+            dc.DrawText( cachedLbl, run.x, run.y );
         }
     }
 
@@ -1890,6 +2048,12 @@ private:
     int                                     m_hoverIdx    = -1;
     int                                     m_pressedRow  = -1;
     wxFont                                  m_baseFont;
+    wxFont                                  m_cachedNormFont;
+    wxFont                                  m_cachedBoldFont;
+    std::vector<wxString>                   m_ellipsizedLabels;
+    int                                     m_ellipsizeCacheW = -1;
+    int                                     m_cachedRowTextH  = 0;
+    bool                                    m_cursorIsHand    = false;
     UINT                                    m_dpi         = 96u;
     int                                     m_pad         = 5;
     int                                     m_checkColW   = 22;
@@ -2605,10 +2769,10 @@ void PaintAppleCheckRadio( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aSta
         }
     }
 
-    const int gapPx   = ScaleDpi( 8, dpi );
-    const int idealBx = std::max( ScaleDpi( 16, dpi ), static_cast<int>( std::lround( fontPixelH * 0.88 ) ) );
-    const int boxSz   = std::clamp( std::min( idealBx, h - 2 ), ScaleDpi( 13, dpi ), ScaleDpi( 26, dpi ) );
-    const int boxX    = rightBtn ? std::max( 1, w - boxSz - ScaleDpi( 2, dpi ) ) : ScaleDpi( 2, dpi );
+    const int gapPx   = ScaleDpi( 5, dpi );
+    const int idealBx = std::max( ScaleDpi( 15, dpi ), static_cast<int>( std::lround( fontPixelH * 0.80 ) ) );
+    const int boxSz   = std::clamp( std::min( idealBx, h - 2 ), ScaleDpi( 13, dpi ), ScaleDpi( 24, dpi ) );
+    const int boxX    = rightBtn ? std::max( 1, w - boxSz - ScaleDpi( 1, dpi ) ) : ScaleDpi( 1, dpi );
     const int boxY    = std::max( 1, ( h - boxSz ) / 2 );
 
     if( std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( memDc ) ); gc )
@@ -2730,8 +2894,8 @@ void PaintAppleCheckRadio( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aSta
         ::SetBkMode( memHdc, TRANSPARENT );
         ::SetTextColor( memHdc, ToColorRef( enabled ? pal.textPrimary : pal.textSecondary ) );
 
-        RECT trc = rightBtn ? RECT{ 2, 0, std::max( 4, boxX - gapPx ), h }
-                            : RECT{ boxX + boxSz + gapPx, 0, w - 2, h };
+        RECT trc = rightBtn ? RECT{ 1, 0, std::max( 4, boxX - gapPx ), h }
+                            : RECT{ boxX + boxSz + gapPx, 0, w, h };
         DWORD flags = DT_LEFT | DT_HIDEPREFIX;
         if( multiLn )
             flags |= DT_WORDBREAK;
@@ -2810,7 +2974,6 @@ LRESULT CALLBACK AppleCheckRadioSubclassProc( HWND      aHwnd,
             st->pressed = true;
         const LRESULT lr = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
         ::InvalidateRect( aHwnd, nullptr, FALSE );
-        ::UpdateWindow( aHwnd );
         return lr;
     }
     else if( aMsg == WM_LBUTTONUP || aMsg == WM_CAPTURECHANGED )
@@ -2819,7 +2982,6 @@ LRESULT CALLBACK AppleCheckRadioSubclassProc( HWND      aHwnd,
             st->pressed = false;
         const LRESULT lr = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
         ::InvalidateRect( aHwnd, nullptr, FALSE );
-        ::UpdateWindow( aHwnd );
         return lr;
     }
     else if( aMsg == BM_SETCHECK || aMsg == BM_SETSTATE || aMsg == WM_SETFOCUS ||
@@ -2884,10 +3046,24 @@ constexpr UINT_PTR kAppleTabControlSubclassId = 0x4C585405u;
 
 struct AppleTabState : AppleCtrlState
 {
-    int hoverTab = -1;
+    int   hoverTab       = -1;
+    int   stripH         = 0;
+    bool  isTopTabCached = false;
+    bool  isTopTab       = true;
+    HFONT srcFont        = nullptr;
+    HFONT boldFont       = nullptr;
+
+    ~AppleTabState()
+    {
+        if( boldFont )
+        {
+            ::DeleteObject( boldFont );
+            boldFont = nullptr;
+        }
+    }
 };
 
-void PaintAppleTabControl( HWND aHwnd, HDC aTargetDc, const AppleTabState* aState )
+void PaintAppleTabControl( HWND aHwnd, HDC aTargetDc, AppleTabState* aState )
 {
     RECT rc{};
     if( !aTargetDc || !::GetClientRect( aHwnd, &rc ) )
@@ -2907,34 +3083,41 @@ void PaintAppleTabControl( HWND aHwnd, HDC aTargetDc, const AppleTabState* aStat
     const int                 selIdx   = TabCtrl_GetCurSel( aHwnd );
     const int                 hoverIdx = aState ? aState->hoverTab : -1;
 
-    wxBitmap   bmp( w, h );
+    std::vector<RECT> tabRects( static_cast<size_t>( std::max( 0, count ) ) );
+    int minL = w;
+    int minT = h;
+    int maxR = 0;
+    int maxB = 0;
+    for( int i = 0; i < count; ++i )
+    {
+        if( TabCtrl_GetItemRect( aHwnd, i, &tabRects[static_cast<size_t>( i )] ) )
+        {
+            const RECT& tr = tabRects[static_cast<size_t>( i )];
+            minL = std::min( minL, static_cast<int>( tr.left ) );
+            minT = std::min( minT, static_cast<int>( tr.top ) );
+            maxR = std::max( maxR, static_cast<int>( tr.right ) );
+            maxB = std::max( maxB, static_cast<int>( tr.bottom ) );
+        }
+    }
+
+    // Allocate offscreen bitmap ONLY for the top tab-strip band (20x smaller than full notebook!)
+    const int stripH = ( maxB > 0 ) ? std::min( h, maxB + 4 ) : std::min( h, 40 );
+    if( aState )
+    {
+        aState->stripH = stripH;
+    }
+
+    wxBitmap   bmp( w, stripH );
     wxMemoryDC memDc( bmp );
     if( std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( memDc ) ); gc )
     {
         gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
         gc->SetBrush( wxBrush( parentBg ) );
         gc->SetPen( *wxTRANSPARENT_PEN );
-        gc->DrawRectangle( 0.0, 0.0, static_cast<double>( w ), static_cast<double>( h ) );
+        gc->DrawRectangle( 0.0, 0.0, static_cast<double>( w ), static_cast<double>( stripH ) );
 
         if( count > 0 )
         {
-            std::vector<RECT> tabRects( static_cast<size_t>( count ) );
-            int minL = w;
-            int minT = h;
-            int maxR = 0;
-            int maxB = 0;
-            for( int i = 0; i < count; ++i )
-            {
-                if( TabCtrl_GetItemRect( aHwnd, i, &tabRects[static_cast<size_t>( i )] ) )
-                {
-                    const RECT& tr = tabRects[static_cast<size_t>( i )];
-                    minL = std::min( minL, static_cast<int>( tr.left ) );
-                    minT = std::min( minT, static_cast<int>( tr.top ) );
-                    maxR = std::max( maxR, static_cast<int>( tr.right ) );
-                    maxB = std::max( maxB, static_cast<int>( tr.bottom ) );
-                }
-            }
-
             if( maxR > minL && maxB > minT )
             {
                 const double trackX = std::max( 2.0, static_cast<double>( minL ) - 2.0 );
@@ -3003,18 +3186,31 @@ void PaintAppleTabControl( HWND aHwnd, HDC aTargetDc, const AppleTabState* aStat
                                 static_cast<double>( w ), static_cast<double>( maxB ) + 2.5 );
             }
 
-            // Draw crisp ClearType labels
+            // Draw crisp ClearType labels with cached bold HFONT
             HDC   memHdc = static_cast<HDC>( memDc.GetHDC() );
             HFONT hFont  = reinterpret_cast<HFONT>( ::SendMessageW( aHwnd, WM_GETFONT, 0, 0 ) );
             if( !hFont )
                 hFont = static_cast<HFONT>( ::GetStockObject( DEFAULT_GUI_FONT ) );
 
-            LOGFONTW lf{};
-            HFONT    boldFont = nullptr;
-            if( hFont && ::GetObjectW( hFont, sizeof( lf ), &lf ) > 0 )
+            HFONT boldFont = nullptr;
+            if( aState )
             {
-                lf.lfWeight = FW_SEMIBOLD;
-                boldFont    = ::CreateFontIndirectW( &lf );
+                if( aState->srcFont != hFont || !aState->boldFont )
+                {
+                    if( aState->boldFont )
+                    {
+                        ::DeleteObject( aState->boldFont );
+                        aState->boldFont = nullptr;
+                    }
+                    aState->srcFont = hFont;
+                    LOGFONTW lf{};
+                    if( hFont && ::GetObjectW( hFont, sizeof( lf ), &lf ) > 0 )
+                    {
+                        lf.lfWeight      = FW_SEMIBOLD;
+                        aState->boldFont = ::CreateFontIndirectW( &lf );
+                    }
+                }
+                boldFont = aState->boldFont;
             }
 
             ::SetBkMode( memHdc, TRANSPARENT );
@@ -3031,10 +3227,10 @@ void PaintAppleTabControl( HWND aHwnd, HDC aTargetDc, const AppleTabState* aStat
                 if( !TabCtrl_GetItem( aHwnd, i, &tci ) || buf[0] == L'\0' )
                     continue;
 
-                const bool    active  = ( i == selIdx );
-                const bool    hovered = ( i == hoverIdx );
-                HGDIOBJ       oldF    = ::SelectObject( memHdc, ( active && boldFont ) ? boldFont : hFont );
-                const wxColour col    = active ? pal.textPrimary : ( hovered ? pal.textPrimary : pal.textToolbarIdle );
+                const bool     active  = ( i == selIdx );
+                const bool     hovered = ( i == hoverIdx );
+                HGDIOBJ        oldF    = ::SelectObject( memHdc, ( active && boldFont ) ? boldFont : hFont );
+                const wxColour col     = active ? pal.textPrimary : ( hovered ? pal.textPrimary : pal.textToolbarIdle );
                 ::SetTextColor( memHdc, ToColorRef( col ) );
                 RECT drawRc = tr;
                 ::DrawTextW( memHdc, buf, -1, &drawRc,
@@ -3042,39 +3238,42 @@ void PaintAppleTabControl( HWND aHwnd, HDC aTargetDc, const AppleTabState* aStat
                 if( oldF )
                     ::SelectObject( memHdc, oldF );
             }
-
-            if( boldFont )
-                ::DeleteObject( boldFont );
         }
     }
 
-    // Clip out visible child page windows so notebook page contents never flicker
+    // Clip out visible direct child page windows via O(direct children) GW_CHILD loop
     const int saved = ::SaveDC( aTargetDc );
-    struct ClipCtx
+    for( HWND child = ::GetWindow( aHwnd, GW_CHILD ); child != nullptr; child = ::GetWindow( child, GW_HWNDNEXT ) )
     {
-        HWND parent;
-        HDC  dc;
-    } clipCtx{ aHwnd, aTargetDc };
-    ::EnumChildWindows(
-        aHwnd,
-        []( HWND aChild, LPARAM aParam ) -> BOOL
+        if( ::IsWindowVisible( child ) )
         {
-            auto* ctx = reinterpret_cast<ClipCtx*>( aParam );
-            if( ::GetParent( aChild ) == ctx->parent && ::IsWindowVisible( aChild ) )
+            RECT cr{};
+            if( ::GetWindowRect( child, &cr ) )
             {
-                RECT cr{};
-                if( ::GetWindowRect( aChild, &cr ) )
-                {
-                    POINT pts[2] = { { cr.left, cr.top }, { cr.right, cr.bottom } };
-                    ::MapWindowPoints( nullptr, ctx->parent, pts, 2 );
-                    ::ExcludeClipRect( ctx->dc, pts[0].x, pts[0].y, pts[1].x, pts[1].y );
-                }
+                POINT pts[2] = { { cr.left, cr.top }, { cr.right, cr.bottom } };
+                ::MapWindowPoints( nullptr, aHwnd, pts, 2 );
+                ::ExcludeClipRect( aTargetDc, pts[0].x, pts[0].y, pts[1].x, pts[1].y );
             }
-            return TRUE;
-        },
-        reinterpret_cast<LPARAM>( &clipCtx ) );
+        }
+    }
 
-    ::BitBlt( aTargetDc, 0, 0, w, h, static_cast<HDC>( memDc.GetHDC() ), 0, 0, SRCCOPY );
+    ::BitBlt( aTargetDc, 0, 0, w, stripH, static_cast<HDC>( memDc.GetHDC() ), 0, 0, SRCCOPY );
+    if( stripH < h )
+    {
+        // Fill any exposed notebook perimeter outside visible child pages with pure GDI
+        static COLORREF s_tabBgCol   = CLR_INVALID;
+        static HBRUSH   s_tabBgBrush = nullptr;
+        const COLORREF  wantCol      = ToColorRef( parentBg );
+        if( !s_tabBgBrush || s_tabBgCol != wantCol )
+        {
+            if( s_tabBgBrush )
+                ::DeleteObject( s_tabBgBrush );
+            s_tabBgBrush = ::CreateSolidBrush( wantCol );
+            s_tabBgCol   = wantCol;
+        }
+        RECT belowRc{ 0, stripH, w, h };
+        ::FillRect( aTargetDc, &belowRc, s_tabBgBrush );
+    }
     if( saved )
         ::RestoreDC( aTargetDc, saved );
 }
@@ -3095,15 +3294,21 @@ LRESULT CALLBACK AppleTabControlSubclassProc( HWND      aHwnd,
         return ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
     }
 
-    const LONG_PTR style = ::GetWindowLongPtrW( aHwnd, GWL_STYLE );
-    if( wxWindow* w = wxFindWinFromHandle( aHwnd ) )
+    if( st && !st->isTopTabCached )
     {
-        if( ( w->GetWindowStyleFlag() & ( wxNB_BOTTOM | wxNB_LEFT | wxNB_RIGHT ) ) != 0 )
+        st->isTopTabCached = true;
+        st->isTopTab       = true;
+        if( wxWindow* w = wxFindWinFromHandle( aHwnd ) )
         {
-            return ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
+            if( ( w->GetWindowStyleFlag() & ( wxNB_BOTTOM | wxNB_LEFT | wxNB_RIGHT ) ) != 0 )
+                st->isTopTab = false;
+        }
+        else if( ( ::GetWindowLongPtrW( aHwnd, GWL_STYLE ) & ( TCS_VERTICAL | TCS_BOTTOM ) ) != 0 )
+        {
+            st->isTopTab = false;
         }
     }
-    else if( ( style & ( TCS_VERTICAL | TCS_BOTTOM ) ) != 0 )
+    if( st && !st->isTopTab )
     {
         return ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
     }
@@ -3134,34 +3339,24 @@ LRESULT CALLBACK AppleTabControlSubclassProc( HWND      aHwnd,
         }
         if( ( aLParam & PRF_CHILDREN ) != 0 )
         {
-            struct PrintChildCtx
+            for( HWND child = ::GetWindow( aHwnd, GW_CHILD ); child != nullptr; child = ::GetWindow( child, GW_HWNDNEXT ) )
             {
-                HWND parent;
-                HDC  hdc;
-            } ctx{ aHwnd, hdc };
-            ::EnumChildWindows(
-                aHwnd,
-                []( HWND aChild, LPARAM aParam ) -> BOOL
+                if( ::IsWindowVisible( child ) )
                 {
-                    auto* c = reinterpret_cast<PrintChildCtx*>( aParam );
-                    if( ::GetParent( aChild ) == c->parent && ::IsWindowVisible( aChild ) )
+                    RECT cr{};
+                    if( ::GetWindowRect( child, &cr ) )
                     {
-                        RECT cr{};
-                        if( ::GetWindowRect( aChild, &cr ) )
-                        {
-                            POINT pt{ cr.left, cr.top };
-                            ::ScreenToClient( c->parent, &pt );
-                            const int saved = ::SaveDC( c->hdc );
-                            ::OffsetViewportOrgEx( c->hdc, pt.x, pt.y, nullptr );
-                            ::SendMessageW( aChild, WM_PRINT, reinterpret_cast<WPARAM>( c->hdc ),
-                                            PRF_CLIENT | PRF_NONCLIENT | PRF_ERASEBKGND | PRF_CHILDREN );
-                            if( saved )
-                                ::RestoreDC( c->hdc, saved );
-                        }
+                        POINT pt{ cr.left, cr.top };
+                        ::ScreenToClient( aHwnd, &pt );
+                        const int saved = ::SaveDC( hdc );
+                        ::OffsetViewportOrgEx( hdc, pt.x, pt.y, nullptr );
+                        ::SendMessageW( child, WM_PRINT, reinterpret_cast<WPARAM>( hdc ),
+                                        PRF_CLIENT | PRF_NONCLIENT | PRF_ERASEBKGND | PRF_CHILDREN );
+                        if( saved )
+                            ::RestoreDC( hdc, saved );
                     }
-                    return TRUE;
-                },
-                reinterpret_cast<LPARAM>( &ctx ) );
+                }
+            }
         }
         return 0;
     }
@@ -3169,15 +3364,39 @@ LRESULT CALLBACK AppleTabControlSubclassProc( HWND      aHwnd,
     {
         if( st )
         {
+            const int y = static_cast<short>( HIWORD( aLParam ) );
+            if( st->stripH > 0 && y > st->stripH + 4 )
+            {
+                if( st->hoverTab != -1 )
+                {
+                    st->hoverTab = -1;
+                    RECT stripRc{};
+                    if( ::GetClientRect( aHwnd, &stripRc ) )
+                    {
+                        stripRc.bottom = st->stripH;
+                        ::InvalidateRect( aHwnd, &stripRc, FALSE );
+                    }
+                }
+                return ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
+            }
             TCHITTESTINFO hti{};
             hti.pt.x = static_cast<short>( LOWORD( aLParam ) );
-            hti.pt.y = static_cast<short>( HIWORD( aLParam ) );
+            hti.pt.y = y;
             const int hit = static_cast<int>( ::SendMessageW( aHwnd, TCM_HITTEST, 0, reinterpret_cast<LPARAM>( &hti ) ) );
             EnsureTrackMouseLeave( aHwnd, st );
             if( hit != st->hoverTab )
             {
                 st->hoverTab = hit;
-                ::InvalidateRect( aHwnd, nullptr, FALSE );
+                RECT stripRc{};
+                if( ::GetClientRect( aHwnd, &stripRc ) && st->stripH > 0 )
+                {
+                    stripRc.bottom = st->stripH;
+                    ::InvalidateRect( aHwnd, &stripRc, FALSE );
+                }
+                else
+                {
+                    ::InvalidateRect( aHwnd, nullptr, FALSE );
+                }
             }
         }
     }
@@ -3189,7 +3408,16 @@ LRESULT CALLBACK AppleTabControlSubclassProc( HWND      aHwnd,
             if( st->hoverTab != -1 )
             {
                 st->hoverTab = -1;
-                ::InvalidateRect( aHwnd, nullptr, FALSE );
+                RECT stripRc{};
+                if( ::GetClientRect( aHwnd, &stripRc ) && st->stripH > 0 )
+                {
+                    stripRc.bottom = st->stripH;
+                    ::InvalidateRect( aHwnd, &stripRc, FALSE );
+                }
+                else
+                {
+                    ::InvalidateRect( aHwnd, nullptr, FALSE );
+                }
             }
         }
     }
@@ -3243,7 +3471,100 @@ void InstallAppleTabControlSubclass( HWND aHwnd )
 // ============================================================================
 constexpr UINT_PTR kAppleStatusBarSubclassId = 0x4C585306u;
 
-void PaintAppleStatusBar( HWND aHwnd, HDC aTargetDc )
+struct AppleStatusBarState
+{
+    HDC          memDc      = nullptr;
+    HBITMAP      memBmp     = nullptr;
+    HGDIOBJ      oldBmp     = nullptr;
+    int          bufW       = 0;
+    int          bufH       = 0;
+    HBRUSH       bgBrush    = nullptr;
+    COLORREF     bgCol      = CLR_INVALID;
+    HPEN         hlPen      = nullptr;
+    COLORREF     hlCol      = CLR_INVALID;
+    HFONT        font       = nullptr;
+    UINT         fontDpi    = 0;
+    int          fontScale  = 0;
+    std::wstring txtScratch;
+
+    ~AppleStatusBarState()
+    {
+        if( memDc && oldBmp )
+            ::SelectObject( memDc, oldBmp );
+        if( memBmp )
+            ::DeleteObject( memBmp );
+        if( memDc )
+            ::DeleteDC( memDc );
+        if( bgBrush )
+            ::DeleteObject( bgBrush );
+        if( hlPen )
+            ::DeleteObject( hlPen );
+        if( font )
+            ::DeleteObject( font );
+    }
+
+    HDC EnsureBuffer( HDC aRefDc, int aW, int aH )
+    {
+        if( !memDc )
+            memDc = ::CreateCompatibleDC( aRefDc );
+        if( !memDc )
+            return nullptr;
+        if( !memBmp || bufW != aW || bufH != aH )
+        {
+            if( oldBmp )
+            {
+                ::SelectObject( memDc, oldBmp );
+                oldBmp = nullptr;
+            }
+            if( memBmp )
+            {
+                ::DeleteObject( memBmp );
+                memBmp = nullptr;
+            }
+            memBmp = ::CreateCompatibleBitmap( aRefDc, aW, aH );
+            if( memBmp )
+            {
+                oldBmp = ::SelectObject( memDc, memBmp );
+                bufW   = aW;
+                bufH   = aH;
+            }
+        }
+        return memBmp ? memDc : nullptr;
+    }
+
+    HFONT EnsurePerMonitorFont( HWND aHwnd )
+    {
+        const UINT dpi      = GetHwndDpi( aHwnd );
+        const int  scaleKey = LixteenGetUiFontTenths();
+        if( !font || fontDpi != dpi || fontScale != scaleKey )
+        {
+            if( font )
+            {
+                ::DeleteObject( font );
+                font = nullptr;
+            }
+            LOGFONTW lf{};
+            const double pt = std::clamp( LixteenGetUiBaseFontPt() - 1.5, 8.5, 10.5 );
+            lf.lfHeight     = -static_cast<LONG>( std::lround( pt * static_cast<double>( dpi ) / 72.0 ) );
+            lf.lfWeight     = FW_NORMAL;
+            lf.lfCharSet    = DEFAULT_CHARSET;
+#ifdef CLEARTYPE_NATURAL_QUALITY
+            lf.lfQuality    = CLEARTYPE_NATURAL_QUALITY;
+#else
+            lf.lfQuality    = CLEARTYPE_QUALITY;
+#endif
+            const wxString face = LixteenGetUiFontFaceName();
+            std::wcsncpy( lf.lfFaceName, face.wc_str(), LF_FACESIZE - 1 );
+            lf.lfFaceName[LF_FACESIZE - 1] = L'\0';
+            font      = ::CreateFontIndirectW( &lf );
+            fontDpi   = dpi;
+            fontScale = scaleKey;
+        }
+        return font;
+    }
+};
+
+void PaintAppleStatusBar( HWND aHwnd, HDC aTargetDc, AppleStatusBarState* aState )
 {
     RECT rc{};
     if( !aTargetDc || !::GetClientRect( aHwnd, &rc ) )
@@ -3258,22 +3579,38 @@ void PaintAppleStatusBar( HWND aHwnd, HDC aTargetDc )
     }
 
     const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
-    wxBitmap                  bmp( w, h );
-    wxMemoryDC                memDc( bmp );
-    HDC                       memHdc = static_cast<HDC>( memDc.GetHDC() );
+    AppleStatusBarState       fallbackState;
+    AppleStatusBarState*      st     = aState ? aState : &fallbackState;
+    HDC                       memHdc = st->EnsureBuffer( aTargetDc, w, h );
+    if( !memHdc )
+    {
+        return;
+    }
 
-    HBRUSH bgBrush = ::CreateSolidBrush( ToColorRef( pal.chromeBg ) );
-    ::FillRect( memHdc, &rc, bgBrush );
-    ::DeleteObject( bgBrush );
+    const COLORREF wantBg = ToColorRef( pal.chromeBg );
+    if( !st->bgBrush || st->bgCol != wantBg )
+    {
+        if( st->bgBrush )
+            ::DeleteObject( st->bgBrush );
+        st->bgBrush = ::CreateSolidBrush( wantBg );
+        st->bgCol   = wantBg;
+    }
+    ::FillRect( memHdc, &rc, st->bgBrush );
 
     // Whisper-thin Sequoia top divider hairline
-    HPEN    topPen = ::CreatePen( PS_SOLID, 1, ToColorRef( pal.hairline ) );
-    HGDIOBJ oldPen = ::SelectObject( memHdc, topPen );
+    const COLORREF wantHl = ToColorRef( pal.hairline );
+    if( !st->hlPen || st->hlCol != wantHl )
+    {
+        if( st->hlPen )
+            ::DeleteObject( st->hlPen );
+        st->hlPen = ::CreatePen( PS_SOLID, 1, wantHl );
+        st->hlCol = wantHl;
+    }
+    HGDIOBJ oldPen = ::SelectObject( memHdc, st->hlPen );
     ::MoveToEx( memHdc, 0, 0, nullptr );
     ::LineTo( memHdc, w, 0 );
 
-    const wxFont sbWxFont = LixteenMakeUiFont( wxFONTWEIGHT_NORMAL, -0.5 );
-    HFONT        hFont    = static_cast<HFONT>( sbWxFont.GetHFONT() );
+    HFONT hFont = st->EnsurePerMonitorFont( aHwnd );
     if( !hFont )
         hFont = reinterpret_cast<HFONT>( ::SendMessageW( aHwnd, WM_GETFONT, 0, 0 ) );
     if( !hFont )
@@ -3288,11 +3625,11 @@ void PaintAppleStatusBar( HWND aHwnd, HDC aTargetDc )
         const int     tLen    = LOWORD( lenInfo );
         if( tLen > 0 && tLen < 1024 && ( HIWORD( lenInfo ) & SBT_OWNERDRAW ) == 0 )
         {
-            std::wstring txt( static_cast<size_t>( tLen ) + 1u, L'\0' );
-            ::SendMessageW( aHwnd, SB_GETTEXTW, SB_SIMPLEID, reinterpret_cast<LPARAM>( txt.data() ) );
+            st->txtScratch.assign( static_cast<size_t>( tLen ) + 1u, L'\0' );
+            ::SendMessageW( aHwnd, SB_GETTEXTW, SB_SIMPLEID, reinterpret_cast<LPARAM>( st->txtScratch.data() ) );
             ::SetTextColor( memHdc, ToColorRef( pal.textToolbarIdle ) );
             RECT trc{ 10, 1, w - 10, h };
-            ::DrawTextW( memHdc, txt.c_str(), -1, &trc,
+            ::DrawTextW( memHdc, st->txtScratch.c_str(), -1, &trc,
                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX );
         }
     }
@@ -3313,10 +3650,10 @@ void PaintAppleStatusBar( HWND aHwnd, HDC aTargetDc )
             if( tLen <= 0 || tLen >= 1024 || ( HIWORD( lenInfo ) & SBT_OWNERDRAW ) != 0 )
                 continue;
 
-            std::wstring txt( static_cast<size_t>( tLen ) + 1u, L'\0' );
-            ::SendMessageW( aHwnd, SB_GETTEXTW, static_cast<WPARAM>( i ), reinterpret_cast<LPARAM>( txt.data() ) );
+            st->txtScratch.assign( static_cast<size_t>( tLen ) + 1u, L'\0' );
+            ::SendMessageW( aHwnd, SB_GETTEXTW, static_cast<WPARAM>( i ), reinterpret_cast<LPARAM>( st->txtScratch.data() ) );
             // Trim whitespace-only panes so empty slots never emit stray dividers
-            const bool hasNonSpace = ( txt.find_first_not_of( L" \t\r\n\0" ) != std::wstring::npos );
+            const bool hasNonSpace = ( st->txtScratch.find_first_not_of( L" \t\r\n\0" ) != std::wstring::npos );
             if( !hasNonSpace )
                 continue;
 
@@ -3330,7 +3667,7 @@ void PaintAppleStatusBar( HWND aHwnd, HDC aTargetDc )
 
             ::SetTextColor( memHdc, ToColorRef( i == 0 ? pal.textPrimary : pal.textToolbarIdle ) );
             RECT trc{ prc.left + 8, 1, std::max( prc.left + 10, prc.right - 6 ), h };
-            ::DrawTextW( memHdc, txt.c_str(), -1, &trc,
+            ::DrawTextW( memHdc, st->txtScratch.c_str(), -1, &trc,
                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX );
         }
     }
@@ -3339,33 +3676,22 @@ void PaintAppleStatusBar( HWND aHwnd, HDC aTargetDc )
         ::SelectObject( memHdc, oldFont );
     if( oldPen )
         ::SelectObject( memHdc, oldPen );
-    ::DeleteObject( topPen );
 
-    // Exclude visible child controls (background progress bar, notification & warning buttons)
+    // Exclude visible direct child controls via fast O(direct children) GW_CHILD loop
     const int saved = ::SaveDC( aTargetDc );
-    struct SbClipCtx
+    for( HWND child = ::GetWindow( aHwnd, GW_CHILD ); child != nullptr; child = ::GetWindow( child, GW_HWNDNEXT ) )
     {
-        HWND parent;
-        HDC  dc;
-    } clipCtx{ aHwnd, aTargetDc };
-    ::EnumChildWindows(
-        aHwnd,
-        []( HWND aChild, LPARAM aParam ) -> BOOL
+        if( ::IsWindowVisible( child ) )
         {
-            auto* ctx = reinterpret_cast<SbClipCtx*>( aParam );
-            if( ::GetParent( aChild ) == ctx->parent && ::IsWindowVisible( aChild ) )
+            RECT cr{};
+            if( ::GetWindowRect( child, &cr ) )
             {
-                RECT cr{};
-                if( ::GetWindowRect( aChild, &cr ) )
-                {
-                    POINT pts[2] = { { cr.left, cr.top }, { cr.right, cr.bottom } };
-                    ::MapWindowPoints( nullptr, ctx->parent, pts, 2 );
-                    ::ExcludeClipRect( ctx->dc, pts[0].x, pts[0].y, pts[1].x, pts[1].y );
-                }
+                POINT pts[2] = { { cr.left, cr.top }, { cr.right, cr.bottom } };
+                ::MapWindowPoints( nullptr, aHwnd, pts, 2 );
+                ::ExcludeClipRect( aTargetDc, pts[0].x, pts[0].y, pts[1].x, pts[1].y );
             }
-            return TRUE;
-        },
-        reinterpret_cast<LPARAM>( &clipCtx ) );
+        }
+    }
 
     ::BitBlt( aTargetDc, 0, 0, w, h, memHdc, 0, 0, SRCCOPY );
     if( saved )
@@ -3377,11 +3703,14 @@ LRESULT CALLBACK AppleStatusBarSubclassProc( HWND      aHwnd,
                                              WPARAM    aWParam,
                                              LPARAM    aLParam,
                                              UINT_PTR  aIdSubclass,
-                                             DWORD_PTR /*aRefData*/ )
+                                             DWORD_PTR aRefData )
 {
+    auto* st = reinterpret_cast<AppleStatusBarState*>( aRefData );
+
     if( aMsg == WM_NCDESTROY )
     {
         ::RemoveWindowSubclass( aHwnd, &AppleStatusBarSubclassProc, aIdSubclass );
+        delete st;
         return ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
     }
     if( aMsg == WM_ERASEBKGND )
@@ -3392,17 +3721,33 @@ LRESULT CALLBACK AppleStatusBarSubclassProc( HWND      aHwnd,
     {
         PAINTSTRUCT ps{};
         HDC         hdc = ::BeginPaint( aHwnd, &ps );
-        PaintAppleStatusBar( aHwnd, hdc );
+        PaintAppleStatusBar( aHwnd, hdc, st );
         ::EndPaint( aHwnd, &ps );
         return 0;
     }
     if( aMsg == WM_PRINTCLIENT && aWParam != 0 )
     {
-        PaintAppleStatusBar( aHwnd, reinterpret_cast<HDC>( aWParam ) );
+        PaintAppleStatusBar( aHwnd, reinterpret_cast<HDC>( aWParam ), st );
         return 0;
     }
-    if( aMsg == SB_SETTEXTW || aMsg == SB_SETTEXTA || aMsg == SB_SETPARTS ||
-        aMsg == SB_SIMPLE || aMsg == WM_SIZE )
+    if( aMsg == SB_SETTEXTW || aMsg == SB_SETTEXTA )
+    {
+        const LRESULT lr = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
+        const int partIdx = LOBYTE( aWParam );
+        RECT prc{};
+        if( partIdx != SB_SIMPLEID &&
+            ::SendMessageW( aHwnd, SB_GETRECT, static_cast<WPARAM>( partIdx ), reinterpret_cast<LPARAM>( &prc ) ) )
+        {
+            prc.left = std::max( 0L, prc.left - 2L );
+            ::InvalidateRect( aHwnd, &prc, FALSE );
+        }
+        else
+        {
+            ::InvalidateRect( aHwnd, nullptr, FALSE );
+        }
+        return lr;
+    }
+    if( aMsg == SB_SETPARTS || aMsg == SB_SIMPLE || aMsg == WM_SIZE )
     {
         const LRESULT lr = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
         ::InvalidateRect( aHwnd, nullptr, FALSE );
@@ -3417,8 +3762,8 @@ void InstallAppleStatusBarSubclass( HWND aHwnd )
     {
         return;
     }
-    const UINT dpi  = ::GetDpiForWindow( aHwnd );
-    const int  minH = ::MulDiv( LixteenScaleUiDip( 26 ), static_cast<int>( dpi > 0 ? dpi : 96u ), 96 );
+    const UINT dpi  = GetHwndDpi( aHwnd );
+    const int  minH = ::MulDiv( LixteenScaleUiDip( 26 ), static_cast<int>( dpi ), 96 );
     ::SendMessageW( aHwnd, SB_SETMINHEIGHT, static_cast<WPARAM>( minH ), 0 );
     ::SendMessageW( aHwnd, WM_SIZE, 0, 0 );
 
@@ -3427,14 +3772,28 @@ void InstallAppleStatusBarSubclass( HWND aHwnd )
     {
         return;
     }
-    ::SetWindowSubclass( aHwnd, &AppleStatusBarSubclassProc, kAppleStatusBarSubclassId, 0 );
+    auto* st = new AppleStatusBarState();
+    if( !::SetWindowSubclass( aHwnd, &AppleStatusBarSubclassProc, kAppleStatusBarSubclassId,
+                              reinterpret_cast<DWORD_PTR>( st ) ) )
+    {
+        delete st;
+    }
 }
 
 constexpr wchar_t kUpDownOrigProcProp[] = L"LixteenOrigUpDownProc";
 
+ATOM GetUpDownOrigProcAtom()
+{
+    static const ATOM s_atom = ::GlobalAddAtomW( kUpDownOrigProcProp );
+    return s_atom;
+}
+
 LRESULT CALLBACK LixteenUpDownWndProc( HWND aHwnd, UINT aMsg, WPARAM aWParam, LPARAM aLParam )
 {
-    WNDPROC origProc = reinterpret_cast<WNDPROC>( ::GetPropW( aHwnd, kUpDownOrigProcProp ) );
+    const ATOM origAtom = GetUpDownOrigProcAtom();
+    WNDPROC    origProc = reinterpret_cast<WNDPROC>(
+        origAtom != 0 ? ::GetPropW( aHwnd, MAKEINTATOM( origAtom ) )
+                      : ::GetPropW( aHwnd, kUpDownOrigProcProp ) );
     if( !origProc )
     {
         return ::DefWindowProcW( aHwnd, aMsg, aWParam, aLParam );
@@ -3443,7 +3802,10 @@ LRESULT CALLBACK LixteenUpDownWndProc( HWND aHwnd, UINT aMsg, WPARAM aWParam, LP
     if( aMsg == WM_NCDESTROY )
     {
         ::SetWindowLongPtrW( aHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>( origProc ) );
-        ::RemovePropW( aHwnd, kUpDownOrigProcProp );
+        if( origAtom != 0 )
+            ::RemovePropW( aHwnd, MAKEINTATOM( origAtom ) );
+        else
+            ::RemovePropW( aHwnd, kUpDownOrigProcProp );
         return ::CallWindowProcW( origProc, aHwnd, aMsg, aWParam, aLParam );
     }
 
@@ -3513,12 +3875,10 @@ LRESULT CALLBACK LixteenUpDownWndProc( HWND aHwnd, UINT aMsg, WPARAM aWParam, LP
         return 0;
     }
 
-    if( aMsg == WM_LBUTTONDOWN || aMsg == WM_LBUTTONUP || aMsg == WM_MOUSEMOVE ||
-        aMsg == WM_MOUSELEAVE || aMsg == WM_TIMER )
+    if( aMsg == WM_LBUTTONDOWN || aMsg == WM_LBUTTONUP || aMsg == WM_ENABLE )
     {
         const LRESULT lr = ::CallWindowProcW( origProc, aHwnd, aMsg, aWParam, aLParam );
         ::InvalidateRect( aHwnd, nullptr, FALSE );
-        ::UpdateWindow( aHwnd );
         return lr;
     }
 
@@ -3725,7 +4085,6 @@ LRESULT CALLBACK AppleTrackBarSubclassProc( HWND      aHwnd,
             st->pressed = true;
         const LRESULT lr = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
         ::InvalidateRect( aHwnd, nullptr, FALSE );
-        ::UpdateWindow( aHwnd );
         return lr;
     }
     else if( aMsg == WM_LBUTTONUP || aMsg == WM_CAPTURECHANGED )
@@ -3734,7 +4093,6 @@ LRESULT CALLBACK AppleTrackBarSubclassProc( HWND      aHwnd,
             st->pressed = false;
         const LRESULT lr = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
         ::InvalidateRect( aHwnd, nullptr, FALSE );
-        ::UpdateWindow( aHwnd );
         return lr;
     }
     else if( aMsg == TBM_SETPOS || aMsg == TBM_SETRANGE || aMsg == TBM_SETRANGEMIN ||
@@ -3964,6 +4322,10 @@ LRESULT CALLBACK AppleProgressBarSubclassProc( HWND      aHwnd,
 
     if( aMsg == WM_TIMER && aWParam == kAppleProgressMarqueeTimer )
     {
+        if( !::IsWindowVisible( aHwnd ) )
+        {
+            return 0;
+        }
         if( st )
         {
             st->phase += 0.025;
@@ -4013,7 +4375,9 @@ void InstallAppleProgressBarSubclass( HWND aHwnd )
 
 void InstallUpDownThemeSubclass( HWND aHwnd )
 {
-    if( !aHwnd || ::GetPropW( aHwnd, kUpDownOrigProcProp ) )
+    const ATOM origAtom = GetUpDownOrigProcAtom();
+    if( !aHwnd || ( origAtom != 0 ? ::GetPropW( aHwnd, MAKEINTATOM( origAtom ) )
+                                  : ::GetPropW( aHwnd, kUpDownOrigProcProp ) ) )
     {
         return;
     }
@@ -4041,7 +4405,10 @@ void InstallUpDownThemeSubclass( HWND aHwnd )
         aHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>( &LixteenUpDownWndProc ) );
     if( prev && prev != reinterpret_cast<LONG_PTR>( &LixteenUpDownWndProc ) )
     {
-        ::SetPropW( aHwnd, kUpDownOrigProcProp, reinterpret_cast<HANDLE>( prev ) );
+        if( origAtom != 0 )
+            ::SetPropW( aHwnd, MAKEINTATOM( origAtom ), reinterpret_cast<HANDLE>( prev ) );
+        else
+            ::SetPropW( aHwnd, kUpDownOrigProcProp, reinterpret_cast<HANDLE>( prev ) );
     }
 }
 

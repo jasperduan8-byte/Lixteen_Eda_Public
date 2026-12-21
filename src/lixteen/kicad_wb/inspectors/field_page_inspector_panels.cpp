@@ -800,7 +800,7 @@ public:
         auto* clrBtn = new MacToolbarButton(m_card, wxID_ANY, wxString::FromUTF8("取消全选"),
                                             MacIconId::None, MacButtonVariant::Capsule);
         clrBtn->SetMinHeightDip(22);
-        clrBtn->SetFlexibleWidth(true, 56);
+        clrBtn->SetFlexibleWidth(false);
         clrBtn->SetToolTip(wxString::FromUTF8("清空当前选择 (Esc)"));
         clrBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { sendAlignOp("clear_selection"); });
         m_btns.push_back(clrBtn);
@@ -820,7 +820,7 @@ public:
         auto* runBtn = new MacToolbarButton(m_card, wxID_ANY, wxString::FromUTF8("执行"),
                                             MacIconId::None, MacButtonVariant::PrimaryAccent);
         runBtn->SetMinHeightDip(22);
-        runBtn->SetFlexibleWidth(true, 40);
+        runBtn->SetFlexibleWidth(false);
         runBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { runMoveCmd(); });
         m_btns.push_back(runBtn);
         cmdRow->Add(m_cmdInput.shell, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
@@ -864,12 +864,12 @@ public:
         auto* phBtn = new MacToolbarButton(m_card, wxID_ANY, wxString::FromUTF8("定距横排"),
                                            MacIconId::DistributeH, MacButtonVariant::Capsule);
         phBtn->SetMinHeightDip(24);
-        phBtn->SetFlexibleWidth(true, 48);
+        phBtn->SetFlexibleWidth(false);
         phBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { sendPitchOp("pitch_h"); });
         auto* pvBtn = new MacToolbarButton(m_card, wxID_ANY, wxString::FromUTF8("定距竖排"),
                                            MacIconId::DistributeV, MacButtonVariant::Capsule);
         pvBtn->SetMinHeightDip(24);
-        pvBtn->SetFlexibleWidth(true, 48);
+        pvBtn->SetFlexibleWidth(false);
         pvBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { sendPitchOp("pitch_v"); });
         m_btns.push_back(phBtn);
         m_btns.push_back(pvBtn);
@@ -1536,18 +1536,30 @@ public:
         m_parsedHintLbl->Hide();
         propSz->Add(m_parsedHintLbl, 0, wxEXPAND | wxLEFT | wxBOTTOM, FromDIP(4));
 
-        // Autoposition toggle
+        // Autoposition toggle + 1-click Symmetric Ref/Value Align ("C1 || 4.7uF")
         auto* autoRow = new wxBoxSizer(wxHORIZONTAL);
-        autoRow->Add(FromDIP(62), 1, 0);
-        m_autoPosBtn = new MacToolbarButton(propCard, wxID_ANY, wxString::FromUTF8("自动定位 (Autoposition)"),
+        autoRow->Add(FromDIP(62), 0, 0);
+        m_autoPosBtn = new MacToolbarButton(propCard, wxID_ANY, wxString::FromUTF8("自动定位"),
                                             MacIconId::None, MacButtonVariant::Capsule);
         m_autoPosBtn->SetMinHeightDip(22);
         m_autoPosBtn->SetStatusDot(true, true);
+        m_autoPosBtn->SetToolTip(wxString::FromUTF8("开启或关闭字段自动定位 (Autoposition)"));
         m_autoPosBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
             commitFieldPatch({{"autoposition", !m_fieldState.value("autoposition", true)}});
         });
         m_innerBtns.push_back(m_autoPosBtn);
-        autoRow->Add(m_autoPosBtn, 1, wxEXPAND);
+        autoRow->Add(m_autoPosBtn, 1, wxEXPAND | wxRIGHT, FromDIP(5));
+
+        auto* tidySymBtn = new MacToolbarButton(propCard, wxID_ANY, wxString::FromUTF8("对称对齐位号/值"),
+                                                MacIconId::AlignCenterH, MacButtonVariant::Capsule);
+        tidySymBtn->SetMinHeightDip(22);
+        tidySymBtn->SetToolTip(wxString::FromUTF8("一键将所属器件的位号与数值对称对齐至引脚上方同一水平基线 (如 C1 || 4.7uF · Alt+T)"));
+        tidySymBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            commitValueIfChanged();
+            commitRawPatch({{"trigger_auto_tidy_fields", true}});
+        });
+        m_innerBtns.push_back(tidySymBtn);
+        autoRow->Add(tidySymBtn, 1, wxEXPAND);
         propSz->Add(autoRow, 0, wxEXPAND);
 
         auto* propOut = new wxBoxSizer(wxVERTICAL);
@@ -1603,7 +1615,7 @@ public:
 
         auto* szDownBtn = new MacToolbarButton(fontCard, wxID_ANY, wxString::FromUTF8("A-"),
                                                MacIconId::None, MacButtonVariant::Capsule);
-        szDownBtn->SetMinSize(FromDIP(wxSize(32, 24)));
+        szDownBtn->SetMinSize(FromDIP(wxSize(38, 24)));
         szDownBtn->SetMinHeightDip(24);
         szDownBtn->SetToolTip(wxString::FromUTF8("减小一档常用字号"));
         szDownBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -1614,7 +1626,7 @@ public:
 
         auto* szUpBtn = new MacToolbarButton(fontCard, wxID_ANY, wxString::FromUTF8("A+"),
                                              MacIconId::None, MacButtonVariant::Capsule);
-        szUpBtn->SetMinSize(FromDIP(wxSize(32, 24)));
+        szUpBtn->SetMinSize(FromDIP(wxSize(38, 24)));
         szUpBtn->SetMinHeightDip(24);
         szUpBtn->SetToolTip(wxString::FromUTF8("增大一档常用字号"));
         szUpBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -1749,6 +1761,17 @@ public:
         if (m_scroll) m_scroll->Scroll(0, 0);
         m_valInput.ctrl->SetFocus();
         m_valInput.ctrl->SelectAll();
+        wxWeakRef<wxTextCtrl> ctrlRef(m_valInput.ctrl);
+        CallAfter([ctrlRef]() {
+            if (auto* tc = ctrlRef.get(); tc && !tc->IsBeingDeleted())
+            {
+                if (wxWindow::FindFocus() != tc)
+                {
+                    tc->SetFocus();
+                }
+                tc->SelectAll();
+            }
+        });
         return true;
     }
 

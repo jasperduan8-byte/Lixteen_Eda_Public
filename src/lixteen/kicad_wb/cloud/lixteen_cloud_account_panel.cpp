@@ -7,9 +7,11 @@
 #include "lixteen/util/str.h"
 
 #include <confirm.h>
+#include <wx/app.h>
 #include <wx/dcbuffer.h>
 #include <wx/dialog.h>
 #include <wx/display.h>
+#include <wx/eventfilter.h>
 #include <wx/filedlg.h>
 #include <wx/frame.h>
 #include <wx/graphics.h>
@@ -17,6 +19,7 @@
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
 #include <wx/timer.h>
+#include <wx/weakref.h>
 #ifdef __WXMSW__
 #include <wx/msw/wrapwin.h>
 #endif
@@ -2297,128 +2300,356 @@ void LixteenCloudAccountPanel::onClearPassphraseClicked()
 }
 
 // ============================================================================
-// Browser-style Apple Sequoia Floating Account Popover anchored under Avatar
+// Browser-style Apple Sequoia MODELESS Floating Account Popover under Avatar
+//   - Stays open when switching to external apps (e.g. email client for OTP)
+//     and when Alt+Tabbing back to Lixteen EDA.
+//   - Keeps parent workbench 100% interactive (modeless): clicking Settings or
+//     any other control in Lixteen EDA immediately activates that control on
+//     the first click while cleanly dismissing the popover (and saving drafts).
 // ============================================================================
 
-void ShowLixteenCloudAccountPopover(wxWindow* aAnchor, LIXTEEN_WORKBENCH_HOST* aHost)
+namespace
 {
-    if (!aAnchor || !aHost) return;
 
-    const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
-    wxWindow*             top = wxGetTopLevelParent(aAnchor);
-
-    bool     suppressBlur  = false;
-    bool     openFullAfter = false;
-    wxDialog dlg(top ? top : aAnchor, wxID_ANY, wxString::FromUTF8("Lixteen 账号"),
-                 wxDefaultPosition, wxDefaultSize,
-                 wxBORDER_NONE | wxFRAME_FLOAT_ON_PARENT | wxFRAME_NO_TASKBAR);
-    dlg.SetEscapeId(wxID_NONE);
-    dlg.SetBackgroundColour(pal.chromeBg);
-    dlg.SetForegroundColour(pal.textPrimary);
-    ApplyMacWindowTitlebarTheme(&dlg, pal.dark);
-
-    auto* sz    = new wxBoxSizer(wxVERTICAL);
-    auto* panel = new LixteenCloudAccountPanel(
-        &dlg, aHost, nullptr, true,
-        [&]()
-        {
-            openFullAfter = true;
-            if (dlg.IsModal()) dlg.EndModal(wxID_OK);
-        },
-        [&]()
-        {
-            if (dlg.IsModal()) dlg.EndModal(wxID_CANCEL);
-        },
-        &suppressBlur);
-
-    // Silently check for updated Browser/Web avatar & nickname whenever user opens popover while signed in
-    auto popAlive = std::make_shared<std::atomic<bool>>(true);
-    if (aHost->IsCloudAccountSignedIn())
+bool IsWindowOrDescendantOf(const wxWindow* aWin, const wxWindow* aAncestor)
+{
+    if (!aWin || !aAncestor) return false;
+    for (const wxWindow* cur = aWin; cur != nullptr; cur = cur->GetParent())
     {
-        aHost->RefreshCloudAccountProfileAsync([panel, popAlive](bool aOk, const std::string&)
-        {
-            if (aOk && popAlive->load() && panel)
-            {
-                panel->RefreshFromHost();
-            }
-        });
+        if (cur == aAncestor) return true;
     }
+    return false;
+}
 
-    const int popW = dlg.FromDIP(408);
-    const int popH = dlg.FromDIP(476);
-    panel->SetMinSize(wxSize(popW, popH));
-    sz->Add(panel, 1, wxEXPAND);
-    dlg.SetSizerAndFit(sz);
-    SyncWindowSubtreeExplorerTheme(&dlg, pal.dark);
-    LixteenApplyUiFontToWindowTree(&dlg);
-
-    // Anchor right-aligned directly underneath the avatar button (clamped to display work area)
-    const wxPoint anchorScreen = aAnchor->ClientToScreen(wxPoint(0, aAnchor->GetSize().y));
-    const wxSize  dlgSz        = dlg.GetSize();
-    int           x            = anchorScreen.x + aAnchor->GetSize().x - dlgSz.x;
-    int           y            = anchorScreen.y + dlg.FromDIP(4);
-
-    const int    dispIdx = wxDisplay::GetFromWindow(aAnchor);
-    const wxRect area    = (dispIdx != wxNOT_FOUND) ? wxDisplay(dispIdx).GetClientArea()
-                                                    : wxDisplay(0u).GetClientArea();
-    x = std::clamp(x, area.GetLeft() + dlg.FromDIP(8),
-                   std::max(area.GetLeft() + dlg.FromDIP(8), area.GetRight() - dlgSz.x - dlg.FromDIP(8)));
-    if (y + dlgSz.y > area.GetBottom() - dlg.FromDIP(8))
+class LixteenCloudAccountPopoverWindow : public wxDialog, public wxEventFilter
+{
+public:
+    LixteenCloudAccountPopoverWindow(wxWindow*               aParent,
+                                     wxWindow*               aAnchor,
+                                     LIXTEEN_WORKBENCH_HOST* aHost,
+                                     std::function<void()>   aOnClosed)
+        : wxDialog(aParent, wxID_ANY, wxString::FromUTF8("Lixteen 账号"),
+                   wxDefaultPosition, wxDefaultSize,
+                   wxBORDER_NONE | wxFRAME_FLOAT_ON_PARENT | wxFRAME_NO_TASKBAR)
+        , m_ownerFrame(aParent)
+        , m_anchor(aAnchor)
+        , m_host(aHost)
+        , m_onClosed(std::move(aOnClosed))
+        , m_popAlive(std::make_shared<std::atomic<bool>>(true))
     {
-        y = std::max(area.GetTop() + dlg.FromDIP(8), anchorScreen.y - aAnchor->GetSize().y - dlgSz.y - dlg.FromDIP(4));
-    }
-    dlg.SetPosition(wxPoint(x, y));
+        SetName(wxS("LixteenCustomStyledDialog"));
+        Freeze();
+        const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
+        SetEscapeId(wxID_NONE);
+        SetBackgroundColour(pal.chromeBg);
+        SetForegroundColour(pal.textPrimary);
+        ApplyMacWindowTitlebarTheme(this, pal.dark);
 
-    dlg.Bind(wxEVT_CHAR_HOOK, [&](wxKeyEvent& aEvt)
-    {
-        if (aEvt.GetKeyCode() == WXK_ESCAPE)
+        auto* sz = new wxBoxSizer(wxVERTICAL);
+        m_panel  = new LixteenCloudAccountPanel(
+            this, m_host, nullptr, true,
+            [this]() { RequestClose(true, false); },
+            [this]() { RequestClose(false, false); },
+            &m_suppressBlur);
+
+        // Silently check for updated Browser/Web avatar & nickname whenever user opens popover while signed in
+        if (m_host && m_host->IsCloudAccountSignedIn())
         {
-            // 未登录的登录/注册/验证码页与编辑态禁止 Esc 误关，仅点击 × 或登录成功后关闭
-            if (panel && panel->ShouldDismissOnBlur() && dlg.IsModal())
+            auto popAlive = m_popAlive;
+            auto panelPtr = wxWeakRef<LixteenCloudAccountPanel>(m_panel);
+            m_host->RefreshCloudAccountProfileAsync([panelPtr, popAlive](bool aOk, const std::string&)
             {
-                dlg.EndModal(wxID_CANCEL);
-            }
-            return;
-        }
-        aEvt.Skip();
-    });
-    dlg.Bind(wxEVT_ACTIVATE, [&](wxActivateEvent& aEvt)
-    {
-        if (!aEvt.GetActive() && !suppressBlur && dlg.IsModal())
-        {
-            // 未登录态（登录/注册/邮箱验证码/找回密码/2FA）严禁失焦关闭：
-            // 仅点击右上角 × 或登录成功后关闭；
-            // 已登录态切往外部应用（邮箱/浏览器等）同样不关闭，仅同进程内失焦且非编辑态允许收起。
-            if (panel && panel->ShouldDismissOnBlur())
-            {
-                dlg.CallAfter([&dlg, panel, &suppressBlur]()
+                if (aOk && popAlive && popAlive->load())
                 {
-                    if (suppressBlur || !dlg.IsModal() || !panel || !panel->ShouldDismissOnBlur())
-                        return;
+                    if (auto* p = panelPtr.get())
+                    {
+                        p->RefreshFromHost();
+                    }
+                }
+            });
+        }
+
+        const int popW = FromDIP(408);
+        const int popH = FromDIP(476);
+        m_panel->SetMinSize(wxSize(popW, popH));
+        sz->Add(m_panel, 1, wxEXPAND);
+        SetSizerAndFit(sz);
+        SyncWindowSubtreeExplorerTheme(this, pal.dark);
+        LixteenApplyUiFontToWindowTree(this);
+        Thaw();
+
+        RepositionUnderAnchor();
+
+        Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& aEvt)
+        {
+            if (aEvt.GetKeyCode() == WXK_ESCAPE)
+            {
+                // 未登录的登录/注册/验证码页与编辑态禁止 Esc 误关，仅点击 × 或登录成功后关闭
+                if (m_panel && m_panel->ShouldDismissOnBlur())
+                {
+                    RequestClose(false, false);
+                }
+                return;
+            }
+            aEvt.Skip();
+        });
+
+        Bind(wxEVT_ACTIVATE, [this](wxActivateEvent& aEvt)
+        {
+            if (!aEvt.GetActive() && !m_suppressBlur && !m_closing)
+            {
+                // 切往外部应用（邮箱/浏览器等）绝不关闭；Alt+Tab 回到主窗口同样不关闭。
+                // 仅当同进程内弹出了新的独立子窗口/对话框（如快捷键 Ctrl+K / F1 / Ctrl+,）时自动收起避免遮挡。
+                wxWeakRef<LixteenCloudAccountPopoverWindow> weakSelf(this);
+                CallAfter([weakSelf]()
+                {
+                    auto* self = weakSelf.get();
+                    if (!self || self->m_closing || self->m_suppressBlur) return;
 #ifdef __WXMSW__
                     HWND  fg    = ::GetForegroundWindow();
                     DWORD fgPid = 0;
                     if (fg) ::GetWindowThreadProcessId(fg, &fgPid);
-                    if (!fg || fgPid != ::GetCurrentProcessId() ||
-                        fg == reinterpret_cast<HWND>(dlg.GetHWND()))
+                    if (!fg || fgPid != ::GetCurrentProcessId())
                     {
-                        return;
+                        return;  // Switched to external app (e.g. email/browser) -> keep open!
                     }
+                    const HWND selfHwnd  = reinterpret_cast<HWND>(self->GetHWND());
+                    const HWND ownerHwnd = self->m_ownerFrame
+                                               ? reinterpret_cast<HWND>(self->m_ownerFrame->GetHWND())
+                                               : nullptr;
+                    if (fg == selfHwnd || fg == ownerHwnd)
+                    {
+                        return;  // Focused inside popover or owner frame -> handled by click filter if clicked
+                    }
+                    // Another same-process dialog/window (e.g. Settings/Command Palette) took focus -> close cleanly.
+                    self->RequestClose(false, false);
 #endif
-                    dlg.EndModal(wxID_CANCEL);
                 });
             }
+            aEvt.Skip();
+        });
+
+        Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent&)
+        {
+            RequestClose(false, false);
+        });
+
+        if (m_ownerFrame)
+        {
+            m_ownerFrame->Bind(wxEVT_MOVE, &LixteenCloudAccountPopoverWindow::onOwnerMoveOrSize, this);
+            m_ownerFrame->Bind(wxEVT_SIZE, &LixteenCloudAccountPopoverWindow::onOwnerMoveOrSize, this);
+        }
+
+        wxEvtHandler::AddFilter(this);
+        m_filterInstalled = true;
+    }
+
+    ~LixteenCloudAccountPopoverWindow() override
+    {
+        if (m_popAlive) m_popAlive->store(false);
+        if (m_filterInstalled)
+        {
+            wxEvtHandler::RemoveFilter(this);
+            m_filterInstalled = false;
+        }
+        if (auto* owner = m_ownerFrame.get())
+        {
+            owner->Unbind(wxEVT_MOVE, &LixteenCloudAccountPopoverWindow::onOwnerMoveOrSize, this);
+            owner->Unbind(wxEVT_SIZE, &LixteenCloudAccountPopoverWindow::onOwnerMoveOrSize, this);
+        }
+        fireClosedOnce();
+    }
+
+    wxWindow* Anchor() const { return m_anchor.get(); }
+
+    void RepositionUnderAnchor()
+    {
+        wxWindow* anchor = m_anchor.get();
+        if (!anchor) return;
+
+        const wxPoint anchorScreen = anchor->ClientToScreen(wxPoint(0, anchor->GetSize().y));
+        const wxSize  dlgSz        = GetSize();
+        int           x            = anchorScreen.x + anchor->GetSize().x - dlgSz.x;
+        int           y            = anchorScreen.y + FromDIP(4);
+
+        const int    dispIdx = wxDisplay::GetFromWindow(anchor);
+        const wxRect area    = (dispIdx != wxNOT_FOUND) ? wxDisplay(dispIdx).GetClientArea()
+                                                        : wxDisplay(0u).GetClientArea();
+        x = std::clamp(x, area.GetLeft() + FromDIP(8),
+                       std::max(area.GetLeft() + FromDIP(8), area.GetRight() - dlgSz.x - FromDIP(8)));
+        if (y + dlgSz.y > area.GetBottom() - FromDIP(8))
+        {
+            y = std::max(area.GetTop() + FromDIP(8),
+                         anchorScreen.y - anchor->GetSize().y - dlgSz.y - FromDIP(4));
+        }
+        SetPosition(wxPoint(x, y));
+    }
+
+    void RequestClose(bool aOpenFullAfter, bool aFromAnchorToggle)
+    {
+        if (m_closing) return;
+        m_closing = true;
+        if (aFromAnchorToggle)
+        {
+            s_lastAnchorDismissTime = std::chrono::steady_clock::now();
+            s_lastDismissedAnchor   = m_anchor;
+        }
+        if (m_popAlive) m_popAlive->store(false);
+        if (IsShown()) Hide();
+        fireClosedOnce();
+
+        LIXTEEN_WORKBENCH_HOST*       hostToOpen = aOpenFullAfter ? m_host : nullptr;
+        wxWeakRef<wxWindow>           ownerWeak  = m_ownerFrame;
+        wxWeakRef<LixteenCloudAccountPopoverWindow> selfWeak(this);
+        CallAfter([selfWeak, hostToOpen, ownerWeak]()
+        {
+            if (auto* self = selfWeak.get())
+            {
+                if (self->m_filterInstalled)
+                {
+                    wxEvtHandler::RemoveFilter(self);
+                    self->m_filterInstalled = false;
+                }
+                self->Destroy();
+            }
+            if (hostToOpen && ownerWeak.get())
+            {
+                hostToOpen->OpenCloudAccountDialog();
+            }
+        });
+    }
+
+    int FilterEvent(wxEvent& aEvent) override
+    {
+        if (m_closing || m_suppressBlur || !IsShown())
+        {
+            return Event_Skip;
+        }
+
+        const wxEventType type = aEvent.GetEventType();
+        if (type == wxEVT_MENU_OPEN)
+        {
+            // User clicked the native top menu bar -> dismiss popover and let menu open cleanly.
+            RequestClose(false, false);
+            return Event_Skip;
+        }
+
+        if (type == wxEVT_LEFT_DOWN || type == wxEVT_RIGHT_DOWN || type == wxEVT_MIDDLE_DOWN)
+        {
+            wxWindow* target = wxDynamicCast(aEvent.GetEventObject(), wxWindow);
+            if (!target) return Event_Skip;
+
+            // Click inside popover -> handle normally inside popover.
+            if (IsWindowOrDescendantOf(target, this))
+            {
+                return Event_Skip;
+            }
+
+            // Click on the avatar anchor itself -> clean toggle-close (debounced so button click won't reopen).
+            if (wxWindow* anchor = m_anchor.get(); anchor && IsWindowOrDescendantOf(target, anchor))
+            {
+                RequestClose(false, true);
+                return Event_Skip;
+            }
+
+            // Click on Settings gear, toolbar button, menu, or any other control inside Lixteen EDA:
+            // hide & dismiss popover cleanly AND return Event_Skip so the clicked control executes
+            // immediately on the VERY FIRST click!
+            RequestClose(false, false);
+            return Event_Skip;
+        }
+
+        return Event_Skip;
+    }
+
+    static wxWeakRef<LixteenCloudAccountPopoverWindow> s_activePopover;
+    static std::chrono::steady_clock::time_point       s_lastAnchorDismissTime;
+    static wxWeakRef<wxWindow>                         s_lastDismissedAnchor;
+
+private:
+    void onOwnerMoveOrSize(wxEvent& aEvt)
+    {
+        if (!m_closing && IsShown())
+        {
+            RepositionUnderAnchor();
         }
         aEvt.Skip();
-    });
-
-    dlg.ShowModal();
-    popAlive->store(false);
-
-    if (openFullAfter && aHost)
-    {
-        aHost->OpenCloudAccountDialog();
     }
+
+    void fireClosedOnce()
+    {
+        if (!m_closedFired)
+        {
+            m_closedFired = true;
+            if (m_onClosed)
+            {
+                auto cb = std::move(m_onClosed);
+                cb();
+            }
+        }
+    }
+
+    wxWeakRef<wxWindow>                m_ownerFrame;
+    wxWeakRef<wxWindow>                m_anchor;
+    LIXTEEN_WORKBENCH_HOST*            m_host            = nullptr;
+    LixteenCloudAccountPanel*          m_panel           = nullptr;
+    std::function<void()>              m_onClosed;
+    std::shared_ptr<std::atomic<bool>> m_popAlive;
+    bool                               m_suppressBlur    = false;
+    bool                               m_closing         = false;
+    bool                               m_filterInstalled = false;
+    bool                               m_closedFired     = false;
+};
+
+wxWeakRef<LixteenCloudAccountPopoverWindow> LixteenCloudAccountPopoverWindow::s_activePopover;
+std::chrono::steady_clock::time_point       LixteenCloudAccountPopoverWindow::s_lastAnchorDismissTime{};
+wxWeakRef<wxWindow>                         LixteenCloudAccountPopoverWindow::s_lastDismissedAnchor;
+
+}  // namespace
+
+bool ShowLixteenCloudAccountPopover(wxWindow*               aAnchor,
+                                    LIXTEEN_WORKBENCH_HOST* aHost,
+                                    std::function<void()>   aOnClosed)
+{
+    if (!aAnchor || !aHost)
+    {
+        if (aOnClosed) aOnClosed();
+        return false;
+    }
+
+    // Debounce: if the avatar button click just dismissed this popover via FilterEvent on LEFT_DOWN,
+    // don't immediately reopen on LEFT_UP / wxEVT_BUTTON.
+    if (LixteenCloudAccountPopoverWindow::s_lastDismissedAnchor.get() == aAnchor)
+    {
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() -
+                                   LixteenCloudAccountPopoverWindow::s_lastAnchorDismissTime)
+                                   .count();
+        if (elapsedMs >= 0 && elapsedMs < 260)
+        {
+            if (aOnClosed) aOnClosed();
+            return false;
+        }
+    }
+
+    if (auto* existing = LixteenCloudAccountPopoverWindow::s_activePopover.get())
+    {
+        const bool sameAnchor = (existing->Anchor() == aAnchor);
+        existing->RequestClose(false, sameAnchor);
+        if (sameAnchor)
+        {
+            if (aOnClosed) aOnClosed();
+            return false;
+        }
+    }
+
+    wxWindow* top    = wxGetTopLevelParent(aAnchor);
+    wxWindow* parent = top ? top : aAnchor;
+    auto*     pop    = new LixteenCloudAccountPopoverWindow(parent, aAnchor, aHost, std::move(aOnClosed));
+    LixteenCloudAccountPopoverWindow::s_activePopover = pop;
+    pop->Show();
+    pop->Raise();
+    return true;
 }
 
 }  // namespace lixteen::wb
