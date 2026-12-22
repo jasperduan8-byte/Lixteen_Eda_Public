@@ -3806,6 +3806,11 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                 ap->Refresh();
             }
 
+            if( EDA_3D_VIEWER_FRAME* viewer3D = Get3DViewerFrame() )
+            {
+                viewer3D->OnDarkModeToggle();
+            }
+
             PrepareLayerIndicator();
             if( GetCanvas() )
                 GetCanvas()->Refresh();

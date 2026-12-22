@@ -300,72 +300,90 @@ CREATE TABLE IF NOT EXISTS deleted_builtins (
         return false;
     }
 
-    // Non-destructive schema v2..v5 migrations
-    auto ensureColumn = [&](const char* table, const char* col, const char* ddl)
+    // Check existing schema_version so warm opens skip all 39 PRAGMA table_info queries!
+    std::string curSchemaVer;
     {
-        std::set<std::string> existing;
-        sqlite3_stmt*         st = nullptr;
-        const std::string     q  = std::string("PRAGMA table_info(") + table + ");";
-        if (sqlite3_prepare_v2(db, q.c_str(), -1, &st, nullptr) == SQLITE_OK)
+        sqlite3_stmt* stVer = nullptr;
+        if (sqlite3_prepare_v2(db, "SELECT value FROM meta WHERE key = 'schema_version';", -1, &stVer, nullptr) == SQLITE_OK)
         {
-            while (sqlite3_step(st) == SQLITE_ROW)
+            if (sqlite3_step(stVer) == SQLITE_ROW)
             {
-                const unsigned char* nm = sqlite3_column_text(st, 1);
-                if (nm) existing.insert(ToLowerAscii(reinterpret_cast<const char*>(nm)));
+                const unsigned char* v = sqlite3_column_text(stVer, 0);
+                if (v) curSchemaVer = reinterpret_cast<const char*>(v);
             }
-            sqlite3_finalize(st);
+            sqlite3_finalize(stVer);
         }
-        if (existing.count(ToLowerAscii(col)) == 0)
+    }
+
+    if (curSchemaVer != "6")
+    {
+        // Non-destructive schema v2..v5 migrations
+        auto ensureColumn = [&](const char* table, const char* col, const char* ddl)
         {
-            const std::string alter = std::string("ALTER TABLE ") + table + " ADD COLUMN " + col + " " + ddl + ";";
-            sqlite3_exec(db, alter.c_str(), nullptr, nullptr, nullptr);
-        }
-    };
-    ensureColumn("symbols", "verify_status", "TEXT NOT NULL DEFAULT 'verified'");
-    ensureColumn("symbols", "verified_note", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("footprints", "model_3d_path", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("footprints", "revision", "INTEGER NOT NULL DEFAULT 1");
-    ensureColumn("footprints", "updated_at_epoch", "INTEGER NOT NULL DEFAULT 0");
-    ensureColumn("footprints", "density_tier", "TEXT NOT NULL DEFAULT 'N'");
-    ensureColumn("footprints", "base_footprint_id", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("footprints", "body_z_mm", "REAL NOT NULL DEFAULT 0");
-    ensureColumn("footprints", "silk_width_mm", "REAL NOT NULL DEFAULT 0.10");
-    ensureColumn("footprints", "geom_fingerprint", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("footprints", "aliases_json", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("footprints", "verify_status", "TEXT NOT NULL DEFAULT 'verified'");
-    ensureColumn("footprints", "verified_note", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("parts", "revision", "INTEGER NOT NULL DEFAULT 1");
-    ensureColumn("parts", "updated_at_epoch", "INTEGER NOT NULL DEFAULT 0");
-    ensureColumn("parts", "sync_source", "TEXT NOT NULL DEFAULT 'builtin'");
-    ensureColumn("parts", "params_json", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("parts", "lcsc_stock", "INTEGER NOT NULL DEFAULT -1");
-    ensureColumn("parts", "lcsc_price_cny", "REAL NOT NULL DEFAULT 0");
-    ensureColumn("parts", "price_tiers_json", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("parts", "market_updated_at", "INTEGER NOT NULL DEFAULT 0");
-    ensureColumn("parts", "datasheet_local_path", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("parts", "image_url", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("parts", "image_local_path", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("parts", "purchase_url", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("parts", "purchase_links_json", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("parts", "voltage_rating_v", "REAL NOT NULL DEFAULT 0");
-    ensureColumn("parts", "current_rating_a", "REAL NOT NULL DEFAULT 0");
-    ensureColumn("parts", "power_rating_w", "REAL NOT NULL DEFAULT 0");
-    ensureColumn("parts", "tolerance_pct", "REAL NOT NULL DEFAULT 0");
-    ensureColumn("parts", "dcr_or_rds_mohm", "REAL NOT NULL DEFAULT 0");
-    ensureColumn("parts", "efficiency_pct", "REAL NOT NULL DEFAULT 0");
-    ensureColumn("parts", "temp_max_c", "INTEGER NOT NULL DEFAULT 0");
-    ensureColumn("parts", "spec_tag", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("parts", "height_mm", "REAL NOT NULL DEFAULT 0");
-    ensureColumn("parts", "verify_status", "TEXT NOT NULL DEFAULT 'verified'");
-    ensureColumn("parts", "verified_note", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("parts", "vin_range", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("parts", "vout_range", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("parts", "ripple_mv", "REAL NOT NULL DEFAULT 0");
-    ensureColumn("parts", "subcategory", "TEXT NOT NULL DEFAULT ''");
-    ensureColumn("parts", "extra_specs_json", "TEXT NOT NULL DEFAULT ''");
-    sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_parts_cat_rating ON parts(category, voltage_rating_v, current_rating_a, spec_tag);", nullptr, nullptr, nullptr);
-    sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_parts_height_verify ON parts(height_mm, verify_status);", nullptr, nullptr, nullptr);
-    sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_fp_geom_fp ON footprints(geom_fingerprint, density_tier);", nullptr, nullptr, nullptr);
+            std::set<std::string> existing;
+            sqlite3_stmt*         st = nullptr;
+            const std::string     q  = std::string("PRAGMA table_info(") + table + ");";
+            if (sqlite3_prepare_v2(db, q.c_str(), -1, &st, nullptr) == SQLITE_OK)
+            {
+                while (sqlite3_step(st) == SQLITE_ROW)
+                {
+                    const unsigned char* nm = sqlite3_column_text(st, 1);
+                    if (nm) existing.insert(ToLowerAscii(reinterpret_cast<const char*>(nm)));
+                }
+                sqlite3_finalize(st);
+            }
+            if (existing.count(ToLowerAscii(col)) == 0)
+            {
+                const std::string alter = std::string("ALTER TABLE ") + table + " ADD COLUMN " + col + " " + ddl + ";";
+                sqlite3_exec(db, alter.c_str(), nullptr, nullptr, nullptr);
+            }
+        };
+        ensureColumn("symbols", "verify_status", "TEXT NOT NULL DEFAULT 'verified'");
+        ensureColumn("symbols", "verified_note", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("footprints", "model_3d_path", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("footprints", "revision", "INTEGER NOT NULL DEFAULT 1");
+        ensureColumn("footprints", "updated_at_epoch", "INTEGER NOT NULL DEFAULT 0");
+        ensureColumn("footprints", "density_tier", "TEXT NOT NULL DEFAULT 'N'");
+        ensureColumn("footprints", "base_footprint_id", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("footprints", "body_z_mm", "REAL NOT NULL DEFAULT 0");
+        ensureColumn("footprints", "silk_width_mm", "REAL NOT NULL DEFAULT 0.10");
+        ensureColumn("footprints", "geom_fingerprint", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("footprints", "aliases_json", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("footprints", "verify_status", "TEXT NOT NULL DEFAULT 'verified'");
+        ensureColumn("footprints", "verified_note", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("parts", "revision", "INTEGER NOT NULL DEFAULT 1");
+        ensureColumn("parts", "updated_at_epoch", "INTEGER NOT NULL DEFAULT 0");
+        ensureColumn("parts", "sync_source", "TEXT NOT NULL DEFAULT 'builtin'");
+        ensureColumn("parts", "params_json", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("parts", "lcsc_stock", "INTEGER NOT NULL DEFAULT -1");
+        ensureColumn("parts", "lcsc_price_cny", "REAL NOT NULL DEFAULT 0");
+        ensureColumn("parts", "price_tiers_json", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("parts", "market_updated_at", "INTEGER NOT NULL DEFAULT 0");
+        ensureColumn("parts", "datasheet_local_path", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("parts", "image_url", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("parts", "image_local_path", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("parts", "purchase_url", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("parts", "purchase_links_json", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("parts", "voltage_rating_v", "REAL NOT NULL DEFAULT 0");
+        ensureColumn("parts", "current_rating_a", "REAL NOT NULL DEFAULT 0");
+        ensureColumn("parts", "power_rating_w", "REAL NOT NULL DEFAULT 0");
+        ensureColumn("parts", "tolerance_pct", "REAL NOT NULL DEFAULT 0");
+        ensureColumn("parts", "dcr_or_rds_mohm", "REAL NOT NULL DEFAULT 0");
+        ensureColumn("parts", "efficiency_pct", "REAL NOT NULL DEFAULT 0");
+        ensureColumn("parts", "temp_max_c", "INTEGER NOT NULL DEFAULT 0");
+        ensureColumn("parts", "spec_tag", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("parts", "height_mm", "REAL NOT NULL DEFAULT 0");
+        ensureColumn("parts", "verify_status", "TEXT NOT NULL DEFAULT 'verified'");
+        ensureColumn("parts", "verified_note", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("parts", "vin_range", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("parts", "vout_range", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("parts", "ripple_mv", "REAL NOT NULL DEFAULT 0");
+        ensureColumn("parts", "subcategory", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("parts", "extra_specs_json", "TEXT NOT NULL DEFAULT ''");
+        sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_parts_cat_rating ON parts(category, voltage_rating_v, current_rating_a, spec_tag);", nullptr, nullptr, nullptr);
+        sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_parts_height_verify ON parts(height_mm, verify_status);", nullptr, nullptr, nullptr);
+        sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_fp_geom_fp ON footprints(geom_fingerprint, density_tier);", nullptr, nullptr, nullptr);
+    }
 
     loadDeletedBuiltinsLocked();
     seedCategoriesIntoMemoryAndDb();
@@ -828,6 +846,28 @@ void PartsDatabase::ScanExternalPrettyDirectories(
         return;
     }
 
+    std::error_code ecSig;
+    std::uint64_t   mtimeSig = 14695981039346656037ULL;
+    for (const auto& [nick, dir] : nick_and_pretty_dirs)
+    {
+        mtimeSig ^= std::hash<std::string>{}(nick);
+        mtimeSig *= 1099511628211ULL;
+        if (!dir.empty() && std::filesystem::exists(dir, ecSig))
+        {
+            const auto wt = std::filesystem::last_write_time(dir, ecSig).time_since_epoch().count();
+            mtimeSig ^= static_cast<std::uint64_t>(wt);
+            mtimeSig *= 1099511628211ULL;
+        }
+    }
+    if (!force &&
+        m_lastExternalPrettyMtimeSig != 0 &&
+        m_lastExternalPrettyDirs == nick_and_pretty_dirs &&
+        m_lastExternalPrettyMtimeSig == mtimeSig)
+    {
+        m_lastExternalPrettyScanTime = now;
+        return;
+    }
+
     // Remove previous transient project-scanned records while keeping builtin + user records
     m_footprints.erase(
         std::remove_if(m_footprints.begin(), m_footprints.end(),
@@ -921,6 +961,7 @@ void PartsDatabase::ScanExternalPrettyDirectories(
         }
     }
     m_lastExternalPrettyDirs     = nick_and_pretty_dirs;
+    m_lastExternalPrettyMtimeSig = mtimeSig;
     m_lastExternalPrettyScanTime = std::chrono::steady_clock::now();
     invalidateReuseCacheLocked();
 }
@@ -947,6 +988,36 @@ void PartsDatabase::ScanGlobalUserLibraries(const std::filesystem::path& user_li
         m_lastGlobalScanRoot == user_lib_root &&
         (now - m_lastGlobalScanTime) < std::chrono::seconds(3))
     {
+        return;
+    }
+
+    std::uint64_t globalSig = 14695981039346656037ULL;
+    auto mixDirSig = [&](const std::filesystem::path& p)
+    {
+        std::error_code lEc;
+        if (std::filesystem::exists(p, lEc))
+        {
+            const auto wt = std::filesystem::last_write_time(p, lEc).time_since_epoch().count();
+            globalSig ^= static_cast<std::uint64_t>(wt);
+            globalSig *= 1099511628211ULL;
+        }
+    };
+    mixDirSig(user_lib_root);
+    mixDirSig(user_lib_root / "symbols");
+    mixDirSig(user_lib_root / "footprints");
+    if (std::filesystem::is_directory(user_lib_root / "footprints", ec))
+    {
+        for (const auto& d : std::filesystem::directory_iterator(user_lib_root / "footprints", ec))
+        {
+            if (d.is_directory(ec)) mixDirSig(d.path());
+        }
+    }
+    if (!force &&
+        m_lastGlobalScanMtimeSig != 0 &&
+        m_lastGlobalScanRoot == user_lib_root &&
+        m_lastGlobalScanMtimeSig == globalSig)
+    {
+        m_lastGlobalScanTime = now;
         return;
     }
 
@@ -1278,8 +1349,9 @@ void PartsDatabase::ScanGlobalUserLibraries(const std::filesystem::path& user_li
             else userFpIdxByStem[lowResolved] = newIdx;
         }
     }
-    m_lastGlobalScanRoot = user_lib_root;
-    m_lastGlobalScanTime = std::chrono::steady_clock::now();
+    m_lastGlobalScanRoot     = user_lib_root;
+    m_lastGlobalScanMtimeSig = globalSig;
+    m_lastGlobalScanTime     = std::chrono::steady_clock::now();
     invalidateReuseCacheLocked();
 }
 

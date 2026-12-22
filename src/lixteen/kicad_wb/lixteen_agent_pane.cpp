@@ -482,7 +482,7 @@ LIXTEEN_AGENT_PANE::LIXTEEN_AGENT_PANE(wxWindow* aParent, LIXTEEN_WORKBENCH_HOST
     auto* compHdrRow = new wxBoxSizer(wxHORIZONTAL);
     // Dedicated label above m_input instead of SetHint() on multiline EDIT (avoids wxTextEntryHintData fg clobber)
     m_inputHintLabel = new wxStaticText(
-        m_composerCard, wxID_ANY, wxString::FromUTF8("在此输入需求 (Ctrl+Enter)"),
+        m_composerCard, wxID_ANY, wxString::FromUTF8("在此输入需求 (Enter 发送 · Ctrl+Enter 换行)"),
         wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
     LixteenSetWindowFontRole(m_inputHintLabel, LIXTEEN_FONT_ROLE::CAPTION);
     m_inputHintLabel->SetMinSize(wxSize(0, -1));
@@ -536,7 +536,9 @@ LIXTEEN_AGENT_PANE::LIXTEEN_AGENT_PANE(wxWindow* aParent, LIXTEEN_WORKBENCH_HOST
     m_input = new wxTextCtrl(m_composerCard, wxID_ANY, wxEmptyString, wxDefaultPosition,
                              FromDIP(wxSize(-1, 108)), wxTE_MULTILINE | wxTE_WORDWRAP | wxTE_RICH2 | wxBORDER_NONE);
     LixteenSetWindowFontRole(m_input, LIXTEEN_FONT_ROLE::BODY_PRIMARY);
-    m_input->SetToolTip(wxString::FromUTF8("输入设计需求：空闲时 Ctrl+Enter 发送；解析中 Ctrl+Enter 加入队列，Ctrl+Shift+Enter 立即整合发送"));
+    m_input->SetToolTip(wxString::FromUTF8(
+        "输入设计需求：Enter 发送，Ctrl+Enter 换行，Backspace 删除，Shift+Backspace 选中当前行；"
+        "解析中 Enter 加入队列，Shift+Enter 立即整合发送"));
     m_input->Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& aEvt)
     {
         m_inputFocused = true;
@@ -551,24 +553,105 @@ LIXTEEN_AGENT_PANE::LIXTEEN_AGENT_PANE(wxWindow* aParent, LIXTEEN_WORKBENCH_HOST
     });
     m_input->Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& aEvt)
     {
-        if (aEvt.ControlDown() &&
-            (aEvt.GetKeyCode() == WXK_RETURN || aEvt.GetKeyCode() == WXK_NUMPAD_ENTER))
+        const int  key  = aEvt.GetKeyCode();
+        const bool ctrl = aEvt.ControlDown();
+        const bool shft = aEvt.ShiftDown();
+        const bool alt  = aEvt.AltDown();
+
+        if ((key == WXK_RETURN || key == WXK_NUMPAD_ENTER) && !alt)
         {
-            if (m_busy)
+            if (ctrl && !shft)
             {
-                if (aEvt.ShiftDown())
-                {
-                    steerInputPromptNow();
-                }
-                else
+                // Ctrl+Enter -> insert newline
+                m_input->WriteText(wxS("\n"));
+                return;
+            }
+            if (!ctrl && !shft)
+            {
+                // Enter -> send prompt (or enqueue while AI is busy)
+                if (m_busy)
                 {
                     enqueueInputPrompt();
                 }
+                else
+                {
+                    submitPrompt();
+                }
+                return;
             }
-            else
+            if (shft)
             {
-                submitPrompt();
+                if (m_busy)
+                {
+                    steerInputPromptNow();
+                }
+                else if (ctrl)
+                {
+                    submitPrompt();
+                }
+                else
+                {
+                    m_input->WriteText(wxS("\n"));
+                }
+                return;
             }
+        }
+
+        if (key == WXK_BACK && shft && !ctrl && !alt)
+        {
+            // Shift+Backspace -> inverse-select (highlight) the entire current logical line without deleting
+#ifdef __WXMSW__
+            if (HWND hwnd = static_cast<HWND>(m_input->GetHWND()))
+            {
+                DWORD selStart = 0;
+                DWORD selEnd   = 0;
+                ::SendMessageW(hwnd, EM_GETSEL,
+                               reinterpret_cast<WPARAM>(&selStart),
+                               reinterpret_cast<LPARAM>(&selEnd));
+                const LRESULT lineIdx   = ::SendMessageW(hwnd, EM_LINEFROMCHAR, static_cast<WPARAM>(selEnd), 0);
+                const LRESULT lineStart = ::SendMessageW(hwnd, EM_LINEINDEX, static_cast<WPARAM>(lineIdx), 0);
+                if (lineStart >= 0)
+                {
+                    const LRESULT lineLen = ::SendMessageW(hwnd, EM_LINELENGTH, static_cast<WPARAM>(lineStart), 0);
+                    ::SendMessageW(hwnd, EM_SETSEL,
+                                   static_cast<WPARAM>(lineStart),
+                                   static_cast<LPARAM>(lineStart + std::max<LRESULT>(0, lineLen)));
+                    return;
+                }
+            }
+#endif
+            long col    = 0;
+            long lineNo = 0;
+            if (m_input->PositionToXY(m_input->GetInsertionPoint(), &col, &lineNo))
+            {
+                const long lineStart = m_input->XYToPosition(0, lineNo);
+                const long lineLen   = std::max<long>(0L, m_input->GetLineLength(lineNo));
+                if (lineStart >= 0)
+                {
+                    m_input->SetSelection(lineStart, lineStart + lineLen);
+                    return;
+                }
+            }
+            return;
+        }
+
+        aEvt.Skip();
+    });
+    m_input->Bind(wxEVT_CHAR, [this](wxKeyEvent& aEvt)
+    {
+        const int  key  = aEvt.GetKeyCode();
+        const bool ctrl = aEvt.ControlDown();
+        const bool shft = aEvt.ShiftDown();
+        const bool alt  = aEvt.AltDown();
+
+        // Swallow translated WM_CHAR(0x0D / 0x0A) for Enter / Ctrl+Enter and WM_CHAR(0x08) for
+        // Shift+Backspace so RICHEDIT50W never inserts a duplicate newline or deletes the selected line.
+        if (!alt && (key == WXK_RETURN || key == WXK_NUMPAD_ENTER || (key == 10 && ctrl)))
+        {
+            return;
+        }
+        if (key == WXK_BACK && shft && !ctrl && !alt)
+        {
             return;
         }
         aEvt.Skip();
@@ -592,7 +675,7 @@ LIXTEEN_AGENT_PANE::LIXTEEN_AGENT_PANE(wxWindow* aParent, LIXTEEN_WORKBENCH_HOST
         lixteen::wb::MacIconId::None, lixteen::wb::MacButtonVariant::TintedAccent);
     m_queueAddBtn->SetUseParentBg(true);
     m_queueAddBtn->SetMinHeightDip(28);
-    m_queueAddBtn->SetToolTip(wxString::FromUTF8("加入提示词队列：当前任务完成后按顺序分步自动执行 (Ctrl+Enter)"));
+    m_queueAddBtn->SetToolTip(wxString::FromUTF8("加入提示词队列：当前任务完成后按顺序分步自动执行 (Enter)"));
     m_queueAddBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { enqueueInputPrompt(); });
     m_queueAddBtn->Hide();
     m_buttons.push_back(m_queueAddBtn);
@@ -603,7 +686,7 @@ LIXTEEN_AGENT_PANE::LIXTEEN_AGENT_PANE(wxWindow* aParent, LIXTEEN_WORKBENCH_HOST
         lixteen::wb::MacIconId::AiSparkles, lixteen::wb::MacButtonVariant::PrimaryAccent);
     m_steerNowBtn->SetUseParentBg(true);
     m_steerNowBtn->SetMinHeightDip(28);
-    m_steerNowBtn->SetToolTip(wxString::FromUTF8("立即发送并由 AI 整合当前任务与新需求后继续推进 (Ctrl+Shift+Enter)"));
+    m_steerNowBtn->SetToolTip(wxString::FromUTF8("立即发送并由 AI 整合当前任务与新需求后继续推进 (Shift+Enter)"));
     m_steerNowBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { steerInputPromptNow(); });
     m_steerNowBtn->Hide();
     m_buttons.push_back(m_steerNowBtn);
@@ -1204,10 +1287,10 @@ void LIXTEEN_AGENT_PANE::updateResponsiveWidthLayout(int aWidthPx, bool aForce)
             (nextTier >= 2)
                 ? wxString::FromUTF8(m_busy ? "解析中..." : "输入需求")
                 : ((nextTier == 1)
-                       ? wxString::FromUTF8(m_busy ? "解析中 · Ctrl+Enter 加队列" : "输入需求 (Ctrl+Enter)")
+                       ? wxString::FromUTF8(m_busy ? "解析中 · Enter 加队列" : "输入需求 (Enter 发送)")
                        : wxString::FromUTF8(
-                             m_busy ? "解析中 · Ctrl+Enter 加队列 · Ctrl+Shift+Enter 立即整合"
-                                    : "在此输入需求 (Ctrl+Enter)"));
+                             m_busy ? "解析中 · Enter 加队列 · Shift+Enter 立即整合"
+                                    : "在此输入需求 (Enter 发送 · Ctrl+Enter 换行)"));
         if (m_inputHintLabel->GetLabel() != wantHint)
         {
             m_inputHintLabel->SetLabel(wantHint);
@@ -3083,10 +3166,10 @@ void LIXTEEN_AGENT_PANE::RefreshPaneState()
             (m_responsiveTier >= 2)
                 ? wxString::FromUTF8(m_busy ? "解析中..." : "输入需求")
                 : ((m_responsiveTier == 1)
-                       ? wxString::FromUTF8(m_busy ? "解析中 · Ctrl+Enter 加队列" : "输入需求 (Ctrl+Enter)")
+                       ? wxString::FromUTF8(m_busy ? "解析中 · Enter 加队列" : "输入需求 (Enter 发送)")
                        : wxString::FromUTF8(
-                             m_busy ? "解析中 · Ctrl+Enter 加队列 · Ctrl+Shift+Enter 立即整合"
-                                    : "在此输入需求 (Ctrl+Enter)"));
+                             m_busy ? "解析中 · Enter 加队列 · Shift+Enter 立即整合"
+                                    : "在此输入需求 (Enter 发送 · Ctrl+Enter 换行)"));
         if (m_inputHintLabel->GetLabel() != wantHint)
         {
             m_inputHintLabel->SetLabel(wantHint);

@@ -31,7 +31,7 @@ class LAZY_PAGE : public wxPanel
 {
 public:
     LAZY_PAGE( wxWindow* aParent, std::function<wxWindow*( wxWindow* aParent )> aLazyCtor ) :
-            wxPanel( aParent, wxID_ANY ),
+            wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxCLIP_CHILDREN ),
             m_lazyCtor( std::move( aLazyCtor ) ),
             m_mainSizer( nullptr ),
             m_contents( nullptr )

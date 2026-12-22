@@ -24,9 +24,10 @@ namespace lixteen::wb
 namespace
 {
 
-wxFont MakeStripFont(const wxWindow* /*aWin*/, wxFontWeight aWeight, int aDeltaPt = 0)
+wxFont MakeStripFont(const wxWindow* aWin, const wxDC& aDc, wxFontWeight aWeight, int aDeltaPt = 0)
 {
-    return LixteenMakeUiFont(aWeight, static_cast<double>(aDeltaPt) - 0.5);
+    return LixteenScaleFontForMemoryDC(
+        aWin, aDc, LixteenMakeUiFont(aWeight, static_cast<double>(aDeltaPt) - 0.5));
 }
 
 wxColour BlendColours(const wxColour& aA, const wxColour& aB, double aT)
@@ -88,7 +89,184 @@ wxString PcbFilterLabel(int aMode)
     }
 }
 
+wxString MakeLoadDocStemDisplay(const wxString& aDocName)
+{
+    wxString clean = aDocName;
+    clean.Trim(true).Trim(false);
+    if (clean.IsEmpty())
+        return wxString::FromUTF8("图纸");
+    if (clean.length() > 30)
+        clean = clean.Left(16) + wxString::FromUTF8("…") + clean.Right(11);
+    return clean;
+}
+
+void DrawSequoiaFlowerSpinner(wxGraphicsContext& aGc,
+                              double             aCx,
+                              double             aCy,
+                              double             aOuterR,
+                              int                aStep,
+                              const wxColour&    aBaseCol)
+{
+    constexpr int    kPetals = 12;
+    constexpr double kTwoPi  = 6.28318530717958647692;
+    const double     innerR  = std::max(1.8, aOuterR * 0.42);
+    const double     strokeW = std::max(1.30, aOuterR * 0.23);
+    const int        head    = ((aStep % kPetals) + kPetals) % kPetals;
+
+    for (int i = 0; i < kPetals; ++i)
+    {
+        const int    trail = (head - i + kPetals) % kPetals;
+        const double fade  = std::pow(0.79, static_cast<double>(trail));
+        const int    alpha = std::clamp(static_cast<int>(std::lround(248.0 * fade)), 38, 248);
+        const double ang   = -1.5707963267948966 + (kTwoPi * static_cast<double>(i)) / kPetals;
+        const double cs    = std::cos(ang);
+        const double sn    = std::sin(ang);
+
+        const wxColour col(aBaseCol.Red(), aBaseCol.Green(), aBaseCol.Blue(),
+                           static_cast<unsigned char>(alpha));
+        aGc.SetPen(aGc.CreatePen(wxGraphicsPenInfo(col, strokeW).Cap(wxCAP_ROUND)));
+        aGc.StrokeLine(aCx + cs * innerR, aCy + sn * innerR,
+                       aCx + cs * aOuterR, aCy + sn * aOuterR);
+    }
+}
+
+void DrawSequoiaReadyCheckGlyph(wxGraphicsContext& aGc,
+                                double             aCx,
+                                double             aCy,
+                                double             aRadius,
+                                const wxColour&    aGreenCol,
+                                bool               aDark)
+{
+    const wxColour softBg(aGreenCol.Red(), aGreenCol.Green(), aGreenCol.Blue(),
+                          static_cast<unsigned char>(aDark ? 52 : 34));
+    aGc.SetPen(*wxTRANSPARENT_PEN);
+    aGc.SetBrush(aGc.CreateBrush(wxBrush(softBg)));
+    aGc.DrawEllipse(aCx - aRadius, aCy - aRadius, aRadius * 2.0, aRadius * 2.0);
+
+    wxPoint2DDouble pts[3] = {
+        wxPoint2DDouble(aCx - aRadius * 0.44, aCy + aRadius * 0.02),
+        wxPoint2DDouble(aCx - aRadius * 0.10, aCy + aRadius * 0.36),
+        wxPoint2DDouble(aCx + aRadius * 0.48, aCy - aRadius * 0.32),
+    };
+    aGc.SetPen(aGc.CreatePen(
+        wxGraphicsPenInfo(aGreenCol, std::max(1.55, aRadius * 0.25))
+            .Cap(wxCAP_ROUND)
+            .Join(wxJOIN_ROUND)));
+    aGc.StrokeLines(3, pts);
+}
+
 }  // namespace
+
+int MeasureSequoiaBottomLoadPillWidth(wxWindow*                            aWin,
+                                      wxDC&                                aDc,
+                                      const LIXTEEN_BOTTOM_LOAD_SNAPSHOT&  aSnap)
+{
+    if (!aWin || (aSnap.phase != LIXTEEN_BOTTOM_LOAD_PHASE::Loading &&
+                  aSnap.phase != LIXTEEN_BOTTOM_LOAD_PHASE::Ready))
+    {
+        return 0;
+    }
+
+    const wxFont f = MakeStripFont(aWin, aDc, wxFONTWEIGHT_SEMIBOLD, -1);
+    aDc.SetFont(f);
+
+    const wxString stem = MakeLoadDocStemDisplay(aSnap.docName);
+    // Reserve steady width including optional " 100%" during Loading so tabs never jitter!
+    const wxString probe = (aSnap.phase == LIXTEEN_BOTTOM_LOAD_PHASE::Loading)
+                               ? (stem + wxString::FromUTF8(" 加载中… 100%"))
+                               : (stem + wxString::FromUTF8(" 已打开"));
+    int tw = 0, th = 0;
+    aDc.GetTextExtent(probe, &tw, &th);
+    const int rawW = aWin->FromDIP(28) + tw + aWin->FromDIP(12);
+    return std::clamp(rawW,
+                      aWin->FromDIP(LixteenScaleUiDip(132)),
+                      aWin->FromDIP(LixteenScaleUiDip(276)));
+}
+
+void DrawSequoiaBottomLoadPill(wxWindow*                            aWin,
+                               wxDC&                                aDc,
+                               const wxRect&                        aRect,
+                               const LIXTEEN_BOTTOM_LOAD_SNAPSHOT&  aSnap)
+{
+    if (!aWin || aRect.width <= 0 || aRect.height <= 0 ||
+        (aSnap.phase != LIXTEEN_BOTTOM_LOAD_PHASE::Loading &&
+         aSnap.phase != LIXTEEN_BOTTOM_LOAD_PHASE::Ready))
+    {
+        return;
+    }
+
+    const MacThemePalette pal     = GetMacPalette(LixteenGetActiveThemeMode());
+    const bool            isReady = (aSnap.phase == LIXTEEN_BOTTOM_LOAD_PHASE::Ready);
+    const wxColour        greenFg = pal.dark ? wxColour(52, 211, 153) : wxColour(22, 163, 74);
+    const wxColour        fillCol = isReady
+                                        ? BlendColours(pal.btnCapsuleBg, pal.accentGreenSoftBg, 0.45)
+                                        : BlendColours(pal.btnCapsuleBg, pal.accentBlueSoftBg, 0.48);
+    const wxColour        rimCol  = isReady
+                                        ? BlendColours(pal.btnCapsuleBorder, greenFg, 0.42)
+                                        : BlendColours(pal.btnCapsuleBorder, pal.accentBlue, 0.42);
+    const double          rad     = static_cast<double>(aWin->FromDIP(6));
+    const double          iconCx  = aRect.x + aWin->FromDIP(14);
+    const double          iconCy  = aRect.y + aRect.height * 0.5;
+    const double          iconR   = static_cast<double>(aWin->FromDIP(6));
+
+    {
+        std::unique_ptr<wxGraphicsContext> gc;
+        if (auto* memDc = dynamic_cast<wxMemoryDC*>(&aDc))
+        {
+            gc.reset(wxGraphicsContext::Create(*memDc));
+        }
+        else if (auto* winDc = dynamic_cast<wxWindowDC*>(&aDc))
+        {
+            gc.reset(wxGraphicsContext::Create(*winDc));
+        }
+        if (gc)
+        {
+            gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
+            gc->SetBrush(gc->CreateBrush(wxBrush(fillCol)));
+            gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(rimCol, 1.0)));
+            gc->DrawRoundedRectangle(aRect.x + 0.5, aRect.y + 0.5,
+                                     aRect.width - 1.0, aRect.height - 1.0, rad);
+
+            if (isReady)
+            {
+                DrawSequoiaReadyCheckGlyph(*gc, iconCx, iconCy, iconR + 0.5, greenFg, pal.dark);
+            }
+            else
+            {
+                DrawSequoiaFlowerSpinner(*gc, iconCx, iconCy, iconR + 0.4,
+                                         aSnap.spinnerStep, pal.accentBlue);
+            }
+        }
+    }
+
+    const wxFont f = MakeStripFont(aWin, aDc, wxFONTWEIGHT_SEMIBOLD, -1);
+    aDc.SetFont(f);
+    aDc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
+    aDc.SetTextForeground(pal.textPrimary);
+
+    const wxString stem = MakeLoadDocStemDisplay(aSnap.docName);
+    wxString       label;
+    if (isReady)
+    {
+        label = stem + wxString::FromUTF8(" 已打开");
+    }
+    else if (aSnap.progress >= 0.02 && aSnap.progress < 0.995)
+    {
+        const int pct = std::clamp(static_cast<int>(std::lround(aSnap.progress * 100.0)), 1, 99);
+        label = wxString::Format(wxString::FromUTF8("%s 加载中… %d%%"), stem, pct);
+    }
+    else
+    {
+        label = stem + wxString::FromUTF8(" 加载中…");
+    }
+
+    const int textX = aRect.x + aWin->FromDIP(25);
+    const int maxW  = std::max(16, aRect.GetRight() - textX - aWin->FromDIP(7));
+    const wxString fitted = wxControl::Ellipsize(label, aDc, wxELLIPSIZE_END, maxW);
+    int tw = 0, th = 0;
+    aDc.GetTextExtent(fitted, &tw, &th);
+    aDc.DrawText(fitted, textX, aRect.y + (aRect.height - th) / 2);
+}
 
 LIXTEEN_EDITOR_BOTTOM_STRIP::LIXTEEN_EDITOR_BOTTOM_STRIP(wxWindow* aParent,
                                                          FRAME_T aFrameType,
@@ -120,6 +298,7 @@ LIXTEEN_EDITOR_BOTTOM_STRIP::LIXTEEN_EDITOR_BOTTOM_STRIP(wxWindow* aParent,
     });
 
     m_pollTimer.Start(120, wxTIMER_CONTINUOUS);
+    m_loadSnap = LixteenGetBottomLoadStatusSnapshot();
 }
 
 LIXTEEN_EDITOR_BOTTOM_STRIP::~LIXTEEN_EDITOR_BOTTOM_STRIP()
@@ -140,6 +319,46 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::HandleDpiChanged()
 {
     recomputeLayout();
     Refresh(false);
+}
+
+void LIXTEEN_EDITOR_BOTTOM_STRIP::OnLoadStatusSnapshot(const LIXTEEN_BOTTOM_LOAD_SNAPSHOT& aSnap)
+{
+    const bool prevActive = (m_loadSnap.phase == LIXTEEN_BOTTOM_LOAD_PHASE::Loading ||
+                             m_loadSnap.phase == LIXTEEN_BOTTOM_LOAD_PHASE::Ready);
+    const bool nextActive = (aSnap.phase == LIXTEEN_BOTTOM_LOAD_PHASE::Loading ||
+                             aSnap.phase == LIXTEEN_BOTTOM_LOAD_PHASE::Ready);
+    const bool layoutChanged = (prevActive != nextActive) ||
+                               (m_loadSnap.phase != aSnap.phase) ||
+                               (m_loadSnap.docName != aSnap.docName);
+    m_loadSnap = aSnap;
+
+    if (layoutChanged)
+    {
+        recomputeLayout();
+        Refresh(false);
+#ifdef __WXMSW__
+        if (IsShownOnScreen())
+        {
+            if (HWND hwnd = static_cast<HWND>(GetHWND()))
+                ::UpdateWindow(hwnd);
+        }
+#endif
+        return;
+    }
+
+    if (nextActive && !m_loadStatusRect.IsEmpty())
+    {
+        wxRect dirty = m_loadStatusRect;
+        dirty.Inflate(FromDIP(3), FromDIP(2));
+        RefreshRect(dirty, false);
+#ifdef __WXMSW__
+        if (IsShownOnScreen())
+        {
+            if (HWND hwnd = static_cast<HWND>(GetHWND()))
+                ::UpdateWindow(hwnd);
+        }
+#endif
+    }
 }
 
 void LIXTEEN_EDITOR_BOTTOM_STRIP::RefreshContent(bool aForce)
@@ -418,16 +637,25 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::recomputeLayout()
     const int gap     = FromDIP(4);
     const int scrollW = FromDIP(LixteenScaleUiDip(22));
 
-    wxInfoDC dc(this);
-    const wxFont boldF = MakeStripFont(this, wxFONTWEIGHT_BOLD, 0);
-    const wxFont semiF = MakeStripFont(this, wxFONTWEIGHT_SEMIBOLD, 0);
-    const wxFont smallF = MakeStripFont(this, wxFONTWEIGHT_SEMIBOLD, -1);
+    wxClientDC dc(this);
+    const wxFont boldF  = MakeStripFont(this, dc, wxFONTWEIGHT_BOLD, 0);
+    const wxFont semiF  = MakeStripFont(this, dc, wxFONTWEIGHT_SEMIBOLD, 0);
+    const wxFont smallF = MakeStripFont(this, dc, wxFONTWEIGHT_SEMIBOLD, -1);
 
     int leftX = padX;
     int rightX = sz.x - padX;
-    m_gridChipRect  = wxRect();
-    m_snapChipRect  = wxRect();
-    m_coordTextRect = wxRect();
+    m_loadStatusRect = wxRect();
+    m_gridChipRect   = wxRect();
+    m_snapChipRect   = wxRect();
+    m_coordTextRect  = wxRect();
+
+    // Far bottom-left non-blocking Sequoia flower load status pill ("xxx 加载中…" / "✓ xxx 已打开")
+    const int loadPillW = MeasureSequoiaBottomLoadPillWidth(this, dc, m_loadSnap);
+    if (loadPillW > 0 && leftX + loadPillW + FromDIP(120) < rightX)
+    {
+        m_loadStatusRect = wxRect(leftX, btnY, loadPillW, btnH);
+        leftX += loadPillW + FromDIP(6);
+    }
 
     // Far-right unified clickable Grid pill + Object Snap pill + live Coordinates/Zoom readout
     {
@@ -987,9 +1215,9 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onPaint(wxPaintEvent&)
     gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(pal.hairline, 1.0)));
     gc->StrokeLine(0.0, 0.5, static_cast<double>(sz.x), 0.5);
 
-    const wxFont boldF  = MakeStripFont(this, wxFONTWEIGHT_BOLD, 0);
-    const wxFont semiF  = MakeStripFont(this, wxFONTWEIGHT_NORMAL, 0);
-    const wxFont smallF = MakeStripFont(this, wxFONTWEIGHT_NORMAL, -1);
+    const wxFont boldF  = MakeStripFont(this, dc, wxFONTWEIGHT_BOLD, 0);
+    const wxFont semiF  = MakeStripFont(this, dc, wxFONTWEIGHT_NORMAL, 0);
+    const wxFont smallF = MakeStripFont(this, dc, wxFONTWEIGHT_NORMAL, -1);
     const double rad    = static_cast<double>(FromDIP(6));
 
     auto measureStrip = [&](const wxFont& aF, const wxString& aTxt, int& aOutW, int& aOutH) {
@@ -1421,6 +1649,11 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onPaint(wxPaintEvent&)
         dc.DrawText(run.text, run.x, run.y);
         if (run.clipped && vpClip.width > 0)
             dc.DestroyClippingRegion();
+    }
+
+    if (needsPaint(m_loadStatusRect))
+    {
+        DrawSequoiaBottomLoadPill(this, dc, m_loadStatusRect, m_loadSnap);
     }
 }
 

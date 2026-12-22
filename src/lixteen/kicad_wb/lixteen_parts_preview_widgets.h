@@ -4,7 +4,9 @@
 #include "lixteen/library/library_quality_auditor.h"
 #include "lixteen/library/parts_database.h"
 
+#include <wx/bitmap.h>
 #include <wx/panel.h>
+#include <wx/timer.h>
 
 #include <array>
 #include <string>
@@ -142,6 +144,13 @@ private:
     double                      m_loadedMeshMinZ  = 0.0;
     double                      m_loadedMeshMaxZ  = 0.0;
     double                      m_loadedMeshSpan  = 2.0;
+
+    // Backing bitmap cache + live-resize StretchBlit throttle for 200 FPS dialog border dragging
+    void      invalidateFrameCache();
+    wxBitmap  m_frameCache;
+    bool      m_frameCacheDirty   = true;
+    long long m_lastVectorPaintMs = 0;
+    wxTimer   m_resizeSettleTimer;
 };
 
 // ============================================================================
@@ -261,6 +270,13 @@ private:
     bool                   m_dragging       = false;
     wxPoint                m_lastDragPos;
     wxRect                 m_btnResetRect;
+
+    // Backing bitmap cache + live-resize StretchBlit throttle for 200 FPS dialog border dragging
+    void                   invalidateFrameCache();
+    wxBitmap               m_frameCache;
+    bool                   m_frameCacheDirty   = true;
+    long long              m_lastVectorPaintMs = 0;
+    wxTimer                m_resizeSettleTimer;
 };
 
 // ============================================================================
@@ -276,11 +292,16 @@ public:
 
 private:
     void onPaint(wxPaintEvent&);
+    void invalidateFrameCache();
 
     bool                     m_dark    = true;
     bool                     m_compact = false;
     std::vector<SpecSection> m_sections;
     std::string              m_emptyText;
+    wxBitmap                 m_frameCache;
+    bool                     m_frameCacheDirty   = true;
+    long long                m_lastVectorPaintMs = 0;
+    wxTimer                  m_resizeSettleTimer;
 };
 
 }  // namespace lixteen::wb

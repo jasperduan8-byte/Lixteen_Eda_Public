@@ -1722,6 +1722,7 @@ void ShowMacQuickFindModal(wxWindow* aParent,
 
     wxDialog dlg(aParent, wxID_ANY, wxString::FromUTF8("快捷查找与定位"),
                  wxDefaultPosition, wxDefaultSize, wxBORDER_NONE);
+    dlg.SetName(wxS("LixteenCustomStyledDialog"));
     dlg.SetBackgroundColour(pal.hairline);
 
     const std::vector<SpotlightCommandItem> allItems = BuildSpotlightCommandCatalog(aHost);
@@ -1765,7 +1766,23 @@ void ShowMacQuickFindModal(wxWindow* aParent,
     {
         const auto utf8 = aTxt.ToUTF8();
         const std::string_view qView(utf8.data() ? utf8.data() : "", utf8.length());
-        filtered = FilterQuickFindItems(allItems, qView, activeCategory);
+        const auto allQ = FilterQuickFindItems(allItems, qView, QuickFindCategory::All);
+        if (activeCategory == QuickFindCategory::All)
+        {
+            filtered = allQ;
+        }
+        else
+        {
+            filtered.clear();
+            filtered.reserve(allQ.size());
+            for (const auto& it : allQ)
+            {
+                if (it.kind_cat == activeCategory)
+                {
+                    filtered.push_back(it);
+                }
+            }
+        }
 
         // Live Precision Move Command recognition (AD mx/my/m/xy/r + Allegro ix/iy/x/ixy/ph/pv)
         {
@@ -1816,18 +1833,20 @@ void ShowMacQuickFindModal(wxWindow* aParent,
 
         if (categoryBar)
         {
-            const auto allQ   = FilterQuickFindItems(allItems, qView, QuickFindCategory::All);
-            const auto compQ  = FilterQuickFindItems(allItems, qView, QuickFindCategory::Component);
-            const auto netQ   = FilterQuickFindItems(allItems, qView, QuickFindCategory::Net);
-            const auto pinQ   = FilterQuickFindItems(allItems, qView, QuickFindCategory::Pin);
-            const auto sheetQ = FilterQuickFindItems(allItems, qView, QuickFindCategory::Sheet);
-            const auto cmdQ   = FilterQuickFindItems(allItems, qView, QuickFindCategory::Command);
-            categoryBar->SetCounts(static_cast<int>(allQ.size()),
-                                   static_cast<int>(compQ.size()),
-                                   static_cast<int>(netQ.size()),
-                                   static_cast<int>(pinQ.size()),
-                                   static_cast<int>(sheetQ.size()),
-                                   static_cast<int>(cmdQ.size()));
+            int compN = 0, netN = 0, pinN = 0, sheetN = 0, cmdN = 0;
+            for (const auto& it : allQ)
+            {
+                switch (it.kind_cat)
+                {
+                case QuickFindCategory::Component: ++compN; break;
+                case QuickFindCategory::Net:       ++netN; break;
+                case QuickFindCategory::Pin:       ++pinN; break;
+                case QuickFindCategory::Sheet:     ++sheetN; break;
+                case QuickFindCategory::Command:   ++cmdN; break;
+                case QuickFindCategory::All:       break;
+                }
+            }
+            categoryBar->SetCounts(static_cast<int>(allQ.size()), compN, netN, pinN, sheetN, cmdN);
         }
         listCtrl->SetItemCount(filtered.size());
         listCtrl->SetHoveredRow(-1, 0);

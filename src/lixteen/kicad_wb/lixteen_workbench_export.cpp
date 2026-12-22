@@ -222,7 +222,7 @@ bool LIXTEEN_WORKBENCH_HOST::ExportManufacturingPackage(
     }
 
     // Merge latest schematic BOM attributes so parameter edits reflect even before ECO re-sync
-    if (m_managerFrame->Kiway().Player(FRAME_SCH, false))
+    if (LoadedPlayer(FRAME_SCH))
     {
         nlohmann::json schArr;
         if (ListActiveSchematicComponentsJson(schArr))
@@ -1011,7 +1011,7 @@ bool LIXTEEN_WORKBENCH_HOST::ExportStandaloneCplCsv(const std::filesystem::path&
 
     std::vector<lixteen::fab::FabComponentInput> comps;
     AppendFabComponentsFromJsonArray(reply["components"], comps);
-    if (m_managerFrame->Kiway().Player(FRAME_SCH, false))
+    if (LoadedPlayer(FRAME_SCH))
     {
         nlohmann::json schArr;
         if (ListActiveSchematicComponentsJson(schArr))
@@ -1089,7 +1089,7 @@ void LIXTEEN_WORKBENCH_HOST::OpenProjectPdfExportDialog(bool aDefaultIncludeSch,
     std::vector<lixteen::wb::PcbPdfLayerInfo> pcbLayers;
     const auto pcbPath = projDir / PathFromUtf8(stem + ".kicad_pcb");
     std::error_code pcbEc;
-    if (m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false) ||
+    if (LoadedPlayer(FRAME_PCB_EDITOR) ||
         aDefaultIncludePcb ||
         std::filesystem::exists(pcbPath, pcbEc))
     {

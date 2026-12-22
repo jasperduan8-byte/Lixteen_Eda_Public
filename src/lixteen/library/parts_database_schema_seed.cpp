@@ -1691,6 +1691,316 @@ void PartsDatabase::seedBuiltinsIntoMemoryAndDb()
                                 : std::string();
     };
 
+    const std::string expectedCatalogStamp =
+        "v6_cat2_s" + std::to_string(BuiltinSymbolCatalog().size()) +
+        "_f" + std::to_string(m_builtinFootprints.size()) +
+        "_p" + std::to_string(BuiltinPartsCatalog().size()) +
+        "_d" + std::to_string(m_deletedBuiltins.size());
+
+    std::string storedStamp;
+    {
+        sqlite3_stmt* stMeta = nullptr;
+        if (sqlite3_prepare_v2(db, "SELECT value FROM meta WHERE key = 'builtin_catalog_stamp';", -1, &stMeta, nullptr) == SQLITE_OK)
+        {
+            if (sqlite3_step(stMeta) == SQLITE_ROW)
+            {
+                storedStamp = readTextCol(stMeta, 0);
+            }
+            sqlite3_finalize(stMeta);
+        }
+    }
+
+    auto healUserPartInPlace = [](PartRecord& up) -> bool
+    {
+        bool changed = false;
+        if (up.sync_source.empty())
+        {
+            up.sync_source = "user";
+            changed        = true;
+        }
+        if (up.datasheet_url.find("item.szlcsc.com") != std::string::npos)
+        {
+            up.datasheet_url.clear();
+            changed = true;
+        }
+        if (up.purchase_url.find("item.szlcsc.com") != std::string::npos)
+        {
+            up.purchase_url = up.lcsc_part.empty()
+                                  ? std::string()
+                                  : ("https://so.szlcsc.com/global.html?k=" + up.lcsc_part);
+            changed = true;
+        }
+        if (up.sync_source == "lcsc")
+        {
+            const std::string origSym = up.symbol_lib_id;
+            const std::string lowSym  = ToLowerAscii(up.symbol_lib_id);
+            const std::string lowHay  = ToLowerAscii(up.title + " " + up.specs + " " + up.package_code + " " + up.footprint_id);
+            if (up.category == "capacitor" && (lowSym == "lx_sym_user:c" || lowSym == "lx_sym_user:cap"))
+            {
+                if (lowHay.find("tant") != std::string::npos || lowHay.find("钽") != std::string::npos)
+                    up.symbol_lib_id = std::string(kLxSymPassive) + ":C_Tantalum";
+                else if (lowHay.find("elec") != std::string::npos || lowHay.find("电解") != std::string::npos ||
+                         lowHay.find("polymer") != std::string::npos || lowHay.find("固态") != std::string::npos)
+                    up.symbol_lib_id = std::string(kLxSymPassive) + ":C_Electrolytic";
+                else
+                    up.symbol_lib_id = std::string(kLxSymPassive) + ":C";
+            }
+            else if (up.category == "resistor" && (lowSym == "lx_sym_user:r" || lowSym == "lx_sym_user:res"))
+            {
+                up.symbol_lib_id = std::string(kLxSymPassive) + ":R";
+            }
+            else if (up.category == "inductor" && (lowSym == "lx_sym_user:l" || lowSym == "lx_sym_user:fb"))
+            {
+                const bool isFb = (lowSym == "lx_sym_user:fb" || lowHay.find("ferrite") != std::string::npos ||
+                                   lowHay.find("bead") != std::string::npos || lowHay.find("磁珠") != std::string::npos);
+                up.symbol_lib_id = std::string(kLxSymPassive) + (isFb ? ":FB" : ":L");
+            }
+            if (up.symbol_lib_id != origSym)
+                changed = true;
+
+            const bool valLooksLikeMpn =
+                !up.mpn.empty() && ToLowerAscii(TrimAscii(up.value)) == ToLowerAscii(TrimAscii(up.mpn));
+            if (valLooksLikeMpn && (up.category == "capacitor" || up.category == "resistor" || up.category == "inductor"))
+            {
+                std::smatch       m;
+                const std::string searchSrc = up.specs + " " + up.title;
+                std::string       extracted;
+                if (up.category == "capacitor")
+                {
+                    static const std::regex kCapRe(R"(\b[0-9]+(?:\.[0-9]+)?\s*(?:pF|nF|uF|µF|μF|mF)\b)", std::regex::icase);
+                    if (std::regex_search(searchSrc, m, kCapRe)) extracted = m.str(0);
+                }
+                else if (up.category == "resistor")
+                {
+                    static const std::regex kResRe(R"(\b[0-9]+(?:\.[0-9]+)?\s*(?:mΩ|mOhm|kΩ|KΩ|kOhm|MΩ|MOhm|Ω|Ohm)\b)", std::regex::icase);
+                    if (std::regex_search(searchSrc, m, kResRe)) extracted = m.str(0);
+                }
+                else if (up.category == "inductor")
+                {
+                    static const std::regex kIndRe(R"(\b[0-9]+(?:\.[0-9]+)?\s*(?:nH|uH|µH|μH|mH)\b)", std::regex::icase);
+                    if (std::regex_search(searchSrc, m, kIndRe)) extracted = m.str(0);
+                }
+                if (!extracted.empty())
+                {
+                    extracted.erase(std::remove(extracted.begin(), extracted.end(), ' '), extracted.end());
+                    auto repAll = [&](std::string_view from, std::string_view to) {
+                        std::size_t p = 0;
+                        while ((p = extracted.find(from, p)) != std::string::npos) { extracted.replace(p, from.size(), to); p += to.size(); }
+                    };
+                    repAll("\xC2\xB5", "u"); repAll("\xCE\xBC", "u");
+                    repAll("\xCE\xA9", "R"); repAll("Ohm", "R"); repAll("ohm", "R");
+                    if (up.category == "capacitor" && ToLowerAscii(extracted) == "0.1uf") extracted = "100nF";
+                    if (up.category == "resistor" && extracted.size() >= 2 && extracted.back() == 'R' &&
+                        (extracted[extracted.size() - 2] == 'k' || extracted[extracted.size() - 2] == 'K' || extracted[extracted.size() - 2] == 'M'))
+                    {
+                        extracted.pop_back();
+                    }
+                    up.value = extracted;
+                    if (ToLowerAscii(up.title).find(ToLowerAscii(up.mpn)) != std::string::npos)
+                    {
+                        up.title = (up.category == "capacitor" ? "贴片电容 " : (up.category == "resistor" ? "贴片电阻 " : "贴片电感 ")) +
+                                   up.value + (up.package_code.empty() ? "" : (" (" + up.package_code + ")"));
+                    }
+                    PopulatePartIndexedParameters(up);
+                    changed = true;
+                }
+            }
+        }
+        if (TrimAscii(up.footprint_id).empty() && ToLowerAscii(up.verify_status) == "verified")
+        {
+            up.verify_status = "error";
+            if (up.verified_note.empty()) up.verified_note = "未绑定 PCB 封装";
+            changed = true;
+        }
+        return changed;
+    };
+
+    if (storedStamp == expectedCatalogStamp)
+    {
+        // Fast warm SQLite load: skip regex parameter re-derivation on all 755 built-in parts and
+        // skip BEGIN IMMEDIATE DELETE + 1,200 INSERTs unless a legacy user row needs auto-heal!
+        bool                         anyUserHealed = false;
+        std::vector<SymbolRecord>    loadedSyms;
+        std::vector<FootprintRecord> loadedFps;
+        std::vector<PartRecord>      loadedParts;
+
+        {
+            sqlite3_stmt* st = nullptr;
+            const char* q =
+                "SELECT symbol_id, lib_nick, symbol_name, display_name, category, archetype, reference_prefix, "
+                "pin_count, unit_count, default_footprint_id, description, keywords, source_kind, disk_sym_lib_path, "
+                "revision, updated_at_epoch, verify_status, verified_note FROM symbols;";
+            if (sqlite3_prepare_v2(db, q, -1, &st, nullptr) == SQLITE_OK)
+            {
+                while (sqlite3_step(st) == SQLITE_ROW)
+                {
+                    SymbolRecord rec;
+                    rec.symbol_id            = readTextCol(st, 0);
+                    rec.lib_nick             = readTextCol(st, 1);
+                    rec.symbol_name          = readTextCol(st, 2);
+                    rec.display_name         = readTextCol(st, 3);
+                    rec.category             = readTextCol(st, 4);
+                    rec.archetype            = readTextCol(st, 5);
+                    rec.reference_prefix     = readTextCol(st, 6);
+                    rec.pin_count            = sqlite3_column_int(st, 7);
+                    rec.unit_count           = std::max(1, sqlite3_column_int(st, 8));
+                    rec.default_footprint_id = readTextCol(st, 9);
+                    rec.description          = readTextCol(st, 10);
+                    rec.keywords             = readTextCol(st, 11);
+                    rec.source_kind          = readTextCol(st, 12);
+                    const std::string sp     = readTextCol(st, 13);
+                    if (!sp.empty())
+                    {
+                        rec.disk_sym_lib_path = std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(sp.data()), sp.size()));
+                    }
+                    rec.revision         = std::max(1, sqlite3_column_int(st, 14));
+                    rec.updated_at_epoch = sqlite3_column_int64(st, 15);
+                    rec.verify_status    = readTextCol(st, 16);
+                    if (rec.verify_status.empty()) rec.verify_status = "verified";
+                    rec.verified_note    = readTextCol(st, 17);
+                    if (rec.source_kind != "builtin" &&
+                        (rec.category.empty() || rec.category == "user" || rec.unit_count > 64))
+                    {
+                        anyUserHealed = true;
+                    }
+                    if (!rec.symbol_id.empty()) loadedSyms.push_back(std::move(rec));
+                }
+                sqlite3_finalize(st);
+            }
+        }
+        {
+            sqlite3_stmt* st = nullptr;
+            const char* q =
+                "SELECT footprint_id, standard_code, display_name, package_family, mount_type, pin_count, pitch_mm, "
+                "body_w_mm, body_h_mm, ipc_density, keywords, description, kicad_fpid, source_kind, disk_mod_path, "
+                "model_3d_path, revision, updated_at_epoch, density_tier, base_footprint_id, body_z_mm, silk_width_mm, "
+                "geom_fingerprint, aliases_json, verify_status, verified_note FROM footprints;";
+            if (sqlite3_prepare_v2(db, q, -1, &st, nullptr) == SQLITE_OK)
+            {
+                while (sqlite3_step(st) == SQLITE_ROW)
+                {
+                    FootprintRecord rec;
+                    rec.footprint_id   = readTextCol(st, 0);
+                    rec.standard_code  = readTextCol(st, 1);
+                    rec.display_name   = readTextCol(st, 2);
+                    rec.package_family = readTextCol(st, 3);
+                    rec.mount_type     = readTextCol(st, 4);
+                    rec.pin_count      = sqlite3_column_int(st, 5);
+                    rec.pitch_mm       = sqlite3_column_double(st, 6);
+                    rec.body_w_mm      = sqlite3_column_double(st, 7);
+                    rec.body_h_mm      = sqlite3_column_double(st, 8);
+                    rec.ipc_density    = readTextCol(st, 9);
+                    rec.keywords       = readTextCol(st, 10);
+                    rec.description    = readTextCol(st, 11);
+                    rec.kicad_fpid     = readTextCol(st, 12);
+                    rec.source_kind    = readTextCol(st, 13);
+                    const std::string mp = readTextCol(st, 14);
+                    if (!mp.empty())
+                    {
+                        rec.disk_mod_path = std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(mp.data()), mp.size()));
+                    }
+                    const std::string m3d = readTextCol(st, 15);
+                    if (!m3d.empty())
+                    {
+                        rec.model_3d_path = std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(m3d.data()), m3d.size()));
+                    }
+                    rec.revision          = std::max(1, sqlite3_column_int(st, 16));
+                    rec.updated_at_epoch  = sqlite3_column_int64(st, 17);
+                    rec.density_tier      = readTextCol(st, 18);
+                    if (rec.density_tier.empty()) rec.density_tier = ExtractFootprintDensityTier(rec.footprint_id);
+                    rec.base_footprint_id = readTextCol(st, 19);
+                    if (rec.base_footprint_id.empty()) rec.base_footprint_id = StripFootprintDensitySuffix(rec.footprint_id);
+                    rec.body_z_mm         = sqlite3_column_double(st, 20);
+                    rec.silk_width_mm     = sqlite3_column_double(st, 21);
+                    if (rec.silk_width_mm <= 0.0) rec.silk_width_mm = 0.10;
+                    rec.geom_fingerprint  = readTextCol(st, 22);
+                    rec.aliases_json      = readTextCol(st, 23);
+                    rec.verify_status     = readTextCol(st, 24);
+                    if (rec.verify_status.empty()) rec.verify_status = "verified";
+                    rec.verified_note     = readTextCol(st, 25);
+                    if (!rec.footprint_id.empty()) loadedFps.push_back(std::move(rec));
+                }
+                sqlite3_finalize(st);
+            }
+        }
+        {
+            sqlite3_stmt* st = nullptr;
+            const char* q =
+                "SELECT part_id, is_favorite, is_user_custom, category, title, symbol_lib_id, value, footprint_id, "
+                "package_code, mpn, manufacturer, lcsc_part, jlcpcb_class, specs, datasheet_url, keywords, "
+                "revision, updated_at_epoch, sync_source, params_json, lcsc_stock, lcsc_price_cny, price_tiers_json, "
+                "market_updated_at, datasheet_local_path, image_url, image_local_path, purchase_url, purchase_links_json, "
+                "voltage_rating_v, current_rating_a, power_rating_w, tolerance_pct, dcr_or_rds_mohm, efficiency_pct, "
+                "temp_max_c, spec_tag, height_mm, verify_status, verified_note, vin_range, vout_range, ripple_mv, "
+                "subcategory, extra_specs_json FROM parts;";
+            if (sqlite3_prepare_v2(db, q, -1, &st, nullptr) == SQLITE_OK)
+            {
+                while (sqlite3_step(st) == SQLITE_ROW)
+                {
+                    PartRecord rec;
+                    rec.part_id              = readTextCol(st, 0);
+                    rec.is_favorite          = sqlite3_column_int(st, 1) != 0;
+                    rec.is_user_custom       = sqlite3_column_int(st, 2) != 0;
+                    rec.category             = readTextCol(st, 3);
+                    rec.title                = readTextCol(st, 4);
+                    rec.symbol_lib_id        = readTextCol(st, 5);
+                    rec.value                = readTextCol(st, 6);
+                    rec.footprint_id         = readTextCol(st, 7);
+                    rec.package_code         = readTextCol(st, 8);
+                    rec.mpn                  = readTextCol(st, 9);
+                    rec.manufacturer         = readTextCol(st, 10);
+                    rec.lcsc_part            = readTextCol(st, 11);
+                    rec.jlcpcb_class         = readTextCol(st, 12);
+                    rec.specs                = readTextCol(st, 13);
+                    rec.datasheet_url        = readTextCol(st, 14);
+                    rec.keywords             = readTextCol(st, 15);
+                    rec.revision             = std::max(1, sqlite3_column_int(st, 16));
+                    rec.updated_at_epoch     = sqlite3_column_int64(st, 17);
+                    rec.sync_source          = readTextCol(st, 18);
+                    rec.params_json          = readTextCol(st, 19);
+                    rec.lcsc_stock           = sqlite3_column_int(st, 20);
+                    rec.lcsc_price_cny       = sqlite3_column_double(st, 21);
+                    rec.price_tiers_json     = readTextCol(st, 22);
+                    rec.market_updated_at    = sqlite3_column_int64(st, 23);
+                    rec.datasheet_local_path = readTextCol(st, 24);
+                    rec.image_url            = readTextCol(st, 25);
+                    rec.image_local_path     = readTextCol(st, 26);
+                    rec.purchase_url         = readTextCol(st, 27);
+                    rec.purchase_links_json  = readTextCol(st, 28);
+                    rec.voltage_rating_v     = sqlite3_column_double(st, 29);
+                    rec.current_rating_a     = sqlite3_column_double(st, 30);
+                    rec.power_rating_w       = sqlite3_column_double(st, 31);
+                    rec.tolerance_pct        = sqlite3_column_double(st, 32);
+                    rec.dcr_or_rds_mohm      = sqlite3_column_double(st, 33);
+                    rec.efficiency_pct       = sqlite3_column_double(st, 34);
+                    rec.temp_max_c           = sqlite3_column_int(st, 35);
+                    rec.spec_tag             = readTextCol(st, 36);
+                    rec.height_mm            = sqlite3_column_double(st, 37);
+                    rec.verify_status        = readTextCol(st, 38);
+                    if (rec.verify_status.empty()) rec.verify_status = "verified";
+                    rec.verified_note        = readTextCol(st, 39);
+                    rec.vin_range            = readTextCol(st, 40);
+                    rec.vout_range           = readTextCol(st, 41);
+                    rec.ripple_mv            = sqlite3_column_double(st, 42);
+                    rec.subcategory          = readTextCol(st, 43);
+                    rec.extra_specs_json     = readTextCol(st, 44);
+                    if (rec.is_user_custom && healUserPartInPlace(rec))
+                        anyUserHealed = true;
+                    if (!rec.part_id.empty()) loadedParts.push_back(std::move(rec));
+                }
+                sqlite3_finalize(st);
+            }
+        }
+
+        if (!anyUserHealed && !loadedSyms.empty() && !loadedFps.empty() && !loadedParts.empty())
+        {
+            m_symbols    = std::move(loadedSyms);
+            m_footprints = std::move(loadedFps);
+            m_parts      = std::move(loadedParts);
+            return;
+        }
+    }
+
     // Preserve user favorites and user-custom rows before refreshing built-in seed catalog
     std::set<std::string>          favIds;
     std::vector<SymbolRecord>      userSymbols;
@@ -2088,6 +2398,16 @@ void PartsDatabase::seedBuiltinsIntoMemoryAndDb()
     for (const auto& p : effectiveParts)
     {
         if (!persistPartRow(p, nullptr)) txnOk = false;
+    }
+    if (txnOk)
+    {
+        sqlite3_stmt* stStamp = nullptr;
+        if (sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO meta(key, value) VALUES('builtin_catalog_stamp', ?1);", -1, &stStamp, nullptr) == SQLITE_OK)
+        {
+            sqlite3_bind_text(stStamp, 1, expectedCatalogStamp.c_str(), -1, SQLITE_TRANSIENT);
+            txnOk &= (sqlite3_step(stStamp) == SQLITE_DONE);
+            sqlite3_finalize(stStamp);
+        }
     }
     if (inTxn)
     {

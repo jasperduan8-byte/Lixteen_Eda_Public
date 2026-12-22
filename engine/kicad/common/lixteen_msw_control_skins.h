@@ -8,7 +8,7 @@ namespace lixteen::theme_detail
 
 bool InstallAppleEditSubclass( HWND aHwnd );
 void InstallAppleButtonSubclass( HWND aHwnd );
-void InstallAppleComboSubclass( HWND aHwnd );
+bool InstallAppleComboSubclass( HWND aHwnd );
 void InstallAppleCheckboxRadioSubclass( HWND aHwnd );
 void InstallAppleTabControlSubclass( HWND aHwnd );
 void InstallAppleStatusBarSubclass( HWND aHwnd );

@@ -69,6 +69,7 @@
 #include <project/net_settings.h>
 #include <project/project_file.h>
 #include <project/project_local_settings.h>
+#include <settings/settings_manager.h>
 #include <ratsnest/ratsnest_data.h>
 #include <reporter.h>
 #include <tool/tool_manager.h>
@@ -251,21 +252,53 @@ void BOARD::SetProject( PROJECT* aProject, bool aReferenceOnly )
 }
 
 
+namespace
+{
+bool IsBoardProjectStillLoadedInSettingsManager( const PROJECT* aProject )
+{
+    if( !aProject || !PgmOrNull() )
+        return false;
+
+    SETTINGS_MANAGER& mgr = Pgm().GetSettingsManager();
+    if( !mgr.IsProjectOpen() )
+        return false;
+
+    if( &mgr.Prj() == aProject )
+        return true;
+
+    for( const wxString& openPath : mgr.GetOpenProjects() )
+    {
+        if( mgr.GetProject( openPath ) == aProject )
+            return true;
+    }
+
+    if( mgr.GetProject( wxEmptyString ) == aProject )
+        return true;
+
+    return false;
+}
+}
+
+
 void BOARD::ClearProject()
 {
     if( !m_project )
         return;
 
-    PROJECT_FILE& project = m_project->GetProjectFile();
-
-    // Owned by the BOARD
-    if( project.m_BoardSettings )
+    if( IsBoardProjectStillLoadedInSettingsManager( m_project ) )
     {
-        project.ReleaseNestedSettings( project.m_BoardSettings );
-        project.m_BoardSettings = nullptr;
+        PROJECT_FILE& project = m_project->GetProjectFile();
+
+        // Owned by the BOARD
+        if( project.m_BoardSettings )
+        {
+            project.ReleaseNestedSettings( project.m_BoardSettings );
+            project.m_BoardSettings = nullptr;
+        }
     }
 
-    GetDesignSettings().m_NetSettings = nullptr;
+    GetDesignSettings().m_NetSettings = std::make_shared<NET_SETTINGS>( nullptr, "" );
+    GetDesignSettings().m_NetSettings->SetDefaultNetclass( std::make_shared<NETCLASS>( NETCLASS::Default ) );
     GetDesignSettings().SetParent( nullptr );
     m_project = nullptr;
 }
@@ -398,7 +431,7 @@ void BOARD::RecordDRCExclusions()
         }
     }
 
-    if( m_project )
+    if( IsBoardProjectStillLoadedInSettingsManager( m_project ) )
     {
         if( PROJECT_FILE* projectFile = &m_project->GetProjectFile() )
         {

@@ -30,6 +30,7 @@
 #ifndef TREEPRJ_FRAME_H
 #define TREEPRJ_FRAME_H
 
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <unordered_map>
@@ -82,6 +83,12 @@ public:
      * Delete all @ref m_TreeProject entries
      */
     void EmptyTreePrj();
+
+    /**
+     * Quiesce background Git workers, timers, and file watchers before unloading/switching the
+     * active PROJECT without tearing down the multi-project tree visual rows.
+     */
+    void PrepareForProjectSwitch();
 
     PROJECT_TREE* GetTree() const { return m_TreeProject; }
 
@@ -285,7 +292,7 @@ private:
      * This is a threaded call that will change the map of git status icons for use in
      *  the main thread
      */
-    void updateGitStatusIconMap();
+    void updateGitStatusIconMap( const wxString& aProjectFullName );
 
     /**
      * Updates the map of the wxtreeitemid to the name of each file for use in the thread
@@ -372,6 +379,30 @@ private:
     wxTreeItemId          ensureCategoryNode( PROJECT_TREE_CATEGORY aCat );
     void                  refreshCategoryLabelsAndExpansion( bool aApplyDefaultExpand );
     wxTreeItemId          activeProjectRootItem() const;
+    void                  beginTreeRedrawLock();
+    void                  endTreeRedrawLock( bool aMarkDirty );
+    void                  bindActiveProjectGitRepo( const wxFileName& aActiveFn );
+    wxString              currentActiveGitBranchSuffix() const;
+    void                  populateInactiveWorkspaceProjectExtras( const wxString& aProjectFileWx,
+                                                                  wxTreeItemId    aGroupId );
+    bool                  trySyncWorkspaceTreeInPlace( const wxFileName& aActiveFn,
+                                                       const wxString&   aActiveProKey );
+
+    class ScopedTreeRedrawLock
+    {
+    public:
+        ScopedTreeRedrawLock( PROJECT_TREE_PANE& aPane, bool aDirtyOnExit = true )
+            : m_pane( aPane ), m_dirty( aDirtyOnExit )
+        {
+            m_pane.beginTreeRedrawLock();
+        }
+        void MarkDirty() { m_dirty = true; }
+        ~ScopedTreeRedrawLock() { m_pane.endTreeRedrawLock( m_dirty ); }
+
+    private:
+        PROJECT_TREE_PANE& m_pane;
+        bool               m_dirty = true;
+    };
 
     bool                    m_isRenaming;       // Are we in the process of renaming a file
     wxTreeItemId            m_root;
@@ -404,6 +435,11 @@ private:
     wxTreeItemId                                     m_pressedTreeItemId;
     wxString                                         m_lastQuickSwitchKey;
     long long                                        m_lastQuickSwitchTickMs = 0;
+    std::atomic_bool                                 m_switchingProject{ false };
+    int                                              m_treeRedrawLockDepth = 0;
+    bool                                             m_treeRedrawDirty     = false;
+    std::vector<wxString>                            m_builtWorkspaceSignature;
+    std::unordered_map<wxString, wxString>           m_cachedProjectGitBranch;
 
     DECLARE_EVENT_TABLE()
 };

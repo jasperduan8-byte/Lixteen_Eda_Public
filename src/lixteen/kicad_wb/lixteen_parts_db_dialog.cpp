@@ -1,5 +1,6 @@
 #include "kicad_wb/parts_db/parts_db_internal.h"
 #include <pgm_base.h>
+#include <wx/display.h>
 
 namespace lixteen::wb
 {
@@ -27,6 +28,8 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
     , m_searchDebounceTimer(this)
 {
     Bind(wxEVT_TIMER, [this](wxTimerEvent&) { flushPendingSearchRefresh(); }, m_searchDebounceTimer.GetId());
+    SetName(wxS("LixteenCustomStyledDialog"));
+    SetFont(LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_PRIMARY));
     SetIcons(CreateLixteenAppIconBundle());
 #ifdef __WXMSW__
     if (m_mode == Mode::Studio)
@@ -46,7 +49,20 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
 #endif
     if (m_host)
     {
-        m_host->RefreshPartsDatabaseWorkspaceScan();
+        if (!m_host->GetPartsDatabase().IsOpen() || m_mode == Mode::FootprintPicker)
+        {
+            m_host->RefreshPartsDatabaseWorkspaceScan();
+        }
+        else
+        {
+            // Database is already open in memory: defer incremental disk stat() check to next
+            // idle tick after first frame so Studio dialog opens instantaneously!
+            auto alive = m_uiAlive;
+            CallAfter([this, alive]() {
+                if (!alive || !alive->IsAlive() || !m_host) return;
+                m_host->RefreshPartsDatabaseWorkspaceScan();
+            });
+        }
     }
     if (m_mode == Mode::FootprintPicker)
     {
@@ -1484,22 +1500,36 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
     });
 
     SetSizer(root);
-    FitAndClampDialogToDisplay(this, wxSize(1320, 790), wxSize(1040, 640));
-
-    rebuildFootprintDynamicFacets();
-    rebuildFootprintList();
-    updateGlobalLibSubMode();
-    if (m_mode == Mode::Studio)
+    // Clamp initial Studio/Picker height cleanly to 780 DIP instead of letting hidden/multi-row
+    // inspector sizers inflate GetBestSize().y to 1860+ px on 4K HiDPI displays!
     {
-        m_symTabPopulated   = true;
-        m_partsTabPopulated = true;
-        rebuildCategoryTree();
-        rebuildGlobalSymbolList();
-        rebuildDynamicCategoryFilters();
-        rebuildPartList();
-        reloadSchematicRows();
+        int dIdx = wxDisplay::GetFromWindow(GetParent() ? GetParent() : this);
+        if (dIdx < 0) dIdx = 0;
+        wxRect work = wxDisplay(static_cast<unsigned>(dIdx)).GetClientArea();
+        if (work.width <= 0 || work.height <= 0)
+            work = wxRect(0, 0, FromDIP(1440), FromDIP(900));
+        const int maxW = std::max(480, work.width - FromDIP(36));
+        const int maxH = std::max(420, work.height - FromDIP(48));
+        const wxSize minPx(std::min(FromDIP(960), maxW), std::min(FromDIP(600), maxH));
+        SetMinSize(minPx);
+        const int targetW = std::clamp(FromDIP(1280), minPx.x, maxW);
+        const int targetH = std::clamp(FromDIP(780), minPx.y, maxH);
+        wxPoint pos(work.x + (work.width - targetW) / 2, work.y + (work.height - targetH) / 2);
+        if (wxWindow* p = GetParent(); p && p->IsShown())
+        {
+            const wxRect pr = p->GetScreenRect();
+            if (pr.width > 0 && pr.height > 0)
+            {
+                pos.x = std::clamp(pr.x + (pr.width - targetW) / 2, work.x, std::max(work.x, work.GetRight() - targetW));
+                pos.y = std::clamp(pr.y + (pr.height - targetH) / 2, work.y, std::max(work.y, work.GetBottom() - targetH));
+            }
+        }
+        SetSize(pos.x, pos.y, targetW, targetH);
+        Layout();
     }
 
+    // Populate ONLY the single initially visible tab for instant sub-60ms dialog open!
+    // Inactive tabs (Symbols, Footprints, or Schematic BOM Sync) populate on first tab click.
     if (m_mode == Mode::Studio)
     {
         if (aInitialTabOrFpid == "footprints")
@@ -1527,6 +1557,8 @@ LIXTEEN_PARTS_DB_DIALOG::LIXTEEN_PARTS_DB_DIALOG(wxWindow*               aParent
         SelectMainTab(0);
     }
 
+    // Theme ONLY the shell chrome + the single initially visible tab (~55 controls) on open;
+    // inactive tabs (~170 hidden controls) are themed lazily on first tab switch!
     applyTheme(m_dark);
     if (m_host)
     {
@@ -1585,7 +1617,13 @@ void LIXTEEN_PARTS_DB_DIALOG::flushPendingSearchRefresh()
 
 void LIXTEEN_PARTS_DB_DIALOG::ensureActiveTabPopulated()
 {
-    if (m_activeTab == 0 && m_globalLibMode == 0 && !m_symTabPopulated)
+    if (m_activeTab == 0 && m_globalLibMode == 1 && !m_fpTabPopulated)
+    {
+        m_fpTabPopulated = true;
+        rebuildFootprintDynamicFacets();
+        rebuildFootprintList();
+    }
+    else if (m_activeTab == 0 && m_globalLibMode == 0 && !m_symTabPopulated)
     {
         m_symTabPopulated = true;
         rebuildGlobalSymbolList();
@@ -1597,6 +1635,11 @@ void LIXTEEN_PARTS_DB_DIALOG::ensureActiveTabPopulated()
         rebuildDynamicCategoryFilters();
         rebuildPartList();
     }
+    else if (m_activeTab == 2 && m_mode == Mode::Studio && !m_schTabPopulated)
+    {
+        m_schTabPopulated = true;
+        reloadSchematicRows();
+    }
 }
 
 void LIXTEEN_PARTS_DB_DIALOG::joinWorker()
@@ -1607,12 +1650,18 @@ void LIXTEEN_PARTS_DB_DIALOG::joinWorker()
     }
 }
 
-void LIXTEEN_PARTS_DB_DIALOG::applyTheme(bool aDark)
+void LIXTEEN_PARTS_DB_DIALOG::ensureTabSubtreeThemed(int aTabIndex)
 {
-    m_dark = aDark;
-    const MacThemePalette pal = GetMacPalette(aDark);
-    SetBackgroundColour(pal.chromeBg);
-    ApplyMacWindowTitlebarTheme(this, aDark);
+    if (aTabIndex < 0 || aTabIndex > 2) return;
+    if (m_tabSubtreeThemed[aTabIndex]) return;
+    wxWindow* page = (aTabIndex == 0) ? m_footprintsPage
+                                      : ((aTabIndex == 1) ? m_partsPage : m_paramsPage);
+    if (!page) return;
+    m_tabSubtreeThemed[aTabIndex] = true;
+
+    const MacThemePalette pal = GetMacPalette(m_dark);
+    LixteenApplyUiFontToWindowTree(page);
+    SyncWindowSubtreeExplorerTheme(page, m_dark);
 
     std::function<void(wxWindow*, const wxColour&)> themeWalk =
         [&](wxWindow* win, const wxColour& parentBg) {
@@ -1643,17 +1692,17 @@ void LIXTEEN_PARTS_DB_DIALOG::applyTheme(bool aDark)
             else if (auto* btn = dynamic_cast<MacToolbarButton*>(win))
             {
                 btn->SetBackgroundColour(parentBg);
-                btn->ApplyTheme(aDark);
+                btn->ApplyTheme(m_dark);
             }
             else if (auto* seg = dynamic_cast<MacSegmentedControl*>(win))
             {
                 seg->SetBackgroundColour(parentBg);
-                seg->ApplyTheme(aDark);
+                seg->ApplyTheme(m_dark);
             }
             else if (auto* bdg = dynamic_cast<MacStatusBadge*>(win))
             {
                 bdg->SetBackgroundColour(parentBg);
-                bdg->ApplyTheme(aDark);
+                bdg->ApplyTheme(m_dark);
             }
             else if (auto* lbl = dynamic_cast<wxStaticText*>(win))
             {
@@ -1670,23 +1719,23 @@ void LIXTEEN_PARTS_DB_DIALOG::applyTheme(bool aDark)
                 txt->SetForegroundColour(pal.textPrimary);
             }
             else if (auto* prv = dynamic_cast<FootprintPreviewCanvas*>(win))
-                prv->ApplyTheme(aDark);
+                prv->ApplyTheme(m_dark);
             else if (auto* spv = dynamic_cast<PartSymbolPreviewCanvas*>(win))
-                spv->ApplyTheme(aDark);
+                spv->ApplyTheme(m_dark);
             else if (auto* ssp = dynamic_cast<StructuredSpecPanel*>(win))
-                ssp->ApplyTheme(aDark);
+                ssp->ApplyTheme(m_dark);
             else if (auto* lens = dynamic_cast<MacSearchIcon*>(win))
-                lens->ApplyTheme(aDark);
+                lens->ApplyTheme(m_dark);
             else if (auto* ctLb = dynamic_cast<CategoryTreeListBox*>(win))
-                ctLb->ApplyTheme(aDark);
+                ctLb->ApplyTheme(m_dark);
             else if (auto* symLb = dynamic_cast<GlobalSymbolListBox*>(win))
-                symLb->ApplyTheme(aDark);
+                symLb->ApplyTheme(m_dark);
             else if (auto* fpLb = dynamic_cast<FootprintListBox*>(win))
-                fpLb->ApplyTheme(aDark);
+                fpLb->ApplyTheme(m_dark);
             else if (auto* ptLb = dynamic_cast<PartsListBox*>(win))
-                ptLb->ApplyTheme(aDark);
+                ptLb->ApplyTheme(m_dark);
             else if (auto* schLb = dynamic_cast<SchParamsListBox*>(win))
-                schLb->ApplyTheme(aDark);
+                schLb->ApplyTheme(m_dark);
 
             for (wxWindowList::compatibility_iterator node = win->GetChildren().GetFirst();
                  node; node = node->GetNext())
@@ -1695,11 +1744,65 @@ void LIXTEEN_PARTS_DB_DIALOG::applyTheme(bool aDark)
             }
         };
 
-    themeWalk(this, pal.chromeBg);
-    if (m_symSearchCard) m_symSearchCard->SetCardColours(pal.surfaceBg, pal.btnCapsuleBorder);
-    if (m_fpSearchCard) m_fpSearchCard->SetCardColours(pal.surfaceBg, pal.btnCapsuleBorder);
-    if (m_partSearchCard) m_partSearchCard->SetCardColours(pal.surfaceBg, pal.btnCapsuleBorder);
-    if (m_schSearchCard) m_schSearchCard->SetCardColours(pal.surfaceBg, pal.btnCapsuleBorder);
+    themeWalk(page, pal.chromeBg);
+    if (aTabIndex == 0)
+    {
+        if (m_symSearchCard) m_symSearchCard->SetCardColours(pal.surfaceBg, pal.btnCapsuleBorder);
+        if (m_fpSearchCard) m_fpSearchCard->SetCardColours(pal.surfaceBg, pal.btnCapsuleBorder);
+    }
+    else if (aTabIndex == 1)
+    {
+        if (m_partSearchCard) m_partSearchCard->SetCardColours(pal.surfaceBg, pal.btnCapsuleBorder);
+    }
+    else if (aTabIndex == 2)
+    {
+        if (m_schSearchCard) m_schSearchCard->SetCardColours(pal.surfaceBg, pal.btnCapsuleBorder);
+    }
+}
+
+void LIXTEEN_PARTS_DB_DIALOG::applyTheme(bool aDark)
+{
+    m_dark = aDark;
+    m_tabSubtreeThemed[0] = false;
+    m_tabSubtreeThemed[1] = false;
+    m_tabSubtreeThemed[2] = false;
+
+    const MacThemePalette pal = GetMacPalette(aDark);
+    SetBackgroundColour(pal.chromeBg);
+    ApplyMacWindowTitlebarTheme(this, aDark);
+
+    // Theme top-level header/footer direct children without recursing into hidden tab pages
+    for (wxWindowList::compatibility_iterator node = GetChildren().GetFirst();
+         node; node = node->GetNext())
+    {
+        wxWindow* ch = node->GetData();
+        if (!ch || ch == m_footprintsPage || ch == m_partsPage || ch == m_paramsPage)
+            continue;
+        LixteenApplyUiFontToWindowTree(ch);
+        SyncWindowSubtreeExplorerTheme(ch, aDark);
+        if (auto* btn = dynamic_cast<MacToolbarButton*>(ch))
+        {
+            btn->SetBackgroundColour(pal.chromeBg);
+            btn->ApplyTheme(aDark);
+        }
+        else if (auto* seg = dynamic_cast<MacSegmentedControl*>(ch))
+        {
+            seg->SetBackgroundColour(pal.chromeBg);
+            seg->ApplyTheme(aDark);
+        }
+        else if (auto* bdg = dynamic_cast<MacStatusBadge*>(ch))
+        {
+            bdg->SetBackgroundColour(pal.chromeBg);
+            bdg->ApplyTheme(aDark);
+        }
+        else if (auto* lbl = dynamic_cast<wxStaticText*>(ch))
+        {
+            lbl->SetBackgroundColour(pal.chromeBg);
+            lbl->SetForegroundColour(lbl == m_hintLbl || lbl == m_statusLabel ? pal.textSecondary : pal.textPrimary);
+        }
+    }
+
+    ensureTabSubtreeThemed(m_activeTab);
     Refresh(false);
 }
 
@@ -1819,6 +1922,7 @@ void LIXTEEN_PARTS_DB_DIALOG::updateGlobalLibSubMode()
 
 void LIXTEEN_PARTS_DB_DIALOG::updateActiveTabLayout()
 {
+    ensureTabSubtreeThemed(m_activeTab);
     if (m_footprintsPage) m_footprintsPage->Show(m_activeTab == 0);
     if (m_partsPage) m_partsPage->Show(m_activeTab == 1);
     if (m_paramsPage) m_paramsPage->Show(m_activeTab == 2 && m_mode == Mode::Studio);

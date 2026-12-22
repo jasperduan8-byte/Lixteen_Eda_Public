@@ -18,6 +18,7 @@
 #include <wx/eventfilter.h>
 #include <wx/graphics.h>
 #include <wx/grid.h>
+#include <wx/msw/dc.h>
 #include <wx/msw/private.h>
 #include <wx/notebook.h>
 #include <wx/popupwin.h>
@@ -188,6 +189,93 @@ bool ShouldSkipAppleSkin( HWND aHwnd )
         return true;
     }
     return false;
+}
+
+struct ThreadGdiScratchSurface
+{
+    HDC     dc   = nullptr;
+    HBITMAP bmp  = nullptr;
+    int     capW = 0;
+    int     capH = 0;
+
+    HDC Acquire( HDC aRefDc, int aMinW, int aMinH, HGDIOBJ* aOutOldBmp )
+    {
+        if( aOutOldBmp )
+            *aOutOldBmp = nullptr;
+        if( !aRefDc || aMinW <= 0 || aMinH <= 0 )
+            return nullptr;
+        if( !dc )
+            dc = ::CreateCompatibleDC( aRefDc );
+        if( !dc )
+            return nullptr;
+        if( !bmp || capW < aMinW || capH < aMinH )
+        {
+            const int nextW = std::max( capW, ( aMinW + 255 ) & ~255 );
+            const int nextH = std::max( capH, ( aMinH + 63 ) & ~63 );
+            if( bmp )
+            {
+                ::DeleteObject( bmp );
+                bmp = nullptr;
+            }
+            bmp  = ::CreateCompatibleBitmap( aRefDc, nextW, nextH );
+            capW = bmp ? nextW : 0;
+            capH = bmp ? nextH : 0;
+        }
+        if( !bmp )
+            return nullptr;
+        HGDIOBJ old = ::SelectObject( dc, bmp );
+        if( aOutOldBmp )
+            *aOutOldBmp = old;
+        return dc;
+    }
+
+    ~ThreadGdiScratchSurface()
+    {
+        if( bmp )
+            ::DeleteObject( bmp );
+        if( dc )
+            ::DeleteDC( dc );
+    }
+};
+
+static ThreadGdiScratchSurface& GetThreadScratchSurface()
+{
+    thread_local ThreadGdiScratchSurface tl_surface;
+    return tl_surface;
+}
+
+static void BlitHorizontal3Slice( HDC aDstDc,
+                                  int aDstW,
+                                  int aDstH,
+                                  const wxBitmap& aSpriteBmp,
+                                  int aCapLeftW,
+                                  int aMidSrcW,
+                                  int aCapRightW )
+{
+    wxMemoryDC srcMem( const_cast<wxBitmap&>( aSpriteBmp ) );
+    HDC        srcHdc = static_cast<HDC>( srcMem.GetHDC() );
+    if( !srcHdc || !aDstDc )
+        return;
+    const int spriteW = aCapLeftW + aMidSrcW + aCapRightW;
+    if( aDstW <= aCapLeftW + aCapRightW )
+    {
+        const int leftPart  = aDstW / 2;
+        const int rightPart = aDstW - leftPart;
+        ::BitBlt( aDstDc, 0, 0, leftPart, aDstH, srcHdc, 0, 0, SRCCOPY );
+        ::BitBlt( aDstDc, leftPart, 0, rightPart, aDstH, srcHdc, spriteW - rightPart, 0, SRCCOPY );
+    }
+    else
+    {
+        const int prevMode = ::SetStretchBltMode( aDstDc, COLORONCOLOR );
+        const int midDstW  = aDstW - aCapLeftW - aCapRightW;
+        ::BitBlt( aDstDc, 0, 0, aCapLeftW, aDstH, srcHdc, 0, 0, SRCCOPY );
+        ::StretchBlt( aDstDc, aCapLeftW, 0, midDstW, aDstH,
+                      srcHdc, aCapLeftW, 0, aMidSrcW, aDstH, SRCCOPY );
+        ::BitBlt( aDstDc, aDstW - aCapRightW, 0, aCapRightW, aDstH,
+                  srcHdc, spriteW - aCapRightW, 0, SRCCOPY );
+        ::SetStretchBltMode( aDstDc, prevMode );
+    }
+    srcMem.SelectObject( wxNullBitmap );
 }
 
 struct AppleCtrlState
@@ -379,7 +467,14 @@ void PaintAppleEditNcFrame( HWND aHwnd, HDC aWinDc, AppleCtrlState* aState )
     const bool                hovered  = enabled && aState && aState->hovered;
     const wxColour            fillBg   = ResolveAppleEditFillBg( aHwnd );
 
-    const int     slotIdx = ( focused && !readOnly ) ? 2 : ( ( hovered && !readOnly ) ? 1 : 0 );
+    const int     slotIdx   = ( focused && !readOnly ) ? 2 : ( ( hovered && !readOnly ) ? 1 : 0 );
+    const double  rad       = std::clamp( static_cast<double>( winH ) * 0.28, 5.0, 8.0 );
+    const int     capW      = std::max( 12, static_cast<int>( std::ceil( rad ) ) + 6 );
+    const int     midSrcW   = 8;
+    const int     spriteW   = capW * 2 + midSrcW;
+    const bool    use3Slice = ( winW >= spriteW );
+    const int     renderW   = use3Slice ? spriteW : winW;
+
     std::uint64_t ncKey   = 14695981039346656037ULL;
     auto          mixNc   = [&]( std::uint64_t v ) {
         ncKey ^= v;
@@ -388,16 +483,17 @@ void PaintAppleEditNcFrame( HWND aHwnd, HDC aWinDc, AppleCtrlState* aState )
     mixNc( static_cast<std::uint64_t>( pal.mode ) );
     mixNc( static_cast<std::uint64_t>( parentBg.GetRGBA() ) );
     mixNc( static_cast<std::uint64_t>( fillBg.GetRGBA() ) );
-    mixNc( ( enabled ? 1ULL : 0ULL ) | ( readOnly ? 2ULL : 0ULL ) | ( focused ? 4ULL : 0ULL ) | ( hovered ? 8ULL : 0ULL ) );
+    mixNc( ( enabled ? 1ULL : 0ULL ) | ( readOnly ? 2ULL : 0ULL ) | ( focused ? 4ULL : 0ULL ) |
+           ( hovered ? 8ULL : 0ULL ) | ( use3Slice ? 16ULL : 0ULL ) );
 
-    wxBitmap localBmp;
+    wxBitmap  localBmp;
     wxBitmap* targetBmp = &localBmp;
     bool      cacheHit  = false;
     if( aState )
     {
         targetBmp = &aState->ncCacheBmp[slotIdx];
         if( targetBmp->IsOk() &&
-            aState->ncCacheW[slotIdx] == winW &&
+            aState->ncCacheW[slotIdx] == renderW &&
             aState->ncCacheH[slotIdx] == winH &&
             aState->ncCacheKey[slotIdx] == ncKey )
         {
@@ -407,7 +503,7 @@ void PaintAppleEditNcFrame( HWND aHwnd, HDC aWinDc, AppleCtrlState* aState )
 
     if( !cacheHit )
     {
-        *targetBmp = wxBitmap( winW, winH );
+        *targetBmp = wxBitmap( renderW, winH );
         wxMemoryDC memDc( *targetBmp );
         if( std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( memDc ) ); gc )
         {
@@ -416,12 +512,11 @@ void PaintAppleEditNcFrame( HWND aHwnd, HDC aWinDc, AppleCtrlState* aState )
             // Blend outer corners cleanly into parent surface
             gc->SetBrush( wxBrush( parentBg ) );
             gc->SetPen( *wxTRANSPARENT_PEN );
-            gc->DrawRectangle( 0.0, 0.0, static_cast<double>( winW ), static_cast<double>( winH ) );
+            gc->DrawRectangle( 0.0, 0.0, static_cast<double>( renderW ), static_cast<double>( winH ) );
 
             const double inset = 1.5;
-            const double rw    = std::max( 2.0, static_cast<double>( winW ) - 2.0 * inset );
+            const double rw    = std::max( 2.0, static_cast<double>( renderW ) - 2.0 * inset );
             const double rh    = std::max( 2.0, static_cast<double>( winH ) - 2.0 * inset );
-            const double rad   = std::clamp( static_cast<double>( winH ) * 0.28, 5.0, 8.0 );
 
             if( focused && !readOnly )
             {
@@ -482,19 +577,37 @@ void PaintAppleEditNcFrame( HWND aHwnd, HDC aWinDc, AppleCtrlState* aState )
         memDc.SelectObject( wxNullBitmap );
         if( aState )
         {
-            aState->ncCacheW[slotIdx]   = winW;
+            aState->ncCacheW[slotIdx]   = renderW;
             aState->ncCacheH[slotIdx]   = winH;
             aState->ncCacheKey[slotIdx] = ncKey;
         }
     }
 
-    wxMemoryDC blitDc( *targetBmp );
-    const int  saved = ::SaveDC( aWinDc );
+    const int saved = ::SaveDC( aWinDc );
     if( cliInWin.right > cliInWin.left && cliInWin.bottom > cliInWin.top )
     {
         ::ExcludeClipRect( aWinDc, cliInWin.left, cliInWin.top, cliInWin.right, cliInWin.bottom );
     }
-    ::BitBlt( aWinDc, 0, 0, winW, winH, static_cast<HDC>( blitDc.GetHDC() ), 0, 0, SRCCOPY );
+    if( use3Slice )
+    {
+        HGDIOBJ oldScratch = nullptr;
+        if( HDC scratchDc = GetThreadScratchSurface().Acquire( aWinDc, winW, winH, &oldScratch ) )
+        {
+            BlitHorizontal3Slice( scratchDc, winW, winH, *targetBmp, capW, midSrcW, capW );
+            ::BitBlt( aWinDc, 0, 0, winW, winH, scratchDc, 0, 0, SRCCOPY );
+            if( oldScratch )
+                ::SelectObject( scratchDc, oldScratch );
+        }
+        else
+        {
+            BlitHorizontal3Slice( aWinDc, winW, winH, *targetBmp, capW, midSrcW, capW );
+        }
+    }
+    else
+    {
+        wxMemoryDC blitDc( *targetBmp );
+        ::BitBlt( aWinDc, 0, 0, winW, winH, static_cast<HDC>( blitDc.GetHDC() ), 0, 0, SRCCOPY );
+    }
     if( saved )
     {
         ::RestoreDC( aWinDc, saved );
@@ -526,7 +639,13 @@ LRESULT CALLBACK AppleEditSubclassProc( HWND      aHwnd,
         const int winH = rc->bottom - rc->top;
         if( winW > 14 && winH > 10 )
         {
-            const int textH  = MeasureEditFontHeight( aHwnd );
+            int textH = ( st && st->lastFontH > 4 ) ? st->lastFontH : 0;
+            if( textH <= 4 )
+            {
+                textH = MeasureEditFontHeight( aHwnd );
+                if( st )
+                    st->lastFontH = textH;
+            }
             const int padX   = std::clamp( winW / 16, 4, 7 );
             int       padTop = ( winH - textH ) / 2;
             if( padTop < 3 )
@@ -588,16 +707,18 @@ LRESULT CALLBACK AppleEditSubclassProc( HWND      aHwnd,
                         {
                             st->clientMemDc = ::CreateCompatibleDC( hdc );
                         }
-                        if( st->clientMemDc && ( !st->clientMemBmp || st->clientBmpW != cw || st->clientBmpH != ch ) )
+                        if( st->clientMemDc && ( !st->clientMemBmp || st->clientBmpW < cw || st->clientBmpH < ch ) )
                         {
+                            const int capW = std::max( st->clientBmpW, ( cw + 127 ) & ~127 );
+                            const int capH = std::max( st->clientBmpH, ( ch + 31 ) & ~31 );
                             if( st->clientMemBmp )
                             {
                                 ::DeleteObject( st->clientMemBmp );
                                 st->clientMemBmp = nullptr;
                             }
-                            st->clientMemBmp = ::CreateCompatibleBitmap( hdc, cw, ch );
-                            st->clientBmpW   = cw;
-                            st->clientBmpH   = ch;
+                            st->clientMemBmp = ::CreateCompatibleBitmap( hdc, capW, capH );
+                            st->clientBmpW   = st->clientMemBmp ? capW : 0;
+                            st->clientBmpH   = st->clientMemBmp ? capH : 0;
                         }
                         memDc  = st->clientMemDc;
                         memBmp = st->clientMemBmp;
@@ -863,8 +984,9 @@ bool InstallAppleEditSubclass( HWND aHwnd )
         return false;
     }
 
-    ::SetWindowPos( aHwnd, nullptr, 0, 0, 0, 0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED );
+    const UINT swpFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED |
+                          ( ::IsWindowVisible( aHwnd ) ? 0u : SWP_NOREDRAW );
+    ::SetWindowPos( aHwnd, nullptr, 0, 0, 0, 0, swpFlags );
     return true;
 }
 
@@ -920,219 +1042,275 @@ void PaintAppleButton( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aState )
         }
     }
 
-    wxBitmap   bmp( w, h );
-    wxMemoryDC memDc( bmp );
-    wxColour   textCol = enabled ? pal.textPrimary : pal.textSecondary;
+    const UINT   dpi     = ::GetDpiForWindow( aHwnd );
+    const int    capW    = std::max( 14, ScaleDpi( 12, dpi > 0 ? dpi : 96u ) );
+    const int    midSrcW = 8;
+    const int    spriteW = capW * 2 + midSrcW;
+    const bool   use3Sl  = ( w >= spriteW );
+    const int    renderW = use3Sl ? spriteW : w;
 
-    if( std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( memDc ) ); gc )
+    wxColour textCol = enabled ? pal.textPrimary : pal.textSecondary;
+    if( isAccent )
     {
-        gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
-        gc->SetBrush( wxBrush( parentBg ) );
-        gc->SetPen( *wxTRANSPARENT_PEN );
-        gc->DrawRectangle( 0.0, 0.0, static_cast<double>( w ), static_cast<double>( h ) );
+        textCol = enabled ? *wxWHITE : wxColour( 232, 234, 240 );
+    }
+    else if( isSoftBlue || isSoftGreen )
+    {
+        textCol = enabled ? ( isSoftBlue ? pal.accentBlueSoftFg : pal.accentGreenSoftFg ) : pal.textSecondary;
+    }
 
-        const double inset = 1.5;
-        const double rw    = std::max( 2.0, static_cast<double>( w ) - 2.0 * inset );
-        const double rh    = std::max( 2.0, static_cast<double>( h ) - 2.0 * inset );
-        const UINT   dpi   = ::GetDpiForWindow( aHwnd );
-        const double rad8  = 8.0 * static_cast<double>( dpi > 0 ? dpi : 96u ) / 96.0;
-        const double rad   = std::min( std::clamp( rad8, 6.5, 11.0 ), std::min( rw, rh ) * 0.44 );
+    struct BtnSpriteCacheEntry
+    {
+        std::uint64_t key = 0;
+        int           w   = 0;
+        int           h   = 0;
+        wxBitmap      bmp;
+    };
+    thread_local BtnSpriteCacheEntry tl_btnCache[24];
+    thread_local int                 tl_btnNext = 0;
 
-        if( focused )
+    std::uint64_t bKey = 14695981039346656037ULL;
+    auto mixB          = [&]( std::uint64_t v ) {
+        bKey ^= v;
+        bKey *= 1099511628211ULL;
+    };
+    mixB( static_cast<std::uint64_t>( pal.mode ) );
+    mixB( static_cast<std::uint64_t>( parentBg.GetRGBA() ) );
+    mixB( static_cast<std::uint64_t>( accentBase.GetRGBA() ) );
+    mixB( static_cast<std::uint64_t>( dpi ) );
+    mixB( ( enabled ? 1ULL : 0ULL ) | ( pressed ? 2ULL : 0ULL ) | ( hovered ? 4ULL : 0ULL ) |
+          ( focused ? 8ULL : 0ULL ) | ( isAccent ? 16ULL : 0ULL ) | ( isSoftBlue ? 32ULL : 0ULL ) |
+          ( isSoftGreen ? 64ULL : 0ULL ) | ( use3Sl ? 128ULL : 0ULL ) );
+
+    const wxBitmap* cachedSprite = nullptr;
+    for( const auto& ce : tl_btnCache )
+    {
+        if( ce.bmp.IsOk() && ce.w == renderW && ce.h == h && ce.key == bKey )
         {
-            DrawAppleFocusRing( gc.get(), inset, inset, rw, rh, rad, pal.accentBlue, pal.dark );
+            cachedSprite = &ce.bmp;
+            break;
         }
+    }
 
-        if( isAccent )
+    if( !cachedSprite )
+    {
+        BtnSpriteCacheEntry& slot = tl_btnCache[tl_btnNext];
+        tl_btnNext                = ( tl_btnNext + 1 ) % 24;
+        slot.bmp                  = wxBitmap( renderW, h );
+        slot.w                    = renderW;
+        slot.h                    = h;
+        slot.key                  = bKey;
+        wxMemoryDC memDc( slot.bmp );
+
+        if( std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( memDc ) ); gc )
         {
-            wxColour base = accentBase;
-            if( !enabled )
+            gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
+            gc->SetBrush( wxBrush( parentBg ) );
+            gc->SetPen( *wxTRANSPARENT_PEN );
+            gc->DrawRectangle( 0.0, 0.0, static_cast<double>( renderW ), static_cast<double>( h ) );
+
+            const double inset = 1.5;
+            const double rw    = std::max( 2.0, static_cast<double>( renderW ) - 2.0 * inset );
+            const double rh    = std::max( 2.0, static_cast<double>( h ) - 2.0 * inset );
+            const double rad8  = 8.0 * static_cast<double>( dpi > 0 ? dpi : 96u ) / 96.0;
+            const double rad   = std::min( std::clamp( rad8, 6.5, 11.0 ), std::min( rw, rh ) * 0.44 );
+
+            if( focused )
             {
-                base = pal.dark ? wxColour( 52, 62, 78 ) : wxColour( 186, 198, 214 );
-            }
-            else if( pressed )
-            {
-                base = ShiftRgb( base, -18 );
-            }
-            else if( hovered )
-            {
-                base = ShiftRgb( base, +12 );
+                DrawAppleFocusRing( gc.get(), inset, inset, rw, rh, rad, pal.accentBlue, pal.dark );
             }
 
-            const wxColour topCol = ShiftRgb( base, enabled ? +14 : 0 );
-            const wxColour botCol = ShiftRgb( base, enabled ? -10 : 0 );
-
-            if( !pal.dark && enabled && !pressed )
+            if( isAccent )
             {
-                gc->SetBrush( wxBrush( wxColour( base.Red(), base.Green(), base.Blue(), 38 ) ) );
+                wxColour base = accentBase;
+                if( !enabled )
+                    base = pal.dark ? wxColour( 52, 62, 78 ) : wxColour( 186, 198, 214 );
+                else if( pressed )
+                    base = ShiftRgb( base, -18 );
+                else if( hovered )
+                    base = ShiftRgb( base, +12 );
+
+                const wxColour topCol = ShiftRgb( base, enabled ? +14 : 0 );
+                const wxColour botCol = ShiftRgb( base, enabled ? -10 : 0 );
+
+                if( !pal.dark && enabled && !pressed )
+                {
+                    gc->SetBrush( wxBrush( wxColour( base.Red(), base.Green(), base.Blue(), 38 ) ) );
+                    gc->SetPen( *wxTRANSPARENT_PEN );
+                    gc->DrawRoundedRectangle( inset, inset + 1.0, rw, rh, rad );
+                }
+
+                gc->SetBrush( gc->CreateLinearGradientBrush( inset, inset, inset, inset + rh, topCol, botCol ) );
                 gc->SetPen( *wxTRANSPARENT_PEN );
-                gc->DrawRoundedRectangle( inset, inset + 1.0, rw, rh, rad );
-            }
+                gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
 
-            gc->SetBrush( gc->CreateLinearGradientBrush( inset, inset, inset, inset + rh, topCol, botCol ) );
-            gc->SetPen( *wxTRANSPARENT_PEN );
-            gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
+                if( enabled )
+                {
+                    gc->SetBrush( *wxTRANSPARENT_BRUSH );
+                    gc->SetPen( wxPen( wxColour( 255, 255, 255, pressed ? 24 : 68 ), 1.0 ) );
+                    gc->DrawRoundedRectangle( inset + 0.6, inset + 0.6, std::max( 1.0, rw - 1.2 ),
+                                              std::max( 1.0, rh - 1.2 ), std::max( 2.0, rad - 0.6 ) );
+                }
 
-            // Subtle Apple upper-rim glass sheen (Sequoia luminous edge, no harsh dark frame)
-            if( enabled )
-            {
                 gc->SetBrush( *wxTRANSPARENT_BRUSH );
-                gc->SetPen( wxPen( wxColour( 255, 255, 255, pressed ? 24 : 68 ), 1.0 ) );
-                gc->DrawRoundedRectangle( inset + 0.6, inset + 0.6, std::max( 1.0, rw - 1.2 ),
-                                          std::max( 1.0, rh - 1.2 ), std::max( 2.0, rad - 0.6 ) );
+                gc->SetPen( wxPen( ShiftRgb( base, -10 ), 0.8 ) );
+                gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
             }
-
-            gc->SetBrush( *wxTRANSPARENT_BRUSH );
-            gc->SetPen( wxPen( ShiftRgb( base, -10 ), 0.8 ) );
-            gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
-
-            textCol = enabled ? *wxWHITE : wxColour( 232, 234, 240 );
-        }
-        else if( isSoftBlue || isSoftGreen )
-        {
-            const wxColour softBgBase = isSoftBlue ? pal.accentBlueSoftBg : pal.accentGreenSoftBg;
-            const wxColour softFgBase = isSoftBlue ? pal.accentBlueSoftFg : pal.accentGreenSoftFg;
-            const wxColour softAccent = isSoftBlue ? pal.accentBlue : pal.accentGreen;
-            wxColour       fillCol    = softBgBase;
-            if( !enabled )
+            else if( isSoftBlue || isSoftGreen )
             {
-                fillCol = pal.dark ? wxColour( 38, 42, 48 ) : wxColour( 242, 244, 248 );
-            }
-            else if( pressed )
-            {
-                fillCol = ShiftRgb( softBgBase, pal.dark ? +14 : -14 );
-            }
-            else if( hovered )
-            {
-                fillCol = ShiftRgb( softBgBase, pal.dark ? +8 : -7 );
-            }
-
-            const wxColour bdrCol = !enabled
-                ? pal.hairline
-                : wxColour( softAccent.Red(), softAccent.Green(), softAccent.Blue(),
-                            pal.dark ? ( hovered ? 135 : 96 ) : ( hovered ? 115 : 72 ) );
-
-            gc->SetBrush( wxBrush( fillCol ) );
-            gc->SetPen( *wxTRANSPARENT_PEN );
-            gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
-
-            gc->SetBrush( *wxTRANSPARENT_BRUSH );
-            gc->SetPen( wxPen( bdrCol, 1.0 ) );
-            gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
-
-            textCol = enabled ? softFgBase : pal.textSecondary;
-        }
-        else
-        {
-            wxColour topCol;
-            wxColour botCol;
-            wxColour borderCol;
-
-            if( pal.dark )
-            {
+                const wxColour softBgBase = isSoftBlue ? pal.accentBlueSoftBg : pal.accentGreenSoftBg;
+                const wxColour softAccent = isSoftBlue ? pal.accentBlue : pal.accentGreen;
+                wxColour       fillCol    = softBgBase;
                 if( !enabled )
-                {
-                    topCol    = wxColour( 38, 38, 40 );
-                    botCol    = wxColour( 34, 34, 36 );
-                    borderCol = wxColour( 52, 52, 56 );
-                }
+                    fillCol = pal.dark ? wxColour( 38, 42, 48 ) : wxColour( 242, 244, 248 );
                 else if( pressed )
-                {
-                    topCol    = wxColour( 52, 52, 56 );
-                    botCol    = wxColour( 58, 58, 62 );
-                    borderCol = wxColour( 88, 88, 94 );
-                }
+                    fillCol = ShiftRgb( softBgBase, pal.dark ? +14 : -14 );
                 else if( hovered )
+                    fillCol = ShiftRgb( softBgBase, pal.dark ? +8 : -7 );
+
+                const wxColour bdrCol = !enabled
+                    ? pal.hairline
+                    : wxColour( softAccent.Red(), softAccent.Green(), softAccent.Blue(),
+                                pal.dark ? ( hovered ? 135 : 96 ) : ( hovered ? 115 : 72 ) );
+
+                gc->SetBrush( wxBrush( fillCol ) );
+                gc->SetPen( *wxTRANSPARENT_PEN );
+                gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
+
+                gc->SetBrush( *wxTRANSPARENT_BRUSH );
+                gc->SetPen( wxPen( bdrCol, 1.0 ) );
+                gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
+            }
+            else
+            {
+                wxColour topCol;
+                wxColour botCol;
+                wxColour borderCol;
+
+                if( pal.dark )
                 {
-                    topCol    = wxColour( 72, 72, 76 );
-                    botCol    = wxColour( 60, 60, 64 );
-                    borderCol = wxColour( 92, 92, 98 );
+                    if( !enabled )
+                    {
+                        topCol    = wxColour( 38, 38, 40 );
+                        botCol    = wxColour( 34, 34, 36 );
+                        borderCol = wxColour( 52, 52, 56 );
+                    }
+                    else if( pressed )
+                    {
+                        topCol    = wxColour( 52, 52, 56 );
+                        botCol    = wxColour( 58, 58, 62 );
+                        borderCol = wxColour( 88, 88, 94 );
+                    }
+                    else if( hovered )
+                    {
+                        topCol    = wxColour( 72, 72, 76 );
+                        botCol    = wxColour( 60, 60, 64 );
+                        borderCol = wxColour( 92, 92, 98 );
+                    }
+                    else
+                    {
+                        topCol    = wxColour( 60, 60, 64 );
+                        botCol    = wxColour( 50, 50, 54 );
+                        borderCol = wxColour( 78, 78, 84 );
+                    }
+                }
+                else if( pal.mode == LIXTEEN_THEME_MODE::EYECARE )
+                {
+                    if( !enabled )
+                    {
+                        topCol    = wxColour( 234, 240, 236 );
+                        botCol    = wxColour( 229, 235, 231 );
+                        borderCol = wxColour( 206, 214, 208 );
+                    }
+                    else if( pressed )
+                    {
+                        topCol    = wxColour( 212, 222, 215 );
+                        botCol    = wxColour( 220, 229, 223 );
+                        borderCol = wxColour( 158, 174, 164 );
+                    }
+                    else if( hovered )
+                    {
+                        topCol    = wxColour( 242, 247, 244 );
+                        botCol    = wxColour( 232, 239, 234 );
+                        borderCol = wxColour( 168, 184, 174 );
+                    }
+                    else
+                    {
+                        topCol    = wxColour( 248, 251, 249 );
+                        botCol    = wxColour( 240, 245, 242 );
+                        borderCol = wxColour( 190, 202, 194 );
+                    }
                 }
                 else
                 {
-                    topCol    = wxColour( 60, 60, 64 );
-                    botCol    = wxColour( 50, 50, 54 );
-                    borderCol = wxColour( 78, 78, 84 );
+                    if( !enabled )
+                    {
+                        topCol    = wxColour( 249, 249, 251 );
+                        botCol    = wxColour( 245, 245, 248 );
+                        borderCol = wxColour( 226, 226, 232 );
+                    }
+                    else if( pressed )
+                    {
+                        topCol    = wxColour( 234, 234, 240 );
+                        botCol    = wxColour( 240, 240, 245 );
+                        borderCol = wxColour( 190, 190, 198 );
+                    }
+                    else if( hovered )
+                    {
+                        topCol    = wxColour( 255, 255, 255 );
+                        botCol    = wxColour( 245, 245, 249 );
+                        borderCol = wxColour( 192, 192, 200 );
+                    }
+                    else
+                    {
+                        topCol    = wxColour( 255, 255, 255 );
+                        botCol    = wxColour( 250, 250, 252 );
+                        borderCol = wxColour( 212, 212, 218 );
+                    }
                 }
-            }
-            else if( pal.mode == LIXTEEN_THEME_MODE::EYECARE )
-            {
-                if( !enabled )
-                {
-                    topCol    = wxColour( 234, 240, 236 );
-                    botCol    = wxColour( 229, 235, 231 );
-                    borderCol = wxColour( 206, 214, 208 );
-                }
-                else if( pressed )
-                {
-                    topCol    = wxColour( 212, 222, 215 );
-                    botCol    = wxColour( 220, 229, 223 );
-                    borderCol = wxColour( 158, 174, 164 );
-                }
-                else if( hovered )
-                {
-                    topCol    = wxColour( 242, 247, 244 );
-                    botCol    = wxColour( 232, 239, 234 );
-                    borderCol = wxColour( 168, 184, 174 );
-                }
-                else
-                {
-                    topCol    = wxColour( 248, 251, 249 );
-                    botCol    = wxColour( 240, 245, 242 );
-                    borderCol = wxColour( 190, 202, 194 );
-                }
-            }
-            else  // LIGHT (Apple macOS Sequoia pure elevated capsule)
-            {
-                if( !enabled )
-                {
-                    topCol    = wxColour( 249, 249, 251 );
-                    botCol    = wxColour( 245, 245, 248 );
-                    borderCol = wxColour( 226, 226, 232 );
-                }
-                else if( pressed )
-                {
-                    topCol    = wxColour( 234, 234, 240 );
-                    botCol    = wxColour( 240, 240, 245 );
-                    borderCol = wxColour( 190, 190, 198 );
-                }
-                else if( hovered )
-                {
-                    topCol    = wxColour( 255, 255, 255 );
-                    botCol    = wxColour( 245, 245, 249 );
-                    borderCol = wxColour( 192, 192, 200 );
-                }
-                else
-                {
-                    topCol    = wxColour( 255, 255, 255 );
-                    botCol    = wxColour( 250, 250, 252 );
-                    borderCol = wxColour( 212, 212, 218 );
-                }
-            }
 
-            if( !pal.dark && enabled && !pressed )
-            {
+                if( !pal.dark && enabled && !pressed )
+                {
+                    gc->SetBrush( *wxTRANSPARENT_BRUSH );
+                    gc->SetPen( wxPen( wxColour( 0, 0, 0, 18 ), 1.0 ) );
+                    gc->DrawRoundedRectangle( inset, inset + 0.9, rw, rh, rad );
+                }
+
+                gc->SetBrush( gc->CreateLinearGradientBrush( inset, inset, inset, inset + rh, topCol, botCol ) );
+                gc->SetPen( *wxTRANSPARENT_PEN );
+                gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
+
+                if( pal.dark && enabled && !pressed )
+                {
+                    gc->SetBrush( *wxTRANSPARENT_BRUSH );
+                    gc->SetPen( wxPen( wxColour( 255, 255, 255, 22 ), 1.0 ) );
+                    gc->DrawRoundedRectangle( inset + 0.6, inset + 0.6, std::max( 1.0, rw - 1.2 ),
+                                              std::max( 1.0, rh - 1.2 ), std::max( 2.0, rad - 0.6 ) );
+                }
+
                 gc->SetBrush( *wxTRANSPARENT_BRUSH );
-                gc->SetPen( wxPen( wxColour( 0, 0, 0, 18 ), 1.0 ) );
-                gc->DrawRoundedRectangle( inset, inset + 0.9, rw, rh, rad );
+                gc->SetPen( wxPen( borderCol, 1.0 ) );
+                gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
             }
-
-            gc->SetBrush( gc->CreateLinearGradientBrush( inset, inset, inset, inset + rh, topCol, botCol ) );
-            gc->SetPen( *wxTRANSPARENT_PEN );
-            gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
-
-            if( pal.dark && enabled && !pressed )
-            {
-                gc->SetBrush( *wxTRANSPARENT_BRUSH );
-                gc->SetPen( wxPen( wxColour( 255, 255, 255, 22 ), 1.0 ) );
-                gc->DrawRoundedRectangle( inset + 0.6, inset + 0.6, std::max( 1.0, rw - 1.2 ),
-                                          std::max( 1.0, rh - 1.2 ), std::max( 2.0, rad - 0.6 ) );
-            }
-
-            gc->SetBrush( *wxTRANSPARENT_BRUSH );
-            gc->SetPen( wxPen( borderCol, 1.0 ) );
-            gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
         }
+        memDc.SelectObject( wxNullBitmap );
+        cachedSprite = &slot.bmp;
+    }
+
+    HGDIOBJ oldScratchBmp = nullptr;
+    HDC     memHdc        = GetThreadScratchSurface().Acquire( aTargetDc, w, h, &oldScratchBmp );
+    if( !memHdc )
+    {
+        return;
+    }
+    if( use3Sl )
+    {
+        BlitHorizontal3Slice( memHdc, w, h, *cachedSprite, capW, midSrcW, capW );
+    }
+    else
+    {
+        wxMemoryDC srcDc( const_cast<wxBitmap&>( *cachedSprite ) );
+        ::BitBlt( memHdc, 0, 0, w, h, static_cast<HDC>( srcDc.GetHDC() ), 0, 0, SRCCOPY );
     }
 
     // Draw optional wxButton/wxBitmapButton bitmap + crisp label text (clean of archaic "(O)" suffix)
@@ -1150,7 +1328,6 @@ void PaintAppleButton( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aState )
     const int          rawLen   = ::GetWindowTextW( aHwnd, rawBuf, 255 );
     const std::wstring cleanTxt = StripLegacyMnemonicSuffix( rawBuf, rawLen );
     const int          textLen  = static_cast<int>( cleanTxt.size() );
-    HDC                memHdc   = static_cast<HDC>( memDc.GetHDC() );
     HFONT              hFont    = reinterpret_cast<HFONT>( ::SendMessageW( aHwnd, WM_GETFONT, 0, 0 ) );
     if( !hFont )
     {
@@ -1179,7 +1356,8 @@ void PaintAppleButton( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aState )
 
     if( btnBmp.IsOk() )
     {
-        memDc.DrawBitmap( btnBmp, startX, ( h - bmpH ) / 2 + yShift, true );
+        wxDCTemp tmpDc( static_cast<WXHDC>( memHdc ), wxSize( w, h ) );
+        tmpDc.DrawBitmap( btnBmp, startX, ( h - bmpH ) / 2 + yShift, true );
     }
     if( textLen > 0 )
     {
@@ -1200,6 +1378,10 @@ void PaintAppleButton( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aState )
     }
 
     ::BitBlt( aTargetDc, 0, 0, w, h, memHdc, 0, 0, SRCCOPY );
+    if( oldScratchBmp )
+    {
+        ::SelectObject( memHdc, oldScratchBmp );
+    }
 }
 
 LRESULT CALLBACK AppleButtonSubclassProc( HWND      aHwnd,
@@ -2330,90 +2512,152 @@ void PaintAppleComboBox( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aState
     const bool focused =
         enabled && ( ::GetFocus() == aHwnd || ( hasCbi && cbi.hwndItem && ::GetFocus() == cbi.hwndItem ) );
 
-    wxBitmap   bmp( w, h );
-    wxMemoryDC memDc( bmp );
     const int  chevronAreaW = std::clamp( ScaleDpi( 26, dpi ), 20, std::max( 22, w / 3 ) );
+    const int  capLeftW     = std::max( 14, ScaleDpi( 13, dpi ) );
+    const int  capRightW    = std::max( capLeftW, chevronAreaW + ScaleDpi( 6, dpi ) );
+    const int  midSrcW      = 8;
+    const int  spriteW      = capLeftW + midSrcW + capRightW;
+    const bool use3Sl       = ( w >= spriteW );
+    const int  renderW      = use3Sl ? spriteW : w;
 
-    if( std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( memDc ) ); gc )
+    struct ComboSpriteCacheEntry
     {
-        gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
-        gc->SetBrush( wxBrush( parentBg ) );
-        gc->SetPen( *wxTRANSPARENT_PEN );
-        gc->DrawRectangle( 0.0, 0.0, static_cast<double>( w ), static_cast<double>( h ) );
+        std::uint64_t key = 0;
+        int           w   = 0;
+        int           h   = 0;
+        wxBitmap      bmp;
+    };
+    thread_local ComboSpriteCacheEntry tl_cbCache[16];
+    thread_local int                   tl_cbNext = 0;
 
-        const double inset = ScaleDpiF( 1.2, dpi );
-        const double rw    = std::max( 2.0, static_cast<double>( w ) - 2.0 * inset );
-        const double rh    = std::max( 2.0, static_cast<double>( h ) - 2.0 * inset );
-        const double rad   = std::min( ScaleDpiF( 8.0, dpi ), std::min( rw, rh ) * 0.42 );
+    std::uint64_t cKey = 14695981039346656037ULL;
+    auto mixC          = [&]( std::uint64_t v ) {
+        cKey ^= v;
+        cKey *= 1099511628211ULL;
+    };
+    mixC( static_cast<std::uint64_t>( pal.mode ) );
+    mixC( static_cast<std::uint64_t>( parentBg.GetRGBA() ) );
+    mixC( static_cast<std::uint64_t>( dpi ) );
+    mixC( static_cast<std::uint64_t>( chevronAreaW ) );
+    mixC( ( enabled ? 1ULL : 0ULL ) | ( dropped ? 2ULL : 0ULL ) | ( hovered ? 4ULL : 0ULL ) |
+          ( focused ? 8ULL : 0ULL ) | ( use3Sl ? 16ULL : 0ULL ) );
 
-        if( focused || dropped )
+    const wxBitmap* cachedSprite = nullptr;
+    for( const auto& ce : tl_cbCache )
+    {
+        if( ce.bmp.IsOk() && ce.w == renderW && ce.h == h && ce.key == cKey )
         {
-            DrawAppleFocusRing( gc.get(), inset, inset, rw, rh, rad, pal.accentBlue, pal.dark );
+            cachedSprite = &ce.bmp;
+            break;
         }
-
-        wxColour fillCol;
-        wxColour borderCol;
-        if( pal.dark )
-        {
-            fillCol   = !enabled ? wxColour( 35, 37, 42 )
-                                 : ( hovered || dropped ? wxColour( 48, 52, 62 ) : wxColour( 40, 44, 53 ) );
-            borderCol = ( focused || dropped ) ? pal.accentBlue
-                                               : ( hovered ? wxColour( 92, 99, 116 ) : wxColour( 64, 70, 84 ) );
-        }
-        else if( pal.mode == LIXTEEN_THEME_MODE::EYECARE )
-        {
-            fillCol   = !enabled ? wxColour( 236, 242, 238 )
-                                 : ( hovered || dropped ? wxColour( 244, 249, 246 ) : wxColour( 250, 252, 250 ) );
-            borderCol = ( focused || dropped ) ? pal.accentBlue
-                                               : ( hovered ? wxColour( 150, 178, 161 ) : wxColour( 184, 203, 191 ) );
-        }
-        else
-        {
-            fillCol   = !enabled ? wxColour( 248, 249, 252 )
-                                 : ( hovered || dropped ? wxColour( 250, 251, 253 ) : wxColour( 255, 255, 255 ) );
-            borderCol = ( focused || dropped ) ? pal.accentBlue
-                                               : ( hovered ? wxColour( 174, 186, 205 ) : wxColour( 210, 216, 227 ) );
-        }
-
-        gc->SetBrush( wxBrush( fillCol ) );
-        gc->SetPen( *wxTRANSPARENT_PEN );
-        gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
-
-        gc->SetBrush( *wxTRANSPARENT_BRUSH );
-        gc->SetPen( wxPen( borderCol, ( focused || dropped ) ? ScaleDpiF( 1.25, dpi ) : 1.0 ) );
-        gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
-
-        // Approved Sequoia Minimal Single Chevron (clean, borderless, smoothly flips upward when open)
-        const wxColour chevCol = !enabled
-            ? pal.textSecondary
-            : ( dropped ? pal.accentBlue : ( hovered ? pal.textPrimary : pal.textSecondary ) );
-        gc->SetPen( gc->CreatePen(
-            wxGraphicsPenInfo( chevCol, ScaleDpiF( 1.55, dpi ) )
-                .Cap( wxCAP_ROUND )
-                .Join( wxJOIN_ROUND ) ) );
-        gc->SetBrush( *wxTRANSPARENT_BRUSH );
-
-        const double ccx = static_cast<double>( w ) - static_cast<double>( chevronAreaW ) * 0.52;
-        const double ccy = static_cast<double>( h ) * 0.50;
-        const double hw  = ScaleDpiF( 3.6, dpi );
-        const double hh  = ScaleDpiF( 2.0, dpi );
-        wxGraphicsPath chev = gc->CreatePath();
-        if( dropped )
-        {
-            chev.MoveToPoint( ccx - hw, ccy + hh );
-            chev.AddLineToPoint( ccx, ccy - hh );
-            chev.AddLineToPoint( ccx + hw, ccy + hh );
-        }
-        else
-        {
-            chev.MoveToPoint( ccx - hw, ccy - hh );
-            chev.AddLineToPoint( ccx, ccy + hh );
-            chev.AddLineToPoint( ccx + hw, ccy - hh );
-        }
-        gc->StrokePath( chev );
     }
 
-    HDC memHdc = static_cast<HDC>( memDc.GetHDC() );
+    if( !cachedSprite )
+    {
+        ComboSpriteCacheEntry& slot = tl_cbCache[tl_cbNext];
+        tl_cbNext                   = ( tl_cbNext + 1 ) % 16;
+        slot.bmp                    = wxBitmap( renderW, h );
+        slot.w                      = renderW;
+        slot.h                      = h;
+        slot.key                    = cKey;
+        wxMemoryDC spriteDc( slot.bmp );
+
+        if( std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( spriteDc ) ); gc )
+        {
+            gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
+            gc->SetBrush( wxBrush( parentBg ) );
+            gc->SetPen( *wxTRANSPARENT_PEN );
+            gc->DrawRectangle( 0.0, 0.0, static_cast<double>( renderW ), static_cast<double>( h ) );
+
+            const double inset = ScaleDpiF( 1.2, dpi );
+            const double rw    = std::max( 2.0, static_cast<double>( renderW ) - 2.0 * inset );
+            const double rh    = std::max( 2.0, static_cast<double>( h ) - 2.0 * inset );
+            const double rad   = std::min( ScaleDpiF( 8.0, dpi ), std::min( rw, rh ) * 0.42 );
+
+            if( focused || dropped )
+            {
+                DrawAppleFocusRing( gc.get(), inset, inset, rw, rh, rad, pal.accentBlue, pal.dark );
+            }
+
+            wxColour fillCol;
+            wxColour borderCol;
+            if( pal.dark )
+            {
+                fillCol   = !enabled ? wxColour( 35, 37, 42 )
+                                     : ( hovered || dropped ? wxColour( 48, 52, 62 ) : wxColour( 40, 44, 53 ) );
+                borderCol = ( focused || dropped ) ? pal.accentBlue
+                                                   : ( hovered ? wxColour( 92, 99, 116 ) : wxColour( 64, 70, 84 ) );
+            }
+            else if( pal.mode == LIXTEEN_THEME_MODE::EYECARE )
+            {
+                fillCol   = !enabled ? wxColour( 236, 242, 238 )
+                                     : ( hovered || dropped ? wxColour( 244, 249, 246 ) : wxColour( 250, 252, 250 ) );
+                borderCol = ( focused || dropped ) ? pal.accentBlue
+                                                   : ( hovered ? wxColour( 150, 178, 161 ) : wxColour( 184, 203, 191 ) );
+            }
+            else
+            {
+                fillCol   = !enabled ? wxColour( 248, 249, 252 )
+                                     : ( hovered || dropped ? wxColour( 250, 251, 253 ) : wxColour( 255, 255, 255 ) );
+                borderCol = ( focused || dropped ) ? pal.accentBlue
+                                                   : ( hovered ? wxColour( 174, 186, 205 ) : wxColour( 210, 216, 227 ) );
+            }
+
+            gc->SetBrush( wxBrush( fillCol ) );
+            gc->SetPen( *wxTRANSPARENT_PEN );
+            gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
+
+            gc->SetBrush( *wxTRANSPARENT_BRUSH );
+            gc->SetPen( wxPen( borderCol, ( focused || dropped ) ? ScaleDpiF( 1.25, dpi ) : 1.0 ) );
+            gc->DrawRoundedRectangle( inset, inset, rw, rh, rad );
+
+            const wxColour chevCol = !enabled
+                ? pal.textSecondary
+                : ( dropped ? pal.accentBlue : ( hovered ? pal.textPrimary : pal.textSecondary ) );
+            gc->SetPen( gc->CreatePen(
+                wxGraphicsPenInfo( chevCol, ScaleDpiF( 1.55, dpi ) )
+                    .Cap( wxCAP_ROUND )
+                    .Join( wxJOIN_ROUND ) ) );
+            gc->SetBrush( *wxTRANSPARENT_BRUSH );
+
+            const double ccx = static_cast<double>( renderW ) - static_cast<double>( chevronAreaW ) * 0.52;
+            const double ccy = static_cast<double>( h ) * 0.50;
+            const double hw  = ScaleDpiF( 3.6, dpi );
+            const double hh  = ScaleDpiF( 2.0, dpi );
+            wxGraphicsPath chev = gc->CreatePath();
+            if( dropped )
+            {
+                chev.MoveToPoint( ccx - hw, ccy + hh );
+                chev.AddLineToPoint( ccx, ccy - hh );
+                chev.AddLineToPoint( ccx + hw, ccy + hh );
+            }
+            else
+            {
+                chev.MoveToPoint( ccx - hw, ccy - hh );
+                chev.AddLineToPoint( ccx, ccy + hh );
+                chev.AddLineToPoint( ccx + hw, ccy - hh );
+            }
+            gc->StrokePath( chev );
+        }
+        spriteDc.SelectObject( wxNullBitmap );
+        cachedSprite = &slot.bmp;
+    }
+
+    HGDIOBJ oldScratchBmp = nullptr;
+    HDC     memHdc        = GetThreadScratchSurface().Acquire( aTargetDc, w, h, &oldScratchBmp );
+    if( !memHdc )
+    {
+        return;
+    }
+    if( use3Sl )
+    {
+        BlitHorizontal3Slice( memHdc, w, h, *cachedSprite, capLeftW, midSrcW, capRightW );
+    }
+    else
+    {
+        wxMemoryDC srcDc( const_cast<wxBitmap&>( *cachedSprite ) );
+        ::BitBlt( memHdc, 0, 0, w, h, static_cast<HDC>( srcDc.GetHDC() ), 0, 0, SRCCOPY );
+    }
 
     if( isDropList )
     {
@@ -2429,7 +2673,8 @@ void PaintAppleComboBox( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aState
             {
                 const int bw = itemBmp.GetWidth();
                 const int bh = itemBmp.GetHeight();
-                memDc.DrawBitmap( itemBmp, textLeft, ( h - bh ) / 2, true );
+                wxDCTemp tmpDc( static_cast<WXHDC>( memHdc ), wxSize( w, h ) );
+                tmpDc.DrawBitmap( itemBmp, textLeft, ( h - bh ) / 2, true );
                 textLeft += bw + ScaleDpi( 6, dpi );
             }
         }
@@ -2496,6 +2741,10 @@ void PaintAppleComboBox( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aState
         {
             ::RestoreDC( aTargetDc, saved );
         }
+    }
+    if( oldScratchBmp )
+    {
+        ::SelectObject( memHdc, oldScratchBmp );
     }
 }
 
@@ -2661,23 +2910,23 @@ LRESULT CALLBACK AppleComboSubclassProc( HWND      aHwnd,
     return ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
 }
 
-void InstallAppleComboSubclass( HWND aHwnd )
+bool InstallAppleComboSubclass( HWND aHwnd )
 {
     if( !aHwnd || ShouldSkipAppleSkin( aHwnd ) )
     {
-        return;
+        return false;
     }
     DWORD_PTR existing = 0;
     if( ::GetWindowSubclass( aHwnd, &AppleComboSubclassProc, kAppleComboSubclassId, &existing ) )
     {
         SyncAppleComboEditHeight( aHwnd );
-        return;
+        return true;
     }
     const LONG_PTR style = ::GetWindowLongPtrW( aHwnd, GWL_STYLE );
     // Skip simple (non-dropdown) comboboxes
     if( ( style & 0x0003L ) == CBS_SIMPLE )
     {
-        return;
+        return false;
     }
 
     auto* st = new AppleCtrlState();
@@ -2685,9 +2934,10 @@ void InstallAppleComboSubclass( HWND aHwnd )
                               reinterpret_cast<DWORD_PTR>( st ) ) )
     {
         delete st;
-        return;
+        return false;
     }
     SyncAppleComboEditHeight( aHwnd );
+    return true;
 }
 
 // ============================================================================
@@ -2747,26 +2997,31 @@ void PaintAppleCheckRadio( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aSta
         indet   = ( !isRadio && chkState == BST_INDETERMINATE );
     }
 
-    wxBitmap   bmp( w, h );
-    wxMemoryDC memDc( bmp );
-    HDC        memHdc = static_cast<HDC>( memDc.GetHDC() );
-    HFONT      hFont  = reinterpret_cast<HFONT>( ::SendMessageW( aHwnd, WM_GETFONT, 0, 0 ) );
+    HGDIOBJ oldScratchBmp = nullptr;
+    HDC     memHdc        = GetThreadScratchSurface().Acquire( aTargetDc, w, h, &oldScratchBmp );
+    if( !memHdc )
+    {
+        return;
+    }
+    HFONT hFont = reinterpret_cast<HFONT>( ::SendMessageW( aHwnd, WM_GETFONT, 0, 0 ) );
     if( !hFont )
     {
         hFont = static_cast<HFONT>( ::GetStockObject( DEFAULT_GUI_FONT ) );
     }
-    int fontPixelH = ScaleDpi( 16, dpi );
+    int fontPixelH = ( aState && aState->lastFontH > 4 ) ? aState->lastFontH : 0;
+    if( fontPixelH <= 4 )
     {
-        HGDIOBJ     oldTmp = ::SelectObject( memHdc, hFont );
+        fontPixelH      = ScaleDpi( 16, dpi );
+        HGDIOBJ     old = ::SelectObject( memHdc, hFont );
         TEXTMETRICW tm{};
         if( ::GetTextMetricsW( memHdc, &tm ) && tm.tmHeight > 0 )
         {
             fontPixelH = tm.tmHeight;
         }
-        if( oldTmp )
-        {
-            ::SelectObject( memHdc, oldTmp );
-        }
+        if( old )
+            ::SelectObject( memHdc, old );
+        if( aState )
+            const_cast<AppleCtrlState*>( aState )->lastFontH = fontPixelH;
     }
 
     const int gapPx   = ScaleDpi( 5, dpi );
@@ -2775,115 +3030,182 @@ void PaintAppleCheckRadio( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aSta
     const int boxX    = rightBtn ? std::max( 1, w - boxSz - ScaleDpi( 1, dpi ) ) : ScaleDpi( 1, dpi );
     const int boxY    = std::max( 1, ( h - boxSz ) / 2 );
 
-    if( std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( memDc ) ); gc )
+    // Fill entire row background with hardware GDI brush (0 allocations during resize!)
     {
-        gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
-        gc->SetBrush( wxBrush( parentBg ) );
-        gc->SetPen( *wxTRANSPARENT_PEN );
-        gc->DrawRectangle( 0.0, 0.0, static_cast<double>( w ), static_cast<double>( h ) );
-
-        const double bx  = static_cast<double>( boxX );
-        const double by  = static_cast<double>( boxY );
-        const double bs  = static_cast<double>( boxSz );
-        const double rad = isRadio ? ( bs * 0.5 ) : std::clamp( bs * 0.28, 3.5, 5.0 );
-
-        if( focused )
+        static COLORREF s_chkBgRef   = CLR_INVALID;
+        static HBRUSH   s_chkBgBrush = nullptr;
+        const COLORREF  wantRef      = ToColorRef( parentBg );
+        if( !s_chkBgBrush || s_chkBgRef != wantRef )
         {
-            DrawAppleFocusRing( gc.get(), bx, by, bs, bs, rad, pal.accentBlue, pal.dark );
+            if( s_chkBgBrush )
+                ::DeleteObject( s_chkBgBrush );
+            s_chkBgBrush = ::CreateSolidBrush( wantRef );
+            s_chkBgRef   = wantRef;
         }
+        RECT fullRc{ 0, 0, w, h };
+        ::FillRect( memHdc, &fullRc, s_chkBgBrush );
+    }
 
-        if( checked || indet )
+    // Cache tiny (boxSz + 8) x (boxSz + 8) anti-aliased checkbox/radio glyph sprite!
+    const int glyphPad = 4;
+    const int glyphDim = boxSz + glyphPad * 2;
+    struct CheckGlyphEntry
+    {
+        std::uint64_t key = 0;
+        int           dim = 0;
+        wxBitmap      bmp;
+    };
+    thread_local CheckGlyphEntry tl_glyphCache[24];
+    thread_local int             tl_glyphNext = 0;
+
+    std::uint64_t gKey = 14695981039346656037ULL;
+    auto mixG          = [&]( std::uint64_t v ) {
+        gKey ^= v;
+        gKey *= 1099511628211ULL;
+    };
+    mixG( static_cast<std::uint64_t>( pal.mode ) );
+    mixG( static_cast<std::uint64_t>( parentBg.GetRGBA() ) );
+    mixG( static_cast<std::uint64_t>( boxSz ) );
+    mixG( ( isRadio ? 1ULL : 0ULL ) | ( checked ? 2ULL : 0ULL ) | ( indet ? 4ULL : 0ULL ) |
+          ( enabled ? 8ULL : 0ULL ) | ( hovered ? 16ULL : 0ULL ) | ( pressed ? 32ULL : 0ULL ) |
+          ( focused ? 64ULL : 0ULL ) );
+
+    const wxBitmap* cachedGlyph = nullptr;
+    for( const auto& ge : tl_glyphCache )
+    {
+        if( ge.bmp.IsOk() && ge.dim == glyphDim && ge.key == gKey )
         {
-            wxColour base = enabled ? pal.accentBlue : ( pal.dark ? wxColour( 58, 72, 92 ) : wxColour( 168, 194, 226 ) );
-            if( enabled && pressed )
-                base = ShiftRgb( base, -16 );
-            else if( enabled && hovered )
-                base = ShiftRgb( base, +12 );
+            cachedGlyph = &ge.bmp;
+            break;
+        }
+    }
 
-            const wxColour topCol = ShiftRgb( base, enabled ? +12 : 0 );
-            const wxColour botCol = ShiftRgb( base, enabled ? -8 : 0 );
-            gc->SetBrush( gc->CreateLinearGradientBrush( bx, by, bx, by + bs, topCol, botCol ) );
+    if( !cachedGlyph )
+    {
+        CheckGlyphEntry& slot = tl_glyphCache[tl_glyphNext];
+        tl_glyphNext          = ( tl_glyphNext + 1 ) % 24;
+        slot.bmp              = wxBitmap( glyphDim, glyphDim );
+        slot.dim              = glyphDim;
+        slot.key              = gKey;
+        wxMemoryDC gDc( slot.bmp );
+
+        if( std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( gDc ) ); gc )
+        {
+            gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
+            gc->SetBrush( wxBrush( parentBg ) );
             gc->SetPen( *wxTRANSPARENT_PEN );
-            if( isRadio )
-                gc->DrawEllipse( bx, by, bs, bs );
-            else
-                gc->DrawRoundedRectangle( bx, by, bs, bs, rad );
+            gc->DrawRectangle( 0.0, 0.0, static_cast<double>( glyphDim ), static_cast<double>( glyphDim ) );
 
-            // Subtle upper-rim specular sheen
-            if( enabled )
+            const double bx  = static_cast<double>( glyphPad );
+            const double by  = static_cast<double>( glyphPad );
+            const double bs  = static_cast<double>( boxSz );
+            const double rad = isRadio ? ( bs * 0.5 ) : std::clamp( bs * 0.28, 3.5, 5.0 );
+
+            if( focused )
             {
-                gc->SetBrush( *wxTRANSPARENT_BRUSH );
-                gc->SetPen( wxPen( wxColour( 255, 255, 255, 54 ), 1.0 ) );
-                if( isRadio )
-                    gc->DrawEllipse( bx + 0.6, by + 0.6, std::max( 1.0, bs - 1.2 ), std::max( 1.0, bs - 1.2 ) );
-                else
-                    gc->DrawRoundedRectangle( bx + 0.6, by + 0.6, std::max( 1.0, bs - 1.2 ),
-                                              std::max( 1.0, bs - 1.2 ), std::max( 1.5, rad - 0.6 ) );
+                DrawAppleFocusRing( gc.get(), bx, by, bs, bs, rad, pal.accentBlue, pal.dark );
             }
 
-            if( isRadio )
+            if( checked || indet )
             {
-                const double dotD = std::max( 4.5, bs * 0.38 );
-                gc->SetBrush( wxBrush( *wxWHITE ) );
+                wxColour base = enabled ? pal.accentBlue : ( pal.dark ? wxColour( 58, 72, 92 ) : wxColour( 168, 194, 226 ) );
+                if( enabled && pressed )
+                    base = ShiftRgb( base, -16 );
+                else if( enabled && hovered )
+                    base = ShiftRgb( base, +12 );
+
+                const wxColour topCol = ShiftRgb( base, enabled ? +12 : 0 );
+                const wxColour botCol = ShiftRgb( base, enabled ? -8 : 0 );
+                gc->SetBrush( gc->CreateLinearGradientBrush( bx, by, bx, by + bs, topCol, botCol ) );
                 gc->SetPen( *wxTRANSPARENT_PEN );
-                gc->DrawEllipse( bx + ( bs - dotD ) * 0.5, by + ( bs - dotD ) * 0.5, dotD, dotD );
-            }
-            else if( indet )
-            {
-                const double cy = by + bs * 0.5;
-                gc->SetPen( gc->CreatePen(
-                    wxGraphicsPenInfo( *wxWHITE, std::max( 1.8, bs * 0.13 ) ).Cap( wxCAP_ROUND ) ) );
-                gc->StrokeLine( bx + bs * 0.25, cy, bx + bs * 0.75, cy );
-            }
-            else
-            {
-                wxGraphicsPath ck = gc->CreatePath();
-                ck.MoveToPoint( bx + bs * 0.23, by + bs * 0.53 );
-                ck.AddLineToPoint( bx + bs * 0.43, by + bs * 0.73 );
-                ck.AddLineToPoint( bx + bs * 0.78, by + bs * 0.29 );
-                gc->SetPen( gc->CreatePen(
-                    wxGraphicsPenInfo( *wxWHITE, std::max( 1.75, bs * 0.13 ) )
-                        .Cap( wxCAP_ROUND )
-                        .Join( wxJOIN_ROUND ) ) );
-                gc->SetBrush( *wxTRANSPARENT_BRUSH );
-                gc->StrokePath( ck );
-            }
-        }
-        else
-        {
-            wxColour fillCol = pal.dark
-                ? ( hovered ? wxColour( 56, 56, 60 ) : wxColour( 44, 44, 48 ) )
-                : ( pal.mode == LIXTEEN_THEME_MODE::EYECARE
-                        ? ( hovered ? wxColour( 242, 248, 244 ) : wxColour( 248, 251, 249 ) )
-                        : ( hovered ? wxColour( 248, 249, 252 ) : wxColour( 255, 255, 255 ) ) );
-            wxColour edgeCol = hovered
-                ? pal.accentBlue
-                : ( pal.dark ? wxColour( 82, 82, 88 )
-                             : ( pal.mode == LIXTEEN_THEME_MODE::EYECARE ? wxColour( 176, 190, 180 )
-                                                                         : wxColour( 196, 196, 204 ) ) );
-            if( !enabled )
-            {
-                fillCol = pal.dark ? wxColour( 36, 36, 38 ) : pal.chromeBg;
-                edgeCol = pal.hairline;
-            }
-
-            if( !pal.dark && enabled )
-            {
-                gc->SetBrush( *wxTRANSPARENT_BRUSH );
-                gc->SetPen( wxPen( wxColour( 0, 0, 0, 16 ), 1.0 ) );
                 if( isRadio )
-                    gc->DrawEllipse( bx, by + 0.7, bs, bs );
+                    gc->DrawEllipse( bx, by, bs, bs );
                 else
-                    gc->DrawRoundedRectangle( bx, by + 0.7, bs, bs, rad );
-            }
+                    gc->DrawRoundedRectangle( bx, by, bs, bs, rad );
 
-            gc->SetBrush( wxBrush( fillCol ) );
-            gc->SetPen( wxPen( edgeCol, 1.0 ) );
-            if( isRadio )
-                gc->DrawEllipse( bx + 0.5, by + 0.5, bs - 1.0, bs - 1.0 );
+                if( enabled )
+                {
+                    gc->SetBrush( *wxTRANSPARENT_BRUSH );
+                    gc->SetPen( wxPen( wxColour( 255, 255, 255, 54 ), 1.0 ) );
+                    if( isRadio )
+                        gc->DrawEllipse( bx + 0.6, by + 0.6, std::max( 1.0, bs - 1.2 ), std::max( 1.0, bs - 1.2 ) );
+                    else
+                        gc->DrawRoundedRectangle( bx + 0.6, by + 0.6, std::max( 1.0, bs - 1.2 ),
+                                                  std::max( 1.0, bs - 1.2 ), std::max( 1.5, rad - 0.6 ) );
+                }
+
+                if( isRadio )
+                {
+                    const double dotD = std::max( 4.5, bs * 0.38 );
+                    gc->SetBrush( wxBrush( *wxWHITE ) );
+                    gc->SetPen( *wxTRANSPARENT_PEN );
+                    gc->DrawEllipse( bx + ( bs - dotD ) * 0.5, by + ( bs - dotD ) * 0.5, dotD, dotD );
+                }
+                else if( indet )
+                {
+                    const double cy = by + bs * 0.5;
+                    gc->SetPen( gc->CreatePen(
+                        wxGraphicsPenInfo( *wxWHITE, std::max( 1.8, bs * 0.13 ) ).Cap( wxCAP_ROUND ) ) );
+                    gc->StrokeLine( bx + bs * 0.25, cy, bx + bs * 0.75, cy );
+                }
+                else
+                {
+                    wxGraphicsPath ck = gc->CreatePath();
+                    ck.MoveToPoint( bx + bs * 0.23, by + bs * 0.53 );
+                    ck.AddLineToPoint( bx + bs * 0.43, by + bs * 0.73 );
+                    ck.AddLineToPoint( bx + bs * 0.78, by + bs * 0.29 );
+                    gc->SetPen( gc->CreatePen(
+                        wxGraphicsPenInfo( *wxWHITE, std::max( 1.75, bs * 0.13 ) )
+                            .Cap( wxCAP_ROUND )
+                            .Join( wxJOIN_ROUND ) ) );
+                    gc->SetBrush( *wxTRANSPARENT_BRUSH );
+                    gc->StrokePath( ck );
+                }
+            }
             else
-                gc->DrawRoundedRectangle( bx + 0.5, by + 0.5, bs - 1.0, bs - 1.0, rad );
+            {
+                wxColour fillCol = pal.dark
+                    ? ( hovered ? wxColour( 56, 56, 60 ) : wxColour( 44, 44, 48 ) )
+                    : ( pal.mode == LIXTEEN_THEME_MODE::EYECARE
+                            ? ( hovered ? wxColour( 242, 248, 244 ) : wxColour( 248, 251, 249 ) )
+                            : ( hovered ? wxColour( 248, 249, 252 ) : wxColour( 255, 255, 255 ) ) );
+                wxColour edgeCol = hovered
+                    ? pal.accentBlue
+                    : ( pal.dark ? wxColour( 82, 82, 88 )
+                                 : ( pal.mode == LIXTEEN_THEME_MODE::EYECARE ? wxColour( 176, 190, 180 )
+                                                                             : wxColour( 196, 196, 204 ) ) );
+                if( !enabled )
+                {
+                    fillCol = pal.dark ? wxColour( 36, 36, 38 ) : pal.chromeBg;
+                    edgeCol = pal.hairline;
+                }
+
+                if( !pal.dark && enabled )
+                {
+                    gc->SetBrush( *wxTRANSPARENT_BRUSH );
+                    gc->SetPen( wxPen( wxColour( 0, 0, 0, 16 ), 1.0 ) );
+                    if( isRadio )
+                        gc->DrawEllipse( bx, by + 0.7, bs, bs );
+                    else
+                        gc->DrawRoundedRectangle( bx, by + 0.7, bs, bs, rad );
+                }
+
+                gc->SetBrush( wxBrush( fillCol ) );
+                gc->SetPen( wxPen( edgeCol, 1.0 ) );
+                if( isRadio )
+                    gc->DrawEllipse( bx + 0.5, by + 0.5, bs - 1.0, bs - 1.0 );
+                else
+                    gc->DrawRoundedRectangle( bx + 0.5, by + 0.5, bs - 1.0, bs - 1.0, rad );
+            }
         }
+        gDc.SelectObject( wxNullBitmap );
+        cachedGlyph = &slot.bmp;
+    }
+
+    {
+        wxMemoryDC srcDc( const_cast<wxBitmap&>( *cachedGlyph ) );
+        ::BitBlt( memHdc, boxX - glyphPad, boxY - glyphPad, glyphDim, glyphDim,
+                  static_cast<HDC>( srcDc.GetHDC() ), 0, 0, SRCCOPY );
     }
 
     wchar_t textBuf[256]{};
@@ -2907,7 +3229,11 @@ void PaintAppleCheckRadio( HWND aHwnd, HDC aTargetDc, const AppleCtrlState* aSta
             ::SelectObject( memHdc, oldFont );
     }
 
-    ::BitBlt( aTargetDc, 0, 0, w, h, static_cast<HDC>( memDc.GetHDC() ), 0, 0, SRCCOPY );
+    ::BitBlt( aTargetDc, 0, 0, w, h, memHdc, 0, 0, SRCCOPY );
+    if( oldScratchBmp )
+    {
+        ::SelectObject( memHdc, oldScratchBmp );
+    }
 }
 
 LRESULT CALLBACK AppleCheckRadioSubclassProc( HWND      aHwnd,
@@ -3421,8 +3747,23 @@ LRESULT CALLBACK AppleTabControlSubclassProc( HWND      aHwnd,
             }
         }
     }
+    else if( aMsg == WM_SIZE )
+    {
+        const LRESULT lr = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
+        RECT stripRc{};
+        if( st && st->stripH > 0 && ::GetClientRect( aHwnd, &stripRc ) )
+        {
+            stripRc.bottom = std::min( stripRc.bottom, static_cast<LONG>( st->stripH + 4 ) );
+            ::InvalidateRect( aHwnd, &stripRc, FALSE );
+        }
+        else
+        {
+            ::InvalidateRect( aHwnd, nullptr, FALSE );
+        }
+        return lr;
+    }
     else if( aMsg == TCM_SETCURSEL || aMsg == TCM_INSERTITEMW || aMsg == TCM_DELETEITEM ||
-             aMsg == WM_LBUTTONDOWN || aMsg == WM_SIZE )
+             aMsg == WM_LBUTTONDOWN )
     {
         const LRESULT lr = ::DefSubclassProc( aHwnd, aMsg, aWParam, aLParam );
         ::InvalidateRect( aHwnd, nullptr, FALSE );

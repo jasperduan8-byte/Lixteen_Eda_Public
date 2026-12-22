@@ -622,9 +622,12 @@ void SCH_EDIT_FRAME::OnResizeHierarchyNavigator( wxSizeEvent& aEvent )
     CaptureHierarchyPaneSize();
 
     // Defer the second size capture
-    CallAfter( [this]()
+    wxWeakRef<SCH_EDIT_FRAME> selfRef( this );
+    CallAfter( [selfRef]()
                {
-                   CaptureHierarchyPaneSize();
+                   if( !selfRef || selfRef->IsBeingDeleted() || selfRef->m_isClosing )
+                       return;
+                   selfRef->CaptureHierarchyPaneSize();
                } );
 }
 
@@ -1024,7 +1027,7 @@ void SCH_EDIT_FRAME::SetSheetNumberAndCount()
 
 SCH_SCREEN* SCH_EDIT_FRAME::GetScreen() const
 {
-    return GetCurrentSheet().LastScreen();
+    return m_schematic ? GetCurrentSheet().LastScreen() : nullptr;
 }
 
 
@@ -1166,9 +1169,9 @@ bool SCH_EDIT_FRAME::canCloseWindow( wxCloseEvent& aEvent )
         return false;
     }
 
-    // We may have gotten multiple events; don't clean up twice
-    if( !Schematic().IsValid() )
-        return false;
+    // Standby or uninitialized schematic has no unsaved project edits; allow closing cleanly.
+    if( !m_schematic || !m_schematic->RootScreen() || !Schematic().IsValid() )
+        return true;
 
     if( aEvent.CanVeto() && IsContentModified() )
     {
@@ -1293,6 +1296,12 @@ void SCH_EDIT_FRAME::doCloseWindow()
     GetCurrentSheet().clear();
 
     Schematic().Reset();
+
+    // Unlink project synchronously while PROJECT and PROJECT_FILE are still live in
+    // SETTINGS_MANAGER (matching PCB_EDIT_FRAME::doCloseWindow), preventing ~SCHEMATIC()
+    // from touching an unloaded PROJECT* during deferred wxPendingDelete teardown.
+    if( m_schematic )
+        m_schematic->SetProject( nullptr );
 
     // Prevents any rogue events from continuing (i.e. search panel tries to redraw)
     Show( false );
@@ -1473,13 +1482,17 @@ void SCH_EDIT_FRAME::LoadProject()
     }
 
     // Since we know we're single-top here: trigger library reload
+    wxWeakRef<SCH_EDIT_FRAME> selfRef( this );
     CallAfter(
-            [&]()
+            [selfRef]()
             {
-                KIFACE *schface = Kiway().KiFACE( KIWAY::FACE_SCH );
-                schface->PreloadLibraries( &Kiway() );
+                if( !selfRef || selfRef->IsBeingDeleted() || selfRef->m_isClosing )
+                    return;
 
-                Pgm().PreloadDesignBlockLibraries( &Kiway() );
+                if( KIFACE* schface = selfRef->Kiway().KiFACE( KIWAY::FACE_SCH ) )
+                    schface->PreloadLibraries( &selfRef->Kiway() );
+
+                Pgm().PreloadDesignBlockLibraries( &selfRef->Kiway() );
             } );
 }
 
@@ -1488,15 +1501,22 @@ void SCH_EDIT_FRAME::ProjectChanged()
 {
     SCH_BASE_FRAME::ProjectChanged();
 
-    // Register schematic saver for autosave history
-    Kiway().LocalHistory().RegisterSaver( m_schematic,
-            [this]( const wxString& aProjectPath, std::vector<HISTORY_FILE_DATA>& aFileData )
-            {
-                m_schematic->SaveToHistory( aProjectPath, aFileData );
-            },
-            m_schematic->GetHistoryLifetimeToken() );
+    // Register schematic saver for autosave history only when a real project schematic is loaded
+    // (never register an empty standby placeholder SCHEMATIC during multi-project hot switching).
+    if( m_schematic && HasLoadedProjectDocument() )
+    {
+        Kiway().LocalHistory().RegisterSaver(
+                m_schematic,
+                [this]( const wxString& aProjectPath, std::vector<HISTORY_FILE_DATA>& aFileData )
+                {
+                    if( m_schematic && HasLoadedProjectDocument() )
+                        m_schematic->SaveToHistory( aProjectPath, aFileData );
+                },
+                m_schematic->GetHistoryLifetimeToken() );
+    }
 
-    m_designBlocksPane->ProjectChanged();
+    if( m_designBlocksPane )
+        m_designBlocksPane->ProjectChanged();
 }
 
 
@@ -2046,21 +2066,24 @@ void SCH_EDIT_FRAME::CommonSettingsChanged( int aFlags )
 
     SCH_SCREEN* screen = GetCurrentSheet().LastScreen();
 
-    for( SCH_ITEM* item : screen->Items() )
+    if( screen )
     {
-        item->ClearCaches();
-
-        if( item->Type() == SCH_LINE_T )
+        for( SCH_ITEM* item : screen->Items() )
         {
-            SCH_LINE* line = static_cast<SCH_LINE*>( item );
+            item->ClearCaches();
 
-            if( line->IsWire() || line->IsBus() )
-                UpdateHopOveredWires( line );
+            if( item->Type() == SCH_LINE_T )
+            {
+                SCH_LINE* line = static_cast<SCH_LINE*>( item );
+
+                if( line->IsWire() || line->IsBus() )
+                    UpdateHopOveredWires( line );
+            }
         }
-    }
 
-    for( const auto& [ libItemName, libSymbol ] : screen->GetLibSymbols() )
-        libSymbol->ClearCaches();
+        for( const auto& [ libItemName, libSymbol ] : screen->GetLibSymbols() )
+            libSymbol->ClearCaches();
+    }
 
     GetCanvas()->ForceRefresh();
 
@@ -2305,18 +2328,22 @@ void SCH_EDIT_FRAME::onSize( wxSizeEvent& aEvent )
         if( csz.x > 32 && csz.y > 32 )
         {
             Unbind( wxEVT_SIZE, &SCH_EDIT_FRAME::onSize, this );
+            wxWeakRef<SCH_EDIT_FRAME> selfRef( this );
             CallAfter(
-                    [this]()
+                    [selfRef]()
                     {
-                        if( IsBeingDeleted() || !GetToolManager() || !GetCanvas() )
-                            return;
-
-                        if( lixteen::wb::LixteenIsTargetBeaconActive( this ) )
+                        if( !selfRef || selfRef->IsBeingDeleted() || selfRef->m_isClosing
+                            || !selfRef->GetToolManager() || !selfRef->GetCanvas() )
                         {
-                            if( SCH_SCREEN* scr = GetScreen() )
+                            return;
+                        }
+
+                        if( lixteen::wb::LixteenIsTargetBeaconActive( selfRef.get() ) )
+                        {
+                            if( SCH_SCREEN* scr = selfRef->GetScreen() )
                             {
                                 scr->m_zoomInitialized = true;
-                                if( KIGFX::VIEW* view = GetCanvas()->GetView() )
+                                if( KIGFX::VIEW* view = selfRef->GetCanvas()->GetView() )
                                 {
                                     scr->m_LastZoomLevel = view->GetScale();
                                     scr->m_ScrollCenter  = view->GetCenter();
@@ -2325,15 +2352,18 @@ void SCH_EDIT_FRAME::onSize( wxSizeEvent& aEvent )
                             return;
                         }
 
-                        const wxSize finalSz = GetCanvas()->GetClientSize();
+                        if( !selfRef->HasLoadedProjectDocument() )
+                            return;
+
+                        const wxSize finalSz = selfRef->GetCanvas()->GetClientSize();
                         if( finalSz.x > 32 && finalSz.y > 32 )
                         {
-                            GetCanvas()->ResizeGal();
-                            GetToolManager()->RunAction( ACTIONS::zoomFitScreen );
-                            if( SCH_SCREEN* scr = GetScreen() )
+                            selfRef->GetCanvas()->ResizeGal();
+                            selfRef->GetToolManager()->RunAction( ACTIONS::zoomFitScreen );
+                            if( SCH_SCREEN* scr = selfRef->GetScreen() )
                             {
                                 scr->m_zoomInitialized = true;
-                                if( KIGFX::VIEW* view = GetCanvas()->GetView() )
+                                if( KIGFX::VIEW* view = selfRef->GetCanvas()->GetView() )
                                 {
                                     scr->m_LastZoomLevel = view->GetScale();
                                     scr->m_ScrollCenter  = view->GetCenter();
@@ -2542,18 +2572,26 @@ void SCH_EDIT_FRAME::onCloseSymbolDiffDialog( wxCommandEvent& aEvent )
     {
         if( aEvent.GetId() == wxID_APPLY )
         {
-            KIID symbolUUID = m_diffSymbolDialog->GetUserItemID();
+            KIID                      symbolUUID = m_diffSymbolDialog->GetUserItemID();
+            wxWeakRef<SCH_EDIT_FRAME> selfRef( this );
 
             CallAfter(
-                    [this, symbolUUID]()
+                    [selfRef, symbolUUID]()
                     {
-                        EDA_ITEM* item = ResolveItem( symbolUUID );
+                        if( !selfRef || selfRef->IsBeingDeleted() || selfRef->m_isClosing
+                            || !selfRef->m_toolManager )
+                        {
+                            return;
+                        }
+
+                        EDA_ITEM* item = selfRef->ResolveItem( symbolUUID );
 
                         if( SCH_SYMBOL* symbol = dynamic_cast<SCH_SYMBOL*>( item ) )
                         {
-                            m_toolManager->RunAction<EDA_ITEM*>( ACTIONS::selectItem, symbol );
+                            selfRef->m_toolManager->RunAction<EDA_ITEM*>( ACTIONS::selectItem, symbol );
 
-                            DIALOG_CHANGE_SYMBOLS dlg( this, symbol, DIALOG_CHANGE_SYMBOLS::MODE::UPDATE );
+                            DIALOG_CHANGE_SYMBOLS dlg( selfRef.get(), symbol,
+                                                       DIALOG_CHANGE_SYMBOLS::MODE::UPDATE );
                             dlg.ShowQuasiModal();
                         }
                     } );

@@ -171,24 +171,35 @@ private:
         const int    hdrH = FromDIP(34);
         m_headerRect      = wxRect(FromDIP(6), FromDIP(4), std::max(40, sz.GetWidth() - FromDIP(12)), hdrH);
 
-        wxClientDC dc(this);
-        dc.SetFont(LixteenMakeUiFont(wxFONTWEIGHT_SEMIBOLD, -0.6));
+        if (m_cachedItemWidths.size() != m_group->items.size() || m_cachedDpiY != GetDPI().y)
+        {
+            m_cachedDpiY = GetDPI().y;
+            m_cachedItemWidths.clear();
+            m_cachedItemWidths.reserve(m_group->items.size());
+            wxInfoDC dc(this);
+            dc.SetFont(LixteenMakeUiFont(wxFONTWEIGHT_SEMIBOLD, -0.6));
+            for (const CheckChipItem& item : m_group->items)
+            {
+                wxCoord tw = 0, th = 0;
+                dc.GetTextExtent(wxString::FromUTF8(item.label), &tw, &th);
+                m_cachedItemWidths.push_back(tw);
+            }
+        }
 
-        const int chipH   = FromDIP(28);
-        const int gapX    = FromDIP(7);
-        const int gapY    = FromDIP(7);
-        const int cbArea  = FromDIP(22);
-        const int chipPad = FromDIP(10);
+        const int chipH    = FromDIP(28);
+        const int gapX     = FromDIP(7);
+        const int gapY     = FromDIP(7);
+        const int cbArea   = FromDIP(22);
+        const int chipPad  = FromDIP(10);
         const int maxRight = std::max(padX + FromDIP(120), sz.GetWidth() - padX);
 
         int curX = padX;
         int curY = FromDIP(42);
 
-        for (const CheckChipItem& item : m_group->items)
+        for (size_t idx = 0; idx < m_group->items.size(); ++idx)
         {
-            wxCoord tw = 0, th = 0;
-            dc.GetTextExtent(wxString::FromUTF8(item.label), &tw, &th);
-            const int w = std::min(maxRight - padX, chipPad + cbArea + tw + chipPad);
+            const int tw = m_cachedItemWidths[idx];
+            const int w  = std::min(maxRight - padX, chipPad + cbArea + tw + chipPad);
             if (curX > padX && curX + w > maxRight)
             {
                 curX = padX;
@@ -198,8 +209,8 @@ private:
             curX += w + gapX;
         }
 
-        const int neededH = curY + chipH + FromDIP(12);
-        if (GetMinHeight() < neededH)
+        const int neededH = std::max(FromDIP(108), curY + chipH + FromDIP(12));
+        if (GetMinHeight() != neededH)
         {
             SetMinSize(wxSize(FromDIP(340), neededH));
         }
@@ -249,27 +260,8 @@ private:
                                  : (checkedCount > 0 ? 2 : 0);
         DrawSequoiaCheckbox(*gc, grpCbRect, triState, pal);
 
-        const wxFont titleFont = LixteenMakeUiFont(wxFONTWEIGHT_BOLD, -0.2);
-        dc.SetFont(titleFont);
-        dc.SetTextForeground(pal.textPrimary);
-        const wxString titleWx = wxString::FromUTF8(m_group->title);
-        wxCoord tw = 0, th = 0;
-        dc.GetTextExtent(titleWx, &tw, &th);
-        dc.DrawText(titleWx, grpCbRect.GetRight() + FromDIP(9), hdrMidY - th / 2);
-
-        const wxString cntWx = wxString::Format(wxS("%d/%d"), checkedCount, totalCount);
-        const wxFont cntFont = LixteenMakeUiFont(wxFONTWEIGHT_SEMIBOLD, -0.8);
-        dc.SetFont(cntFont);
-        dc.SetTextForeground(checkedCount > 0 ? pal.accentBlueSoftFg : pal.textSecondary);
-        wxCoord cw = 0, ch = 0;
-        dc.GetTextExtent(cntWx, &cw, &ch);
-        dc.DrawText(cntWx, sz.GetWidth() - FromDIP(14) - cw, hdrMidY - ch / 2);
-
-        // Sub-item pill chips
-        const wxFont chipFont = LixteenMakeUiFont(wxFONTWEIGHT_SEMIBOLD, -0.6);
-        dc.SetFont(chipFont);
+        // Sub-item pill chips (Pass 1: vector rounded pill shapes + checkboxes via GDI+)
         const int subCb = FromDIP(14);
-
         for (size_t i = 0; i < m_group->items.size() && i < m_chipRects.size(); ++i)
         {
             const CheckChipItem& item = m_group->items[i];
@@ -293,8 +285,39 @@ private:
 
             const wxRect cRect(rc.x + FromDIP(9), rc.y + (rc.height - subCb) / 2, subCb, subCb);
             DrawSequoiaCheckbox(*gc, cRect, item.checked ? 1 : 0, pal);
+        }
 
-            const wxString lbl = wxString::FromUTF8(item.label);
+        // Release GDI+ Graphics before ClearType GDI DrawText on physical-pixel wxMemoryDC.
+        gc.reset();
+
+        const wxFont titleFont =
+            LixteenScaleFontForMemoryDC(this, dc, LixteenMakeUiFont(wxFONTWEIGHT_BOLD, -0.2));
+        dc.SetFont(titleFont);
+        dc.SetTextForeground(pal.textPrimary);
+        const wxString titleWx = wxString::FromUTF8(m_group->title);
+        wxCoord tw = 0, th = 0;
+        dc.GetTextExtent(titleWx, &tw, &th);
+        dc.DrawText(titleWx, grpCbRect.GetRight() + FromDIP(9), hdrMidY - th / 2);
+
+        const wxString cntWx = wxString::Format(wxS("%d/%d"), checkedCount, totalCount);
+        const wxFont   cntFont =
+            LixteenScaleFontForMemoryDC(this, dc, LixteenMakeUiFont(wxFONTWEIGHT_SEMIBOLD, -0.8));
+        dc.SetFont(cntFont);
+        dc.SetTextForeground(checkedCount > 0 ? pal.accentBlueSoftFg : pal.textSecondary);
+        wxCoord cw = 0, ch = 0;
+        dc.GetTextExtent(cntWx, &cw, &ch);
+        dc.DrawText(cntWx, sz.GetWidth() - FromDIP(14) - cw, hdrMidY - ch / 2);
+
+        const wxFont chipFont =
+            LixteenScaleFontForMemoryDC(this, dc, LixteenMakeUiFont(wxFONTWEIGHT_SEMIBOLD, -0.6));
+        dc.SetFont(chipFont);
+
+        for (size_t i = 0; i < m_group->items.size() && i < m_chipRects.size(); ++i)
+        {
+            const CheckChipItem& item = m_group->items[i];
+            const wxRect&        rc   = m_chipRects[i];
+            const wxRect         cRect(rc.x + FromDIP(9), rc.y + (rc.height - subCb) / 2, subCb, subCb);
+            const wxString       lbl = wxString::FromUTF8(item.label);
             dc.SetTextForeground(item.checked ? pal.accentBlueSoftFg : pal.textSecondary);
             wxCoord lw = 0, lh = 0;
             dc.GetTextExtent(lbl, &lw, &lh);
@@ -374,6 +397,8 @@ private:
     std::function<void()> m_onChanged;
     wxRect                m_headerRect;
     std::vector<wxRect>   m_chipRects;
+    std::vector<int>      m_cachedItemWidths;
+    int                   m_cachedDpiY = 0;
     int                   m_hoverChip  = -1;
 };
 
@@ -604,16 +629,11 @@ LIXTEEN_CHECK_LAUNCHER_DIALOG::LIXTEEN_CHECK_LAUNCHER_DIALOG(wxWindow*          
     SetSizer(root);
     syncUiState();
 
-    const wxSize prefSz = FromDIP(isDrc ? wxSize(790, 560) : wxSize(760, 510));
-    SetMinSize(FromDIP(wxSize(700, 470)));
-    SetClientSize(prefSz);
-    Layout();
+    LixteenApplyUiFontToWindowTree(this);
+    SyncWindowSubtreeExplorerTheme(this, pal.dark);
+    FitAndClampDialogToDisplay(this, isDrc ? wxSize(790, 560) : wxSize(760, 510), wxSize(700, 470));
     for (auto* card : m_groupCards)
         card->RefreshCard();
-    Fit();
-    const wxSize curSz = GetSize();
-    SetSize(wxSize(std::max(curSz.GetWidth(), prefSz.GetWidth()),
-                   std::max(curSz.GetHeight(), prefSz.GetHeight())));
     CentreOnParent();
 }
 

@@ -48,8 +48,8 @@ lixteen::ai::DesignEvidenceSnapshot LixteenAgentToolHandlers::CollectDesignEvide
     }
 
     const std::string   projFile = SafeUtf8(self.m_managerFrame->GetProjectFileName());
-    KIWAY_PLAYER*       schP     = self.m_managerFrame->Kiway().Player(FRAME_SCH, false);
-    KIWAY_PLAYER*       pcbP     = self.m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false);
+    KIWAY_PLAYER*       schP     = self.LoadedPlayer(FRAME_SCH);
+    KIWAY_PLAYER*       pcbP     = self.LoadedPlayer(FRAME_PCB_EDITOR);
     const bool          schOpen  = (schP != nullptr);
     const bool          pcbOpen  = (pcbP != nullptr);
     const bool          schMod   = schP ? schP->IsContentModified() : false;
@@ -122,8 +122,8 @@ lixteen::ai::DesignEvidenceSnapshot LixteenAgentToolHandlers::CollectDesignEvide
         }
     }
 
-    KIWAY_PLAYER* schPAfter = self.m_managerFrame->Kiway().Player(FRAME_SCH, false);
-    KIWAY_PLAYER* pcbPAfter = self.m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false);
+    KIWAY_PLAYER* schPAfter = self.LoadedPlayer(FRAME_SCH);
+    KIWAY_PLAYER* pcbPAfter = self.LoadedPlayer(FRAME_PCB_EDITOR);
     s_cache.host              = &self;
     s_cache.epoch             = curEpoch;
     s_cache.project_file      = projFile;
@@ -170,8 +170,8 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleProjectGetState(
     {
         return {false, R"({"ok":false,"error":"manager frame missing"})", "框架无效"};
     }
-    KIWAY_PLAYER* schP = self.m_managerFrame->Kiway().Player(FRAME_SCH, false);
-    KIWAY_PLAYER* pcbP = self.m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false);
+    KIWAY_PLAYER* schP = self.LoadedPlayer(FRAME_SCH);
+    KIWAY_PLAYER* pcbP = self.LoadedPlayer(FRAME_PCB_EDITOR);
     const auto    ercC = self.m_messagesBoard.Counts(lixteen::workbench::DiagnosticSource::Erc);
     const auto    drcC = self.m_messagesBoard.Counts(lixteen::workbench::DiagnosticSource::Drc);
     const auto    impC = self.m_messagesBoard.Counts(lixteen::workbench::DiagnosticSource::Import);
@@ -260,6 +260,26 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleProjectCreateOrO
     };
 
     self.m_managerFrame->SuppressOpenSavedWindows();
+    self.m_activeAgentBatch.reset();
+    self.m_completedAgentBatches.clear();
+
+    if (action == "open" && keepWorkspace && self.m_managerFrame->IsProjectActive())
+    {
+        const bool switchedOk = self.SwitchToWorkspaceProject(projPath, true);
+        self.SyncWorkbenchTitle();
+        if (self.m_agentPane)
+        {
+            self.m_agentPane->RefreshPaneState();
+        }
+        return {
+            switchedOk && self.m_managerFrame->IsProjectActive(),
+            nlohmann::json({{"ok", switchedOk && self.m_managerFrame->IsProjectActive()},
+                            {"project_path", pathU8}})
+                .dump(),
+            "已打开工程",
+        };
+    }
+
     if (keepWorkspace)
     {
         self.SnapshotActiveWorkspaceProject();
@@ -270,17 +290,26 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleProjectCreateOrO
         if (!keepWorkspace)
         {
             self.m_suppressAutoActivateOnClose = true;
+            self.ClearAllParkedHotDocuments();
         }
         if (self.m_managerFrame->IsProjectActive())
         {
             if (PgmOrNull())
             {
+                Pgm().CancelPreloadDesignBlockLibraries(true);
                 Pgm().GetLibraryManager().AbortAsyncLoads();
             }
-            self.m_managerFrame->Kiway().PlayersClose(true);
-            wxYield();
+            if (!keepWorkspace)
+            {
+                for (FRAME_T ft : {FRAME_PCB_EDITOR, FRAME_SCH})
+                {
+                    if (KIWAY_PLAYER* pl = self.m_managerFrame->Kiway().Player(ft, false))
+                    {
+                        pl->LixteenEnterEmptyStandby();
+                    }
+                }
+            }
             self.m_managerFrame->CloseProject(false);
-            wxYield();
         }
         self.m_suppressAutoActivateOnClose = false;
 
@@ -289,9 +318,6 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleProjectCreateOrO
             self.m_workspaceProjects.clear();
             self.m_activeWorkspaceIdx = -1;
         }
-
-        self.m_activeAgentBatch.reset();
-        self.m_completedAgentBatches.clear();
 
         if (action == "create")
         {
@@ -356,7 +382,7 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleProjectSaveAll(
     }
     bool schSaved = true;
     bool pcbSaved = true;
-    if (self.m_managerFrame->Kiway().Player(FRAME_SCH, false))
+    if (self.LoadedPlayer(FRAME_SCH))
     {
         lixteen::agent::SchMutationCommand cmd;
         cmd.action = "save";
@@ -365,7 +391,7 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleProjectSaveAll(
         lixteen::agent::EditorMutationReply reply;
         schSaved = lixteen::agent::ParseEditorMutationReplyJson(payload, reply) && reply.ok;
     }
-    if (self.m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+    if (self.LoadedPlayer(FRAME_PCB_EDITOR))
     {
         lixteen::agent::PcbMutationCommand cmd;
         cmd.action = "save";
@@ -374,6 +400,42 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleProjectSaveAll(
         lixteen::agent::EditorMutationReply reply;
         pcbSaved = lixteen::agent::ParseEditorMutationReplyJson(payload, reply) && reply.ok;
     }
+
+    // Also commit any staged modified counterpart documents (e.g. parked dirty PCB while viewing Schematic)
+    // belonging to the active project so saving the project leaves zero stale staged snapshots on close.
+    self.pruneStaleStagedDocs();
+    if (!self.m_stagedModifiedDocs.empty())
+    {
+        const std::string activeProjKey =
+            NormalizeWorkspacePathKey(std::filesystem::path(self.m_managerFrame->GetProjectFileName().wc_str()));
+        std::vector<LixteenStagedModifiedDoc> remaining;
+        remaining.reserve(self.m_stagedModifiedDocs.size());
+        for (const auto& st : self.m_stagedModifiedDocs)
+        {
+            if (!activeProjKey.empty() && NormalizeWorkspacePathKey(st.project_file) == activeProjKey)
+            {
+                if (self.commitStagedDocToRealPath(st))
+                {
+                    LixteenClearSessionStageRedirect(PathToWx(st.real_path), true);
+                    self.RefreshParkedHotDocAfterDiskCommit(st.project_file, st.frame_type);
+                }
+                else
+                {
+                    if (st.frame_type == FRAME_PCB_EDITOR)
+                        pcbSaved = false;
+                    else
+                        schSaved = false;
+                    remaining.push_back(st);
+                }
+            }
+            else
+            {
+                remaining.push_back(st);
+            }
+        }
+        self.m_stagedModifiedDocs = std::move(remaining);
+    }
+
     self.SyncAllPlayerTitles();
     return {
         schSaved && pcbSaved,

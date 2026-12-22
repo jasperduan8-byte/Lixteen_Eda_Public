@@ -1732,29 +1732,10 @@ void LIXTEEN_CONTEXT_TOOLBAR::SyncChromeState(bool aDeferLayout)
         if (topBarNeedsLayout && m_topBarPanel)
         {
             m_topBarPanel->Layout();
-            const wxRect newDocRect = (m_docNavTray && m_docNavTray->IsShown())
-                                          ? m_docNavTray->GetRect()
-                                          : wxRect();
-            const wxRect newCtxRect = (m_contextContainer && m_contextContainer->IsShown())
-                                          ? m_contextContainer->GetRect()
-                                          : wxRect();
-            const wxRect newEngRect = (m_engActionTray && m_engActionTray->IsShown())
-                                          ? m_engActionTray->GetRect()
-                                          : wxRect();
-            wxRect dirty;
-            for (const wxRect& r : {oldDocRect, newDocRect, oldCtxRect, newCtxRect, newEngRect})
-            {
-                if (!r.IsEmpty())
-                {
-                    dirty = dirty.IsEmpty() ? r : dirty.Union(r);
-                }
-            }
-            if (!dirty.IsEmpty())
-            {
-                dirty.Inflate(FromDIP(6), FromDIP(2));
-                m_topBarPanel->RefreshRect(dirty, false);
-            }
-            if (m_pendingTopBarLayout && m_contextContainer && m_contextContainer->IsShown())
+            // Repaint the full 38px top bar surface whenever horizontal button trays shift so
+            // standalone controls (e.g. "筛选 ▾") can NEVER leave a ghost duplicate image behind.
+            m_topBarPanel->Refresh(true);
+            if (m_contextContainer && m_contextContainer->IsShown())
             {
                 m_contextContainer->Refresh(false);
             }

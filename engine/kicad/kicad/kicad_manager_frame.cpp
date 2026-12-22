@@ -39,7 +39,11 @@
 #include <dialogs/panel_kicad_launcher.h>
 #include <dialogs/panel_jobset.h>
 #include <dialogs/dialog_edit_cfg.h>
+#include <dialog_shim.h>
+#include <wx/weakref.h>
+#include <libraries/library_manager.h>
 #include <local_history.h>
+#include <lixteen_load_status_bridge.h>
 #include <widgets/wx_progress_reporters.h>
 #include <wx/msgdlg.h>
 #include <eda_base_frame.h>
@@ -1078,10 +1082,72 @@ void KICAD_MANAGER_FRAME::DoWithAcceptedFiles()
 
 bool KICAD_MANAGER_FRAME::canCloseWindow( wxCloseEvent& aEvent )
 {
+    // If one or more nested modal or quasi-modal wxDialogs are currently running their own event
+    // loops on the stack (e.g. Settings Center or AI notice when WM_CLOSE arrives via taskbar/IPC),
+    // unwind ONLY the single innermost modal loop and re-post WM_CLOSE to the OS message queue
+    // (NOT CallAfter, because wxEventLoopManual::DoRunLoop drains ProcessPendingEvents() BEFORE
+    // checking m_shouldExit, whereas PostMessageW(WM_CLOSE) only dispatches in the outer loop
+    // AFTER ShowModal() has completely returned and unwound its C++ stack frame).
+    static bool  s_unwindingNestedModalForClose = false;
+    DIALOG_SHIM* innermostQuasi                 = nullptr;
+    wxDialog*    innermostModal                 = nullptr;
+    for( wxWindowList::compatibility_iterator node = wxTopLevelWindows.GetLast(); node;
+         node = node->GetPrevious() )
+    {
+        wxWindow* tlw = node->GetData();
+        if( !tlw || tlw == this || tlw->IsBeingDeleted() )
+            continue;
+
+        if( DIALOG_SHIM* shim = dynamic_cast<DIALOG_SHIM*>( tlw ); shim && shim->IsQuasiModal() )
+        {
+            innermostQuasi = shim;
+            break;
+        }
+        if( wxDialog* dlg = dynamic_cast<wxDialog*>( tlw ); dlg && dlg->IsModal() )
+        {
+            innermostModal = dlg;
+            break;
+        }
+    }
+    if( innermostQuasi || innermostModal )
+    {
+        s_unwindingNestedModalForClose = true;
+        if( m_lixteenHost )
+            m_lixteenHost->SetAppClosing( true );
+
+        if( innermostQuasi )
+            innermostQuasi->EndQuasiModal( wxID_CANCEL );
+        else if( innermostModal )
+            innermostModal->EndModal( wxID_CANCEL );
+
+#ifdef __WXMSW__
+        if( HWND hwnd = static_cast<HWND>( GetHWND() ) )
+            ::PostMessageW( hwnd, WM_CLOSE, 0, 0 );
+#else
+        const bool forceClose = !aEvent.CanVeto();
+        wxWeakRef<KICAD_MANAGER_FRAME> selfRef( this );
+        CallAfter(
+                [selfRef, forceClose]()
+                {
+                    if( selfRef && !selfRef->IsBeingDeleted() && !selfRef->m_isClosing )
+                        selfRef->Close( forceClose );
+                } );
+#endif
+        return false;
+    }
+
+    if( s_unwindingNestedModalForClose )
+    {
+        s_unwindingNestedModalForClose = false;
+        if( m_lixteenHost && !m_lixteenHost->IsPendingUpdateRestart() )
+            m_lixteenHost->SetAppClosing( false );
+    }
+
     if( m_lixteenHost && m_lixteenHost->IsPendingUpdateRestart() )
     {
         m_lixteenHost->SetAppClosing( true );
         m_lixteenHost->SaveResumeSessionSnapshot( false, true );
+        m_lixteenHost->ClearAllParkedHotDocuments();
         Kiway().PlayersClose( true );
         aEvent.StopPropagation();
         return true;
@@ -1272,6 +1338,11 @@ bool KICAD_MANAGER_FRAME::CloseProject( bool aSave )
     const bool appClosing  = m_isClosing || Pgm().m_Quitting
                              || ( m_lixteenHost && m_lixteenHost->IsAppClosing() );
 
+    // Quiesce background Git workers, timers, and file watchers on the project tree BEFORE
+    // touching editor frames or unloading PROJECT, preventing concurrent off-thread Prj() access.
+    if( m_projectTreePane )
+        m_projectTreePane->PrepareForProjectSwitch();
+
     // Under Lixteen workbench, never show save prompts during project switch or single-project close;
     // silently stage dirty editors into private session storage so the user can switch seamlessly
     // and decide save/discard once in the unified exit dialog when closing the software.
@@ -1280,19 +1351,73 @@ bool KICAD_MANAGER_FRAME::CloseProject( bool aSave )
         m_lixteenHost->StageActiveProjectModifiedDocuments();
     }
 
-    if( !Kiway().PlayersClose( false ) )
-        return false;
-
     const wxString closedProjectFile = m_active_project ? Prj().GetProjectFullName() : wxString();
 
-    // Abort any in-progress background load, since the threads depend on the project not changing.
-    // Pass doLoad=false so closing never cold-loads an unused KIFACE DLL just to cancel preload,
-    // and guard against null if the KIFACE was never loaded.
+    if( appClosing && m_lixteenHost )
+    {
+        // Release all cross-KIFACE parked document bundles BEFORE PlayersClose / OnKiwayEnd.
+        m_lixteenHost->ClearAllParkedHotDocuments();
+    }
+
+    const bool keepReusableEditorsAlive =
+            ( m_lixteenHost != nullptr && !appClosing
+              && ( isSwitching || m_lixteenHost->WorkspaceProjects().size() >= 2 ) );
+
+    if( keepReusableEditorsAlive )
+    {
+        for( FRAME_T transientFt : { FRAME_SIMULATOR, FRAME_CVPCB, FRAME_CVPCB_DISPLAY } )
+        {
+            if( Kiway().Player( transientFt, false ) )
+                Kiway().PlayerClose( transientFt, true );
+        }
+
+        if( isSwitching )
+        {
+            m_lixteenHost->ParkActiveProjectDocumentsForSwitch();
+        }
+        else
+        {
+            if( !closedProjectFile.IsEmpty() )
+            {
+                m_lixteenHost->EvictParkedHotDocumentsForProject(
+                        std::filesystem::path( closedProjectFile.wc_str() ) );
+            }
+            for( FRAME_T reusableFt : { FRAME_PCB_EDITOR, FRAME_SCH } )
+            {
+                if( KIWAY_PLAYER* pl = Kiway().Player( reusableFt, false ) )
+                    pl->LixteenEnterEmptyStandby();
+            }
+        }
+    }
+    else
+    {
+        if( m_lixteenHost )
+        {
+            if( appClosing )
+            {
+                m_lixteenHost->ClearAllParkedHotDocuments();
+            }
+            else if( !closedProjectFile.IsEmpty() )
+            {
+                m_lixteenHost->EvictParkedHotDocumentsForProject(
+                        std::filesystem::path( closedProjectFile.wc_str() ) );
+            }
+        }
+        if( !Kiway().PlayersClose( false ) )
+            return false;
+    }
+
+    // Abort and synchronously join any in-progress background preload workers, since they touch
+    // adapters owned by the outgoing PROJECT. Pass doLoad=false so closing never cold-loads an
+    // unused KIFACE DLL just to cancel preload.
     if( KIFACE* schface = Kiway().KiFACE( KIWAY::FACE_SCH, false ) )
-        schface->CancelPreload();
+        schface->CancelPreload( true );
 
     if( KIFACE* pcbface = Kiway().KiFACE( KIWAY::FACE_PCB, false ) )
-        pcbface->CancelPreload();
+        pcbface->CancelPreload( true );
+
+    Pgm().CancelPreloadDesignBlockLibraries( true );
+    Pgm().GetLibraryManager().AbortAsyncLoads();
 
     // Save the project file for the currently loaded project.
     if( m_active_project )
@@ -1345,6 +1470,12 @@ bool KICAD_MANAGER_FRAME::CloseProject( bool aSave )
                     // Never flash a stray modal progress dialog over an already-hidden exiting frame.
                     Kiway().LocalHistory().EnforceSizeLimit( Prj().GetProjectPath(), (size_t) limit, nullptr );
                 }
+                else if( LixteenHasBottomLoadStatusSink() )
+                {
+                    LIXTEEN_BOTTOM_PROGRESS_REPORTER reporter(
+                            this, wxString::FromUTF8( "历史快照" ), 3, false, false );
+                    Kiway().LocalHistory().EnforceSizeLimit( Prj().GetProjectPath(), (size_t) limit, &reporter );
+                }
                 else
                 {
                     WX_PROGRESS_REPORTER reporter( this, _( "Local History" ), 3, PR_NO_ABORT );
@@ -1369,7 +1500,7 @@ bool KICAD_MANAGER_FRAME::CloseProject( bool aSave )
 
         if( PANEL_NOTEBOOK_BASE* panel = dynamic_cast<PANEL_NOTEBOOK_BASE*>( page ) )
         {
-            if( panel->GetProjectTied() )
+            if( panel->GetProjectTied() && dynamic_cast<PANEL_JOBSET*>( page ) != nullptr )
                 m_notebook->DeletePage( i );
         }
     }
@@ -1424,7 +1555,8 @@ void KICAD_MANAGER_FRAME::OpenJobsFile( const wxFileName& aFileName, bool aCreat
         PANEL_JOBSET* jobPanel = new PANEL_JOBSET( m_notebook, this, std::move( jobsFile ) );
         jobPanel->SetProjectTied( true );
         jobPanel->SetClosable( true );
-        m_notebook->AddPage( jobPanel, aFileName.GetFullName(), true );
+        const bool selectJobTab = !( m_lixteenHost && m_lixteenHost->IsProjectSwitchInProgress() );
+        m_notebook->AddPage( jobPanel, aFileName.GetFullName(), selectJobTab );
         HideTabsIfNeeded();
 
         if( aResaveProjectPreferences )
@@ -1556,10 +1688,13 @@ bool KICAD_MANAGER_FRAME::LoadProject( const wxFileName& aProjectFileName )
         }
     }
 
-    // Save history & window state to disk now.  Don't wait around for a crash.
-    KICAD_SETTINGS* settings = kicadSettings();
-    SaveSettings( settings );
-    settings->SaveToFile( Pgm().GetSettingsManager().GetPathForSettingsFile( settings ) );
+    // Save history & window state to disk now (defer during hot Lixteen project switches to avoid blocking switch latency).
+    if( !wasOuterProjectSwitch )
+    {
+        KICAD_SETTINGS* settings = kicadSettings();
+        SaveSettings( settings );
+        settings->SaveToFile( Pgm().GetSettingsManager().GetPathForSettingsFile( settings ) );
+    }
 
     if( m_lixteenHost )
     {
@@ -1569,7 +1704,8 @@ bool KICAD_MANAGER_FRAME::LoadProject( const wxFileName& aProjectFileName )
     }
 
     m_projectTreePane->ReCreateTreePrj();
-    m_historyPane->RefreshHistory( Prj().GetProjectPath() );
+    if( !m_lixteenHost || HistoryPanelShown() )
+        m_historyPane->RefreshHistory( Prj().GetProjectPath() );
 
     for( const wxString& jobset : Prj().GetLocalSettings().m_OpenJobSets )
     {
@@ -1582,10 +1718,11 @@ bool KICAD_MANAGER_FRAME::LoadProject( const wxFileName& aProjectFileName )
 
     // Always start with the apps page (skip during outer Lixteen project switch to avoid Welcome flash)
     if( !wasOuterProjectSwitch )
+    {
         m_notebook->SetSelection( 0 );
-
-    if( m_lixteenHost )
-        m_lixteenHost->FlushUiBeforeBlockingLoad();
+        if( m_lixteenHost )
+            m_lixteenHost->FlushUiBeforeBlockingLoad();
+    }
 
     // Rebuild the list of watched paths.
     // however this is possible only when the main loop event handler is running,
@@ -1596,13 +1733,15 @@ bool KICAD_MANAGER_FRAME::LoadProject( const wxFileName& aProjectFileName )
 
     PrintPrjInfo();
 
-    KIPLATFORM::APP::RegisterApplicationRestart( aProjectFileName.GetFullPath() );
+    if( !wasOuterProjectSwitch )
+    {
+        KIPLATFORM::APP::RegisterApplicationRestart( aProjectFileName.GetFullPath() );
+        KIPLATFORM::ENV::AddToRecentDocs( aProjectFileName.GetFullPath() );
+    }
     // Scheme L1: opening an existing project mounts it cleanly in the Project Tree without
     // eagerly auto-opening all schematics or the PCB editor.
     m_lixteenAutoOpenNewProject = false;
     m_openSavedWindows          = ( m_lixteenHost == nullptr );
-
-    KIPLATFORM::ENV::AddToRecentDocs( aProjectFileName.GetFullPath() );
 
     // Now that we have a new project, trigger a library preload, which will load in any
     // project-specific symbol and footprint libraries into the manager

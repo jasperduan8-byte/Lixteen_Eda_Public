@@ -7,8 +7,11 @@
 #include "kicad_wb/lixteen_quick_grid_dialog.h"
 #include "kicad_wb/lixteen_settings_center_dialog.h"
 #include "kicad_wb/lixteen_webview_shared.h"
+#include <lixteen_load_status_bridge.h>
 #include <lixteen_vector_icons.h>
+#include <dialog_shim.h>
 #include <wx/dcbuffer.h>
+#include <wx/dcclient.h>
 #include <wx/eventfilter.h>
 #include <wx/graphics.h>
 #include <wx/popupwin.h>
@@ -20,6 +23,55 @@ namespace
 {
 
 LIXTEEN_WORKBENCH_HOST* g_activeHostForLibraryBridge = nullptr;
+
+class LixteenFloatingBottomLoadPill final : public wxPanel
+{
+public:
+    explicit LixteenFloatingBottomLoadPill(wxWindow* aParent)
+        : wxPanel(aParent, wxID_ANY, wxDefaultPosition, wxSize(1, 1), wxNO_BORDER)
+    {
+        SetName(wxS("LixteenSkipTheme"));
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        Hide();
+        Bind(wxEVT_PAINT, &LixteenFloatingBottomLoadPill::onPaint, this);
+        Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
+    }
+
+    void SetSnapshotAndBounds(const LIXTEEN_BOTTOM_LOAD_SNAPSHOT& aSnap, const wxRect& aBounds)
+    {
+        m_snap = aSnap;
+        if (GetRect() != aBounds)
+            SetSize(aBounds);
+        if (!IsShown())
+            Show(true);
+        Raise();
+        Refresh(false);
+#ifdef __WXMSW__
+        if (HWND hwnd = static_cast<HWND>(GetHWND()))
+        {
+            ::SetWindowPos(hwnd, HWND_TOP, aBounds.x, aBounds.y, aBounds.width, aBounds.height,
+                           SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            ::UpdateWindow(hwnd);
+        }
+#endif
+    }
+
+private:
+    void onPaint(wxPaintEvent&)
+    {
+        wxAutoBufferedPaintDC dc(this);
+        const wxSize sz = GetClientSize();
+        if (sz.x <= 0 || sz.y <= 0)
+            return;
+        const lixteen::wb::MacThemePalette pal =
+            lixteen::wb::GetMacPalette(LixteenGetActiveThemeMode());
+        dc.SetBackground(wxBrush(pal.subBarBg));
+        dc.Clear();
+        lixteen::wb::DrawSequoiaBottomLoadPill(this, dc, wxRect(0, 0, sz.x, sz.y), m_snap);
+    }
+
+    LIXTEEN_BOTTOM_LOAD_SNAPSHOT m_snap;
+};
 
 // Shows the per-read approval prompt for AI-initiated local file access (main thread only).
 lixteen::ai::LocalReferenceReadDecision PromptLocalReferenceReadApproval(
@@ -161,7 +213,11 @@ LIXTEEN_EDITOR_TAB_PANEL::LIXTEEN_EDITOR_TAB_PANEL(wxWindow* aParent,
         m_frameType(aFrameType),
         m_host(aHost)
 {
-    SetProjectTied(true);
+    // LIXTEEN_EDITOR_TAB_PANEL is managed exclusively by LIXTEEN_WORKBENCH_HOST (reused in place
+    // across multi-project switches and removed via UnembedPlayer after unparenting the KIWAY_PLAYER
+    // HWND). Never mark it ProjectTied, otherwise KICAD_MANAGER_FRAME::CloseProject() deletes the
+    // tab container out from under the live reparented SCH_EDIT_FRAME / PCB_EDIT_FRAME!
+    SetProjectTied(false);
     SetClosable(true);
     m_linkBar  = new lixteen::wb::LIXTEEN_CANVAS_LINK_BAR(this, aHost);
     m_toolDock = new LIXTEEN_CANVAS_TOOL_DOCK(this, aFrameType, aHost);
@@ -188,6 +244,24 @@ LIXTEEN_EDITOR_TAB_PANEL::~LIXTEEN_EDITOR_TAB_PANEL()
 {
     Unbind(wxEVT_SIZE, &LIXTEEN_EDITOR_TAB_PANEL::onSize, this);
     Unbind(wxEVT_SHOW, &LIXTEEN_EDITOR_TAB_PANEL::onShow, this);
+#ifdef __WXMSW__
+    if (m_player)
+    {
+        HWND playerHwnd = static_cast<HWND>(m_player->GetHWND());
+        HWND selfHwnd   = static_cast<HWND>(GetHandle());
+        if (playerHwnd && ::IsWindow(playerHwnd) &&
+            (!selfHwnd || ::GetParent(playerHwnd) == selfHwnd))
+        {
+            ::ShowWindow(playerHwnd, SW_HIDE);
+            LONG_PTR style = ::GetWindowLongPtrW(playerHwnd, GWL_STYLE);
+            style &= ~WS_CHILD;
+            style |= WS_POPUP;
+            ::SetWindowLongPtrW(playerHwnd, GWL_STYLE, style);
+            ::SetParent(playerHwnd, nullptr);
+        }
+    }
+#endif
+    m_player = nullptr;
 }
 
 void LIXTEEN_EDITOR_TAB_PANEL::DetachHost()
@@ -536,6 +610,22 @@ LIXTEEN_WORKBENCH_HOST::LIXTEEN_WORKBENCH_HOST(KICAD_MANAGER_FRAME* aManagerFram
     LixteenRegisterFpPadstackDialog(&lixteen::wb::ShowLixteenFpPadstackDialog);
     LixteenRegisterSymBatchExcelDialog(&lixteen::wb::ShowLixteenSymBatchExcelDialog);
 
+    m_loadStatusClearTimer = std::make_unique<wxTimer>();
+    m_loadStatusClearTimer->Bind(wxEVT_TIMER, [](wxTimerEvent&) {
+        if (LixteenGetBottomLoadStatusSnapshot().phase == LIXTEEN_BOTTOM_LOAD_PHASE::Ready)
+        {
+            LixteenClearBottomLoadStatus();
+        }
+    });
+    std::weak_ptr<std::atomic<bool>> loadAliveWeak = m_aliveFlag;
+    LixteenRegisterBottomLoadStatusSink(
+        [this, loadAliveWeak](const LIXTEEN_BOTTOM_LOAD_SNAPSHOT& aSnap) {
+            const auto alive = loadAliveWeak.lock();
+            if (!alive || !alive->load() || m_appClosing)
+                return;
+            handleBottomLoadStatusSnapshot(aSnap);
+        });
+
     // AI-initiated local file reads outside the reference list require user approval. The
     // callback may run on worker / MCP pipe threads: it marshals the prompt to the UI thread
     // and polls the host alive flag so shutdown never deadlocks on a pending prompt.
@@ -596,6 +686,21 @@ void LIXTEEN_WORKBENCH_HOST::PrepareForWindowDestroy()
 {
     m_appClosing                  = true;
     m_suppressAutoActivateOnClose = true;
+
+    LixteenRegisterBottomLoadStatusSink({});
+    if (m_loadStatusClearTimer)
+    {
+        m_loadStatusClearTimer->Stop();
+    }
+    if (wxWindow* loadPill = m_floatingLoadPill.get())
+    {
+        m_floatingLoadPill = nullptr;
+        loadPill->Hide();
+        loadPill->Destroy();
+    }
+
+    // Release all cross-KIFACE parked document bundles BEFORE any KIFACE DLL can unload.
+    ClearAllParkedHotDocuments();
 
     if (m_aliveFlag)
     {
@@ -679,6 +784,18 @@ void LIXTEEN_WORKBENCH_HOST::PrepareForWindowDestroy()
     {
         if (tlw && !tlw->IsBeingDeleted())
         {
+            if (DIALOG_SHIM* shim = dynamic_cast<DIALOG_SHIM*>(tlw); shim && shim->IsQuasiModal())
+            {
+                shim->EndQuasiModal(wxID_CANCEL);
+                continue;
+            }
+            if (wxDialog* dlg = dynamic_cast<wxDialog*>(tlw); dlg && dlg->IsModal())
+            {
+                // Modal wxDialogs are stack-allocated by ShowModal() callers; never push them onto
+                // wxPendingDelete via Destroy() (which would call free() on a stack address).
+                dlg->EndModal(wxID_CANCEL);
+                continue;
+            }
             tlw->Hide();
             tlw->Destroy();
         }
@@ -734,6 +851,7 @@ LIXTEEN_WORKBENCH_HOST::~LIXTEEN_WORKBENCH_HOST()
         m_periodicUpdateTimer->Stop();
         m_periodicUpdateTimer.reset();
     }
+    m_loadStatusClearTimer.reset();
     LixteenSetPendingUpdateBadge(nullptr, false);
     if (m_startupUpdateThread.joinable())
     {
@@ -1551,7 +1669,13 @@ void LIXTEEN_WORKBENCH_HOST::EmbedPlayer(KIWAY_PLAYER* aPlayer, FRAME_T aFrameTy
     m_notebook->SetTabCtrlHeight(0);
     StripNotebookBordersAndSyncTheme(m_notebook, m_uiPrefs.dark_ui);
     tab->SyncPlayerBounds();
-    syncNotebookPageVisibility();
+    // StripNotebookBordersAndSyncTheme + SyncPlayerBounds keep the newly embedded tab ready;
+    // never bounce back to Welcome or flash toolbar height while switching projects or viewing an active editor.
+    if (!IsProjectSwitchInProgress() &&
+        ActiveDocumentKind() == lixteen::workbench::DocumentKind::Welcome)
+    {
+        syncNotebookPageVisibility();
+    }
 
     if (APP_SETTINGS_BASE* cfg = aPlayer->config())
     {
@@ -1604,13 +1728,17 @@ void LIXTEEN_WORKBENCH_HOST::EmbedPlayer(KIWAY_PLAYER* aPlayer, FRAME_T aFrameTy
         }
     }
 
-    if (m_toolbar)
+    if (!IsProjectSwitchInProgress() &&
+        ActiveDocumentKind() == lixteen::workbench::DocumentKind::Welcome)
     {
-        m_toolbar->SetDocumentContext(ActiveDocumentKind());
-    }
-    if (m_managerFrame)
-    {
-        m_managerFrame->SyncMenuBarForDocumentKind(static_cast<int>(ActiveDocumentKind()));
+        if (m_toolbar)
+        {
+            m_toolbar->SetDocumentContext(ActiveDocumentKind());
+        }
+        if (m_managerFrame)
+        {
+            m_managerFrame->SyncMenuBarForDocumentKind(static_cast<int>(ActiveDocumentKind()));
+        }
     }
 
     SyncWorkbenchTitle();
@@ -1651,7 +1779,13 @@ void LIXTEEN_WORKBENCH_HOST::ActivatePlayer(KIWAY_PLAYER* aPlayer, FRAME_T aFram
             aPlayer->Show(false);
         }
         tab->Show(false);
+        // StripNotebookBordersAndSyncTheme + SyncPlayerBounds keep the newly embedded tab ready;
+    // never bounce back to Welcome or flash toolbar height while switching projects or viewing an active editor.
+    if (!IsProjectSwitchInProgress() &&
+        ActiveDocumentKind() == lixteen::workbench::DocumentKind::Welcome)
+    {
         syncNotebookPageVisibility();
+    }
         SyncWorkbenchTitle();
         return;
     }
@@ -1723,7 +1857,7 @@ void LIXTEEN_WORKBENCH_HOST::ActivatePlayer(KIWAY_PLAYER* aPlayer, FRAME_T aFram
             RecordOpenSchematicSheet(std::filesystem::path(fn.wc_str()));
         }
     }
-    else if (aPlayer && aFrameType == FRAME_PCB_EDITOR)
+    else if (aPlayer && aFrameType == FRAME_PCB_EDITOR && aPlayer->HasLoadedProjectDocument())
     {
         RecordOpenPcb();
     }
@@ -1898,7 +2032,8 @@ void LIXTEEN_WORKBENCH_HOST::UpdatePlayerTitle(KIWAY_PLAYER* aPlayer, FRAME_T aF
             RecordOpenSchematicSheet(std::filesystem::path(fn.wc_str()));
         }
     }
-    else if (aFrameType == FRAME_PCB_EDITOR)
+    else if (aFrameType == FRAME_PCB_EDITOR && m_suppressAutoActivateDepth == 0 &&
+             aPlayer->HasLoadedProjectDocument())
     {
         RecordOpenPcb();
     }
@@ -2255,6 +2390,8 @@ void LIXTEEN_WORKBENCH_HOST::activateNotebookPage(int aTargetIdx,
         }
         SyncWorkbenchTitle();
         refreshLinkBarChrome();
+        syncFloatingBottomLoadPill(LixteenGetBottomLoadStatusSnapshot(),
+                                   m_switchCurtainPanel.get() != nullptr);
         const auto t5 = std::chrono::steady_clock::now();
 
         if (m_tabSwitchProfile)
@@ -2370,12 +2507,116 @@ void LIXTEEN_WORKBENCH_HOST::activateNotebookPage(int aTargetIdx,
     }
 }
 
+void LIXTEEN_WORKBENCH_HOST::handleBottomLoadStatusSnapshot(
+    const LIXTEEN_BOTTOM_LOAD_SNAPSHOT& aSnap)
+{
+    if (m_loadStatusClearTimer)
+    {
+        if (aSnap.phase == LIXTEEN_BOTTOM_LOAD_PHASE::Ready)
+        {
+            m_loadStatusClearTimer->StartOnce(3200);
+        }
+        else
+        {
+            m_loadStatusClearTimer->Stop();
+        }
+    }
+
+    if (m_notebook)
+    {
+        for (size_t i = 0; i < m_notebook->GetPageCount(); ++i)
+        {
+            if (auto* tab = dynamic_cast<LIXTEEN_EDITOR_TAB_PANEL*>(m_notebook->GetPage(i)))
+            {
+                if (auto* strip = tab->GetBottomStrip())
+                {
+                    strip->OnLoadStatusSnapshot(aSnap);
+                }
+            }
+        }
+    }
+
+    syncFloatingBottomLoadPill(aSnap, m_switchCurtainPanel.get() != nullptr);
+}
+
+void LIXTEEN_WORKBENCH_HOST::syncFloatingBottomLoadPill(
+    const LIXTEEN_BOTTOM_LOAD_SNAPSHOT& aSnap,
+    bool                                aForceOverlay)
+{
+    const bool activePhase = (aSnap.phase == LIXTEEN_BOTTOM_LOAD_PHASE::Loading ||
+                              aSnap.phase == LIXTEEN_BOTTOM_LOAD_PHASE::Ready);
+    bool anyBottomStripVisible = false;
+    if (!aForceOverlay && activePhase && m_notebook)
+    {
+        for (size_t i = 0; i < m_notebook->GetPageCount(); ++i)
+        {
+            if (auto* tab = dynamic_cast<LIXTEEN_EDITOR_TAB_PANEL*>(m_notebook->GetPage(i)))
+            {
+                if (auto* strip = tab->GetBottomStrip(); strip && strip->IsShownOnScreen())
+                {
+                    anyBottomStripVisible = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (!activePhase || anyBottomStripVisible || !m_notebook || !m_notebook->GetParent() ||
+        m_appClosing || !m_managerFrame || m_managerFrame->IsBeingDeleted())
+    {
+        if (wxWindow* pill = m_floatingLoadPill.get(); pill && pill->IsShown())
+        {
+            pill->Show(false);
+        }
+        return;
+    }
+
+    wxWindow*    slotParent = m_notebook->GetParent();
+    const wxRect nbRect     = m_notebook->GetRect();
+    if (nbRect.width < 160 || nbRect.height < 60)
+    {
+        return;
+    }
+
+    auto* pill = static_cast<LixteenFloatingBottomLoadPill*>(m_floatingLoadPill.get());
+    if (!pill || pill->GetParent() != slotParent)
+    {
+        if (pill)
+        {
+            pill->Hide();
+            pill->Destroy();
+        }
+        pill               = new LixteenFloatingBottomLoadPill(slotParent);
+        m_floatingLoadPill = pill;
+    }
+
+    wxClientDC infoDc(pill);
+    const int  pillW  = lixteen::wb::MeasureSequoiaBottomLoadPillWidth(pill, infoDc, aSnap);
+    const int stripH = slotParent->FromDIP(LixteenScaleUiDip(38));
+    const int pillH  = slotParent->FromDIP(LixteenScaleUiDip(24));
+    const int btnY   = std::max(slotParent->FromDIP(4), (stripH - pillH - slotParent->FromDIP(2)) / 2);
+    if (pillW <= 0)
+    {
+        pill->Show(false);
+        return;
+    }
+
+    const wxRect pillRect(nbRect.x + slotParent->FromDIP(8),
+                          std::max(nbRect.y + slotParent->FromDIP(4),
+                                   nbRect.GetBottom() - stripH + btnY),
+                          std::min(pillW, std::max(80, nbRect.width - slotParent->FromDIP(16))),
+                          pillH);
+    pill->SetSnapshotAndBounds(aSnap, pillRect);
+}
+
 void LIXTEEN_WORKBENCH_HOST::OnManagerFrameResized()
 {
     if (!m_managerFrame || m_inTabSwitch)
     {
         return;
     }
+    syncFloatingBottomLoadPill(LixteenGetBottomLoadStatusSnapshot(),
+                               m_switchCurtainPanel.get() != nullptr);
 
     wxStatusBar* sb = m_managerFrame->GetStatusBar();
     if (!sb || !sb->IsShown())
@@ -2462,13 +2703,15 @@ void LIXTEEN_WORKBENCH_HOST::FlushUiBeforeBlockingLoad()
     }
 
     m_managerFrame->Layout();
-    m_managerFrame->Refresh(true);
+    m_managerFrame->Refresh(false);
     m_managerFrame->Update();
 #ifdef __WXMSW__
-    if (HWND hwnd = static_cast<HWND>(m_managerFrame->GetHWND()))
+    if (m_notebook)
     {
-        ::RedrawWindow(hwnd, nullptr, nullptr,
-                       RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+        if (HWND nbHwnd = static_cast<HWND>(m_notebook->GetHWND()))
+        {
+            ::RedrawWindow(nbHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+        }
     }
 #endif
 }
@@ -2643,6 +2886,25 @@ bool LIXTEEN_WORKBENCH_HOST::SwitchToDocumentKind(lixteen::workbench::DocumentKi
     return SwitchToOrOpenPlayer(targetType);
 }
 
+KIWAY_PLAYER* LIXTEEN_WORKBENCH_HOST::LoadedPlayer(FRAME_T aFrameType) const
+{
+    if (!m_managerFrame)
+    {
+        return nullptr;
+    }
+    KIWAY_PLAYER* pl = m_managerFrame->Kiway().Player(aFrameType, false);
+    if (!pl)
+    {
+        return nullptr;
+    }
+    if ((aFrameType == FRAME_SCH || aFrameType == FRAME_PCB_EDITOR) &&
+        !pl->HasLoadedProjectDocument())
+    {
+        return nullptr;
+    }
+    return pl;
+}
+
 bool LIXTEEN_WORKBENCH_HOST::SwitchToOrOpenPlayer(FRAME_T aFrameType)
 {
     if (aFrameType == FRAME_PCB_EDITOR &&
@@ -2655,7 +2917,7 @@ bool LIXTEEN_WORKBENCH_HOST::SwitchToOrOpenPlayer(FRAME_T aFrameType)
     // sheets (e.g. returning from PCB to schematic), land directly on the last opened sheet
     // instead of transiently loading and recording page 1.
     if (aFrameType == FRAME_SCH && m_managerFrame &&
-        !m_managerFrame->Kiway().Player(FRAME_SCH, false) &&
+        !LoadedPlayer(FRAME_SCH) &&
         m_suppressRecordOpenSheetDepth == 0)
     {
         const auto pendingIt = m_pendingCrossProbe.find(static_cast<int>(FRAME_SCH));
@@ -2690,11 +2952,22 @@ bool LIXTEEN_WORKBENCH_HOST::openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusT
         return false;
     }
 
-    if (KIWAY_PLAYER* existing = m_managerFrame->Kiway().Player(aFrameType, false))
+    if (KIWAY_PLAYER* loaded = LoadedPlayer(aFrameType))
     {
         if (aFocusTab)
         {
-            existing->Raise();
+            ActivatePlayer(loaded, aFrameType);
+            loaded->Raise();
+        }
+        return true;
+    }
+
+    KIWAY_PLAYER* standbyPlayer = m_managerFrame->Kiway().Player(aFrameType, false);
+    if (standbyPlayer && aFrameType != FRAME_SCH && aFrameType != FRAME_PCB_EDITOR)
+    {
+        if (aFocusTab)
+        {
+            standbyPlayer->Raise();
         }
         return true;
     }
@@ -2705,6 +2978,28 @@ bool LIXTEEN_WORKBENCH_HOST::openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusT
                      wxString::FromUTF8("Lixteen EDA"),
                      wxOK | wxICON_INFORMATION, m_managerFrame);
         return false;
+    }
+
+    // Fast path 1: Instant < 50 ms in-memory hot-cache restore if this project's document was parked!
+    const std::filesystem::path activeProjPath =
+        ActiveWorkspaceProject()
+            ? ActiveWorkspaceProject()->project_file
+            : std::filesystem::path(m_managerFrame->GetProjectFileName().wc_str());
+    if (!activeProjPath.empty() && (aFrameType == FRAME_SCH || aFrameType == FRAME_PCB_EDITOR))
+    {
+        std::filesystem::path desiredView;
+        if (aFrameType == FRAME_SCH)
+        {
+            if (const auto* active = ActiveWorkspaceProject();
+                active && !active->last_active_sch_file.empty())
+            {
+                desiredView = active->last_active_sch_file;
+            }
+        }
+        if (TryRestoreHotProjectDocument(aFrameType, activeProjPath, desiredView, aFocusTab))
+        {
+            return true;
+        }
     }
 
     TOOL_MANAGER* mgrToolMgr = m_managerFrame->GetToolManager();
@@ -2753,67 +3048,107 @@ bool LIXTEEN_WORKBENCH_HOST::openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusT
 
         if (aFrameType == FRAME_SCH)
         {
-            if (!wxFileExists(m_managerFrame->SchFileName()) &&
-                !wxFileExists(m_managerFrame->SchLegacyFileName()))
+            const wxString schFile = wxFileExists(m_managerFrame->SchFileName())
+                                         ? m_managerFrame->SchFileName()
+                                         : (wxFileExists(m_managerFrame->SchLegacyFileName())
+                                                ? m_managerFrame->SchLegacyFileName()
+                                                : wxString());
+            if (schFile.IsEmpty())
             {
                 return false;
             }
 
-            mgrToolMgr->RunAction(KICAD_MANAGER_ACTIONS::editSchematic);
+            if (standbyPlayer)
+            {
+                std::vector<wxString> files{schFile};
+                if (!standbyPlayer->OpenProjectFiles(files))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                mgrToolMgr->RunAction(KICAD_MANAGER_ACTIONS::editSchematic);
+            }
         }
         else if (aFrameType == FRAME_PCB_EDITOR)
         {
-            if (!wxFileExists(m_managerFrame->PcbFileName()) &&
-                !wxFileExists(m_managerFrame->PcbLegacyFileName()))
+            const wxString pcbFile = wxFileExists(m_managerFrame->PcbFileName())
+                                         ? m_managerFrame->PcbFileName()
+                                         : (wxFileExists(m_managerFrame->PcbLegacyFileName())
+                                                ? m_managerFrame->PcbLegacyFileName()
+                                                : wxString());
+            if (pcbFile.IsEmpty())
             {
                 return false;
             }
 
-            mgrToolMgr->RunAction(KICAD_MANAGER_ACTIONS::editPCB);
+            if (standbyPlayer)
+            {
+                std::vector<wxString> files{pcbFile};
+                if (!standbyPlayer->OpenProjectFiles(files))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                mgrToolMgr->RunAction(KICAD_MANAGER_ACTIONS::editPCB);
+            }
         }
         else
         {
             return false;
         }
 
-        created = m_managerFrame->Kiway().Player(aFrameType, false);
-        if (created && aFrameType == FRAME_SCH && created->HasLoadedProjectDocument())
+        created = LoadedPlayer(aFrameType);
+        if (created && aFrameType == FRAME_SCH)
         {
             std::string pCmd = std::string("LIXTEEN_SET_SCH_PAGE_PROTECT:") + (m_uiPrefs.sch_page_protect ? "1" : "0");
             m_managerFrame->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK, pCmd, m_managerFrame);
         }
-        if (created && aFocusTab)
+        if (created)
         {
-            created->Raise();
-            if (const auto it = m_pendingCrossProbe.find(static_cast<int>(aFrameType));
-                it != m_pendingCrossProbe.end() && !it->second.empty())
+            EnforceHotDocMemoryPolicy();
+            if (aFocusTab)
             {
-                // Keep a copy for a post-layout replay on cold open so GAL StartDrawing/Resize never drops zoom/beacon
-                std::vector<PendingCrossProbeMail> coldReplay = it->second;
-                flushDeferredCrossProbeMail(aFrameType, created);
-                if (!coldReplay.empty() && m_managerFrame)
+                ActivatePlayer(created, aFrameType);
+                created->Raise();
+                if (const auto it = m_pendingCrossProbe.find(static_cast<int>(aFrameType));
+                    it != m_pendingCrossProbe.end() && !it->second.empty())
                 {
-                    std::weak_ptr<std::atomic<bool>> aliveWeak = m_aliveFlag;
-                    m_managerFrame->CallAfter([this, aliveWeak, aFrameType, coldReplay = std::move(coldReplay)]() mutable
+                    // Keep a copy for a post-layout replay on cold open so GAL StartDrawing/Resize never drops zoom/beacon
+                    std::vector<PendingCrossProbeMail> coldReplay = it->second;
+                    flushDeferredCrossProbeMail(aFrameType, created);
+                    if (!coldReplay.empty() && m_managerFrame)
                     {
-                        const auto alive = aliveWeak.lock();
-                        if (!alive || !alive->load() || !m_managerFrame)
-                            return;
-                        KIWAY_PLAYER* pl = m_managerFrame->Kiway().Player(aFrameType, false);
-                        if (!pl || !pl->HasLoadedProjectDocument())
-                            return;
-                        struct BypassGuard
+                        std::weak_ptr<std::atomic<bool>> aliveWeak = m_aliveFlag;
+                        m_managerFrame->CallAfter([this, aliveWeak, aFrameType, coldReplay = std::move(coldReplay)]() mutable
                         {
-                            bool& flag;
-                            explicit BypassGuard(bool& f) : flag(f) { flag = true; }
-                            ~BypassGuard() { flag = false; }
-                        } guard(m_bypassCrossProbeIntercept);
-                        for (auto& pkt : coldReplay)
-                        {
-                            m_managerFrame->Kiway().ExpressMail(aFrameType, pkt.command, pkt.payload, m_managerFrame);
-                        }
-                    });
+                            const auto alive = aliveWeak.lock();
+                            if (!alive || !alive->load() || !m_managerFrame)
+                                return;
+                            KIWAY_PLAYER* pl = LoadedPlayer(aFrameType);
+                            if (!pl)
+                                return;
+                            struct BypassGuard
+                            {
+                                bool& flag;
+                                explicit BypassGuard(bool& f) : flag(f) { flag = true; }
+                                ~BypassGuard() { flag = false; }
+                            } guard(m_bypassCrossProbeIntercept);
+                            for (auto& pkt : coldReplay)
+                            {
+                                m_managerFrame->Kiway().ExpressMail(aFrameType, pkt.command, pkt.payload, m_managerFrame);
+                            }
+                        });
+                    }
                 }
+            }
+            else if (standbyPlayer)
+            {
+                // Keep hidden background-loaded editor tab title in sync without stealing focus
+                ActivatePlayer(created, aFrameType);
             }
         }
     }

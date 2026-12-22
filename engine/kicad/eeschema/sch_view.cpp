@@ -114,10 +114,15 @@ void SCH_VIEW::DisplaySheet( const SCH_SCREEN *aScreen )
     for( SCH_ITEM* item : aScreen->Items() )
         Add( item );
 
+    PROJECT* dsProject = ( aScreen->Schematic() && aScreen->Schematic()->HasProject() )
+                                 ? &aScreen->Schematic()->Project()
+                                 : nullptr;
+
     m_drawingSheet.reset( new DS_PROXY_VIEW_ITEM( schIUScale, &aScreen->GetPageSettings(),
-                                                  &aScreen->Schematic()->Project(),
+                                                  dsProject,
                                                   &aScreen->GetTitleBlock(),
-                                                  aScreen->Schematic()->GetProperties() ) );
+                                                  aScreen->Schematic() ? aScreen->Schematic()->GetProperties()
+                                                                       : nullptr ) );
     m_drawingSheet->SetPageNumber( TO_UTF8( aScreen->GetPageNumber() ) );
     m_drawingSheet->SetSheetCount( aScreen->GetPageCount() );
     m_drawingSheet->SetFileName( TO_UTF8( aScreen->GetFileName() ) );

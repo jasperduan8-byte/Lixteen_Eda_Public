@@ -36,6 +36,7 @@ void LIXTEEN_WORKBENCH_HOST::SaveAllOpenDocuments()
             if (commitStagedDocToRealPath(st))
             {
                 LixteenClearSessionStageRedirect(PathToWx(st.real_path), true);
+                RefreshParkedHotDocAfterDiskCommit(st.project_file, st.frame_type);
                 ++savedCount;
             }
             else

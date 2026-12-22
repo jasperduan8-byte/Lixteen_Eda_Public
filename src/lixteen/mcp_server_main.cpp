@@ -235,13 +235,32 @@ int main(int argc, char** argv)
     {
         if (std::string_view(argv[i]) == "--self-test")
         {
+#ifdef _WIN32
+            const HANDLE hOut = ::GetStdHandle(STD_OUTPUT_HANDLE);
+            if (!hOut || hOut == INVALID_HANDLE_VALUE || ::GetFileType(hOut) == FILE_TYPE_UNKNOWN)
+            {
+                if (::AttachConsole(ATTACH_PARENT_PROCESS))
+                {
+                    FILE* fpOut = nullptr;
+                    FILE* fpErr = nullptr;
+                    (void)freopen_s(&fpOut, "CONOUT$", "w", stdout);
+                    (void)freopen_s(&fpErr, "CONOUT$", "w", stderr);
+                }
+            }
+#endif
             return RunMcpBridgeSelfTest() ? 0 : 1;
         }
     }
 
 #ifdef _WIN32
-    _setmode(_fileno(stdin), _O_BINARY);
-    _setmode(_fileno(stdout), _O_BINARY);
+    if (_fileno(stdin) >= 0)
+    {
+        _setmode(_fileno(stdin), _O_BINARY);
+    }
+    if (_fileno(stdout) >= 0)
+    {
+        _setmode(_fileno(stdout), _O_BINARY);
+    }
 #endif
 
     using namespace lixteen::agent;

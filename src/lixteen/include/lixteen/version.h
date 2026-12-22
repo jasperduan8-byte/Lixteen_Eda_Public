@@ -9,7 +9,7 @@
 #endif
 
 #ifndef LIXTEEN_GENERATED_VERSION_STR
-#define LIXTEEN_GENERATED_VERSION_STR "1.0.22"
+#define LIXTEEN_GENERATED_VERSION_STR "1.0.23"
 #endif
 #ifndef LIXTEEN_GENERATED_VERSION_MAJOR
 #define LIXTEEN_GENERATED_VERSION_MAJOR 1
@@ -18,7 +18,7 @@
 #define LIXTEEN_GENERATED_VERSION_MINOR 0
 #endif
 #ifndef LIXTEEN_GENERATED_VERSION_PATCH
-#define LIXTEEN_GENERATED_VERSION_PATCH 22
+#define LIXTEEN_GENERATED_VERSION_PATCH 23
 #endif
 
 namespace lixteen
@@ -31,9 +31,10 @@ inline constexpr int              kVersionPatch = LIXTEEN_GENERATED_VERSION_PATC
 inline constexpr std::string_view kBaseKiCadVersion = "10.0.6";
 inline constexpr std::string_view kBaseKiCadCommit = "caf7377e9cb6fa1535ec3596dcb8c99bf44a996e";
 inline constexpr std::string_view kReleaseNotes =
-    "• 原理图智能图幅适配修复：根治「按器件自动适配图幅 (ISO)」与「紧贴器件自定义图幅」重绘漏图元（符号外框/导线/矩形框）及自定义图幅残留 A3 高亮问题\n"
-    "• 画布默认字体与中文回退升级：默认画布字体调整为 Times New Roman、中文回退字体调整为 Sarasa UI SC（桌面 Sequoia 界面保持圆润字体），设置中心支持独立切换中文回退字体\n"
-    "• 3D 软板弯折侧栏自适应与安装体验完善：修复 3D 外观「软板与 3D 弯折仿真」被滚动条遮挡；安装器补齐 PE 文件版本号并广播刷新 Windows 已安装应用列表\n"
-    "• 内置更新器支持同版本热补丁检测：支持基于 BUILD_MANIFEST.json 热补丁修订号（hotfix_rev）识别同版本热补丁更新并完成安装后自动校验";
+    "• 跨工程无缝热切与自定义弹性内存热驻留：编辑器窗口原位常驻复用（消除切换期灰白色块、欢迎页闪回与重复「筛选 ▾」按钮，双屏分屏下保持双屏同步热切）；支持按物理内存动态弹性驻留（首次默认 8% 安全水位，设置中心支持 2%–50% 自定义滑块/精确输入并永久保存记忆不回退）\n"
+    "• 切换已打开工程与退出防崩加固：工程树后台线程与文件监控提前静默，修复原理图延迟析构与模态框退出时的生命周期悬垂隐患，高频跨工程切换与关闭退出稳定零闪退\n"
+    "• 底栏左下角 12 瓣花朵非阻塞加载指示：取消居中弹窗遮挡进度条，统一收敛至底栏左下角旋转花朵胶囊，加载完成柔和提示「✓ xxx 已打开」并自动消隐\n"
+    "• 3D 外观与层管理三主题精修：消除标题与层标签灰色底块，升级高 DPI 圆润字体与抗锯齿圆角微胶囊色块，支持亮色 / 护眼 / 暗色主题实时同步\n"
+    "• AI 对话框快捷键升级与 CLI 全静默执行：调整为 Enter 直接发送、Ctrl+Enter 换行、Backspace 删除、Shift+Backspace 反选整行；外部 CLI 与 MCP 桥接进程全面无控制台静默运行，彻底消除黑框弹窗";
 
 }  // namespace lixteen

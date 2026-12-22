@@ -500,6 +500,11 @@ public:
 
     bool HasLoadedProjectDocument() const override;
 
+    std::unique_ptr<LIXTEEN_PARKED_DOC_BUNDLE> LixteenParkCurrentDocumentForSwitch() override;
+    bool LixteenRestoreParkedDocument( std::unique_ptr<LIXTEEN_PARKED_DOC_BUNDLE> aBundle,
+                                       const wxString& aTargetViewFile = wxEmptyString ) override;
+    void LixteenEnterEmptyStandby() override;
+
     /**
      * Check if any of the screens has unsaved changes and asks the user whether to save or
      * drop them.

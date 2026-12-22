@@ -222,26 +222,41 @@ private:
         gc->SetPen(wxPen(pal.hairline, 1));
         gc->DrawRectangle(ox, oy, drawW, drawH);
 
-        const double cw = drawW / hm.nx;
-        const double ch = drawH / hm.ny;
+        // Render nx*ny heatmap into a tiny wxImage pixel buffer and blit via single gc->DrawBitmap
+        // instead of 10,000+ per-cell GDI+ SetBrush/DrawRectangle calls during window resize!
         const double vSpan = std::max(1e-6, hm.max_val - hm.min_val);
-        gc->SetPen(*wxTRANSPARENT_PEN);
+        wxImage      img(hm.nx, hm.ny, false);
+        img.InitAlpha();
+        unsigned char* rgb   = img.GetData();
+        unsigned char* alpha = img.GetAlpha();
+        const wxColour backdrop = m_dark ? wxColour(24, 34, 44) : wxColour(232, 238, 246);
         for (int hy = 0; hy < hm.ny; ++hy)
         {
             for (int hx = 0; hx < hm.nx; ++hx)
             {
                 const std::size_t idx = static_cast<std::size_t>(hy * hm.nx + hx);
-                if (idx < hm.mask.size() && hm.mask[idx] == 0) continue;
+                const std::size_t p3  = idx * 3u;
+                if (idx < hm.mask.size() && hm.mask[idx] == 0)
+                {
+                    rgb[p3 + 0] = backdrop.Red();
+                    rgb[p3 + 1] = backdrop.Green();
+                    rgb[p3 + 2] = backdrop.Blue();
+                    alpha[idx]  = 0;
+                    continue;
+                }
                 const double t = (hm.values[idx] - hm.min_val) / vSpan;
                 double cr = 0, cg = 0, cb = 0, ca = 0;
                 sim::SampleColormapRgba(hm.colormap, t, 0.92, cr, cg, cb, ca);
-                gc->SetBrush(wxBrush(wxColour(
-                    static_cast<unsigned char>(cr * 255.0),
-                    static_cast<unsigned char>(cg * 255.0),
-                    static_cast<unsigned char>(cb * 255.0),
-                    static_cast<unsigned char>(ca * 255.0))));
-                gc->DrawRectangle(ox + hx * cw, oy + hy * ch, cw + 0.7, ch + 0.7);
+                rgb[p3 + 0] = static_cast<unsigned char>(std::clamp(cr * 255.0, 0.0, 255.0));
+                rgb[p3 + 1] = static_cast<unsigned char>(std::clamp(cg * 255.0, 0.0, 255.0));
+                rgb[p3 + 2] = static_cast<unsigned char>(std::clamp(cb * 255.0, 0.0, 255.0));
+                alpha[idx]  = static_cast<unsigned char>(std::clamp(ca * 255.0, 0.0, 255.0));
             }
+        }
+        wxBitmap hmBmp(img);
+        if (hmBmp.IsOk())
+        {
+            gc->DrawBitmap(hmBmp, ox, oy, drawW, drawH);
         }
 
         // Hotspot callout rings

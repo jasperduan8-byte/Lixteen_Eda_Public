@@ -233,7 +233,7 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleDesignReviewAndA
     else
     {
         doSch = true;
-        if (self.m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false) != nullptr &&
+        if (self.LoadedPlayer(FRAME_PCB_EDITOR) != nullptr &&
             QueryLivePcbGeometry(self, probeGeo, probeErr) &&
             !probeGeo.pcb_footprints.empty())
         {

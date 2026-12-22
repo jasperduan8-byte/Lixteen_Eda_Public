@@ -144,8 +144,9 @@ private:
             InvalidateBestSize();
             if (wxWindow* p = GetParent())
             {
-                p->CallAfter([p]() {
-                    if (p) p->Layout();
+                wxWeakRef<wxWindow> parentRef(p);
+                p->CallAfter([parentRef]() {
+                    if (parentRef && !parentRef->IsBeingDeleted()) parentRef->Layout();
                 });
             }
         }
@@ -882,6 +883,17 @@ void LIXTEEN_PROP_LIB_DOCK_HOST::syncPropertiesViewMode(bool aForce)
         if (m_contentHost) m_contentHost->Layout();
         Layout();
     }
+    containerLock.reset();
+#ifdef __WXMSW__
+    if (needContainerLock && m_propContainer && m_propContainer->IsShownOnScreen())
+    {
+        if (HWND propHwnd = static_cast<HWND>(m_propContainer->GetHWND()))
+        {
+            ::RedrawWindow(propHwnd, nullptr, nullptr,
+                           RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+        }
+    }
+#endif
 }
 
 void LIXTEEN_PROP_LIB_DOCK_HOST::ApplyTheme(bool aDark)

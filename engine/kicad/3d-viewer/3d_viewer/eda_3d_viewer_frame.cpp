@@ -1192,8 +1192,7 @@ EDA_3D_VIEWER_FRAME::EDA_3D_VIEWER_FRAME( KIWAY* aKiway, PCB_BASE_FRAME* aParent
     LixteenApplyWindowChromeTheme( this );
     if( m_appearancePanel )
     {
-        LixteenApplyRecursiveDialogTheme( m_appearancePanel, true );
-        m_appearancePanel->Refresh();
+        m_appearancePanel->OnDarkModeToggle();
     }
     LixteenSyncMswControlSubtree( this );
     Bind( wxEVT_DPI_CHANGED, &EDA_3D_VIEWER_FRAME::OnDpiChanged, this );
@@ -2109,9 +2108,21 @@ void EDA_3D_VIEWER_FRAME::OnDarkModeToggle()
         m_appearancePanel->OnDarkModeToggle();
 
     LixteenApplyWindowChromeTheme( this );
+    if( wxStatusBar* sb = GetStatusBar() )
+    {
+        const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
+        sb->SetBackgroundColour( pal.chromeBg );
+        sb->SetForegroundColour( pal.textPrimary );
+        sb->Refresh();
+    }
+    m_auimgr.Update();
     LixteenSyncMswControlSubtree( this );
     if( m_lixteenTopNavBar )
         m_lixteenTopNavBar->Refresh( false );
+#ifdef __WXMSW__
+    if( HWND hwnd = static_cast<HWND>( GetHWND() ) )
+        ::DrawMenuBar( hwnd );
+#endif
     Refresh();
 }
 
@@ -4269,8 +4280,7 @@ bool EDA_3D_VIEWER_FRAME::LixteenRenderAndCapturePng( const wxString& aBoardRend
     LixteenApplyWindowChromeTheme( this );
     if( m_appearancePanel )
     {
-        LixteenApplyRecursiveDialogTheme( m_appearancePanel, true );
-        m_appearancePanel->Refresh();
+        m_appearancePanel->OnDarkModeToggle();
     }
     LixteenSyncMswControlSubtree( this );
     wxYield();

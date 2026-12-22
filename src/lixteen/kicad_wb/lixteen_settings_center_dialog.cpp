@@ -33,6 +33,7 @@
 #include <wx/app.h>
 #include <wx/dialog.h>
 #include <wx/dirdlg.h>
+#include <wx/wupdlock.h>
 #include <wx/filedlg.h>
 #include <wx/filename.h>
 #include <wx/scrolwin.h>
@@ -464,23 +465,44 @@ bool SizerHasFlexibleChild(wxSizer* aSizer)
 class ResponsiveSettingsScrollPage : public wxScrolledWindow
 {
 public:
+    struct CachedParagraphExtents
+    {
+        wxString   para;
+        wxArrayInt extents;
+        int        fullW = 0;
+    };
+
+    struct CachedTextMeasure
+    {
+        std::vector<CachedParagraphExtents> paras;
+        int                                 dpiY       = 0;
+        int                                 fontTenths = 0;
+        bool                                valid      = false;
+    };
+
     struct RowRecord
     {
-        wxBoxSizer*   outerRow   = nullptr;
-        wxStaticText* titleLbl   = nullptr;
-        wxString      rawTitle;
-        wxStaticText* hintLbl    = nullptr;
-        wxString      rawHint;
-        wxWindow*     rightCtrl  = nullptr;
-        wxSizer*      rightSizer = nullptr;
-        wxSize        origMinSz  = wxDefaultSize;
-        wxSize        origMaxSz  = wxDefaultSize;
-        bool          isStacked  = false;
-        bool          clampedW   = false;
+        wxBoxSizer*       outerRow           = nullptr;
+        wxStaticText*     titleLbl           = nullptr;
+        wxString          rawTitle;
+        CachedTextMeasure titleMeasure;
+        wxStaticText*     hintLbl            = nullptr;
+        wxString          rawHint;
+        CachedTextMeasure hintMeasure;
+        wxWindow*         rightCtrl          = nullptr;
+        wxSizer*          rightSizer         = nullptr;
+        wxSize            origMinSz          = wxDefaultSize;
+        wxSize            origMaxSz          = wxDefaultSize;
+        int               cachedRightNatW    = -1;
+        int               cachedRightNatDpiY = 0;
+        bool              isStacked          = false;
+        bool              clampedW           = false;
     };
 
     explicit ResponsiveSettingsScrollPage(wxWindow* aParent)
-        : wxScrolledWindow(aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxNO_BORDER)
+        : wxScrolledWindow(aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                           wxVSCROLL | wxNO_BORDER | wxCLIP_CHILDREN)
+        , m_resizeTimer(this)
     {
         const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
         SetBackgroundColour(pal.surfaceBg);
@@ -488,20 +510,52 @@ public:
         SetScrollRate(0, FromDIP(16));
         SetMinSize(wxSize(FromDIP(320), FromDIP(200)));
 
-        Bind(wxEVT_SIZE, [this](wxSizeEvent& aEvt) {
-            aEvt.Skip();
+        Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
+        Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
+            wxPaintDC dc(this);
+            dc.SetBackground(wxBrush(GetBackgroundColour()));
+            dc.Clear();
+        });
+        Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+            if (!IsBeingDeleted())
+            {
+                ReflowToViewport(false);
+            }
+        }, m_resizeTimer.GetId());
+        Bind(wxEVT_SIZE, [this](wxSizeEvent& /*aEvt*/) {
+            if (!IsShownOnScreen())
+            {
+                ReflowToViewport(false);
+                return;
+            }
+            const int curW = GetClientSize().x;
+            if (curW == m_lastReflowW)
+            {
+                AdjustScrollbars();
+                return;
+            }
+            m_resizeTimer.Stop();
             ReflowToViewport(false);
+            Refresh(false);
         });
         Bind(wxEVT_DPI_CHANGED, [this](wxDPIChangedEvent& aEvt) {
             aEvt.Skip();
+            m_subtitleMeasure.valid = false;
+            for (auto& r : m_rows)
+            {
+                r.titleMeasure.valid = false;
+                r.hintMeasure.valid  = false;
+                r.cachedRightNatW    = -1;
+            }
             ReflowToViewport(true);
         });
     }
 
     void SetSubtitleLabel(wxStaticText* aLbl, const wxString& aRaw)
     {
-        m_subtitleLbl = aLbl;
-        m_rawSubtitle = aRaw;
+        m_subtitleLbl           = aLbl;
+        m_rawSubtitle           = aRaw;
+        m_subtitleMeasure.valid = false;
     }
 
     void RegisterRow(RowRecord aRec)
@@ -533,23 +587,112 @@ public:
         if (cli.x <= FromDIP(120)) return;
         if (!aForce && m_lastReflowW == cli.x) return;
 
-        m_reflowing   = true;
-        m_lastReflowW = cli.x;
+        m_reflowing       = true;
+        m_lastReflowW     = cli.x;
+        const int curDpiY = GetDPI().y;
+        const int curTenths = LixteenGetUiFontTenths();
+
+        std::unique_ptr<wxInfoDC> sharedDc;
+        auto getSharedDc = [&]() -> wxInfoDC&
+        {
+            if (!sharedDc)
+            {
+                sharedDc = std::make_unique<wxInfoDC>(this);
+            }
+            return *sharedDc;
+        };
+
+        auto wrapCachedText = [&](wxWindow* aLbl, const wxString& aRaw, CachedTextMeasure& aCache, int aMaxPx) -> wxString
+        {
+            if (!aLbl || aRaw.IsEmpty()) return aRaw;
+            const int limitPx = std::max(FromDIP(96), aMaxPx);
+            if (!aCache.valid || aCache.dpiY != curDpiY || aCache.fontTenths != curTenths)
+            {
+                aCache.paras.clear();
+                wxInfoDC& dc = getSharedDc();
+                const wxFont f = aLbl->GetFont();
+                dc.SetFont(f.IsOk() ? f : GetFont());
+                size_t pos = 0;
+                while (pos <= aRaw.length())
+                {
+                    const size_t   nl   = aRaw.find(wxS('\n'), pos);
+                    const wxString para = (nl == wxString::npos) ? aRaw.Mid(pos) : aRaw.Mid(pos, nl - pos);
+                    CachedParagraphExtents pe;
+                    pe.para = para;
+                    if (!para.IsEmpty())
+                    {
+                        if (dc.GetPartialTextExtents(para, pe.extents) && !pe.extents.empty())
+                        {
+                            pe.fullW = pe.extents.back();
+                        }
+                        else
+                        {
+                            int fw = 0, fh = 0;
+                            dc.GetTextExtent(para, &fw, &fh);
+                            pe.fullW = fw;
+                        }
+                    }
+                    aCache.paras.push_back(std::move(pe));
+                    if (nl == wxString::npos) break;
+                    pos = nl + 1;
+                }
+                aCache.dpiY       = curDpiY;
+                aCache.fontTenths = curTenths;
+                aCache.valid      = true;
+            }
+
+            // Pure O(lines * log L) binary search in RAM — ZERO Win32 GetDC/GDI calls during live resize!
+            wxString out;
+            out.Alloc(aRaw.length() + 8);
+            for (size_t pi = 0; pi < aCache.paras.size(); ++pi)
+            {
+                if (pi > 0) out += wxS('\n');
+                const auto& pe = aCache.paras[pi];
+                if (pe.para.IsEmpty() || pe.fullW <= limitPx || pe.extents.size() != pe.para.length())
+                {
+                    out += pe.para;
+                    continue;
+                }
+                size_t lineStart  = 0;
+                int    baseExtent = 0;
+                while (lineStart < pe.para.length())
+                {
+                    const int targetMax = baseExtent + limitPx;
+                    auto it = std::upper_bound(pe.extents.begin() + static_cast<std::ptrdiff_t>(lineStart),
+                                               pe.extents.end(),
+                                               targetMax);
+                    size_t i = static_cast<size_t>(it - pe.extents.begin());
+                    if (i == lineStart) ++i;
+                    if (lineStart > 0) out += wxS('\n');
+                    out += pe.para.Mid(lineStart, i - lineStart);
+                    while (i < pe.para.length() && pe.para[i] == wxS(' ')) ++i;
+                    lineStart  = i;
+                    baseExtent = (lineStart > 0) ? pe.extents[lineStart - 1] : 0;
+                }
+            }
+            return out;
+        };
+
+        bool anyStructureOrWrapChanged = aForce;
+        // NOTE: Never wrap live ReflowToViewport in wxWindowUpdateLocker(this) — wxWindowMSW::DoThaw()
+        // fires ::RedrawWindow(RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME), erasing all 78
+        // controls even when only 1 label wrapped!
+        auto ensureFrozen = []() {};
 
         const int pagePad = FromDIP(18);
         const int subW    = std::max(FromDIP(160), cli.x - pagePad * 2);
         if (m_subtitleLbl && !m_rawSubtitle.IsEmpty())
         {
-            const wxString wrapped = WrapSettingsTextPx(m_subtitleLbl, m_subtitleLbl->GetFont(), m_rawSubtitle, subW);
+            const wxString wrapped = wrapCachedText(m_subtitleLbl, m_rawSubtitle, m_subtitleMeasure, subW);
             if (m_subtitleLbl->GetLabel() != wrapped)
             {
+                ensureFrozen();
                 m_subtitleLbl->SetLabel(wrapped);
                 m_subtitleLbl->InvalidateBestSize();
+                anyStructureOrWrapChanged = true;
             }
         }
 
-        // Usable width inside each MacCardPanel row:
-        // viewport - card outer margins (14*2) - row horizontal margins (11*2) - card border (4)
         const int cardInnerW  = std::max(FromDIP(220), cli.x - FromDIP(28) - FromDIP(22) - FromDIP(4));
         const int minTextColW = FromDIP(200);
         const int colGap      = FromDIP(12);
@@ -558,30 +701,43 @@ public:
         for (auto& rec : m_rows)
         {
             if (!rec.outerRow) continue;
+            bool rowMutated = false;
 
-            // Measure natural right-hand control width (temporarily lifting prior narrow clamp if set)
             int rightNaturalW = 0;
-            if (rec.rightCtrl)
+            if (rec.cachedRightNatW >= 0 && rec.cachedRightNatDpiY == curDpiY && !aForce)
             {
-                if (rec.clampedW)
-                {
-                    rec.rightCtrl->SetMinSize(rec.origMinSz);
-                    rec.rightCtrl->SetMaxSize(rec.origMaxSz);
-                    rec.rightCtrl->InvalidateBestSize();
-                    rec.clampedW = false;
-                }
-                rightNaturalW = rec.rightCtrl->GetBestSize().x;
+                rightNaturalW = rec.cachedRightNatW;
             }
-            else if (rec.rightSizer)
+            else
             {
-                rightNaturalW = rec.rightSizer->CalcMin().x;
+                if (rec.rightCtrl)
+                {
+                    if (rec.clampedW)
+                    {
+                        ensureFrozen();
+                        rec.rightCtrl->SetMinSize(rec.origMinSz);
+                        rec.rightCtrl->SetMaxSize(rec.origMaxSz);
+                        rec.rightCtrl->InvalidateBestSize();
+                        rec.clampedW = false;
+                        rowMutated   = true;
+                    }
+                    rightNaturalW = rec.rightCtrl->GetBestSize().x;
+                }
+                else if (rec.rightSizer)
+                {
+                    rightNaturalW = rec.rightSizer->CalcMin().x;
+                }
+                rec.cachedRightNatW    = rightNaturalW;
+                rec.cachedRightNatDpiY = curDpiY;
             }
 
             const bool wantStack = (rightNaturalW > 0) &&
                                    (rightNaturalW + minTextColW + colGap > cardInnerW);
             if (wantStack != rec.isStacked)
             {
+                ensureFrozen();
                 rec.isStacked = wantStack;
+                rowMutated    = true;
                 rec.outerRow->SetOrientation(wantStack ? wxVERTICAL : wxHORIZONTAL);
                 if (wxSizerItem* infoItem = rec.outerRow->GetItem(static_cast<size_t>(0)))
                 {
@@ -610,13 +766,30 @@ public:
                 }
             }
 
-            // If right control still exceeds cardInnerW (e.g. very narrow dialog), clamp smoothly
-            if (rec.rightCtrl && rightNaturalW > cardInnerW)
+            if (rec.rightCtrl)
             {
-                const int h = rec.origMinSz.y > 0 ? rec.origMinSz.y : rec.rightCtrl->GetBestSize().y;
-                rec.rightCtrl->SetMinSize(wxSize(cardInnerW, h));
-                rec.rightCtrl->SetMaxSize(wxSize(cardInnerW, rec.origMaxSz.y > 0 ? rec.origMaxSz.y : -1));
-                rec.clampedW = true;
+                const bool wantClamp = (rightNaturalW > cardInnerW);
+                if (wantClamp)
+                {
+                    const int h = rec.origMinSz.y > 0 ? rec.origMinSz.y : rec.rightCtrl->GetBestSize().y;
+                    if (!rec.clampedW || rec.rightCtrl->GetMinSize().x != cardInnerW)
+                    {
+                        ensureFrozen();
+                        rec.rightCtrl->SetMinSize(wxSize(cardInnerW, h));
+                        rec.rightCtrl->SetMaxSize(wxSize(cardInnerW, rec.origMaxSz.y > 0 ? rec.origMaxSz.y : -1));
+                        rec.clampedW = true;
+                        rowMutated   = true;
+                    }
+                }
+                else if (rec.clampedW)
+                {
+                    ensureFrozen();
+                    rec.rightCtrl->SetMinSize(rec.origMinSz);
+                    rec.rightCtrl->SetMaxSize(rec.origMaxSz);
+                    rec.rightCtrl->InvalidateBestSize();
+                    rec.clampedW = false;
+                    rowMutated   = true;
+                }
             }
 
             const int textAvailW = wantStack
@@ -624,49 +797,61 @@ public:
                                        : std::max(FromDIP(140), cardInnerW - rightNaturalW - colGap);
             if (rec.titleLbl && !rec.rawTitle.IsEmpty())
             {
-                const wxString wt = WrapSettingsTextPx(rec.titleLbl, rec.titleLbl->GetFont(), rec.rawTitle, textAvailW);
+                const wxString wt = wrapCachedText(rec.titleLbl, rec.rawTitle, rec.titleMeasure, textAvailW);
                 if (rec.titleLbl->GetLabel() != wt)
                 {
+                    ensureFrozen();
                     rec.titleLbl->SetLabel(wt);
                     rec.titleLbl->InvalidateBestSize();
+                    rowMutated = true;
                 }
             }
             if (rec.hintLbl && !rec.rawHint.IsEmpty())
             {
-                const wxString wh = WrapSettingsTextPx(rec.hintLbl, rec.hintLbl->GetFont(), rec.rawHint, textAvailW);
+                const wxString wh = wrapCachedText(rec.hintLbl, rec.rawHint, rec.hintMeasure, textAvailW);
                 if (rec.hintLbl->GetLabel() != wh)
                 {
+                    ensureFrozen();
                     rec.hintLbl->SetLabel(wh);
                     rec.hintLbl->InvalidateBestSize();
+                    rowMutated = true;
                 }
             }
 
-            // Invalidate cached best sizes up to this scroll page so MacCardPanel/nested panels
-            // recompute both reduced horizontal width and updated stacked/wrapped vertical height.
-            for (wxWindow* p = rec.titleLbl ? rec.titleLbl->GetParent() : nullptr;
-                 p && p != this;
-                 p = p->GetParent())
+            if (rowMutated)
             {
-                p->InvalidateBestSize();
+                anyStructureOrWrapChanged = true;
+                for (wxWindow* p = rec.titleLbl ? rec.titleLbl->GetParent() : nullptr;
+                     p && p != this;
+                     p = p->GetParent())
+                {
+                    p->InvalidateBestSize();
+                }
             }
         }
 
-        for (wxWindow* child : GetChildren())
+        if (anyStructureOrWrapChanged)
         {
-            if (child) child->InvalidateBestSize();
+            InvalidateBestSize();
         }
-        InvalidateBestSize();
 
         if (wxSizer* sz = GetSizer())
         {
-            const int needH = std::max(cli.y, sz->CalcMin().y);
-            SetVirtualSize(wxSize(cli.x, needH));
+            const int needH = anyStructureOrWrapChanged
+                                  ? std::max(cli.y, sz->CalcMin().y)
+                                  : std::max(cli.y, m_lastContentMinH > 0 ? m_lastContentMinH : sz->CalcMin().y);
+            if (anyStructureOrWrapChanged || m_lastContentMinH <= 0)
+            {
+                m_lastContentMinH = sz->GetMinSize().y;
+            }
+            if (GetVirtualSize() != wxSize(cli.x, needH))
+            {
+                SetVirtualSize(wxSize(cli.x, needH));
+            }
             Layout();
-            Refresh(false);
         }
         m_reflowing = false;
 
-        // If vertical scrollbar appeared or disappeared, re-pass once for exact post-scrollbar client width
         const int postCliX = GetClientSize().x;
         if (postCliX != cli.x && postCliX > FromDIP(120))
         {
@@ -677,9 +862,13 @@ public:
 private:
     wxStaticText*          m_subtitleLbl = nullptr;
     wxString               m_rawSubtitle;
+    CachedTextMeasure      m_subtitleMeasure;
     std::vector<RowRecord> m_rows;
-    int                    m_lastReflowW = -1;
-    bool                   m_reflowing   = false;
+    wxTimer                m_resizeTimer;
+    long long              m_lastImmediateReflowMs = 0;
+    int                    m_lastContentMinH       = -1;
+    int                    m_lastReflowW           = -1;
+    bool                   m_reflowing             = false;
 };
 
 ResponsiveSettingsScrollPage* FindEnclosingSettingsPage(wxWindow* aWin)
@@ -883,12 +1072,13 @@ public:
                                 const std::string& aInitialPage)
         : wxDialog(aParent, wxID_ANY, wxString::FromUTF8("Lixteen EDA 设置中心"),
                    wxDefaultPosition, wxDefaultSize,
-                   wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER)
+                   wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxCLIP_CHILDREN)
         , m_host(aHost)
         , m_scope(aInitialScope)
         , m_alive(std::make_shared<std::atomic<bool>>(true))
     {
         SetName(wxS("LixteenCustomStyledDialog"));
+        SetFont(LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_PRIMARY));
         Freeze();
         const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
         SetBackgroundColour(pal.surfaceBg);
@@ -899,7 +1089,7 @@ public:
         auto* root = new wxBoxSizer(wxVERTICAL);
 
         // ===== Top Title Header with Scope Switcher =====
-        auto* hdr = new wxPanel(this, wxID_ANY);
+        auto* hdr = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
         hdr->SetBackgroundColour(pal.chromeBg);
         auto* hdrRow = new wxBoxSizer(wxHORIZONTAL);
 
@@ -936,7 +1126,7 @@ public:
         // ===== Main Split Body (Left Sidebar Book + Right Page Book — Zero Flicker!) =====
         auto* bodyRow = new wxBoxSizer(wxHORIZONTAL);
 
-        m_sidebarBook = new wxSimplebook(this, wxID_ANY);
+        m_sidebarBook = new wxSimplebook(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
         m_sidebarBook->SetBackgroundColour(pal.subBarBg);
         m_sidebarBook->SetMinSize(wxSize(FromDIP(206), -1));
         m_sidebarBook->SetMaxSize(wxSize(FromDIP(206), -1));
@@ -946,7 +1136,7 @@ public:
         vDiv->SetBackgroundColour(pal.hairline);
         bodyRow->Add(vDiv, 0, wxEXPAND);
 
-        m_pageBook = new wxSimplebook(this, wxID_ANY);
+        m_pageBook = new wxSimplebook(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
         m_pageBook->SetBackgroundColour(pal.surfaceBg);
         bodyRow->Add(m_pageBook, 1, wxEXPAND);
 
@@ -960,7 +1150,7 @@ public:
         }
 
         // ===== Footer Bar =====
-        auto* foot = new wxPanel(this, wxID_ANY);
+        auto* foot = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
         foot->SetBackgroundColour(pal.chromeBg);
         auto* footWrap = new wxBoxSizer(wxVERTICAL);
         auto* fLine = new wxPanel(foot, wxID_ANY, wxDefaultPosition, wxSize(-1, 1));
@@ -1114,9 +1304,9 @@ private:
         }
         if (m_sidebarPanels[aScopeIdx])
         {
-            m_sidebarPanels[aScopeIdx]->Layout();
-            SyncWindowSubtreeExplorerTheme(m_sidebarPanels[aScopeIdx], pal.dark);
             LixteenApplyUiFontToWindowTree(m_sidebarPanels[aScopeIdx]);
+            SyncWindowSubtreeExplorerTheme(m_sidebarPanels[aScopeIdx], pal.dark);
+            m_sidebarPanels[aScopeIdx]->Layout();
         }
     }
 
@@ -1166,8 +1356,8 @@ private:
                 m_pageBook->AddPage(page, wxEmptyString);
                 pages[static_cast<size_t>(idx)] = pageId;
                 const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
-                SyncWindowSubtreeExplorerTheme(page, pal.dark);
                 LixteenApplyUiFontToWindowTree(page);
+                SyncWindowSubtreeExplorerTheme(page, pal.dark);
                 page->Layout();
                 if (auto* sc = dynamic_cast<wxScrolledWindow*>(page))
                 {
@@ -1198,7 +1388,7 @@ private:
     wxPanel* createSidebarPanel(int /*aScopeIdx*/, wxBoxSizer*& aOutSizer)
     {
         const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
-        auto* p = new wxPanel(m_sidebarBook, wxID_ANY);
+        auto* p = new wxPanel(m_sidebarBook, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
         p->SetBackgroundColour(pal.subBarBg);
         aOutSizer = new wxBoxSizer(wxVERTICAL);
         aOutSizer->AddSpacer(FromDIP(10));
@@ -1225,8 +1415,8 @@ private:
         const int localIdx = static_cast<int>(m_scopeNavSetters[aScopeIdx].size());
         m_pageBook->AddPage(aPage, wxEmptyString);
         const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
-        SyncWindowSubtreeExplorerTheme(aPage, pal.dark);
         LixteenApplyUiFontToWindowTree(aPage);
+        SyncWindowSubtreeExplorerTheme(aPage, pal.dark);
 
         auto* btn = new SettingsNavButton(
             aSidebar, wxString::FromUTF8(aTitleUtf8), aIcon,
@@ -1373,6 +1563,164 @@ private:
                 m_pageBook, wxString::FromUTF8("自动保存与工程备份"),
                 wxString::FromUTF8("后台静默写入 · 默认原工程位置直接保存，支持自定义独立快照目录"),
                 body);
+
+            const auto formatHotReserveBadge = [](int aMode, int aPct, MacBadgeTone& aOutTone) -> wxString {
+                const int clampedMode = std::clamp(aMode, 0, 2);
+                const int clampedPct  = lixteen::workbench::ClampHotDocFreeRamPercent(aPct);
+                if (clampedMode == 1)
+                {
+                    aOutTone = MacBadgeTone::Accent;
+                    return wxString::FromUTF8("全部常驻 · 512 MB 紧急底线");
+                }
+                if (clampedMode == 2)
+                {
+                    aOutTone = MacBadgeTone::Neutral;
+                    return wxString::FromUTF8("省内存模式 · 仅保留当前项目");
+                }
+                aOutTone = MacBadgeTone::Success;
+                const auto memSnap = lixteen::workbench::QuerySystemPhysicalMemory();
+                if (memSnap.valid && memSnap.total_phys_bytes > 0)
+                {
+                    const std::uint64_t reserveBytes =
+                        lixteen::workbench::ComputeElasticFreeReserveBytes(memSnap.total_phys_bytes, clampedPct);
+                    const double reserveGb = static_cast<double>(reserveBytes) / (1024.0 * 1024.0 * 1024.0);
+                    return wxString::Format(
+                        wxString::FromUTF8("%s · 保留 %d%% (约 %.2f GB)"),
+                        clampedPct == lixteen::workbench::kDefaultHotDocFreeRamPercent ? "默认弹性" : "自定义弹性",
+                        clampedPct,
+                        reserveGb);
+                }
+                return wxString::Format(wxString::FromUTF8("弹性驻留 · 保留 %d%%"), clampedPct);
+            };
+
+            const int initHotMode = std::clamp(prefs.hot_doc_retention_mode, 0, 2);
+            const int initHotPct  = lixteen::workbench::ClampHotDocFreeRamPercent(prefs.hot_doc_free_ram_percent);
+            m_hotRetentionPctValue = initHotPct;
+            MacBadgeTone initHotTone = MacBadgeTone::Success;
+            const wxString initHotTxt = formatHotReserveBadge(initHotMode, initHotPct, initHotTone);
+            m_hotRetentionBadge = new MacStatusBadge(page, initHotTxt, initHotTone, true);
+
+            wxBoxSizer* cMemSz = nullptr;
+            auto* cMem = AddSettingsCard(
+                page, body, wxString::FromUTF8("多工程文档内存热驻留策略"), cMemSz, m_hotRetentionBadge);
+            m_hotRetentionSeg = new MacSegmentedControl(
+                cMem, wxID_ANY,
+                {{MacIconId::None, wxString::FromUTF8("按内存自动弹性驻留"), wxEmptyString},
+                 {MacIconId::None, wxString::FromUTF8("全部常驻不自动回收"), wxEmptyString},
+                 {MacIconId::None, wxString::FromUTF8("省内存模式"), wxEmptyString}});
+            m_hotRetentionSeg->SetProportionalSegments(true);
+            m_hotRetentionSeg->SetSegmentMetricsDip(116, 27);
+            m_hotRetentionSeg->SetAccentHighlight(true);
+            m_hotRetentionSeg->SetSelectedIndex(initHotMode);
+            AddSettingRow(
+                cMem, cMemSz, wxString::FromUTF8("跨项目切换原理图 / 大型 PCB 驻留方式"),
+                wxString::FromUTF8("弹性模式不设死板项目数上限：内存充裕时已打开的多层 PCB 与原理图全部常驻秒切，仅在可用内存低于下方安全水位时按 LRU 自动释放最早未活动项目"),
+                m_hotRetentionSeg, false);
+
+            auto* hotPctRow = new wxBoxSizer(wxHORIZONTAL);
+            m_hotRetentionPctSlider = new wxSlider(
+                cMem, wxID_ANY, initHotPct,
+                lixteen::workbench::kMinHotDocFreeRamPercent,
+                lixteen::workbench::kMaxHotDocFreeRamPercent,
+                wxDefaultPosition, wxSize(FromDIP(148), -1), wxSL_HORIZONTAL);
+            m_hotRetentionPctSlider->SetBackgroundColour(pal.cardBg);
+            m_hotRetentionPctInput = MakeSequoiaNumberInput(
+                cMem, wxString::Format(wxS("%d"), initHotPct), 48);
+            auto* hotPctUnitLbl = new wxStaticText(cMem, wxID_ANY, wxS("%"));
+            hotPctUnitLbl->SetForegroundColour(pal.textSecondary);
+            m_hotRetentionResetBtn = new MacToolbarButton(
+                cMem, wxID_ANY, wxString::FromUTF8("默认 8%"),
+                MacIconId::None, MacButtonVariant::Capsule);
+            m_hotRetentionResetBtn->SetMinHeightDip(27);
+
+            hotPctRow->Add(m_hotRetentionPctSlider, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+            hotPctRow->Add(m_hotRetentionPctInput, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(3));
+            hotPctRow->Add(hotPctUnitLbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+            hotPctRow->Add(m_hotRetentionResetBtn, 0, wxALIGN_CENTER_VERTICAL);
+            AddSettingRowWithSizer(
+                cMem, cMemSz, wxString::FromUTF8("弹性驻留可用内存安全水位阈值（用户自定义）"),
+                wxString::FromUTF8("可调范围 2%–50%（默认策略 8%，小内存机型最低保底 768 MB）；调低可常驻更多大型 PCB，调高可为其他软件预留更多余量"),
+                hotPctRow, true);
+
+            auto syncHotRetentionUi = [this, cMem, hotPctUnitLbl, formatHotReserveBadge](int aPctValue, bool aSyncText) {
+                const int modeIdx = m_hotRetentionSeg ? std::clamp(m_hotRetentionSeg->GetSelectedIndex(), 0, 2) : 0;
+                const int clamped = lixteen::workbench::ClampHotDocFreeRamPercent(aPctValue);
+                m_hotRetentionPctValue = clamped;
+                if (m_hotRetentionPctSlider && m_hotRetentionPctSlider->GetValue() != clamped)
+                {
+                    m_hotRetentionPctSlider->SetValue(clamped);
+                }
+                if (aSyncText && m_hotRetentionPctInput)
+                {
+                    const wxString formatted = wxString::Format(wxS("%d"), clamped);
+                    if (m_hotRetentionPctInput->GetValue() != formatted)
+                    {
+                        m_hotRetentionPctInput->ChangeValue(formatted);
+                    }
+                }
+                const bool isElastic = (modeIdx == 0);
+                if (m_hotRetentionPctSlider) m_hotRetentionPctSlider->Enable(isElastic);
+                if (m_hotRetentionPctInput)  m_hotRetentionPctInput->Enable(isElastic);
+                if (hotPctUnitLbl)           hotPctUnitLbl->Enable(isElastic);
+                if (m_hotRetentionResetBtn)
+                {
+                    m_hotRetentionResetBtn->Enable(
+                        isElastic && clamped != lixteen::workbench::kDefaultHotDocFreeRamPercent);
+                }
+                if (m_hotRetentionBadge)
+                {
+                    MacBadgeTone tone = MacBadgeTone::Success;
+                    const wxString txt = formatHotReserveBadge(modeIdx, clamped, tone);
+                    m_hotRetentionBadge->SetBadge(txt, tone, true);
+                }
+                if (cMem) cMem->Layout();
+            };
+
+            m_hotRetentionSeg->SetOnChanged([this, syncHotRetentionUi](int) {
+                syncHotRetentionUi(m_hotRetentionPctValue, true);
+            });
+            m_hotRetentionPctSlider->Bind(wxEVT_SLIDER, [this, syncHotRetentionUi](wxCommandEvent&) {
+                if (!m_hotRetentionPctSlider) return;
+                syncHotRetentionUi(m_hotRetentionPctSlider->GetValue(), true);
+            });
+            m_hotRetentionPctInput->Bind(wxEVT_TEXT, [this, syncHotRetentionUi](wxCommandEvent&) {
+                if (!m_hotRetentionPctInput) return;
+                const std::string rawUtf8(m_hotRetentionPctInput->GetValue().ToUTF8());
+                int parsedClamped = m_hotRetentionPctValue;
+                if (lixteen::workbench::ParseHotDocFreeRamPercentText(rawUtf8, parsedClamped))
+                {
+                    m_hotRetentionPctValue = parsedClamped;
+                    // Live-sync slider & badge immediately when value is already inside [2..50];
+                    // out-of-range intermediate keystrokes (e.g. typing "1" before "5" for "15") update
+                    // m_hotRetentionPctValue safely without overwriting the user's cursor text!
+                    long rawLong = 0;
+                    wxString digitsOnly = m_hotRetentionPctInput->GetValue().Trim(true).Trim(false);
+                    digitsOnly.Replace(wxS("%"), wxEmptyString);
+                    digitsOnly.Replace(wxString::FromUTF8("％"), wxEmptyString);
+                    digitsOnly.Trim(true).Trim(false);
+                    if (digitsOnly.ToLong(&rawLong) &&
+                        rawLong >= lixteen::workbench::kMinHotDocFreeRamPercent &&
+                        rawLong <= lixteen::workbench::kMaxHotDocFreeRamPercent)
+                    {
+                        syncHotRetentionUi(parsedClamped, false);
+                    }
+                }
+            });
+            m_hotRetentionPctInput->Bind(wxEVT_KILL_FOCUS, [this, syncHotRetentionUi](wxFocusEvent& aEvt) {
+                aEvt.Skip();
+                if (!m_hotRetentionPctInput) return;
+                const std::string rawUtf8(m_hotRetentionPctInput->GetValue().ToUTF8());
+                int parsedClamped = m_hotRetentionPctValue;
+                if (!lixteen::workbench::ParseHotDocFreeRamPercentText(rawUtf8, parsedClamped))
+                {
+                    parsedClamped = m_hotRetentionPctValue;
+                }
+                syncHotRetentionUi(parsedClamped, true);
+            });
+            m_hotRetentionResetBtn->Bind(wxEVT_BUTTON, [syncHotRetentionUi](wxCommandEvent&) {
+                syncHotRetentionUi(lixteen::workbench::kDefaultHotDocFreeRamPercent, true);
+            });
+            syncHotRetentionUi(initHotPct, true);
 
             wxBoxSizer* c1s = nullptr;
             m_autoSaveBadge = new MacStatusBadge(
@@ -3797,6 +4145,34 @@ private:
                 }
             }
 
+            if (m_hotRetentionSeg)
+            {
+                prefs.hot_doc_retention_mode = std::clamp(m_hotRetentionSeg->GetSelectedIndex(), 0, 2);
+            }
+            if (m_hotRetentionPctInput || m_hotRetentionPctSlider)
+            {
+                int finalPct = m_hotRetentionPctValue;
+                if (m_hotRetentionPctInput)
+                {
+                    const std::string rawUtf8(m_hotRetentionPctInput->GetValue().ToUTF8());
+                    int parsedClamped = finalPct;
+                    if (lixteen::workbench::ParseHotDocFreeRamPercentText(rawUtf8, parsedClamped))
+                    {
+                        finalPct = parsedClamped;
+                    }
+                    else if (m_hotRetentionPctSlider)
+                    {
+                        finalPct = m_hotRetentionPctSlider->GetValue();
+                    }
+                }
+                else if (m_hotRetentionPctSlider)
+                {
+                    finalPct = m_hotRetentionPctSlider->GetValue();
+                }
+                prefs.hot_doc_free_ram_percent =
+                    lixteen::workbench::ClampHotDocFreeRamPercent(finalPct);
+            }
+
             if (m_scopeBuilt[1] && m_swSchPageProtect)
             {
                 prefs.sch_page_protect = m_swSchPageProtect->GetValue();
@@ -4047,6 +4423,12 @@ private:
     SequoiaToggleSwitch* m_swApiEnable        = nullptr;
     wxTextCtrl*          m_pythonPathInput    = nullptr;
     wxTextCtrl*          m_clear3dDaysInput   = nullptr;
+    int                  m_hotRetentionPctValue  = lixteen::workbench::kDefaultHotDocFreeRamPercent;
+    MacStatusBadge*      m_hotRetentionBadge     = nullptr;
+    MacSegmentedControl* m_hotRetentionSeg       = nullptr;
+    wxSlider*            m_hotRetentionPctSlider = nullptr;
+    wxTextCtrl*          m_hotRetentionPctInput  = nullptr;
+    MacToolbarButton*    m_hotRetentionResetBtn  = nullptr;
 
     // Schematic controls
     int                                              m_schLineMode = 1;

@@ -5,7 +5,10 @@
 #include "lixteen/util/str.h"
 
 #include <wx/dcbuffer.h>
+#include <wx/dcclient.h>
+#include <wx/dcmemory.h>
 #include <wx/graphics.h>
+#include <wx/time.h>
 
 #include <algorithm>
 #include <array>
@@ -624,17 +627,28 @@ FootprintPreviewCanvas::FootprintPreviewCanvas(wxWindow* aParent, int aHeightDip
     : wxPanel(aParent, wxID_ANY, wxDefaultPosition, wxSize(-1, aHeightDip), wxNO_BORDER | wxFULL_REPAINT_ON_RESIZE)
     , m_dark(aDark)
     , m_compact(aCompact)
+    , m_resizeSettleTimer(this)
 {
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     SetMinSize(wxSize(FromDIP(aCompact ? 110 : 260), FromDIP(aHeightDip)));
     Bind(wxEVT_PAINT, &FootprintPreviewCanvas::onPaint, this);
     Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+        m_frameCacheDirty = true;
+        Refresh(false);
+    }, m_resizeSettleTimer.GetId());
     Bind(wxEVT_LEFT_DOWN, &FootprintPreviewCanvas::onLeftDown, this);
     Bind(wxEVT_LEFT_UP, &FootprintPreviewCanvas::onLeftUp, this);
     Bind(wxEVT_MOTION, &FootprintPreviewCanvas::onMotion, this);
     Bind(wxEVT_MOUSEWHEEL, &FootprintPreviewCanvas::onMouseWheel, this);
     Bind(wxEVT_LEFT_DCLICK, &FootprintPreviewCanvas::onLeftDClick, this);
     Bind(wxEVT_MOUSE_CAPTURE_LOST, &FootprintPreviewCanvas::onCaptureLost, this);
+}
+
+void FootprintPreviewCanvas::invalidateFrameCache()
+{
+    m_frameCacheDirty = true;
+    Refresh(false);
 }
 
 void FootprintPreviewCanvas::SetData(const library::FootprintRecord*          aRec,
@@ -659,14 +673,14 @@ void FootprintPreviewCanvas::SetData(const library::FootprintRecord*          aR
     {
         loadExternal3dMeshIfNeeded();
     }
-    Refresh(false);
+    invalidateFrameCache();
 }
 
 void FootprintPreviewCanvas::SetPartContext(const library::PartRecord* aPart)
 {
     m_partCategory = aPart ? aPart->category : std::string();
     m_partValue    = aPart ? aPart->value : std::string();
-    Refresh(false);
+    invalidateFrameCache();
 }
 
 void FootprintPreviewCanvas::SetView3D(bool aEnable3D)
@@ -679,7 +693,7 @@ void FootprintPreviewCanvas::SetView3D(bool aEnable3D)
             loadExternal3dMeshIfNeeded();
         }
         SetCursor(m_view3D ? wxCursor(wxCURSOR_SIZING) : wxNullCursor);
-        Refresh(false);
+        invalidateFrameCache();
     }
 }
 
@@ -688,7 +702,7 @@ void FootprintPreviewCanvas::SetRotation3D(double aYawDeg, double aPitchDeg, dou
     m_yawDeg   = aYawDeg;
     m_pitchDeg = std::clamp(aPitchDeg, -88.0, 88.0);
     m_zoom3D   = std::clamp(aZoom, 0.45, 8.0);
-    Refresh(false);
+    invalidateFrameCache();
 }
 
 void FootprintPreviewCanvas::Reset3DView()
@@ -696,7 +710,7 @@ void FootprintPreviewCanvas::Reset3DView()
     m_yawDeg   = -36.0;
     m_pitchDeg = 34.0;
     m_zoom3D   = 1.0;
-    Refresh(false);
+    invalidateFrameCache();
 }
 
 void FootprintPreviewCanvas::Reset2DView()
@@ -704,13 +718,13 @@ void FootprintPreviewCanvas::Reset2DView()
     m_zoom2D = 1.0;
     m_pan2DX = 0.0;
     m_pan2DY = 0.0;
-    Refresh(false);
+    invalidateFrameCache();
 }
 
 void FootprintPreviewCanvas::SetShowDimensions(bool aShow)
 {
     m_showDims = aShow;
-    Refresh(false);
+    invalidateFrameCache();
 }
 
 void FootprintPreviewCanvas::SetHighlightedPadNumber(const std::string& aPadNum)
@@ -718,7 +732,7 @@ void FootprintPreviewCanvas::SetHighlightedPadNumber(const std::string& aPadNum)
     if (m_highlightPadNum != aPadNum)
     {
         m_highlightPadNum = aPadNum;
-        Refresh(false);
+        invalidateFrameCache();
     }
 }
 
@@ -855,8 +869,15 @@ void FootprintPreviewCanvas::loadExternal3dMeshIfNeeded()
 
 void FootprintPreviewCanvas::ApplyTheme(bool aDark)
 {
-    m_dark = aDark;
-    Refresh(false);
+    if (m_dark != aDark)
+    {
+        m_dark = aDark;
+        invalidateFrameCache();
+    }
+    else
+    {
+        Refresh(false);
+    }
 }
 
 void FootprintPreviewCanvas::onLeftDown(wxMouseEvent& aEvt)
@@ -937,7 +958,7 @@ void FootprintPreviewCanvas::onMotion(wxMouseEvent& aEvt)
             m_pan2DX += dx;
             m_pan2DY += dy;
         }
-        Refresh(false);
+        invalidateFrameCache();
         return;
     }
     if (m_btn2dRect.Contains(pos) || m_btn3dRect.Contains(pos) || m_btnResetRect.Contains(pos) ||
@@ -969,14 +990,14 @@ void FootprintPreviewCanvas::onMouseWheel(wxMouseEvent& aEvt)
     {
         const double factor = (rot > 0) ? 1.15 : (1.0 / 1.15);
         m_zoom3D = std::clamp(m_zoom3D * factor, 0.45, 8.0);
-        Refresh(false);
+        invalidateFrameCache();
         return;
     }
     if (aEvt.ControlDown())
     {
         const double factor = (rot > 0) ? 1.18 : (1.0 / 1.18);
         m_zoom2D = std::clamp(m_zoom2D * factor, 0.60, 10.0);
-        Refresh(false);
+        invalidateFrameCache();
         return;
     }
     aEvt.Skip();
@@ -995,27 +1016,58 @@ void FootprintPreviewCanvas::onLeftDClick(wxMouseEvent& aEvt)
 
 void FootprintPreviewCanvas::onPaint(wxPaintEvent&)
 {
-    wxAutoBufferedPaintDC dc(this);
-    const wxSize          sz = GetClientSize();
+    wxPaintDC    paintDc(this);
+    const wxSize sz = GetClientSize();
     if (sz.x <= 4 || sz.y <= 4) return;
 
+    if (!m_frameCacheDirty && m_frameCache.IsOk())
+    {
+        const wxSize cachedSz = m_frameCache.GetSize();
+        if (cachedSz == sz)
+        {
+            paintDc.DrawBitmap(m_frameCache, 0, 0, false);
+            return;
+        }
+        if (!m_dragging)
+        {
+            wxMemoryDC srcDc(m_frameCache);
+            paintDc.StretchBlit(0, 0, sz.x, sz.y, &srcDc, 0, 0, cachedSz.x, cachedSz.y);
+            srcDc.SelectObject(wxNullBitmap);
+            m_resizeSettleTimer.StartOnce(40);
+            return;
+        }
+    }
+
+    if (!m_frameCache.IsOk() || m_frameCache.GetSize() != sz)
+        m_frameCache.Create(sz.x, sz.y, 24);
+    if (!m_frameCache.IsOk()) return;
+
+    wxMemoryDC dc(m_frameCache);
     const wxColour canvasBg = m_dark ? wxColour(17, 22, 32) : wxColour(23, 30, 44);
     const wxColour borderC  = m_dark ? wxColour(48, 56, 72) : wxColour(64, 76, 98);
     dc.SetBackground(wxBrush(canvasBg));
     dc.Clear();
 
-    std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
-    if (!gc) return;
-    gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
+    {
+        std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+        if (gc)
+        {
+            gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
 
-    if (m_view3D) paint3D(*gc, sz);
-    else paint2D(*gc, sz, canvasBg);
+            if (m_view3D) paint3D(*gc, sz);
+            else paint2D(*gc, sz, canvasBg);
 
-    paintModeToggle(*gc, sz);
+            paintModeToggle(*gc, sz);
 
-    gc->SetBrush(*wxTRANSPARENT_BRUSH);
-    gc->SetPen(wxPen(borderC, 1.0));
-    gc->DrawRoundedRectangle(0.5, 0.5, sz.x - 1.0, sz.y - 1.0, FromDIP(8));
+            gc->SetBrush(*wxTRANSPARENT_BRUSH);
+            gc->SetPen(wxPen(borderC, 1.0));
+            gc->DrawRoundedRectangle(0.5, 0.5, sz.x - 1.0, sz.y - 1.0, FromDIP(8));
+        }
+    }
+    dc.SelectObject(wxNullBitmap);
+    m_frameCacheDirty   = false;
+    m_lastVectorPaintMs = wxGetLocalTimeMillis().GetValue();
+    paintDc.DrawBitmap(m_frameCache, 0, 0, false);
 }
 
 void FootprintPreviewCanvas::paintModeToggle(wxGraphicsContext& gc, const wxSize& sz)
@@ -1846,11 +1898,22 @@ StructuredSpecPanel::StructuredSpecPanel(wxWindow* aParent, bool aDark, bool aCo
     : wxPanel(aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxFULL_REPAINT_ON_RESIZE)
     , m_dark(aDark)
     , m_compact(aCompact)
+    , m_resizeSettleTimer(this)
 {
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     SetMinSize(FromDIP(wxSize(aCompact ? 200 : 320, aCompact ? 115 : 220)));
     Bind(wxEVT_PAINT, &StructuredSpecPanel::onPaint, this);
     Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+        m_frameCacheDirty = true;
+        Refresh(false);
+    }, m_resizeSettleTimer.GetId());
+}
+
+void StructuredSpecPanel::invalidateFrameCache()
+{
+    m_frameCacheDirty = true;
+    Refresh(false);
 }
 
 void StructuredSpecPanel::SetPart(const library::PartRecord* aPart, const library::FootprintRecord* aFootprint)
@@ -1865,21 +1928,66 @@ void StructuredSpecPanel::SetPart(const library::PartRecord* aPart, const librar
         m_emptyText.clear();
         m_sections = BuildPartStructuredSpecs(*aPart, aFootprint);
     }
-    Refresh(false);
+    invalidateFrameCache();
 }
 
 void StructuredSpecPanel::ApplyTheme(bool aDark)
 {
-    m_dark = aDark;
-    Refresh(false);
+    if (m_dark != aDark)
+    {
+        m_dark = aDark;
+        invalidateFrameCache();
+    }
+    else
+    {
+        Refresh(false);
+    }
 }
 
 void StructuredSpecPanel::onPaint(wxPaintEvent&)
 {
-    wxAutoBufferedPaintDC dc(this);
+    wxPaintDC             paintDc(this);
     const MacThemePalette pal = GetMacPalette(m_dark);
     const wxSize          sz  = GetClientSize();
     if (sz.x <= 4 || sz.y <= 4) return;
+
+    if (!m_frameCacheDirty && m_frameCache.IsOk())
+    {
+        const wxSize cachedSz = m_frameCache.GetSize();
+        if (cachedSz == sz)
+        {
+            paintDc.DrawBitmap(m_frameCache, 0, 0, false);
+            return;
+        }
+        {
+            wxMemoryDC srcDc(m_frameCache);
+            paintDc.StretchBlit(0, 0, sz.x, sz.y, &srcDc, 0, 0, cachedSz.x, cachedSz.y);
+            srcDc.SelectObject(wxNullBitmap);
+            m_resizeSettleTimer.StartOnce(40);
+            return;
+        }
+    }
+
+    if (!m_frameCache.IsOk() || m_frameCache.GetSize() != sz)
+        m_frameCache.Create(sz.x, sz.y, 24);
+    if (!m_frameCache.IsOk()) return;
+
+    wxMemoryDC dc(m_frameCache);
+    struct CacheCommitGuard
+    {
+        wxMemoryDC& dc;
+        wxPaintDC&  paintDc;
+        wxBitmap&   bmp;
+        bool&       dirty;
+        long long&  stampMs;
+        ~CacheCommitGuard()
+        {
+            dc.SelectObject(wxNullBitmap);
+            dirty   = false;
+            stampMs = wxGetLocalTimeMillis().GetValue();
+            paintDc.DrawBitmap(bmp, 0, 0, false);
+        }
+    } commitGuard{dc, paintDc, m_frameCache, m_frameCacheDirty, m_lastVectorPaintMs};
 
     dc.SetBackground(wxBrush(pal.surfaceBg));
     dc.Clear();
@@ -1890,8 +1998,7 @@ void StructuredSpecPanel::onPaint(wxPaintEvent&)
 
     if (m_sections.empty())
     {
-        wxFont f = GetFont();
-        f.SetPointSize(8);
+        const wxFont f = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
         gc->SetFont(f, pal.textSecondary);
         gc->DrawText(wxString::FromUTF8(m_emptyText), FromDIP(8), FromDIP(12));
         return;

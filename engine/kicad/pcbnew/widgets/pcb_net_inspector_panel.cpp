@@ -838,9 +838,12 @@ void PCB_NET_INSPECTOR_PANEL::OnBoardChanged()
     m_boardLoaded = true;
     m_boardLoading = true;
 
-    const PROJECT_LOCAL_SETTINGS& localSettings = Pgm().GetSettingsManager().Prj().GetLocalSettings();
-    auto&                   cfg = localSettings.m_NetInspectorPanel;
-    m_searchCtrl->SetValue( cfg.filter_text );
+    if( !Pgm().GetSettingsManager().Prj().IsNullProject() )
+    {
+        const PROJECT_LOCAL_SETTINGS& localSettings = Pgm().GetSettingsManager().Prj().GetLocalSettings();
+        auto&                         cfg           = localSettings.m_NetInspectorPanel;
+        m_searchCtrl->SetValue( cfg.filter_text );
+    }
 
     buildNetsList( true );
 

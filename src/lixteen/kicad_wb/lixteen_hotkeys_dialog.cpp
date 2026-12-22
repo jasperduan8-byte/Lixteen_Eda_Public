@@ -1156,7 +1156,10 @@ void LIXTEEN_HOTKEYS_DIALOG::reloadAllItems()
     if (m_host)
     {
         std::vector<TOOL_ACTION*> actions;
-        m_host->CollectAllEditableKicadActions(actions);
+        // Pass aLoadKifaces=false so opening Hotkeys Center NEVER blocks the UI thread cold-loading
+        // a 40 MB unloaded _pcbnew/_eeschema DLL; curated core actions from both domains are
+        // supplemented below if an editor DLL isn't loaded yet!
+        m_host->CollectAllEditableKicadActions(actions, false);
         std::unordered_set<std::string> seen;
 
         for (TOOL_ACTION* action : actions)

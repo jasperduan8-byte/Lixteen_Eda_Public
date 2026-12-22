@@ -535,11 +535,9 @@ bool DIALOG_SHIM::Show( bool show )
 #ifdef __WXMSW__
         applyMswDialogTheme( this );
 #endif
-#ifndef __WINDOWS__
-        wxDialog::Raise();  // Needed on OS X and some other window managers (i.e. Unity)
-#endif
-        ret = wxDialog::Show( show );
-
+        // Compute & apply restored geometry, centering, and work-area clamping BEFORE mapping
+        // the top-level dialog visible on screen so DWM presents it once at its final rectangle
+        // without post-show synchronous WM_SIZE relayout thrashing!
         wxRect      savedDialogRect;
         std::string key = m_hash_key.empty() ? getDialogKeyFromTitle( GetTitle() ) : m_hash_key;
 
@@ -562,7 +560,6 @@ bool DIALOG_SHIM::Show( bool show )
 
         if( savedDialogRect.GetSize().x != 0 && savedDialogRect.GetSize().y != 0 )
         {
-            // Convert saved DIP size to logical pixels for the current monitor
             wxSize restoredSize = FromDIP( savedDialogRect.GetSize() );
 
             if( m_useCalculatedSize )
@@ -572,17 +569,13 @@ bool DIALOG_SHIM::Show( bool show )
             }
             else
             {
-                SetSize( savedDialogRect.GetPosition().x, savedDialogRect.GetPosition().y,
-                         std::max( wxDialog::GetSize().x, restoredSize.x ),
-                         std::max( wxDialog::GetSize().y, restoredSize.y ), 0 );
-
-                // Reset minimum size so the user can resize the dialog smaller than
-                // the saved size. We must clear the current minimum and invalidate
-                // the cached best size so GetBestSize() returns the true sizer
-                // minimum rather than being constrained by the restored size.
                 SetMinSize( wxDefaultSize );
                 InvalidateBestSize();
-                SetMinSize( GetBestSize() );
+                const wxSize trueMin = GetBestSize();
+                SetMinSize( trueMin );
+                SetSize( savedDialogRect.GetPosition().x, savedDialogRect.GetPosition().y,
+                         std::max( { wxDialog::GetSize().x, restoredSize.x, trueMin.x } ),
+                         std::max( { wxDialog::GetSize().y, restoredSize.y, trueMin.y } ), 0 );
             }
 
 #ifdef __WXMAC__
@@ -595,7 +588,6 @@ bool DIALOG_SHIM::Show( bool show )
                 }
             }
 #endif
-
         }
         else if( m_initialSize != wxDefaultSize )
         {
@@ -603,8 +595,6 @@ bool DIALOG_SHIM::Show( bool show )
             Centre();
         }
 
-        // Re-center if the title bar would land on no display. Testing a point inside the title
-        // bar (not the window corner) ignores the negative border offset of maximized windows.
         wxPoint grabPoint = GetPosition();
         grabPoint.x += GetSize().x / 2;
         grabPoint.y += FromDIP( 15 );
@@ -612,12 +602,16 @@ bool DIALOG_SHIM::Show( bool show )
         if( wxDisplay::GetFromPoint( grabPoint ) == wxNOT_FOUND )
             Centre();
 
-        m_userPositioned = false;
-        m_userResized = false;
-
-        // Cap size and pull the dialog back on-screen here, after the minimum has been
-        // (re)established above, so the clamp is not overwritten.
         clampToWorkArea();
+        m_userPositioned = false;
+        m_userResized    = false;
+
+#ifndef __WINDOWS__
+        wxDialog::Raise();  // Needed on OS X and some other window managers (i.e. Unity)
+#endif
+        ret = wxDialog::Show( show );
+        m_userPositioned = false;
+        m_userResized    = false;
 
         KIPLATFORM::UI::EnsureVisible( this );
     }
@@ -871,6 +865,26 @@ void DIALOG_SHIM::LoadControlState()
         return;
 
     const std::map<std::string, nlohmann::json>& dlgMap = dlgIt->second;
+    if( dlgMap.empty() || ( dlgMap.size() == 1 && dlgMap.contains( "__geometry" ) ) )
+        return;
+
+    auto isPersistableTarget = [&]( wxWindow* w ) -> bool
+    {
+        return m_unitBinders.contains( w )
+               || dynamic_cast<wxComboBox*>( w ) != nullptr
+               || dynamic_cast<wxOwnerDrawnComboBox*>( w ) != nullptr
+               || dynamic_cast<wxTextEntry*>( w ) != nullptr
+               || dynamic_cast<wxChoice*>( w ) != nullptr
+               || dynamic_cast<wxCheckBox*>( w ) != nullptr
+               || dynamic_cast<wxSpinCtrl*>( w ) != nullptr
+               || dynamic_cast<wxRadioButton*>( w ) != nullptr
+               || dynamic_cast<wxRadioBox*>( w ) != nullptr
+               || dynamic_cast<wxSplitterWindow*>( w ) != nullptr
+               || dynamic_cast<wxScrolledWindow*>( w ) != nullptr
+               || dynamic_cast<wxNotebook*>( w ) != nullptr
+               || dynamic_cast<wxAuiNotebook*>( w ) != nullptr
+               || dynamic_cast<WX_GRID*>( w ) != nullptr;
+    };
 
     std::function<void( wxWindow* )> loadFn =
             [&]( wxWindow* win )
@@ -884,7 +898,7 @@ void DIALOG_SHIM::LoadControlState()
                 if( isCompoundDateTimePicker( win ) )
                     return;
 
-                std::string key = generateKey( win );
+                std::string key = isPersistableTarget( win ) ? generateKey( win ) : std::string();
 
                 if( !key.empty() )
                 {
@@ -1195,23 +1209,56 @@ void DIALOG_SHIM::registerUndoRedoHandlers( wxWindowList& children )
         }
         else if( wxGrid* grid = dynamic_cast<wxGrid*>( child ) )
         {
+            // Snapshot large grids lazily right before first edit rather than serializing
+            // thousands of cells to JSON synchronously during dialog open / first WM_PAINT!
+            grid->Bind( wxEVT_GRID_EDITOR_SHOWN,
+                        [this, grid]( wxGridEvent& e )
+                        {
+                            if( !m_currentValues.contains( grid ) )
+                                m_currentValues[ grid ] = getControlValue( grid );
+                            e.Skip();
+                        } );
+            grid->Bind( wxEVT_GRID_CELL_CHANGING,
+                        [this, grid]( wxGridEvent& e )
+                        {
+                            if( !m_currentValues.contains( grid ) )
+                                m_currentValues[ grid ] = getControlValue( grid );
+                            e.Skip();
+                        } );
             grid->Bind( wxEVT_GRID_CELL_CHANGED, &DIALOG_SHIM::onGridCellChanged, this );
-            m_currentValues[ grid ] = getControlValue( grid );
         }
         else if( wxPropertyGrid* propGrid = dynamic_cast<wxPropertyGrid*>( child ) )
         {
+            propGrid->Bind( wxEVT_PG_CHANGING,
+                            [this, propGrid]( wxPropertyGridEvent& e )
+                            {
+                                if( !m_currentValues.contains( propGrid ) )
+                                    m_currentValues[ propGrid ] = getControlValue( propGrid );
+                                e.Skip();
+                            } );
             propGrid->Bind( wxEVT_PG_CHANGED, &DIALOG_SHIM::onPropertyGridChanged, this );
-            m_currentValues[ propGrid ] = getControlValue( propGrid );
         }
         else if( wxCheckListBox* checkList = dynamic_cast<wxCheckListBox*>( child ) )
         {
+            checkList->Bind( wxEVT_SET_FOCUS,
+                             [this, checkList]( wxFocusEvent& e )
+                             {
+                                 if( !m_currentValues.contains( checkList ) )
+                                     m_currentValues[ checkList ] = getControlValue( checkList );
+                                 e.Skip();
+                             } );
             checkList->Bind( wxEVT_CHECKLISTBOX, &DIALOG_SHIM::onCommandEvent, this );
-            m_currentValues[ checkList ] = getControlValue( checkList );
         }
         else if( wxDataViewListCtrl* dataList = dynamic_cast<wxDataViewListCtrl*>( child ) )
         {
+            dataList->Bind( wxEVT_DATAVIEW_ITEM_EDITING_STARTED,
+                            [this, dataList]( wxDataViewEvent& e )
+                            {
+                                if( !m_currentValues.contains( dataList ) )
+                                    m_currentValues[ dataList ] = getControlValue( dataList );
+                                e.Skip();
+                            } );
             dataList->Bind( wxEVT_DATAVIEW_ITEM_VALUE_CHANGED, &DIALOG_SHIM::onDataViewListChanged, this );
-            m_currentValues[ dataList ] = getControlValue( dataList );
         }
         else
         {
@@ -1223,14 +1270,20 @@ void DIALOG_SHIM::registerUndoRedoHandlers( wxWindowList& children )
 
 void DIALOG_SHIM::recordControlChange( wxWindow* aCtrl )
 {
-    wxVariant before = m_currentValues[ aCtrl ];
     wxVariant after = getControlValue( aCtrl );
+    auto      it    = m_currentValues.find( aCtrl );
+    if( it == m_currentValues.end() )
+    {
+        m_currentValues[ aCtrl ] = after;
+        return;
+    }
+    wxVariant before = it->second;
 
     if( before != after )
     {
         m_undoStack.push_back( { aCtrl, before, after } );
         m_redoStack.clear();
-        m_currentValues[ aCtrl ] = after;
+        it->second = after;
     }
 }
 
@@ -1526,14 +1579,18 @@ void DIALOG_SHIM::OnPaint( wxPaintEvent &event )
 {
     if( m_firstPaintEvent )
     {
+        m_firstPaintEvent = false;
         KIPLATFORM::UI::FixupCancelButtonCmdKeyCollision( this );
-
         SelectAllInTextCtrls( GetChildren() );
-        registerUndoRedoHandlers( GetChildren() );
-
         forceInitialFocus();
 
-        m_firstPaintEvent = false;
+        wxWeakRef<DIALOG_SHIM> selfRef( this );
+        CallAfter(
+            [selfRef]()
+            {
+                if( selfRef && !selfRef->m_isClosing && !selfRef->IsBeingDeleted() )
+                    selfRef->registerUndoRedoHandlers( selfRef->GetChildren() );
+            } );
     }
 
     event.Skip();

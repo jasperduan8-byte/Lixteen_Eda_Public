@@ -391,13 +391,73 @@ void ApplySmoothAntialiasedQuality( wxFont& aFont )
 #endif
 }
 
+#ifdef __WXMSW__
+static ATOM GetFontOverrideAtom()
+{
+    static const ATOM s_atom = ::GlobalAddAtomW( L"LixteenFontOverridePacked" );
+    return s_atom;
+}
+#endif
+
+bool TryReadWindowFontOverride( const wxWindow* aWin, double& aOutDeltaPt, wxFontWeight& aOutWeight )
+{
+    if( !aWin )
+        return false;
+#ifdef __WXMSW__
+    if( HWND hwnd = static_cast<HWND>( aWin->GetHWND() ) )
+    {
+        const ATOM atom = GetFontOverrideAtom();
+        if( atom != 0 )
+        {
+            const INT_PTR raw = reinterpret_cast<INT_PTR>( ::GetPropW( hwnd, MAKEINTATOM( atom ) ) );
+            if( raw != 0 )
+            {
+                const int tenths = static_cast<int>( ( raw >> 16 ) & 0xFFFF ) - 1000;
+                const int wtCode = static_cast<int>( raw & 0x7FFF ) - 1;
+                aOutDeltaPt      = static_cast<double>( tenths ) / 10.0;
+                aOutWeight       = ( wtCode >= 0 ) ? static_cast<wxFontWeight>( wtCode ) : wxFONTWEIGHT_INVALID;
+                return true;
+            }
+        }
+    }
+#endif
+    auto& map = GetWindowFontOverrides();
+    auto  it  = map.find( const_cast<wxWindow*>( aWin ) );
+    if( it != map.end() )
+    {
+        aOutDeltaPt = it->second.deltaPt;
+        aOutWeight  = it->second.weightOverride;
+        return true;
+    }
+    return false;
+}
+
 void RegisterWindowFontOverride( wxWindow* aWin, double aDeltaPt, wxFontWeight aWeightOverride )
 {
     if( !aWin )
         return;
+    const double clamped = std::clamp( aDeltaPt, -3.5, 8.0 );
+#ifdef __WXMSW__
+    if( HWND hwnd = static_cast<HWND>( aWin->GetHWND() ) )
+    {
+        const ATOM atom = GetFontOverrideAtom();
+        if( atom != 0 )
+        {
+            const int     tenths = static_cast<int>( std::lround( clamped * 10.0 ) ) + 1000;
+            const int     wtCode = ( aWeightOverride != wxFONTWEIGHT_INVALID )
+                                       ? ( static_cast<int>( aWeightOverride ) + 1 )
+                                       : 0;
+            const INT_PTR packed =
+                ( static_cast<INT_PTR>( tenths & 0xFFFF ) << 16 ) |
+                static_cast<INT_PTR>( ( wtCode & 0x7FFF ) | 0x8000 );
+            ::SetPropW( hwnd, MAKEINTATOM( atom ), reinterpret_cast<HANDLE>( packed ) );
+            return;
+        }
+    }
+#endif
     auto& map = GetWindowFontOverrides();
     const bool first = ( map.find( aWin ) == map.end() );
-    map[aWin] = WindowFontOverride{ std::clamp( aDeltaPt, -3.5, 8.0 ), aWeightOverride };
+    map[aWin] = WindowFontOverride{ clamped, aWeightOverride };
     if( first )
     {
         aWin->Bind( wxEVT_DESTROY, [w = aWin]( wxWindowDestroyEvent& aEvt )
@@ -607,7 +667,6 @@ void LixteenApplyUiFontToWindowTree( wxWindow* aRoot )
 
     wxWindowUpdateLocker freezeGuard( aRoot );
 
-    auto&          overrides = GetWindowFontOverrides();
     const double   basePt    = LixteenGetUiBaseFontPt();
     const wxString face      = LixteenGetUiFontFaceName();
     const wxString medFace   = LixteenGetUiMediumFontFaceName();
@@ -627,13 +686,14 @@ void LixteenApplyUiFontToWindowTree( wxWindow* aRoot )
             wt = wxFONTWEIGHT_SEMIBOLD;
         }
 
-        auto it = overrides.find( aWin );
-        if( it != overrides.end() )
+        double       ovDelta = 0.0;
+        wxFontWeight ovWt    = wxFONTWEIGHT_INVALID;
+        if( TryReadWindowFontOverride( aWin, ovDelta, ovWt ) )
         {
-            deltaPt = it->second.deltaPt;
-            if( it->second.weightOverride != wxFONTWEIGHT_INVALID )
+            deltaPt = ovDelta;
+            if( ovWt != wxFONTWEIGHT_INVALID )
             {
-                wt = it->second.weightOverride;
+                wt = ovWt;
             }
         }
         else

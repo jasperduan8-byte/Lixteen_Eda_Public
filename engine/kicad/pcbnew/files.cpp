@@ -62,7 +62,9 @@
 #include <kiplatform/app.h>
 #include <kiplatform/ui.h>
 #include <widgets/appearance_controls.h>
+#include <widgets/pcb_net_inspector_panel.h>
 #include <widgets/wx_infobar.h>
+#include <lixteen_load_status_bridge.h>
 #include <widgets/wx_progress_reporters.h>
 #include <settings/settings_manager.h>
 #include <paths.h>
@@ -94,6 +96,14 @@
 #include <lixteen/import/import_orchestrator.h>
 #include <lixteen/import/pcb_outline_detector.h>
 #include <lixteen/workbench/messages_model.h>
+#include <dialog_find.h>
+#include <dialogs/dialog_book_reporter.h>
+#include <3d_viewer/eda_3d_viewer_frame.h>
+#include <drc/drc_engine.h>
+#include <pcb_draw_panel_gal.h>
+#include <pcb_painter.h>
+#include <view/view.h>
+#include <lixteen/kicad_wb_gal_beacon.h>
 #include <lixteen_theme_bridge.h>
 #include <wx_filename.h>  // For ::ResolvePossibleSymlinks
 
@@ -1130,18 +1140,36 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
     if( KISTATUSBAR* statusBar = dynamic_cast<KISTATUSBAR*>( GetStatusBar() ) )
         statusBar->ClearWarningMessages( "load" );
 
-    LIXTEEN_PCB_IMPORT_SILENT_PROGRESS    silentProgress;
-    std::unique_ptr<WX_PROGRESS_REPORTER> modalProgress;
+    LIXTEEN_PCB_IMPORT_SILENT_PROGRESS                silentProgress;
+    std::unique_ptr<LIXTEEN_BOTTOM_PROGRESS_REPORTER> bottomProgress;
+    std::unique_ptr<WX_PROGRESS_REPORTER>             modalProgress;
 
     if( !nonInteractive )
     {
-        modalProgress = std::make_unique<WX_PROGRESS_REPORTER>(
-                this, is_new ? _( "Create PCB" ) : _( "Load PCB" ), 1, PR_CAN_ABORT );
+        if( !Kiface().IsSingle() && LixteenHasBottomLoadStatusSink() )
+        {
+            const wxString docShortName = wxFileName( fullFileName ).GetFullName();
+            bottomProgress              = std::make_unique<LIXTEEN_BOTTOM_PROGRESS_REPORTER>(
+                    this, docShortName.IsEmpty() ? fullFileName : docShortName, 1, true, !is_new );
+        }
+        else
+        {
+            modalProgress = std::make_unique<WX_PROGRESS_REPORTER>(
+                    this, is_new ? _( "Create PCB" ) : _( "Load PCB" ), 1, PR_CAN_ABORT );
+        }
     }
 
-    PROGRESS_REPORTER& progressReporter = modalProgress
-                                                  ? static_cast<PROGRESS_REPORTER&>( *modalProgress )
-                                                  : static_cast<PROGRESS_REPORTER&>( silentProgress );
+    PROGRESS_REPORTER& progressReporter =
+            bottomProgress ? static_cast<PROGRESS_REPORTER&>( *bottomProgress )
+                           : ( modalProgress ? static_cast<PROGRESS_REPORTER&>( *modalProgress )
+                                             : static_cast<PROGRESS_REPORTER&>( silentProgress ) );
+    auto hideProgressReporter = [&]()
+    {
+        if( bottomProgress )
+            bottomProgress->Hide();
+        if( modalProgress )
+            modalProgress->Hide();
+    };
     WX_STRING_REPORTER       loadReporter;
     LOAD_INFO_REPORTER_SCOPE loadReporterScope( &loadReporter );
 
@@ -1161,8 +1189,7 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
 
     if( pluginType == PCB_IO_MGR::FILE_TYPE_NONE )
     {
-        if( modalProgress )
-            modalProgress->Hide();
+        hideProgressReporter();
 
         msg = wxString::Format( _( "File format is not supported: '%s'" ), fullFileName );
         loadReporter.Report( msg, RPT_SEVERITY_ERROR );
@@ -1224,7 +1251,16 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
         if( curProj != s_lastEmbeddedPreloadedProj )
         {
             s_lastEmbeddedPreloadedProj = curProj;
-            CallAfter( [this]() { Kiface().PreloadLibraries( &Kiway() ); } );
+            wxWeakRef<PCB_EDIT_FRAME> selfRef( this );
+            CallAfter(
+                [selfRef, curProj]()
+                {
+                    if( !selfRef || selfRef->IsBeingDeleted() || selfRef->m_isClosing )
+                        return;
+                    if( selfRef->Prj().GetProjectFullName() != curProj )
+                        return;
+                    Kiface().PreloadLibraries( &selfRef->Kiway() );
+                } );
         }
     }
 
@@ -1376,8 +1412,7 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
         catch( const FUTURE_FORMAT_ERROR& ffe )
         {
             msg.Printf( _( "Error loading PCB '%s'." ), fullFileName );
-            if( modalProgress )
-                modalProgress->Hide();
+            hideProgressReporter();
             loadReporter.Report( msg + wxS( ": " ) + ffe.Problem(), RPT_SEVERITY_ERROR );
             if( !nonInteractive )
                 DisplayErrorMessage( this, msg, ffe.Problem() );
@@ -1386,11 +1421,10 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
         }
         catch( const IO_ERROR& ioe )
         {
+            hideProgressReporter();
             if( ioe.Problem() != wxT( "CANCEL" ) )
             {
                 msg.Printf( _( "Error loading PCB '%s'." ), fullFileName );
-                if( modalProgress )
-                    modalProgress->Hide();
                 loadReporter.Report( msg + wxS( ": " ) + ioe.What(), RPT_SEVERITY_ERROR );
                 if( !nonInteractive )
                     DisplayErrorMessage( this, msg, ioe.What() );
@@ -1401,8 +1435,7 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
         catch( const std::bad_alloc& )
         {
             msg.Printf( _( "Memory exhausted loading PCB '%s'" ), fullFileName );
-            if( modalProgress )
-                modalProgress->Hide();
+            hideProgressReporter();
             loadReporter.Report( msg, RPT_SEVERITY_ERROR );
             if( !nonInteractive )
                 DisplayErrorMessage( this, msg, wxEmptyString );
@@ -1413,8 +1446,7 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
         {
             msg.Printf( _( "Unhandled error loading PCB '%s': %s" ),
                         fullFileName, wxString::FromUTF8( exc.what() ) );
-            if( modalProgress )
-                modalProgress->Hide();
+            hideProgressReporter();
             loadReporter.Report( msg, RPT_SEVERITY_ERROR );
             if( !nonInteractive )
                 DisplayErrorMessage( this, msg, wxEmptyString );
@@ -1453,7 +1485,8 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
         // This fixes a focus issue after the progress reporter is done on GTK.  It shouldn't
         // cause any issues on macOS and Windows.  If it does, it will have to be conditionally
         // compiled.
-        Raise();
+        if( Kiface().IsSingle() )
+            Raise();
 
         // Skip (possibly expensive) connectivity build here; we build it below after load
         progressReporter.AddPhases( 1 );
@@ -1811,6 +1844,407 @@ bool PCB_EDIT_FRAME::SavePcbFile( const wxString& aFileName, bool addToHistory,
 
     m_autoSavePending = false;
     m_autoSaveRequired = false;
+    return true;
+}
+
+
+namespace
+{
+
+struct LIXTEEN_PARKED_PCB_BUNDLE final : public LIXTEEN_PARKED_DOC_BUNDLE
+{
+    std::unique_ptr<BOARD>          board;
+    std::vector<PICKED_ITEMS_LIST*> undoCommands;
+    std::vector<PICKED_ITEMS_LIST*> redoCommands;
+    wxString                        boardFilePath;
+    PCB_LAYER_ID                    activeLayer      = F_Cu;
+    VECTOR2D                        viewCenter       = VECTOR2D( 0.0, 0.0 );
+    double                          viewScale        = 1.0;
+    bool                            hasSavedViewport = false;
+    bool                            isModified       = false;
+    bool                            zoneFillsDirty   = false;
+    std::uint64_t                   estimatedBytes   = 0;
+
+    ~LIXTEEN_PARKED_PCB_BUNDLE() override
+    {
+        auto clearCmdVec = []( std::vector<PICKED_ITEMS_LIST*>& aVec )
+        {
+            for( PICKED_ITEMS_LIST* cmd : aVec )
+            {
+                if( cmd )
+                {
+                    cmd->ClearListAndDeleteItems( []( EDA_ITEM* aItem ) { delete aItem; } );
+                    delete cmd;
+                }
+            }
+            aVec.clear();
+        };
+
+        clearCmdVec( undoCommands );
+        clearCmdVec( redoCommands );
+        board.reset();
+    }
+
+    FRAME_T GetFrameType() const override { return FRAME_PCB_EDITOR; }
+
+    wxString GetPrimaryFilePath() const override { return boardFilePath; }
+
+    std::vector<wxString> GetTrackedFilePaths() const override
+    {
+        std::vector<wxString> out;
+        if( !boardFilePath.IsEmpty() )
+        {
+            out.push_back( boardFilePath );
+            const wxString staged = LixteenResolveSessionStageReadPath( boardFilePath );
+            if( !staged.IsEmpty() )
+                out.push_back( staged );
+        }
+        return out;
+    }
+
+    std::uint64_t GetEstimatedBytes() const override { return estimatedBytes; }
+
+    bool IsModified() const override { return isModified; }
+
+    void ClearModifiedFlag() override
+    {
+        isModified = false;
+        if( board )
+            board->ClearFlags( IS_CHANGED );
+    }
+};
+
+std::uint64_t EstimateParkedBoardBytes( const BOARD*                         aBoard,
+                                        const std::vector<PICKED_ITEMS_LIST*>& aUndo,
+                                        const std::vector<PICKED_ITEMS_LIST*>& aRedo )
+{
+    if( !aBoard )
+        return 0;
+
+    std::uint64_t total = 4ULL * 1024ULL * 1024ULL;
+    total += static_cast<std::uint64_t>( aBoard->Footprints().size() ) * 12288ULL;
+    total += static_cast<std::uint64_t>( aBoard->Tracks().size() ) * 512ULL;
+    total += static_cast<std::uint64_t>( aBoard->Drawings().size() ) * 768ULL;
+
+    for( const ZONE* z : aBoard->Zones() )
+    {
+        if( !z )
+            continue;
+        total += 65536ULL;
+        if( const SHAPE_POLY_SET* outline = z->Outline() )
+            total += static_cast<std::uint64_t>( outline->TotalVertices() ) * 64ULL;
+        for( PCB_LAYER_ID layer : z->GetLayerSet().CuStack() )
+        {
+            if( const auto& poly = z->GetFilledPolysList( layer ) )
+                total += static_cast<std::uint64_t>( poly->TotalVertices() ) * 128ULL;
+        }
+    }
+
+    total += static_cast<std::uint64_t>( aUndo.size() + aRedo.size() ) * 4096ULL;
+    return total;
+}
+
+}  // namespace
+
+
+void PCB_EDIT_FRAME::LixteenEnterEmptyStandby()
+{
+    if( m_isClosing || IsBeingDeleted() )
+        return;
+
+    m_crossProbeFlashTimer.Stop();
+    m_crossProbeFlashing = false;
+    m_crossProbeFlashItems.clear();
+    m_netnamesDebounceTimer.Stop();
+    lixteen::wb::LixteenStopTargetBeacon( this );
+    LixteenCloseMeasureInlineEditor();
+
+    if( m_toolManager && m_pcb )
+    {
+        m_toolManager->RunAction( ACTIONS::cancelInteractive );
+        m_toolManager->RunAction( ACTIONS::selectionClear );
+    }
+
+    if( GetInfoBar() )
+        GetInfoBar()->Dismiss();
+    if( m_loadNoticeInfoBar )
+        m_loadNoticeInfoBar->Dismiss();
+
+    if( GetBoard() )
+        Kiway().LocalHistory().UnregisterSaver( GetBoard() );
+
+    ReleaseFile();
+    ClearUndoRedoList();
+    if( GetScreen() )
+        GetScreen()->SetContentModified( false );
+
+    BOARD* standby = new BOARD();
+    standby->SetFileName( wxEmptyString );
+    standby->SetEnabledLayers( LSET().set() );
+    standby->SetCopperLayerCount( 2 );
+    standby->SetUserDefinedLayerCount( 4 );
+    standby->SetVisibleLayers( LSET().set() );
+
+    // Bind empty standby board without project settings registration (filename stays empty so
+    // HasLoadedProjectDocument() == false).
+    if( m_pcb && m_pcb != standby )
+    {
+        m_pcb->RemoveAllListeners();
+        m_pcb->ClearProject();
+    }
+    PCB_BASE_EDIT_FRAME::SetBoard( standby, nullptr );
+    SetPageSettings( standby->GetPageSettings() );
+    if( GetScreen() )
+        GetScreen()->InitDataPoints( GetPageSizeIU() );
+    m_ZoneFillsDirty = false;
+    UpdateVariantSelectionCtrl();
+    if( m_appearancePanel )
+        m_appearancePanel->OnBoardChanged();
+    if( m_netInspectorPanel )
+        m_netInspectorPanel->OnBoardChanged();
+    UpdateTitle();
+}
+
+
+std::unique_ptr<LIXTEEN_PARKED_DOC_BUNDLE> PCB_EDIT_FRAME::LixteenParkCurrentDocumentForSwitch()
+{
+    if( m_isClosing || IsBeingDeleted() || !GetBoard() || !HasLoadedProjectDocument() )
+        return nullptr;
+
+    m_crossProbeFlashTimer.Stop();
+    m_crossProbeFlashing = false;
+    m_crossProbeFlashItems.clear();
+    m_netnamesDebounceTimer.Stop();
+    lixteen::wb::LixteenStopTargetBeacon( this );
+    LixteenCloseMeasureInlineEditor();
+
+    if( m_toolManager )
+    {
+        m_toolManager->RunAction( ACTIONS::cancelInteractive );
+        m_toolManager->RunAction( ACTIONS::selectionClear );
+    }
+
+    auto destroyModeless = []( auto*& aDlg )
+    {
+        if( aDlg )
+        {
+            aDlg->Destroy();
+            aDlg = nullptr;
+        }
+    };
+    destroyModeless( m_findDialog );
+    destroyModeless( m_inspectDrcErrorDlg );
+    destroyModeless( m_inspectClearanceDlg );
+    destroyModeless( m_inspectConstraintsDlg );
+    destroyModeless( m_footprintDiffDlg );
+
+    if( wxWindow* drcDlg = wxWindow::FindWindowByName( wxS( "DIALOG_DRC" ) ) )
+        drcDlg->Close( true );
+
+    if( GetInfoBar() )
+        GetInfoBar()->Dismiss();
+    if( m_loadNoticeInfoBar )
+        m_loadNoticeInfoBar->Dismiss();
+
+    if( !Prj().IsNullProject() && Prj().GetLocalSettings().ShouldAutoSave() )
+    {
+        if( m_netInspectorPanel )
+            m_netInspectorPanel->SaveSettings();
+        SaveProjectLocalSettings();
+    }
+
+    Kiway().LocalHistory().UnregisterSaver( GetBoard() );
+    ReleaseFile();
+
+    auto bundle              = std::make_unique<LIXTEEN_PARKED_PCB_BUNDLE>();
+    bundle->boardFilePath    = GetBoard()->GetFileName();
+    bundle->activeLayer      = GetActiveLayer();
+    bundle->isModified       = IsContentModified() || GetBoard()->IsModified()
+                               || LixteenHasSessionStageRedirect( bundle->boardFilePath );
+    bundle->zoneFillsDirty   = m_ZoneFillsDirty;
+
+    if( GetCanvas() && GetCanvas()->GetView() )
+    {
+        KIGFX::VIEW* view = GetCanvas()->GetView();
+        if( view->GetScale() > 0.0 )
+        {
+            bundle->viewCenter       = view->GetCenter();
+            bundle->viewScale        = view->GetScale();
+            bundle->hasSavedViewport = true;
+        }
+    }
+
+    std::swap( bundle->undoCommands, m_undoList.m_CommandsList );
+    std::swap( bundle->redoCommands, m_redoList.m_CommandsList );
+    if( GetScreen() )
+        GetScreen()->SetContentModified( false );
+
+    // Reset tools and clear GAL view while outgoing m_pcb is still live, then atomically swap in
+    // standby without ever exposing m_pcb == nullptr or leaving dangling PCB_GRID_HELPER* listeners
+    // attached to the parked BOARD!
+    if( m_toolManager )
+        m_toolManager->ResetTools( TOOL_BASE::MODEL_RELOAD );
+
+    wxCommandEvent changingEvt( EDA_EVT_BOARD_CHANGING );
+    ProcessEventLocally( changingEvt );
+
+    if( PCB_DRAW_PANEL_GAL* canvas = GetCanvas() )
+    {
+        canvas->SetDrawingSheet( nullptr );
+        canvas->GetView()->Clear();
+        canvas->GetView()->InitPreview();
+    }
+
+    BOARD* standby = new BOARD();
+    standby->SetFileName( wxEmptyString );
+    standby->SetEnabledLayers( LSET().set() );
+    standby->SetCopperLayerCount( 2 );
+    standby->SetUserDefinedLayerCount( 4 );
+    standby->SetVisibleLayers( LSET().set() );
+    standby->SetUserUnits( GetUserUnits() );
+    {
+        BOARD_DESIGN_SETTINGS& bds = standby->GetDesignSettings();
+        bds.m_DRCEngine            = std::make_shared<DRC_ENGINE>( standby, &bds );
+    }
+
+    BOARD* outgoing = m_pcb;
+    outgoing->RemoveAllListeners();
+    outgoing->ClearProject();
+    bundle->board.reset( outgoing );
+    m_pcb = standby;
+
+    if( EDA_3D_VIEWER_FRAME* draw3DFrame = Get3DViewerFrame() )
+    {
+        draw3DFrame->GetAdapter().SetBoard( standby );
+        draw3DFrame->MarkDirtyWhileSuspended();
+    }
+
+    if( GetCanvas() )
+    {
+        if( KIGFX::RENDER_SETTINGS* rs = GetCanvas()->GetView()->GetPainter()->GetSettings() )
+        {
+            rs->SetDashLengthRatio( standby->GetPlotOptions().GetDashedLineDashRatio() );
+            rs->SetGapLengthRatio( standby->GetPlotOptions().GetDashedLineGapRatio() );
+        }
+    }
+
+    if( m_toolManager && GetCanvas() )
+    {
+        m_toolManager->SetEnvironment( standby, GetCanvas()->GetView(),
+                                       GetCanvas()->GetViewControls(), config(), this );
+        GetCanvas()->DisplayBoard( standby, nullptr );
+        GetCanvas()->UpdateColors();
+        m_toolManager->ResetTools( TOOL_BASE::MODEL_RELOAD );
+    }
+
+    wxCommandEvent changedEvt( EDA_EVT_BOARD_CHANGED );
+    ProcessEventLocally( changedEvt );
+
+    SetPageSettings( standby->GetPageSettings() );
+    if( GetScreen() )
+        GetScreen()->InitDataPoints( GetPageSizeIU() );
+    m_ZoneFillsDirty = false;
+    UpdateVariantSelectionCtrl();
+    if( m_appearancePanel )
+        m_appearancePanel->OnBoardChanged();
+    if( m_netInspectorPanel )
+        m_netInspectorPanel->OnBoardChanged();
+    UpdateTitle();
+
+    bundle->estimatedBytes = EstimateParkedBoardBytes(
+            bundle->board.get(), bundle->undoCommands, bundle->redoCommands );
+
+    return bundle;
+}
+
+
+bool PCB_EDIT_FRAME::LixteenRestoreParkedDocument(
+        std::unique_ptr<LIXTEEN_PARKED_DOC_BUNDLE> aBundle,
+        const wxString&                            aTargetViewFile )
+{
+    wxUnusedVar( aTargetViewFile );
+    auto* pcbBundle = dynamic_cast<LIXTEEN_PARKED_PCB_BUNDLE*>( aBundle.get() );
+    if( !pcbBundle || !pcbBundle->board || m_isClosing || IsBeingDeleted() )
+        return false;
+
+    const wxString fullFileName = pcbBundle->boardFilePath;
+    if( fullFileName.IsEmpty() )
+        return false;
+
+    std::unique_ptr<LOCKFILE> lock = std::make_unique<LOCKFILE>( fullFileName );
+    if( !lock->Valid() && lock->IsLockedByMe() )
+    {
+        if( !Pgm().SingleInstance()->IsAnotherRunning() )
+            lock->OverrideLock();
+    }
+    if( !lock->Valid() && Prj().IsLockOverrideGranted() )
+        lock->OverrideLock();
+
+    if( GetInfoBar() )
+        GetInfoBar()->Dismiss();
+    if( m_loadNoticeInfoBar )
+        m_loadNoticeInfoBar->Dismiss();
+
+    if( GetBoard() )
+        Kiway().LocalHistory().UnregisterSaver( GetBoard() );
+    ReleaseFile();
+    ClearUndoRedoList();
+
+    BOARD* restoredBoard = pcbBundle->board.release();
+    restoredBoard->SetFileName( fullFileName );
+
+    // Re-bind to the active PROJECT and mount into GAL VIEW using cached copper triangulation
+    // (aBuildConnectivity = false because connectivity & zone fills are already intact in memory!).
+    SetBoard( restoredBoard, false, nullptr );
+
+    std::swap( m_undoList.m_CommandsList, pcbBundle->undoCommands );
+    std::swap( m_redoList.m_CommandsList, pcbBundle->redoCommands );
+    m_ZoneFillsDirty = pcbBundle->zoneFillsDirty;
+
+    m_file_checker.reset( lock.release() );
+
+    LoadProjectSettings();
+    LoadDrawingSheet();
+    ResolveDRCExclusions( false );
+    OnBoardLoaded();
+
+    const bool dirty = pcbBundle->isModified || LixteenHasSessionStageRedirect( fullFileName );
+    if( dirty )
+    {
+        if( GetScreen() )
+            GetScreen()->SetContentModified( true );
+        UpdateTitle();
+    }
+    else if( GetScreen() )
+    {
+        GetScreen()->SetContentModified( false );
+        UpdateTitle();
+    }
+
+    if( pcbBundle->activeLayer != UNDEFINED_LAYER
+        && GetBoard()->GetDesignSettings().IsLayerEnabled( pcbBundle->activeLayer ) )
+    {
+        SetActiveLayer( pcbBundle->activeLayer, false );
+    }
+
+    if( pcbBundle->hasSavedViewport && GetCanvas() && GetCanvas()->GetView()
+        && pcbBundle->viewScale > 0.0 )
+    {
+        KIGFX::VIEW* view = GetCanvas()->GetView();
+        view->SetScale( pcbBundle->viewScale );
+        view->SetCenter( pcbBundle->viewCenter );
+        m_lixteenNeedsInitialZoomFit = false;
+    }
+
+    ProjectChanged();
+    LixteenSyncSchematicDiffPairsToBoard( GetBoard(), Prj(), nullptr );
+
+    if( EDA_3D_VIEWER_FRAME* draw3DFrame = Get3DViewerFrame() )
+        draw3DFrame->NewDisplay();
+
+    if( GetCanvas() )
+        GetCanvas()->Refresh( false );
+
     return true;
 }
 

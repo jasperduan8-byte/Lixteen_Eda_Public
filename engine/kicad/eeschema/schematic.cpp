@@ -19,6 +19,7 @@
 
 #include <advanced_config.h>
 #include <algorithm>
+#include <atomic>
 #include <common.h>
 #include <inspectable_impl.h>
 #include <set>
@@ -38,6 +39,7 @@
 #include <project/net_settings.h>
 #include <project/project_file.h>
 #include <settings/common_settings.h>
+#include <settings/settings_manager.h>
 #include <refdes_tracker.h>
 #include <schematic.h>
 #include <sch_bus_entry.h>
@@ -66,6 +68,35 @@
 
 #include <wx/log.h>
 
+namespace
+{
+std::atomic<int> s_liveSchematicCount{ 0 };
+
+bool IsProjectStillLoadedInSettingsManager( const PROJECT* aProject )
+{
+    if( !aProject || !PgmOrNull() )
+        return false;
+
+    SETTINGS_MANAGER& mgr = Pgm().GetSettingsManager();
+    if( !mgr.IsProjectOpen() )
+        return false;
+
+    if( &mgr.Prj() == aProject )
+        return true;
+
+    for( const wxString& openPath : mgr.GetOpenProjects() )
+    {
+        if( mgr.GetProject( openPath ) == aProject )
+            return true;
+    }
+
+    if( mgr.GetProject( wxEmptyString ) == aProject )
+        return true;
+
+    return false;
+}
+}
+
 bool SCHEMATIC::m_IsSchematicExists = false;
 
 SCHEMATIC::SCHEMATIC( PROJECT* aPrj ) :
@@ -76,72 +107,75 @@ SCHEMATIC::SCHEMATIC( PROJECT* aPrj ) :
 {
     m_currentSheet = new SCH_SHEET_PATH();
     m_connectionGraph = new CONNECTION_GRAPH( this );
+
+    const int prevLive = s_liveSchematicCount.fetch_add( 1 );
     m_IsSchematicExists = true;
 
     SetProject( aPrj );
 
-    PROPERTY_MANAGER::Instance().RegisterListener(
-            TYPE_HASH( SCH_FIELD ),
-            [&]( INSPECTABLE* aItem, PROPERTY_BASE* aProperty, COMMIT* aCommit )
-            {
-                // Special case: propagate value, footprint, and datasheet fields to other units
-                // of a given symbol if they aren't in the selection
-
-                SCH_FIELD* field = dynamic_cast<SCH_FIELD*>( aItem );
-
-                if( !field || !IsValid() )
-                    return;
-
-                SCH_SYMBOL* symbol = dynamic_cast<SCH_SYMBOL*>( field->GetParent() );
-
-                if( !symbol || aProperty->Name() != _HKI( "Text" ) )
-                    return;
-
-                // TODO(JE) This will need to get smarter to enable API access
-                SCH_SHEET_PATH sheetPath = CurrentSheet();
-
-                wxString newValue = aItem->Get<wxString>( aProperty );
-
-                if( field->GetId() == FIELD_T::REFERENCE )
+    if( prevLive == 0 )
+    {
+        PROPERTY_MANAGER::Instance().RegisterListener(
+                TYPE_HASH( SCH_FIELD ),
+                []( INSPECTABLE* aItem, PROPERTY_BASE* aProperty, COMMIT* aCommit )
                 {
-                    symbol->SetRef( &sheetPath, newValue );
+                    // Propagate value, footprint, and datasheet fields to other units of a given
+                    // symbol using the owning SCHEMATIC dynamically (multi-instance hot-cache safe).
+                    SCH_FIELD* field = dynamic_cast<SCH_FIELD*>( aItem );
 
-                    // The user might want to change all the units to the new ref.  Or they
-                    // might not.  Since we have no way of knowing, we default to the most
-                    // concrete action (change only the selected reference).
-                    return;
-                }
+                    if( !field || !aProperty || aProperty->Name() != _HKI( "Text" ) )
+                        return;
 
-                wxString ref = symbol->GetRef( &sheetPath );
-                int      unit = symbol->GetUnit();
-                LIB_ID   libId = symbol->GetLibId();
+                    SCH_SYMBOL* symbol = dynamic_cast<SCH_SYMBOL*>( field->GetParent() );
 
-                for( SCH_SHEET_PATH& sheet : Hierarchy() )
-                {
-                    std::vector<SCH_SYMBOL*> otherUnits;
+                    if( !symbol )
+                        return;
 
-                    CollectOtherUnits( ref, unit, libId, sheet, &otherUnits );
+                    SCHEMATIC* ownerSch = symbol->Schematic();
 
-                    for( SCH_SYMBOL* otherUnit : otherUnits )
+                    if( !ownerSch || !ownerSch->IsValid() )
+                        return;
+
+                    SCH_SHEET_PATH sheetPath = ownerSch->CurrentSheet();
+                    wxString       newValue  = aItem->Get<wxString>( aProperty );
+
+                    if( field->GetId() == FIELD_T::REFERENCE )
                     {
-                        switch( field->GetId() )
-                        {
-                        case FIELD_T::VALUE:
-                        case FIELD_T::FOOTPRINT:
-                        case FIELD_T::DATASHEET:
-                        {
-                            if( aCommit )
-                                aCommit->Modify( otherUnit, sheet.LastScreen() );
+                        symbol->SetRef( &sheetPath, newValue );
+                        return;
+                    }
 
-                            otherUnit->GetField( field->GetId() )->SetText( newValue );
-                            break;
-                        }
+                    wxString ref   = symbol->GetRef( &sheetPath );
+                    int      unit  = symbol->GetUnit();
+                    LIB_ID   libId = symbol->GetLibId();
 
-                        default: break;
+                    for( SCH_SHEET_PATH& sheet : ownerSch->Hierarchy() )
+                    {
+                        std::vector<SCH_SYMBOL*> otherUnits;
+
+                        CollectOtherUnits( ref, unit, libId, sheet, &otherUnits );
+
+                        for( SCH_SYMBOL* otherUnit : otherUnits )
+                        {
+                            switch( field->GetId() )
+                            {
+                            case FIELD_T::VALUE:
+                            case FIELD_T::FOOTPRINT:
+                            case FIELD_T::DATASHEET:
+                            {
+                                if( aCommit )
+                                    aCommit->Modify( otherUnit, sheet.LastScreen() );
+
+                                otherUnit->GetField( field->GetId() )->SetText( newValue );
+                                break;
+                            }
+
+                            default: break;
+                            }
                         }
                     }
-                }
-            } );
+                } );
+    }
 
     Reset();
 }
@@ -149,12 +183,29 @@ SCHEMATIC::SCHEMATIC( PROJECT* aPrj ) :
 
 SCHEMATIC::~SCHEMATIC()
 {
-    PROPERTY_MANAGER::Instance().UnregisterListeners( TYPE_HASH( SCH_FIELD ) );
+    if( m_project )
+        SetProject( nullptr );
+
+    CONNECTION_GRAPH* oldGraph = m_connectionGraph;
+    m_connectionGraph = nullptr;
+    delete oldGraph;
+
+    SCH_SHEET* oldRoot = m_rootSheet;
+    m_rootSheet = nullptr;
+    m_topLevelSheets.clear();
+    m_hierarchy.clear();
+    delete oldRoot;
 
     delete m_currentSheet;
-    delete m_connectionGraph;
+    m_currentSheet = nullptr;
 
-    m_IsSchematicExists = false;
+    const int rem = s_liveSchematicCount.fetch_sub( 1 ) - 1;
+    if( rem <= 0 )
+    {
+        s_liveSchematicCount.store( 0 );
+        m_IsSchematicExists = false;
+        PROPERTY_MANAGER::Instance().UnregisterListeners( TYPE_HASH( SCH_FIELD ) );
+    }
 }
 
 
@@ -177,9 +228,19 @@ void SCHEMATIC::Reset()
 }
 
 
-void SCHEMATIC::SetProject( PROJECT* aPrj )
+PROJECT& SCHEMATIC::Project() const
 {
     if( m_project )
+        return *m_project;
+
+    static PROJECT s_nullStandbyProject;
+    return s_nullStandbyProject;
+}
+
+
+void SCHEMATIC::SetProject( PROJECT* aPrj )
+{
+    if( m_project && IsProjectStillLoadedInSettingsManager( m_project ) )
     {
         PROJECT_FILE& project = m_project->GetProjectFile();
 
@@ -194,7 +255,7 @@ void SCHEMATIC::SetProject( PROJECT* aPrj )
 
     m_project = aPrj;
 
-    if( m_project )
+    if( m_project && IsProjectStillLoadedInSettingsManager( m_project ) )
     {
         PROJECT_FILE& project = m_project->GetProjectFile();
         project.m_ErcSettings = new ERC_SETTINGS( &project, "erc" );
@@ -453,8 +514,11 @@ void SCHEMATIC::GetContextualTextVars( wxArrayString* aVars ) const
     if( !CurrentSheet().empty() )
         CurrentSheet().LastScreen()->GetTitleBlock().GetContextualTextVars( aVars );
 
-    for( std::pair<wxString, wxString> entry : m_project->GetTextVars() )
-        add( entry.first );
+    if( IsProjectStillLoadedInSettingsManager( m_project ) )
+    {
+        for( std::pair<wxString, wxString> entry : m_project->GetTextVars() )
+            add( entry.first );
+    }
 }
 
 
@@ -496,7 +560,8 @@ bool SCHEMATIC::ResolveTextVar( const SCH_SHEET_PATH* aSheetPath, wxString* toke
     }
     else if( token->IsSameAs( wxT( "PROJECTNAME" ) ) )
     {
-        *token = m_project->GetProjectName();
+        *token = IsProjectStillLoadedInSettingsManager( m_project ) ? m_project->GetProjectName()
+                                                                   : wxString();
         return true;
     }
     else if( token->IsSameAs( wxT( "VARIANTNAME" ) ) || token->IsSameAs( wxT( "VARIANT" ) ) )
@@ -510,11 +575,16 @@ bool SCHEMATIC::ResolveTextVar( const SCH_SHEET_PATH* aSheetPath, wxString* toke
         return true;
     }
 
-    // aSheetPath->LastScreen() can be null during schematic loading
-    if( aSheetPath->LastScreen() && aSheetPath->LastScreen()->GetTitleBlock().TextVarResolver( token, m_project ) )
-        return true;
+    PROJECT* liveProject = IsProjectStillLoadedInSettingsManager( m_project ) ? m_project : nullptr;
 
-    if( m_project->TextVarResolver( token ) )
+    // aSheetPath->LastScreen() can be null during schematic loading
+    if( aSheetPath->LastScreen()
+        && aSheetPath->LastScreen()->GetTitleBlock().TextVarResolver( token, liveProject ) )
+    {
+        return true;
+    }
+
+    if( liveProject && liveProject->TextVarResolver( token ) )
         return true;
 
     return false;
@@ -537,19 +607,24 @@ wxString SCHEMATIC::GetFileName() const
 
 SCHEMATIC_SETTINGS& SCHEMATIC::Settings() const
 {
-    if( !m_project )
+    if( !IsProjectStillLoadedInSettingsManager( m_project )
+        || !m_project->GetProjectFile().m_SchematicSettings )
     {
         static SCHEMATIC_SETTINGS defaultSettings( nullptr, "schematic" );
         return defaultSettings;
     }
-    wxASSERT( m_project );
     return *m_project->GetProjectFile().m_SchematicSettings;
 }
 
 
 ERC_SETTINGS& SCHEMATIC::ErcSettings() const
 {
-    wxASSERT( m_project );
+    if( !IsProjectStillLoadedInSettingsManager( m_project )
+        || !m_project->GetProjectFile().m_ErcSettings )
+    {
+        static ERC_SETTINGS defaultErcSettings( nullptr, "erc" );
+        return defaultErcSettings;
+    }
     return *m_project->GetProjectFile().m_ErcSettings;
 }
 

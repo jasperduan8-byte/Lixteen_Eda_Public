@@ -2,7 +2,7 @@
 
 Native Windows x64 Electronic Design Automation (EDA) software built on top of open-source **KiCad 10.0.6** (C++20).
 
-- **Version**: `1.0.22`
+- **Version**: `1.0.23`
 - **License**: GNU General Public License v3.0 or later ([LICENSE](./LICENSE))
 - **Website**: [eda.lixteen.com](https://eda.lixteen.com)
 

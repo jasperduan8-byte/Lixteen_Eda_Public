@@ -1,7 +1,9 @@
 #include "kicad_wb/lixteen_workbench_host_internal.h"
+#include "kicad_wb/lixteen_editor_bottom_strip.h"
 #include "kicad_wb/lixteen_sequoia_confirm.h"
 #include "kicad_wb/lixteen_server_git_dialog.h"
 
+#include <lixteen_load_status_bridge.h>
 #include <paths.h>
 #include <wx/choicdlg.h>
 #include <wx/dcbuffer.h>
@@ -48,58 +50,9 @@ private:
             dc.SetBackground(wxBrush(pal.surfaceBg));
             dc.Clear();
         }
-
-        if (sz.x < 120 || sz.y < 60 || m_label.IsEmpty())
-        {
-            return;
-        }
-
-        const wxFont f = LixteenMakeUiFont(wxFONTWEIGHT_SEMIBOLD, -0.5);
-        dc.SetFont(f);
-        int tw = 0, th = 0;
-        dc.GetTextExtent(m_label, &tw, &th);
-        const int padX  = FromDIP(16);
-        const int padY  = FromDIP(7);
-        const int dotD  = FromDIP(7);
-        const int dotG  = FromDIP(8);
-        const int pillW = std::min(sz.x - FromDIP(32), tw + dotD + dotG + padX * 2);
-        const int pillH = std::max(FromDIP(30), th + padY * 2);
-        const int px    = (sz.x - pillW) / 2;
-        const int py    = FromDIP(18);
-
-        {
-            std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
-            if (gc)
-            {
-                gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
-                const wxColour shadowCol(0, 0, 0, pal.dark ? 90 : 32);
-                const wxColour bgCol = pal.dark
-                                           ? wxColour(36, 38, 44, 236)
-                                           : wxColour(255, 255, 255, 240);
-                const wxColour rimCol = pal.dark
-                                            ? wxColour(78, 82, 92, 220)
-                                            : wxColour(206, 212, 222, 235);
-                gc->SetPen(*wxTRANSPARENT_PEN);
-                gc->SetBrush(gc->CreateBrush(wxBrush(shadowCol)));
-                gc->DrawRoundedRectangle(px, py + FromDIP(2), pillW, pillH, pillH * 0.5);
-
-                gc->SetBrush(gc->CreateBrush(wxBrush(bgCol)));
-                gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(rimCol, 1.0)));
-                gc->DrawRoundedRectangle(px + 0.5, py + 0.5, pillW - 1.0, pillH - 1.0, pillH * 0.5);
-
-                gc->SetPen(*wxTRANSPARENT_PEN);
-                gc->SetBrush(gc->CreateBrush(wxBrush(pal.accent)));
-                gc->DrawEllipse(px + padX, py + (pillH - dotD) * 0.5, dotD, dotD);
-            }
-        }
-
-        dc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
-        dc.SetFont(f);
-        dc.SetTextForeground(pal.textPrimary);
-        const int textX   = px + padX + dotD + dotG;
-        const int maxTxtW = std::max(24, pillW - padX * 2 - dotD - dotG);
-        const wxString fit = wxControl::Ellipsize(m_label, dc, wxELLIPSIZE_END, maxTxtW);
-        dc.DrawText(fit, textX, py + (pillH - th) / 2);
+        // Loading indicator is rendered exclusively by the bottom-left 12-petal Sequoia flower pill.
+        (void)sz;
+        (void)m_label;
     }
 
     wxBitmap m_snapshot;
@@ -556,7 +509,7 @@ void LIXTEEN_WORKBENCH_HOST::SnapshotActiveWorkspaceProject()
 
     auto& active         = m_workspaceProjects[static_cast<size_t>(m_activeWorkspaceIdx)];
     active.last_doc_kind = ActiveDocumentKind();
-    if (KIWAY_PLAYER* schPl = m_managerFrame->Kiway().Player(FRAME_SCH, false))
+    if (KIWAY_PLAYER* schPl = LoadedPlayer(FRAME_SCH))
     {
         const wxString fn = schPl->GetActiveViewFileName();
         if (!fn.IsEmpty())
@@ -583,7 +536,7 @@ void LIXTEEN_WORKBENCH_HOST::SnapshotActiveWorkspaceProject()
             }
         }
     }
-    active.pcb_open = (m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false) != nullptr);
+    active.pcb_open = (LoadedPlayer(FRAME_PCB_EDITOR) != nullptr);
     if (PROJECT_TREE_PANE* treePane = m_managerFrame->GetProjectTreePane())
     {
         active.tree_expanded = treePane->IsWorkspaceProjectExpanded(PathToWx(active.project_file));
@@ -613,7 +566,7 @@ std::vector<std::filesystem::path> LIXTEEN_WORKBENCH_HOST::ListActiveProjectOpen
     }
     if (out.empty() && m_managerFrame)
     {
-        if (KIWAY_PLAYER* schPl = m_managerFrame->Kiway().Player(FRAME_SCH, false))
+        if (KIWAY_PLAYER* schPl = LoadedPlayer(FRAME_SCH))
         {
             const wxString fn = schPl->GetActiveViewFileName();
             if (!fn.IsEmpty())
@@ -658,7 +611,7 @@ void LIXTEEN_WORKBENCH_HOST::recordActiveSchematicSheetIfOpen()
     {
         return;
     }
-    if (KIWAY_PLAYER* schPl = m_managerFrame->Kiway().Player(FRAME_SCH, false))
+    if (KIWAY_PLAYER* schPl = LoadedPlayer(FRAME_SCH))
     {
         const wxString fn = schPl->GetActiveViewFileName();
         if (!fn.IsEmpty())
@@ -711,7 +664,7 @@ bool LIXTEEN_WORKBENCH_HOST::IsWorkspaceSheetOpen(const std::filesystem::path& a
     }
     if (idx == m_activeWorkspaceIdx && m_managerFrame)
     {
-        if (KIWAY_PLAYER* schPl = m_managerFrame->Kiway().Player(FRAME_SCH, false))
+        if (KIWAY_PLAYER* schPl = LoadedPlayer(FRAME_SCH))
         {
             const wxString cur = schPl->GetActiveViewFileName();
             if (!cur.IsEmpty() && NormalizeWorkspacePathKey(std::filesystem::path(cur.wc_str())) == targetKey)
@@ -734,8 +687,7 @@ bool LIXTEEN_WORKBENCH_HOST::HasAnyOpenWorkspaceSchematic(const std::filesystem:
     {
         return true;
     }
-    return (idx == m_activeWorkspaceIdx && m_managerFrame &&
-            m_managerFrame->Kiway().Player(FRAME_SCH, false) != nullptr);
+    return (idx == m_activeWorkspaceIdx && LoadedPlayer(FRAME_SCH) != nullptr);
 }
 
 bool LIXTEEN_WORKBENCH_HOST::IsWorkspacePcbOpen(const std::filesystem::path& aProjectFile) const
@@ -747,7 +699,7 @@ bool LIXTEEN_WORKBENCH_HOST::IsWorkspacePcbOpen(const std::filesystem::path& aPr
     }
     if (idx == m_activeWorkspaceIdx && m_managerFrame)
     {
-        return m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false) != nullptr;
+        return LoadedPlayer(FRAME_PCB_EDITOR) != nullptr;
     }
     return m_workspaceProjects[static_cast<size_t>(idx)].pcb_open;
 }
@@ -807,7 +759,7 @@ bool LIXTEEN_WORKBENCH_HOST::CloseWorkspaceSchematicSheet(const std::filesystem:
     // Ensure current live sheet is represented before computing remaining sheets
     if (isActProj && entry.open_schematic_files.empty())
     {
-        if (KIWAY_PLAYER* schPl = m_managerFrame->Kiway().Player(FRAME_SCH, false))
+        if (KIWAY_PLAYER* schPl = LoadedPlayer(FRAME_SCH))
         {
             const wxString cur = schPl->GetActiveViewFileName();
             if (!cur.IsEmpty())
@@ -864,18 +816,17 @@ bool LIXTEEN_WORKBENCH_HOST::CloseWorkspaceSchematicSheet(const std::filesystem:
     if (entry.open_schematic_files.empty())
     {
         entry.last_active_sch_file.clear();
-        if (m_managerFrame->Kiway().Player(FRAME_SCH, false) != nullptr)
+        StageActiveProjectModifiedDocuments();
+        m_parkedHotDocs.erase(NormalizeWorkspacePathKey(entry.project_file) + "|sch");
+        if (KIWAY_PLAYER* schPl = LoadedPlayer(FRAME_SCH))
         {
-            const bool closed = m_managerFrame->Kiway().PlayerClose(FRAME_SCH, false);
-            if (!closed && m_managerFrame->Kiway().Player(FRAME_SCH, false) != nullptr)
+            if (m_splitMode != lixteen::wb::WorkbenchSplitMode::Single)
             {
-                // User cancelled save prompt: restore open sheet state cleanly
-                entry.open_schematic_files = prevOpen;
-                entry.last_active_sch_file = prevLast;
-                return false;
+                SetSplitMode(lixteen::wb::WorkbenchSplitMode::Single);
             }
+            schPl->LixteenEnterEmptyStandby();
         }
-        if (m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false) != nullptr)
+        if (LoadedPlayer(FRAME_PCB_EDITOR) != nullptr)
         {
             SwitchToDocumentKind(lixteen::workbench::DocumentKind::Pcb);
         }
@@ -890,7 +841,7 @@ bool LIXTEEN_WORKBENCH_HOST::CloseWorkspaceSchematicSheet(const std::filesystem:
     }
 
     wxString activeViewFile;
-    if (KIWAY_PLAYER* schPl = m_managerFrame->Kiway().Player(FRAME_SCH, false))
+    if (KIWAY_PLAYER* schPl = LoadedPlayer(FRAME_SCH))
     {
         activeViewFile = schPl->GetActiveViewFileName();
     }
@@ -954,17 +905,17 @@ bool LIXTEEN_WORKBENCH_HOST::CloseAllActiveSchematicSheets()
 
     entry.open_schematic_files.clear();
     entry.last_active_sch_file.clear();
-    if (m_managerFrame->Kiway().Player(FRAME_SCH, false) != nullptr)
+    StageActiveProjectModifiedDocuments();
+    m_parkedHotDocs.erase(NormalizeWorkspacePathKey(entry.project_file) + "|sch");
+    if (KIWAY_PLAYER* schPl = LoadedPlayer(FRAME_SCH))
     {
-        const bool closed = m_managerFrame->Kiway().PlayerClose(FRAME_SCH, false);
-        if (!closed && m_managerFrame->Kiway().Player(FRAME_SCH, false) != nullptr)
+        if (m_splitMode != lixteen::wb::WorkbenchSplitMode::Single)
         {
-            entry.open_schematic_files = prevOpen;
-            entry.last_active_sch_file = prevLast;
-            return false;
+            SetSplitMode(lixteen::wb::WorkbenchSplitMode::Single);
         }
+        schPl->LixteenEnterEmptyStandby();
     }
-    if (m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false) != nullptr)
+    if (LoadedPlayer(FRAME_PCB_EDITOR) != nullptr)
     {
         SwitchToDocumentKind(lixteen::workbench::DocumentKind::Pcb);
     }
@@ -995,6 +946,7 @@ bool LIXTEEN_WORKBENCH_HOST::CloseWorkspacePcb(const std::filesystem::path& aPro
     if (!isActProj)
     {
         entry.pcb_open = false;
+        m_parkedHotDocs.erase(NormalizeWorkspacePathKey(entry.project_file) + "|pcb");
         if (entry.last_doc_kind == lixteen::workbench::DocumentKind::Pcb)
         {
             entry.last_doc_kind = entry.open_schematic_files.empty()
@@ -1005,16 +957,18 @@ bool LIXTEEN_WORKBENCH_HOST::CloseWorkspacePcb(const std::filesystem::path& aPro
         return true;
     }
 
-    if (m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false) != nullptr)
+    StageActiveProjectModifiedDocuments();
+    m_parkedHotDocs.erase(NormalizeWorkspacePathKey(entry.project_file) + "|pcb");
+    if (KIWAY_PLAYER* pcbPl = LoadedPlayer(FRAME_PCB_EDITOR))
     {
-        const bool closed = m_managerFrame->Kiway().PlayerClose(FRAME_PCB_EDITOR, false);
-        if (!closed && m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false) != nullptr)
+        if (m_splitMode != lixteen::wb::WorkbenchSplitMode::Single)
         {
-            return false;
+            SetSplitMode(lixteen::wb::WorkbenchSplitMode::Single);
         }
+        pcbPl->LixteenEnterEmptyStandby();
     }
     entry.pcb_open = false;
-    if (m_managerFrame->Kiway().Player(FRAME_SCH, false) != nullptr)
+    if (LoadedPlayer(FRAME_SCH) != nullptr)
     {
         SwitchToDocumentKind(lixteen::workbench::DocumentKind::Schematic);
     }
@@ -1194,6 +1148,35 @@ void LIXTEEN_WORKBENCH_HOST::OnActiveProjectClosed(const std::filesystem::path& 
     RefreshWelcomePanel();
 }
 
+bool LIXTEEN_WORKBENCH_HOST::hasFreshHotCachedDocForSwitch(
+    const std::filesystem::path& aProjectFile,
+    std::optional<FRAME_T>       aFrameHint) const
+{
+    if (aProjectFile.empty())
+    {
+        return false;
+    }
+    const std::string projKey = NormalizeWorkspacePathKey(aProjectFile);
+    if (projKey.empty())
+    {
+        return false;
+    }
+
+    auto checkSlot = [&](FRAME_T aFt) -> bool
+    {
+        const std::string key = projKey + (aFt == FRAME_PCB_EDITOR ? "|pcb" : "|sch");
+        const auto        it  = m_parkedHotDocs.find(key);
+        return it != m_parkedHotDocs.end() && it->second.bundle != nullptr &&
+               lixteen::workbench::AreHotDocFileStampsFresh(it->second.file_stamps);
+    };
+
+    if (aFrameHint.has_value())
+    {
+        return checkSlot(*aFrameHint);
+    }
+    return checkSlot(FRAME_SCH) || checkSlot(FRAME_PCB_EDITOR);
+}
+
 void LIXTEEN_WORKBENCH_HOST::beginSeamlessSwitchCurtain(const std::string& aTargetLabelUtf8)
 {
     ++m_seamlessCurtainDepth;
@@ -1208,8 +1191,10 @@ void LIXTEEN_WORKBENCH_HOST::beginSeamlessSwitchCurtain(const std::string& aTarg
         return;
     }
     // Only engage the seamless canvas curtain when switching AWAY from an active editor
-    // (never needed if already sitting on the Welcome page).
-    if (ActiveDocumentKind() == lixteen::workbench::DocumentKind::Welcome)
+    // (never needed if already sitting on the Welcome page, and skipped when a hot-cached
+    // target document will swap in place in < 50 ms!).
+    if (ActiveDocumentKind() == lixteen::workbench::DocumentKind::Welcome ||
+        aTargetLabelUtf8 == "__HOT_FAST_SWITCH__")
     {
         return;
     }
@@ -1221,21 +1206,29 @@ void LIXTEEN_WORKBENCH_HOST::beginSeamlessSwitchCurtain(const std::string& aTarg
         return;
     }
 
-    wxBitmap snapshot(nbRect.width, nbRect.height, 24);
-    if (snapshot.IsOk())
+    // Dismiss any open popup menu BEFORE taking a clean backdrop so floating menu rectangles
+    // can never be captured into the transition curtain as frozen color blocks!
+    LixteenDismissAllFloatingOverlays();
+
+    wxBitmap snapshot;
+#ifdef __WXMSW__
+    if (HWND nbHwnd = static_cast<HWND>(m_notebook->GetHWND()))
     {
-        const wxPoint scrPos = slotParent->ClientToScreen(nbRect.GetPosition());
-        wxScreenDC    screenDc;
-        wxMemoryDC    memDc(snapshot);
-        memDc.Blit(0, 0, nbRect.width, nbRect.height, &screenDc, scrPos.x, scrPos.y);
-        memDc.SelectObject(wxNullBitmap);
+        wxBitmap candidate(nbRect.width, nbRect.height, 24);
+        if (candidate.IsOk())
+        {
+            wxMemoryDC memDc(candidate);
+            HDC        hdc = static_cast<HDC>(memDc.GetHDC());
+            if (hdc && ::PrintWindow(nbHwnd, hdc, PW_RENDERFULLCONTENT))
+            {
+                memDc.SelectObject(wxNullBitmap);
+                snapshot = std::move(candidate);
+            }
+        }
     }
+#endif
 
-    const wxString pillText = aTargetLabelUtf8.empty()
-                                  ? wxString::FromUTF8("正在切换工程视图…")
-                                  : wxString::FromUTF8("正在切换至 " + aTargetLabelUtf8 + "…");
-
-    auto* curtain = new SeamlessSwitchCurtainPanel(slotParent, nbRect, std::move(snapshot), pillText);
+    auto* curtain = new SeamlessSwitchCurtainPanel(slotParent, nbRect, std::move(snapshot), wxEmptyString);
     m_switchCurtainPanel = curtain;
     curtain->Show();
     curtain->Raise();
@@ -1267,12 +1260,15 @@ void LIXTEEN_WORKBENCH_HOST::endSeamlessSwitchCurtain()
         return;
     }
 
+    bool hadCurtain = false;
     if (wxWindow* curtain = m_switchCurtainPanel.get())
     {
+        hadCurtain           = true;
         m_switchCurtainPanel = nullptr;
         curtain->Hide();
         curtain->Destroy();
     }
+    syncFloatingBottomLoadPill(LixteenGetBottomLoadStatusSnapshot(), false);
 
     if (m_managerFrame && !m_managerFrame->IsBeingDeleted() && !m_appClosing)
     {
@@ -1292,6 +1288,331 @@ void LIXTEEN_WORKBENCH_HOST::endSeamlessSwitchCurtain()
                 }
             }
         }
+#ifdef __WXMSW__
+        // Only invalidate the central editor stage (NEVER RDW_ERASE on m_managerFrame, which
+        // previously wiped LIXTEEN_LEFT_DOCK_HOST / PROJECT_TREE_PANE / SysTreeView32 and caused
+        // visible sidebar background flicker on every project switch!).
+        if (hadCurtain && m_notebook)
+        {
+            if (HWND nbHwnd = static_cast<HWND>(m_notebook->GetHWND()))
+            {
+                ::RedrawWindow(nbHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            }
+        }
+#else
+        (void)hadCurtain;
+#endif
+    }
+}
+
+void LIXTEEN_WORKBENCH_HOST::ParkActiveProjectDocumentsForSwitch()
+{
+    if (!m_managerFrame)
+    {
+        return;
+    }
+
+    std::filesystem::path activeProj;
+    if (const auto* ap = ActiveWorkspaceProject())
+    {
+        activeProj = ap->project_file;
+    }
+    else if (m_managerFrame->IsProjectActive())
+    {
+        activeProj = std::filesystem::path(m_managerFrame->GetProjectFileName().wc_str());
+    }
+
+    const std::string projKey = NormalizeWorkspacePathKey(activeProj);
+    const auto        mode =
+        lixteen::workbench::ClampHotDocRetentionMode(m_uiPrefs.hot_doc_retention_mode);
+
+    if (projKey.empty() || mode == lixteen::workbench::HotDocRetentionMode::LowMemory)
+    {
+        m_parkedHotDocs.clear();
+        for (FRAME_T ft : {FRAME_PCB_EDITOR, FRAME_SCH})
+        {
+            if (KIWAY_PLAYER* pl = m_managerFrame->Kiway().Player(ft, false))
+            {
+                pl->LixteenEnterEmptyStandby();
+            }
+        }
+        return;
+    }
+
+    for (FRAME_T ft : {FRAME_PCB_EDITOR, FRAME_SCH})
+    {
+        KIWAY_PLAYER* pl = m_managerFrame->Kiway().Player(ft, false);
+        if (!pl || !pl->HasLoadedProjectDocument())
+        {
+            continue;
+        }
+
+        std::unique_ptr<LIXTEEN_PARKED_DOC_BUNDLE> bundle =
+            pl->LixteenParkCurrentDocumentForSwitch();
+        if (!bundle)
+        {
+            continue;
+        }
+
+        ParkedHotDocEntry entry;
+        entry.cache_key       = projKey + (ft == FRAME_PCB_EDITOR ? "|pcb" : "|sch");
+        entry.project_key     = projKey;
+        entry.project_file    = activeProj;
+        entry.frame_type      = ft;
+        entry.last_access_seq = ++m_hotDocAccessCounter;
+        for (const wxString& wfp : bundle->GetTrackedFilePaths())
+        {
+            if (!wfp.IsEmpty())
+            {
+                entry.file_stamps.push_back(
+                    lixteen::workbench::CaptureHotDocFileStamp(
+                        std::filesystem::path(wfp.wc_str())));
+            }
+        }
+        entry.bundle                      = std::move(bundle);
+        m_parkedHotDocs[entry.cache_key]  = std::move(entry);
+    }
+
+    EnforceHotDocMemoryPolicy();
+}
+
+bool LIXTEEN_WORKBENCH_HOST::TryRestoreHotProjectDocument(
+    FRAME_T                      aFrameType,
+    const std::filesystem::path& aProjectFile,
+    const std::filesystem::path& aTargetViewFile,
+    bool                         aActivate)
+{
+    if (!m_managerFrame || aProjectFile.empty() ||
+        (aFrameType != FRAME_SCH && aFrameType != FRAME_PCB_EDITOR))
+    {
+        return false;
+    }
+
+    const std::string projKey  = NormalizeWorkspacePathKey(aProjectFile);
+    const std::string cacheKey = projKey + (aFrameType == FRAME_PCB_EDITOR ? "|pcb" : "|sch");
+    auto              it       = m_parkedHotDocs.find(cacheKey);
+    if (it == m_parkedHotDocs.end() || !it->second.bundle)
+    {
+        return false;
+    }
+
+    if (aFrameType == FRAME_PCB_EDITOR && !aTargetViewFile.empty())
+    {
+        const wxString parkedPrimary = it->second.bundle->GetPrimaryFilePath();
+        if (!parkedPrimary.IsEmpty() &&
+            NormalizeWorkspacePathKey(std::filesystem::path(parkedPrimary.wc_str())) !=
+                NormalizeWorkspacePathKey(aTargetViewFile))
+        {
+            return false;
+        }
+    }
+
+    // Invalidate stale cache automatically if any tracked disk/staged file was externally altered.
+    if (!lixteen::workbench::AreHotDocFileStampsFresh(it->second.file_stamps))
+    {
+        m_parkedHotDocs.erase(it);
+        return false;
+    }
+
+    KIWAY_PLAYER* pl = m_managerFrame->Kiway().Player(aFrameType, true);
+    if (!pl)
+    {
+        return false;
+    }
+
+    ParkedHotDocEntry entry = std::move(it->second);
+    m_parkedHotDocs.erase(it);
+
+    const wxString targetViewWx =
+        aTargetViewFile.empty() ? wxString() : PathToWx(aTargetViewFile);
+    if (!pl->LixteenRestoreParkedDocument(std::move(entry.bundle), targetViewWx))
+    {
+        return false;
+    }
+
+    ++m_hotDocAccessCounter;
+    if (aFrameType == FRAME_SCH)
+    {
+        std::string pCmd = std::string("LIXTEEN_SET_SCH_PAGE_PROTECT:") +
+                           (m_uiPrefs.sch_page_protect ? "1" : "0");
+        m_managerFrame->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK, pCmd,
+                                            m_managerFrame);
+    }
+
+    if (aActivate)
+    {
+        ActivatePlayer(pl, aFrameType);
+        pl->Raise();
+        flushDeferredCrossProbeMail(aFrameType, pl);
+
+        wxString readyName = !targetViewWx.IsEmpty()
+                                 ? wxFileName(targetViewWx).GetFullName()
+                                 : wxFileName(pl->GetActiveViewFileName()).GetFullName();
+        if (!readyName.IsEmpty())
+        {
+            LixteenPublishBottomLoadStatus(LIXTEEN_BOTTOM_LOAD_PHASE::Ready, readyName);
+        }
+    }
+    else
+    {
+        if (LIXTEEN_EDITOR_TAB_PANEL* tab = FindTabByFrameType(aFrameType))
+        {
+            const int idx = findTabIndex(tab);
+            if (idx != wxNOT_FOUND && m_notebook)
+            {
+                m_notebook->SetPageText(static_cast<size_t>(idx),
+                                        computeTabLabel(pl, aFrameType));
+            }
+        }
+    }
+
+    EnforceHotDocMemoryPolicy();
+    return true;
+}
+
+void LIXTEEN_WORKBENCH_HOST::EvictParkedHotDocumentsForProject(
+    const std::filesystem::path& aProjectFile)
+{
+    const std::string projKey = NormalizeWorkspacePathKey(aProjectFile);
+    if (projKey.empty())
+    {
+        return;
+    }
+    m_parkedHotDocs.erase(projKey + "|pcb");
+    m_parkedHotDocs.erase(projKey + "|sch");
+}
+
+void LIXTEEN_WORKBENCH_HOST::ClearAllParkedHotDocuments()
+{
+    m_parkedHotDocs.clear();
+}
+
+void LIXTEEN_WORKBENCH_HOST::EnforceHotDocMemoryPolicy()
+{
+    if (m_parkedHotDocs.empty())
+    {
+        return;
+    }
+
+    std::string activeProjKey;
+    if (const auto* ap = ActiveWorkspaceProject())
+    {
+        activeProjKey = NormalizeWorkspacePathKey(ap->project_file);
+    }
+    else if (m_managerFrame && m_managerFrame->IsProjectActive())
+    {
+        activeProjKey = NormalizeWorkspacePathKey(
+            std::filesystem::path(m_managerFrame->GetProjectFileName().wc_str()));
+    }
+
+    std::vector<lixteen::workbench::CachedHotDocSummary> summaries;
+    summaries.reserve(m_parkedHotDocs.size());
+    for (const auto& [key, entry] : m_parkedHotDocs)
+    {
+        if (!entry.bundle)
+        {
+            continue;
+        }
+        lixteen::workbench::CachedHotDocSummary s;
+        s.cache_key         = key;
+        s.project_key       = entry.project_key;
+        s.is_pcb            = (entry.frame_type == FRAME_PCB_EDITOR);
+        s.is_active_project = (!activeProjKey.empty() && entry.project_key == activeProjKey);
+        s.is_modified       = entry.bundle->IsModified();
+        s.last_access_seq   = entry.last_access_seq;
+        s.estimated_bytes   = entry.bundle->GetEstimatedBytes();
+        summaries.push_back(std::move(s));
+    }
+
+    const auto mode =
+        lixteen::workbench::ClampHotDocRetentionMode(m_uiPrefs.hot_doc_retention_mode);
+    const int  freeRamPct =
+        lixteen::workbench::ClampHotDocFreeRamPercent(m_uiPrefs.hot_doc_free_ram_percent);
+    const auto memSnap = lixteen::workbench::QuerySystemPhysicalMemory();
+    const auto toEvict =
+        lixteen::workbench::ComputeHotDocEvictionPlan(mode, memSnap, summaries, freeRamPct);
+
+    for (const std::string& evictKey : toEvict)
+    {
+        m_parkedHotDocs.erase(evictKey);
+    }
+}
+
+void LIXTEEN_WORKBENCH_HOST::RefreshParkedHotDocAfterDiskCommit(
+    const std::filesystem::path& aProjectFile,
+    FRAME_T                      aFrameType)
+{
+    const std::string projKey = NormalizeWorkspacePathKey(aProjectFile);
+    if (projKey.empty())
+    {
+        return;
+    }
+    const std::string cacheKey = projKey + (aFrameType == FRAME_PCB_EDITOR ? "|pcb" : "|sch");
+    auto              it       = m_parkedHotDocs.find(cacheKey);
+    if (it == m_parkedHotDocs.end() || !it->second.bundle)
+    {
+        return;
+    }
+    it->second.bundle->ClearModifiedFlag();
+    it->second.file_stamps.clear();
+    for (const wxString& wfp : it->second.bundle->GetTrackedFilePaths())
+    {
+        if (!wfp.IsEmpty())
+        {
+            it->second.file_stamps.push_back(
+                lixteen::workbench::CaptureHotDocFileStamp(
+                    std::filesystem::path(wfp.wc_str())));
+        }
+    }
+}
+
+void LIXTEEN_WORKBENCH_HOST::syncSplitCounterpartAfterProjectSwitch()
+{
+    if (!m_managerFrame || m_splitMode == lixteen::wb::WorkbenchSplitMode::Single)
+    {
+        return;
+    }
+
+    const bool wantPcbSide =
+        (m_splitMode == lixteen::wb::WorkbenchSplitMode::SchPcbHorizontal ||
+         m_splitMode == lixteen::wb::WorkbenchSplitMode::SchPcbVertical ||
+         m_splitMode == lixteen::wb::WorkbenchSplitMode::TripleSchSchPcb);
+    const bool wantCompareSide =
+        (m_splitMode == lixteen::wb::WorkbenchSplitMode::DualSchematic ||
+         m_splitMode == lixteen::wb::WorkbenchSplitMode::TripleSchSchPcb);
+
+    if (!LoadedPlayer(FRAME_SCH))
+    {
+        if (!openOrEnsurePlayer(FRAME_SCH, true))
+        {
+            SetSplitMode(lixteen::wb::WorkbenchSplitMode::Single);
+            return;
+        }
+    }
+
+    if (wantPcbSide)
+    {
+        if (!LoadedPlayer(FRAME_PCB_EDITOR))
+        {
+            if (!openOrEnsurePlayer(FRAME_PCB_EDITOR, false))
+            {
+                SetSplitMode(lixteen::wb::WorkbenchSplitMode::Single);
+                return;
+            }
+        }
+        if (KIWAY_PLAYER* pcbPl = LoadedPlayer(FRAME_PCB_EDITOR))
+        {
+            if (m_workspaceStage)
+            {
+                m_workspaceStage->AttachLivePcbPlayer(pcbPl);
+            }
+            RecordOpenPcb();
+        }
+    }
+
+    if (wantCompareSide)
+    {
+        syncComparePaneSheetsAndHighlight();
     }
 }
 
@@ -1359,6 +1680,7 @@ bool LIXTEEN_WORKBENCH_HOST::SwitchToWorkspaceProject(const std::filesystem::pat
     const auto prevDocKind = ActiveDocumentKind();
     SnapshotActiveWorkspaceProject();
 
+    const bool hotFast = hasFreshHotCachedDocForSwitch(aProjectFile);
     struct ScopedSeamlessGuard
     {
         LIXTEEN_WORKBENCH_HOST* host = nullptr;
@@ -1370,7 +1692,8 @@ bool LIXTEEN_WORKBENCH_HOST::SwitchToWorkspaceProject(const std::filesystem::pat
         {
             if (host) host->endSeamlessSwitchCurtain();
         }
-    } seamlessGuard(this, PathToUtf8(aProjectFile.stem()));
+    } seamlessGuard(this, hotFast ? std::string("__HOT_FAST_SWITCH__")
+                                  : PathToUtf8(aProjectFile.stem()));
 
     if (!m_managerFrame->LoadProject(wxFileName(PathToWx(aProjectFile))))
     {
@@ -1383,8 +1706,12 @@ bool LIXTEEN_WORKBENCH_HOST::SwitchToWorkspaceProject(const std::filesystem::pat
     {
         const LixteenWorkspaceProjectEntry copy =
             m_workspaceProjects[static_cast<size_t>(newIdx)];
+        const bool preferSchForSplit =
+            (m_splitMode != lixteen::wb::WorkbenchSplitMode::Single) &&
+            (!copy.open_schematic_files.empty() || !copy.schematic_files.empty());
         bool restoredDoc = false;
-        if (copy.last_doc_kind == lixteen::workbench::DocumentKind::Pcb &&
+        if (!preferSchForSplit &&
+            copy.last_doc_kind == lixteen::workbench::DocumentKind::Pcb &&
             copy.pcb_open && !copy.pcb_files.empty())
         {
             restoredDoc = OpenWorkspacePcb(copy.project_file, copy.pcb_files.front());
@@ -1434,10 +1761,14 @@ bool LIXTEEN_WORKBENCH_HOST::SwitchToWorkspaceProject(const std::filesystem::pat
         }
     }
 
-    SyncWorkbenchTitle();
-    SyncToolbarChromeState();
-    refreshLinkBarChrome();
-    RefreshWelcomePanel();
+    if (aRestoreLastDoc)
+    {
+        syncSplitCounterpartAfterProjectSwitch();
+        SyncWorkbenchTitle();
+        SyncToolbarChromeState();
+        refreshLinkBarChrome();
+        RefreshWelcomePanel();
+    }
     if (m_managerFrame && m_globalNetPane && IsGlobalNetPaneShown())
     {
         std::weak_ptr<std::atomic<bool>> aliveWeak = m_aliveFlag;
@@ -1466,6 +1797,7 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspaceSchematicSheet(const std::filesystem::
     const bool        crossProj = !curActive || !m_managerFrame->IsProjectActive() ||
                                   NormalizeWorkspacePathKey(curActive->project_file) != targetKey;
 
+    const bool hotSchFast = hasFreshHotCachedDocForSwitch(aProjectFile, FRAME_SCH);
     struct ScopedSeamlessGuard
     {
         LIXTEEN_WORKBENCH_HOST* host = nullptr;
@@ -1478,7 +1810,9 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspaceSchematicSheet(const std::filesystem::
         {
             if (host) host->endSeamlessSwitchCurtain();
         }
-    } seamlessGuard(this, crossProj, PathToUtf8(aSheetPath.filename()));
+    } seamlessGuard(this, crossProj,
+                    hotSchFast ? std::string("__HOT_FAST_SWITCH__")
+                               : PathToUtf8(aSheetPath.filename()));
 
     if (crossProj)
     {
@@ -1486,6 +1820,23 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspaceSchematicSheet(const std::filesystem::
         {
             return false;
         }
+    }
+
+    // Fast path: instant in-memory hot restore directly onto the requested schematic sheet!
+    if (TryRestoreHotProjectDocument(FRAME_SCH, aProjectFile, aSheetPath, true))
+    {
+        if (PROJECT_TREE_PANE* treePane = m_managerFrame->GetProjectTreePane())
+        {
+            treePane->HighlightActiveFile(PathToWx(aSheetPath));
+        }
+        RecordOpenSchematicSheet(aSheetPath);
+        syncSplitCounterpartAfterProjectSwitch();
+        SyncWorkbenchTitle();
+        SyncAllPlayerTitles();
+        SyncToolbarChromeState();
+        refreshLinkBarChrome();
+        RefreshEditorBottomStrips(false);
+        return true;
     }
 
     bool ok = NavigateToSchematicSheet(aSheetPath);
@@ -1500,11 +1851,23 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspaceSchematicSheet(const std::filesystem::
                 std::vector<wxString> files{PathToWx(aSheetPath)};
                 if (schPl->OpenProjectFiles(files))
                 {
+                    std::string pCmd = std::string("LIXTEEN_SET_SCH_PAGE_PROTECT:") +
+                                       (m_uiPrefs.sch_page_protect ? "1" : "0");
+                    m_managerFrame->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK, pCmd,
+                                                        m_managerFrame);
+                    EnforceHotDocMemoryPolicy();
                     ActivatePlayer(schPl, FRAME_SCH);
                     ok = NavigateToSchematicSheet(aSheetPath);
                 }
             }
         }
+    }
+    if (ok)
+    {
+        syncSplitCounterpartAfterProjectSwitch();
+        SyncWorkbenchTitle();
+        SyncToolbarChromeState();
+        refreshLinkBarChrome();
     }
     return ok;
 }
@@ -1524,6 +1887,7 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspacePcb(const std::filesystem::path& aProj
     const std::string targetLbl =
         PathToUtf8((aPcbPath.empty() ? aProjectFile : aPcbPath).filename());
 
+    const bool hotPcbFast = hasFreshHotCachedDocForSwitch(aProjectFile, FRAME_PCB_EDITOR);
     struct ScopedSeamlessGuard
     {
         LIXTEEN_WORKBENCH_HOST* host = nullptr;
@@ -1536,7 +1900,8 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspacePcb(const std::filesystem::path& aProj
         {
             if (host) host->endSeamlessSwitchCurtain();
         }
-    } seamlessGuard(this, crossProj, targetLbl);
+    } seamlessGuard(this, crossProj,
+                    hotPcbFast ? std::string("__HOT_FAST_SWITCH__") : targetLbl);
 
     if (crossProj)
     {
@@ -1546,52 +1911,78 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspacePcb(const std::filesystem::path& aProj
         }
     }
 
-    bool ok = SwitchToOrOpenPlayer(FRAME_PCB_EDITOR);
-    std::error_code ec;
-    if (!aPcbPath.empty() && std::filesystem::exists(aPcbPath, ec))
+    if (m_splitMode != lixteen::wb::WorkbenchSplitMode::Single)
     {
-        if (ok)
+        SetSplitMode(lixteen::wb::WorkbenchSplitMode::Single);
+    }
+
+    std::error_code       ec;
+    std::filesystem::path effectivePcb = aPcbPath;
+    if (effectivePcb.empty() || !std::filesystem::exists(effectivePcb, ec))
+    {
+        if (const auto* ap = ActiveWorkspaceProject(); ap && !ap->pcb_files.empty())
         {
-            if (KIWAY_PLAYER* pcbPl = m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+            effectivePcb = ap->pcb_files.front();
+        }
+        else if (wxFileExists(m_managerFrame->PcbFileName()))
+        {
+            effectivePcb = std::filesystem::path(m_managerFrame->PcbFileName().wc_str());
+        }
+        else if (wxFileExists(m_managerFrame->PcbLegacyFileName()))
+        {
+            effectivePcb = std::filesystem::path(m_managerFrame->PcbLegacyFileName().wc_str());
+        }
+    }
+
+    bool ok = false;
+    if (KIWAY_PLAYER* loadedPcb = LoadedPlayer(FRAME_PCB_EDITOR))
+    {
+        const std::string curPcbKey = NormalizeWorkspacePathKey(
+            std::filesystem::path(loadedPcb->GetActiveViewFileName().wc_str()));
+        if (effectivePcb.empty() || curPcbKey == NormalizeWorkspacePathKey(effectivePcb))
+        {
+            ActivatePlayer(loadedPcb, FRAME_PCB_EDITOR);
+            loadedPcb->Raise();
+            ok = true;
+        }
+    }
+
+    if (!ok && TryRestoreHotProjectDocument(FRAME_PCB_EDITOR, aProjectFile, effectivePcb, true))
+    {
+        ok = true;
+    }
+
+    if (!ok && !effectivePcb.empty() && std::filesystem::exists(effectivePcb, ec))
+    {
+        FlushUiBeforeBlockingLoad();
+        if (KIWAY_PLAYER* pcbPl = m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, true))
+        {
+            std::vector<wxString> files{PathToWx(effectivePcb)};
+            if (pcbPl->OpenProjectFiles(files))
             {
-                const std::string curPcbKey = NormalizeWorkspacePathKey(
-                    std::filesystem::path(pcbPl->GetActiveViewFileName().wc_str()));
-                if (curPcbKey != NormalizeWorkspacePathKey(aPcbPath))
-                {
-                    FlushUiBeforeBlockingLoad();
-                    std::vector<wxString> files{PathToWx(aPcbPath)};
-                    if (pcbPl->OpenProjectFiles(files))
-                    {
-                        ActivatePlayer(pcbPl, FRAME_PCB_EDITOR);
-                    }
-                }
+                EnforceHotDocMemoryPolicy();
+                ActivatePlayer(pcbPl, FRAME_PCB_EDITOR);
+                pcbPl->Raise();
+                ok = true;
             }
         }
-        else
-        {
-            FlushUiBeforeBlockingLoad();
-            if (KIWAY_PLAYER* pcbPl = m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, true))
-            {
-                std::vector<wxString> files{PathToWx(aPcbPath)};
-                if (pcbPl->OpenProjectFiles(files))
-                {
-                    ActivatePlayer(pcbPl, FRAME_PCB_EDITOR);
-                    ok = true;
-                }
-            }
-        }
+    }
+    else if (!ok)
+    {
+        ok = SwitchToOrOpenPlayer(FRAME_PCB_EDITOR);
     }
 
     if (ok)
     {
         RecordOpenPcb();
-        if (KIWAY_PLAYER* pcbPl = m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+        if (KIWAY_PLAYER* pcbPl = LoadedPlayer(FRAME_PCB_EDITOR))
         {
             if (PROJECT_TREE_PANE* treePane = m_managerFrame->GetProjectTreePane())
             {
                 treePane->HighlightActiveFile(pcbPl->GetActiveViewFileName());
             }
         }
+        SyncWorkbenchTitle();
         SyncAllPlayerTitles();
         SyncToolbarChromeState();
         refreshLinkBarChrome();
@@ -1629,6 +2020,7 @@ bool LIXTEEN_WORKBENCH_HOST::CloseWorkspaceProject(const std::filesystem::path& 
     const bool closingActive = (idx == m_activeWorkspaceIdx);
     if (!closingActive)
     {
+        EvictParkedHotDocumentsForProject(m_workspaceProjects[static_cast<size_t>(idx)].project_file);
         m_workspaceProjects.erase(m_workspaceProjects.begin() + idx);
         if (m_activeWorkspaceIdx > idx)
         {
@@ -1694,6 +2086,7 @@ bool LIXTEEN_WORKBENCH_HOST::CloseAllWorkspaceProjects(bool aSave)
             return false;
         }
     }
+    ClearAllParkedHotDocuments();
     m_workspaceProjects.clear();
     m_activeWorkspaceIdx = -1;
     resetPerProjectSessionState();

@@ -23,6 +23,7 @@
 #include "lixteen/library/symbol_table_wizard.h"
 #include "lixteen/pcb/drc_check_profile.h"
 #include "lixteen/sim/sim_types.h"
+#include "lixteen/workbench/hot_doc_cache_policy.h"
 #include "lixteen/workbench/hotkey_keymap.h"
 #include "lixteen/workbench/messages_model.h"
 #include "lixteen/workbench/workbench_layout.h"
@@ -30,7 +31,9 @@
 
 #include <frame_type.h>
 #include <kiway.h>
+#include <kiway_player.h>
 #include <lixteen_library_bridge.h>
+#include <lixteen_load_status_bridge.h>
 #include <lixteen_theme_bridge.h>
 #include <widgets/panel_notebook_base.h>
 #include <wx/treebase.h>
@@ -240,6 +243,8 @@ struct LixteenUiPreferences
     bool        pcb_pns_remove_loops      = true;
     bool        pcb_3d_suspend_on_2d      = true;
     bool        pcb_3d_left_orbit         = true;
+    int         hot_doc_retention_mode    = 0;     // 0=ElasticByMemory, 1=KeepAllOpen, 2=LowMemory
+    int         hot_doc_free_ram_percent  = lixteen::workbench::kDefaultHotDocFreeRamPercent; // [2..50], default 8%
     std::string snap_config_json;
 };
 
@@ -386,7 +391,19 @@ public:
     bool CloseWorkspacePcb(const std::filesystem::path& aProjectFile);
     bool CloseActiveDocument();
 
-    // Multi-project workspace orchestration
+    // Multi-project workspace orchestration & elastic in-memory hot document cache
+    KIWAY_PLAYER* LoadedPlayer(FRAME_T aFrameType) const;
+    void          ParkActiveProjectDocumentsForSwitch();
+    bool          TryRestoreHotProjectDocument(FRAME_T                      aFrameType,
+                                               const std::filesystem::path& aProjectFile,
+                                               const std::filesystem::path& aTargetViewFile = {},
+                                               bool                         aActivate       = true);
+    void          EvictParkedHotDocumentsForProject(const std::filesystem::path& aProjectFile);
+    void          ClearAllParkedHotDocuments();
+    void          EnforceHotDocMemoryPolicy();
+    void          RefreshParkedHotDocAfterDiskCommit(const std::filesystem::path& aProjectFile,
+                                                     FRAME_T                      aFrameType);
+
     const std::vector<LixteenWorkspaceProjectEntry>& WorkspaceProjects() const { return m_workspaceProjects; }
     int ActiveWorkspaceProjectIndex() const { return m_activeWorkspaceIdx; }
     const LixteenWorkspaceProjectEntry* ActiveWorkspaceProject() const;
@@ -1081,6 +1098,8 @@ private:
     std::vector<lixteen::agent::AgentChatMessage>  m_agentChatHistory;
     std::string                                    m_antigravityCliSessionId;
     std::string                                    m_codexCliSessionId;
+    std::string                                    m_verifiedAgyCliPath;
+    std::string                                    m_verifiedCodexCliPath;
     std::deque<std::string>                        m_liveMcpToolSteps;
     std::mutex                                     m_liveMcpStepsMutex;
     std::atomic<bool>                              m_agentChatCancelFlag{false};
@@ -1192,10 +1211,30 @@ private:
     std::vector<LixteenWorkspaceProjectEntry>                   m_workspaceProjects;
     std::vector<LixteenStagedModifiedDoc>                       m_stagedModifiedDocs;
     std::filesystem::path                                       m_sessionStagingDir;
+    struct ParkedHotDocEntry
+    {
+        std::string                                      cache_key;
+        std::string                                      project_key;
+        std::filesystem::path                            project_file;
+        FRAME_T                                          frame_type      = FRAME_SCH;
+        std::uint64_t                                    last_access_seq = 0;
+        std::vector<lixteen::workbench::HotDocFileStamp> file_stamps;
+        std::unique_ptr<LIXTEEN_PARKED_DOC_BUNDLE>       bundle;
+    };
+    std::unordered_map<std::string, ParkedHotDocEntry>          m_parkedHotDocs;
+    std::uint64_t                                               m_hotDocAccessCounter = 0;
+    void syncSplitCounterpartAfterProjectSwitch();
     int                                                         m_activeWorkspaceIdx          = -1;
     int                                                         m_projectSwitchDepth          = 0;
     int                                                         m_seamlessCurtainDepth        = 0;
     wxWeakRef<wxWindow>                                         m_switchCurtainPanel;
+    wxWeakRef<wxWindow>                                         m_floatingLoadPill;
+    std::unique_ptr<wxTimer>                                    m_loadStatusClearTimer;
+    bool hasFreshHotCachedDocForSwitch(const std::filesystem::path& aProjectFile,
+                                       std::optional<FRAME_T>       aFrameHint = std::nullopt) const;
+    void handleBottomLoadStatusSnapshot(const LIXTEEN_BOTTOM_LOAD_SNAPSHOT& aSnap);
+    void syncFloatingBottomLoadPill(const LIXTEEN_BOTTOM_LOAD_SNAPSHOT& aSnap,
+                                    bool                                aForceOverlay);
     void beginSeamlessSwitchCurtain(const std::string& aTargetLabelUtf8);
     void endSeamlessSwitchCurtain();
     bool                                                        m_suppressAutoActivateOnClose  = false;

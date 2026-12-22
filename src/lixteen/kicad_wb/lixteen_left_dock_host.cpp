@@ -101,6 +101,10 @@ public:
     void SetExtraTabLabels(const std::vector<wxString>& aShortLabels,
                            const std::vector<wxString>& aTooltips)
     {
+        if (m_extraLabels == aShortLabels && m_extraTooltips == aTooltips)
+        {
+            return;
+        }
         m_extraLabels   = aShortLabels;
         m_extraTooltips = aTooltips;
         rebuildVisibleSlots();
@@ -426,10 +430,12 @@ private:
 LIXTEEN_LEFT_DOCK_HOST::LIXTEEN_LEFT_DOCK_HOST(wxWindow* aParent) :
         wxPanel(aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN)
 {
+    Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
     auto* root = new wxBoxSizer(wxVERTICAL);
 
     m_contentHost = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                                 wxNO_BORDER | wxCLIP_CHILDREN);
+    m_contentHost->Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
     m_contentHost->SetSizer(new wxBoxSizer(wxVERTICAL));
     root->Add(m_contentHost, 1, wxEXPAND);
 
@@ -606,43 +612,93 @@ void LIXTEEN_LEFT_DOCK_HOST::syncVisiblePages()
         }
     }
     const bool builtInActive = (visPos < 0);
-    if (m_projectsPage)
-    {
-        m_projectsPage->Show(builtInActive && m_activeTab == LeftDockTab::Projects);
-    }
-    if (m_inspectorPage)
-    {
-        m_inspectorPage->Show(builtInActive && m_activeTab == LeftDockTab::Inspector);
-    }
-    if (m_searchPage)
-    {
-        m_searchPage->Show(builtInActive && m_activeTab == LeftDockTab::Search);
-    }
+
+    std::vector<std::pair<wxWindow*, bool>> targets;
+    targets.reserve(3 + m_extraTabs.size());
+    targets.emplace_back(m_projectsPage, builtInActive && m_activeTab == LeftDockTab::Projects);
+    targets.emplace_back(m_inspectorPage, builtInActive && m_activeTab == LeftDockTab::Inspector);
+    targets.emplace_back(m_searchPage, builtInActive && m_activeTab == LeftDockTab::Search);
     for (int i = 0; i < static_cast<int>(m_extraTabs.size()); ++i)
     {
         if (wxWindow* w = m_extraTabs[static_cast<size_t>(i)].window)
         {
             const bool showThis = (!builtInActive && i == m_activeExtraIdx &&
                                    IsExtraTabVisibleInScope(m_extraTabs[static_cast<size_t>(i)].key));
-            w->Show(showThis);
-            if (showThis)
-            {
-                w->Layout();
-                w->Refresh(false);
-            }
+            targets.emplace_back(w, showThis);
         }
     }
+
+    bool      pageVisibilityChanged = false;
+    wxWindow* newlyShownPage        = nullptr;
+    for (const auto& [w, wantShow] : targets)
+    {
+        if (w && w->IsShown() != wantShow)
+        {
+            pageVisibilityChanged = true;
+            if (wantShow)
+                newlyShownPage = w;
+        }
+    }
+
     if (m_tabStrip)
     {
         m_tabStrip->SetBuiltInVisible(m_builtInVisible[0], m_builtInVisible[1], m_builtInVisible[2]);
         m_tabStrip->SetActiveLogicalIndex(builtInActive ? static_cast<int>(m_activeTab) : (3 + visPos));
     }
-    if (m_contentHost)
+
+    // Never blast WM_ERASEBKGND / RedrawWindow(RDW_ERASE) onto an already-visible page (especially
+    // PROJECT_TREE_PANE / SysTreeView32) when only document scope or bottom tab pills updated!
+    if (!pageVisibilityChanged)
     {
-        m_contentHost->Layout();
+        if (m_tabStrip)
+            m_tabStrip->Refresh(false);
+        return;
     }
+
+    // Show & size the incoming page BEFORE hiding outgoing pages inside WM_SETREDRAW(FALSE..TRUE)
+    // and synchronously flush RDW_UPDATENOW so DWM NEVER composites an exposed gray m_contentHost
+    // frame when switching between PCB (图层) and Schematic (工程)!
+#ifdef __WXMSW__
+    const HWND hostHwnd = m_contentHost ? reinterpret_cast<HWND>(m_contentHost->GetHandle()) : nullptr;
+    const bool lockHost = (hostHwnd != nullptr && ::IsWindowVisible(hostHwnd) != FALSE);
+    if (lockHost)
+        ::SendMessageW(hostHwnd, WM_SETREDRAW, FALSE, 0);
+#endif
+
+    if (newlyShownPage)
+    {
+        if (m_contentHost)
+            newlyShownPage->SetSize(m_contentHost->GetClientRect());
+        newlyShownPage->Show(true);
+        newlyShownPage->Layout();
+    }
+    for (const auto& [w, wantShow] : targets)
+    {
+        if (w && !wantShow && w->IsShown())
+            w->Show(false);
+    }
+
+    if (m_contentHost)
+        m_contentHost->Layout();
     Layout();
-    Refresh(false);
+
+#ifdef __WXMSW__
+    if (lockHost)
+    {
+        ::SendMessageW(hostHwnd, WM_SETREDRAW, TRUE, 0);
+        ::RedrawWindow(hostHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    }
+    if (m_tabStrip)
+    {
+        m_tabStrip->Refresh(false);
+        m_tabStrip->Update();
+    }
+#else
+    if (newlyShownPage)
+        newlyShownPage->Refresh(false);
+    if (m_tabStrip)
+        m_tabStrip->Refresh(false);
+#endif
 }
 
 void LIXTEEN_LEFT_DOCK_HOST::syncStripExtraTabs()

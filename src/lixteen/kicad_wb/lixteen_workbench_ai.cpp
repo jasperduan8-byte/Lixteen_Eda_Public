@@ -72,6 +72,8 @@ void LIXTEEN_WORKBENCH_HOST::OpenAiSettingsDialog(int aInitialPage)
         return;
     }
 
+    m_verifiedAgyCliPath.clear();
+    m_verifiedCodexCliPath.clear();
     SaveAiEndpointConfig(dlg.GetConfig());
     RefreshWelcomePanel();
     if (dlg.ShouldRunReviewImmediately())
@@ -970,7 +972,10 @@ bool LIXTEEN_WORKBENCH_HOST::EnsureAntigravityCliReady(bool aInteractivePrompts,
             if (!m_externalMcpEnabled) SetExternalMcpEnabled(true);
             else if (!m_mcpIpcServer.IsRunning()) startMcpPipeServer();
         },
-        [this](int p) { OpenAiSettingsDialog(p); },
+        [this](int p) {
+            if (!m_appClosing && !Pgm().m_Quitting && m_managerFrame && !m_managerFrame->IsBeingDeleted())
+                OpenAiSettingsDialog(p);
+        },
         [this, &cfg, &cliPath]() {
             cfg.antigravity_cli_exe = cliPath;
             SaveAiEndpointConfig(cfg);
@@ -1112,7 +1117,10 @@ bool LIXTEEN_WORKBENCH_HOST::EnsureCodexCliReady(bool aInteractivePrompts, std::
             if (!m_externalMcpEnabled) SetExternalMcpEnabled(true);
             else if (!m_mcpIpcServer.IsRunning()) startMcpPipeServer();
         },
-        [this](int p) { OpenAiSettingsDialog(p); },
+        [this](int p) {
+            if (!m_appClosing && !Pgm().m_Quitting && m_managerFrame && !m_managerFrame->IsBeingDeleted())
+                OpenAiSettingsDialog(p);
+        },
         [this, &cfg, &cliPath]() {
             cfg.codex_cli_exe = cliPath;
             SaveAiEndpointConfig(cfg);
@@ -1506,7 +1514,7 @@ lixteen::agent::AgentToolResult LIXTEEN_WORKBENCH_HOST::dispatchAgentToolThreadS
 
 bool LIXTEEN_WORKBENCH_HOST::undoSchStep(int aSteps, lixteen::agent::EditorMutationReply* aOutReply)
 {
-    if (!m_managerFrame || !m_managerFrame->Kiway().Player(FRAME_SCH, false))
+    if (!m_managerFrame || !LoadedPlayer(FRAME_SCH))
     {
         return false;
     }
@@ -1529,7 +1537,7 @@ bool LIXTEEN_WORKBENCH_HOST::undoSchStep(int aSteps, lixteen::agent::EditorMutat
 
 bool LIXTEEN_WORKBENCH_HOST::undoPcbStep(int aSteps, lixteen::agent::EditorMutationReply* aOutReply)
 {
-    if (!m_managerFrame || !m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+    if (!m_managerFrame || !LoadedPlayer(FRAME_PCB_EDITOR))
     {
         return false;
     }
@@ -1600,8 +1608,8 @@ std::string LIXTEEN_WORKBENCH_HOST::buildActiveAgentContextJson() const
     }
 
     const bool projActive = m_managerFrame && m_managerFrame->IsProjectActive();
-    const bool schLoaded  = m_managerFrame && m_managerFrame->Kiway().Player(FRAME_SCH, false) != nullptr;
-    const bool pcbLoaded  = m_managerFrame && m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false) != nullptr;
+    const bool schLoaded  = LoadedPlayer(FRAME_SCH) != nullptr;
+    const bool pcbLoaded  = LoadedPlayer(FRAME_PCB_EDITOR) != nullptr;
     const auto ercCounts  = m_messagesBoard.Counts(lixteen::workbench::DiagnosticSource::Erc);
     const auto drcCounts  = m_messagesBoard.Counts(lixteen::workbench::DiagnosticSource::Drc);
 
@@ -2003,26 +2011,46 @@ void LIXTEEN_WORKBENCH_HOST::SendAgentChatPrompt(
     std::string activeKey(aApiKeyOverride);
     if (cfg.provider == lixteen::ai::AiProviderKind::AntigravityDesktop)
     {
-        std::string readyErr;
-        if (!EnsureAntigravityCliReady(!isAutoTestModeActive(), &readyErr))
+        const std::string resolvedAgy = lixteen::ai::FindAntigravityCliExePath(cfg.antigravity_cli_exe);
+        if (resolvedAgy.empty() || resolvedAgy != m_verifiedAgyCliPath)
         {
-            if (m_agentPane && !readyErr.empty())
+            std::string readyErr;
+            if (!EnsureAntigravityCliReady(!isAutoTestModeActive(), &readyErr))
             {
-                m_agentPane->AppendSystemLine("无法启动 Antigravity 套餐对话：" + readyErr);
+                if (m_agentPane && !readyErr.empty())
+                {
+                    m_agentPane->AppendSystemLine("无法启动 Antigravity 套餐对话：" + readyErr);
+                }
+                return;
             }
-            return;
+            m_verifiedAgyCliPath = lixteen::ai::FindAntigravityCliExePath(LoadAiEndpointConfig().antigravity_cli_exe);
+        }
+        else
+        {
+            if (!m_externalMcpEnabled) SetExternalMcpEnabled(true);
+            else if (!m_mcpIpcServer.IsRunning()) startMcpPipeServer();
         }
     }
     else if (cfg.provider == lixteen::ai::AiProviderKind::CodexCli)
     {
-        std::string readyErr;
-        if (!EnsureCodexCliReady(!isAutoTestModeActive(), &readyErr))
+        const std::string resolvedCodex = lixteen::ai::FindCodexCliExePath(cfg.codex_cli_exe);
+        if (resolvedCodex.empty() || resolvedCodex != m_verifiedCodexCliPath)
         {
-            if (m_agentPane && !readyErr.empty())
+            std::string readyErr;
+            if (!EnsureCodexCliReady(!isAutoTestModeActive(), &readyErr))
             {
-                m_agentPane->AppendSystemLine("无法启动 Codex 套餐对话：" + readyErr);
+                if (m_agentPane && !readyErr.empty())
+                {
+                    m_agentPane->AppendSystemLine("无法启动 Codex 套餐对话：" + readyErr);
+                }
+                return;
             }
-            return;
+            m_verifiedCodexCliPath = lixteen::ai::FindCodexCliExePath(LoadAiEndpointConfig().codex_cli_exe);
+        }
+        else
+        {
+            if (!m_externalMcpEnabled) SetExternalMcpEnabled(true);
+            else if (!m_mcpIpcServer.IsRunning()) startMcpPipeServer();
         }
     }
     else
@@ -2288,6 +2316,13 @@ void LIXTEEN_WORKBENCH_HOST::SendAgentChatPrompt(
                     }
                     else if (m_agentPane)
                     {
+                        if (turnRes.error_message.find("尚未登录") != std::string::npos ||
+                            turnRes.error_message.find("not logged") != std::string::npos ||
+                            turnRes.error_message.find("unauthenticated") != std::string::npos)
+                        {
+                            m_verifiedAgyCliPath.clear();
+                            m_verifiedCodexCliPath.clear();
+                        }
                         m_agentPane->FinalizeAssistantStream();
                         m_agentPane->AppendSystemLine("对话未完成：" + turnRes.error_message);
                     }

@@ -45,23 +45,31 @@ wxString FitWxTextEndEllipsis(wxGraphicsContext& aGc, const wxString& aText, dou
     }
 
     const wxString ell = wxString::FromUTF8("…");
-    size_t         lo  = 0;
-    size_t         hi  = aText.length();
-    while (lo < hi)
+    // Fast proportional single-shot estimate + at most 2 adjustments instead of 14x binary-search GDI+ calls!
+    wxArrayDouble partials;
+    aGc.GetPartialTextExtents(aText, partials);
+    if (partials.size() == aText.length())
     {
-        const size_t   mid = (lo + hi + 1) / 2;
-        const wxString sub = aText.Left(mid) + ell;
+        double ellW = 0.0, ellH = 0.0;
+        aGc.GetTextExtent(ell, &ellW, &ellH, &td, &te);
+        const double limit = std::max(0.0, aMaxWidth - ellW);
+        auto it = std::upper_bound(partials.begin(), partials.end(), limit);
+        const size_t n = static_cast<size_t>(it - partials.begin());
+        return (n > 0) ? (aText.Left(n) + ell) : ell;
+    }
+
+    size_t est = std::clamp<size_t>(
+        static_cast<size_t>((aMaxWidth / std::max(1.0, tw)) * static_cast<double>(aText.length())),
+        1u, aText.length());
+    while (est > 0)
+    {
+        const wxString sub = aText.Left(est) + ell;
         aGc.GetTextExtent(sub, &tw, &th, &td, &te);
         if (tw <= aMaxWidth)
-        {
-            lo = mid;
-        }
-        else
-        {
-            hi = mid - 1;
-        }
+            return sub;
+        est = (est > 3) ? (est - 2) : (est - 1);
     }
-    return (lo > 0) ? (aText.Left(lo) + ell) : ell;
+    return ell;
 }
 
 void DrawNetKindBadge(wxGraphicsContext& aGc,

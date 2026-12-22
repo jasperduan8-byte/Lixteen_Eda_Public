@@ -601,16 +601,19 @@ void LIXTEEN_PROMPT_STUDIO_DIALOG::loadSuite(
     }
 
     m_selectedIdx = -1;
-    rebuildFileListUi();
     if (!m_entries.empty())
     {
-        selectFileIndex(targetIdx, false);
+        selectFileIndex(targetIdx, false);  // selectFileIndex already calls rebuildFileListUi()!
     }
-    else if (m_editorCtrl)
+    else
     {
-        m_suppressTextEvt = true;
-        m_editorCtrl->Clear();
-        m_suppressTextEvt = false;
+        rebuildFileListUi();
+        if (m_editorCtrl)
+        {
+            m_suppressTextEvt = true;
+            m_editorCtrl->Clear();
+            m_suppressTextEvt = false;
+        }
     }
 
     if (m_lastSummary.conflict_count > 0)

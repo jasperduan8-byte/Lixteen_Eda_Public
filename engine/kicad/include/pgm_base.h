@@ -369,6 +369,12 @@ public:
     void PreloadDesignBlockLibraries( KIWAY* aKiway );
 
     /**
+     * Cancel any in-progress design-block library preload and optionally wait for the worker
+     * to exit before unloading a PROJECT whose DESIGN_BLOCK_LIBRARY_ADAPTER is referenced.
+     */
+    void CancelPreloadDesignBlockLibraries( bool aBlock = true );
+
+    /**
      * Register a status bar to receive library load warning messages.
      * Multiple status bars can be registered (one per open frame).
      */
@@ -461,6 +467,7 @@ protected:
 
     std::shared_ptr<BACKGROUND_JOB> m_libraryPreloadBackgroundJob;
     std::future<void>               m_libraryPreloadReturn;
+    mutable std::mutex              m_preloadDesignBlocksMutex;
     std::atomic_bool                m_libraryPreloadInProgress;
     std::atomic_bool                m_libraryPreloadAbort;
 

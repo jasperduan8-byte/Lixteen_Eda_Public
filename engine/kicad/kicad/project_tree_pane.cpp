@@ -247,8 +247,10 @@ END_EVENT_TABLE()
 wxDECLARE_EVENT( UPDATE_ICONS, wxCommandEvent );
 
 PROJECT_TREE_PANE::PROJECT_TREE_PANE( KICAD_MANAGER_FRAME* parent ) :
-        wxSashLayoutWindow( parent, ID_LEFT_FRAME, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxTAB_TRAVERSAL )
+        wxSashLayoutWindow( parent, ID_LEFT_FRAME, wxDefaultPosition, wxDefaultSize,
+                            wxNO_BORDER | wxTAB_TRAVERSAL | wxCLIP_CHILDREN )
 {
+    Bind( wxEVT_ERASE_BACKGROUND, []( wxEraseEvent& ) {} );
     m_Parent = parent;
     m_TreeProject = nullptr;
     m_isRenaming = false;
@@ -637,15 +639,78 @@ void PROJECT_TREE_PANE::refreshCategoryLabelsAndExpansion( bool aApplyDefaultExp
 }
 
 
-void PROJECT_TREE_PANE::HighlightActiveFile( const wxString& aFullPath )
+void PROJECT_TREE_PANE::beginTreeRedrawLock()
 {
-    const wxTreeItemId prjRoot = activeProjectRootItem();
-    if( !m_TreeProject || !prjRoot.IsOk() )
+    ++m_treeRedrawLockDepth;
+#ifdef __WXMSW__
+    if( m_treeRedrawLockDepth == 1 && m_TreeProject )
+    {
+        if( HWND treeHwnd = static_cast<HWND>( m_TreeProject->GetHWND() ) )
+            ::SendMessageW( treeHwnd, WM_SETREDRAW, FALSE, 0 );
+    }
+#endif
+}
+
+
+void PROJECT_TREE_PANE::endTreeRedrawLock( bool aMarkDirty )
+{
+    if( aMarkDirty )
+        m_treeRedrawDirty = true;
+
+    if( m_treeRedrawLockDepth <= 0 )
         return;
 
-    wxString normTarget = aFullPath;
-    normTarget.Replace( wxS( "/" ), wxS( "\\" ) );
-    normTarget.MakeLower();
+    --m_treeRedrawLockDepth;
+    if( m_treeRedrawLockDepth > 0 )
+        return;
+
+    const bool needRepaint = m_treeRedrawDirty;
+    m_treeRedrawDirty      = false;
+
+#ifdef __WXMSW__
+    if( m_TreeProject )
+    {
+        if( HWND treeHwnd = static_cast<HWND>( m_TreeProject->GetHWND() ) )
+        {
+            ::SendMessageW( treeHwnd, WM_SETREDRAW, TRUE, 0 );
+            if( needRepaint )
+            {
+                m_TreeProject->RestorePinnedHorzScroll();
+                ::InvalidateRect( treeHwnd, nullptr, FALSE );
+                wxWeakRef<PROJECT_TREE> treeRef( m_TreeProject );
+                CallAfter(
+                        [treeRef]()
+                        {
+                            if( treeRef )
+                                treeRef->RestorePinnedHorzScroll();
+                        } );
+            }
+        }
+    }
+#else
+    if( needRepaint && m_TreeProject )
+        m_TreeProject->Refresh( false );
+#endif
+}
+
+
+void PROJECT_TREE_PANE::HighlightActiveFile( const wxString& aFullPath )
+{
+    const wxTreeItemId prjRoot  = activeProjectRootItem();
+    const wxTreeItemId scanRoot = m_root.IsOk() ? m_root : prjRoot;
+    if( !m_TreeProject || !prjRoot.IsOk() || !scanRoot.IsOk() )
+        return;
+
+    auto normPathWx = []( const wxString& s ) -> wxString
+    {
+        wxString out = s;
+        out.Replace( wxS( "/" ), wxS( "\\" ) );
+        out.MakeLower();
+        return out;
+    };
+
+    const wxString normTarget      = normPathWx( aFullPath );
+    const wxString activeOwningKey = m_Parent ? normPathWx( m_Parent->GetProjectFileName() ) : wxString();
 
     if( normTarget == m_lastHighlightedNormPath
         && m_lastHighlightedItemId.IsOk()
@@ -657,20 +722,20 @@ void PROJECT_TREE_PANE::HighlightActiveFile( const wxString& aFullPath )
     m_lastHighlightedItemId.Unset();
 
     std::vector<wxTreeItemId> allIds;
-    m_TreeProject->GetItemsRecursively( prjRoot, allIds );
+    m_TreeProject->GetItemsRecursively( scanRoot, allIds );
 
-    const bool                                hasTarget = !normTarget.IsEmpty();
-    wxTreeItemId                              matchedId;
+    const bool                                 hasTarget = !normTarget.IsEmpty();
+    wxTreeItemId                               matchedId;
     std::vector<std::pair<wxTreeItemId, bool>> boldUpdates;
 
     for( const wxTreeItemId& id : allIds )
     {
-        if( !id.IsOk() || id == prjRoot )
+        if( !id.IsOk() || id == scanRoot || id == prjRoot )
             continue;
 
         PROJECT_TREE_ITEM* item = GetItemIdData( id );
 
-        if( !item || item->IsVirtualCategory() )
+        if( !item || item->IsVirtualCategory() || item->IsProjectGroupRoot() || item->IsWorkspaceRoot() )
             continue;
 
         const TREE_FILE_TYPE t = item->GetType();
@@ -679,10 +744,11 @@ void PROJECT_TREE_PANE::HighlightActiveFile( const wxString& aFullPath )
             || t == TREE_FILE_TYPE::LEGACY_PCB
             || t == TREE_FILE_TYPE::SEXPR_PCB )
         {
-            wxString normItem = item->GetFileName();
-            normItem.Replace( wxS( "/" ), wxS( "\\" ) );
-            normItem.MakeLower();
-            const bool isMatch = hasTarget && ( normItem == normTarget );
+            const wxString normItem  = normPathWx( item->GetFileName() );
+            const wxString itemOwner = normPathWx( item->GetOwningProjectFile() );
+            const bool     sameOwner = activeOwningKey.IsEmpty() || itemOwner.IsEmpty()
+                                       || ( itemOwner == activeOwningKey );
+            const bool isMatch = hasTarget && sameOwner && ( normItem == normTarget );
             if( m_TreeProject->IsBold( id ) != isMatch )
                 boldUpdates.emplace_back( id, isMatch );
 
@@ -714,52 +780,24 @@ void PROJECT_TREE_PANE::HighlightActiveFile( const wxString& aFullPath )
         return;
     }
 
-    auto applyMutations = [&]()
+    ScopedTreeRedrawLock redrawGuard( *this, true );
+
+    for( const auto& [id, isBold] : boldUpdates )
+        m_TreeProject->SetItemBold( id, isBold );
+
+    if( needExpandParent )
+        m_TreeProject->Expand( parentId );
+    if( needExpandRoot )
+        m_TreeProject->Expand( prjRoot );
+    if( needEnsureVis )
+        m_TreeProject->EnsureVisible( matchedId );
+    if( needSelect )
     {
-        for( const auto& [id, isBold] : boldUpdates )
-            m_TreeProject->SetItemBold( id, isBold );
-
-        if( needExpandParent )
-            m_TreeProject->Expand( parentId );
-        if( needExpandRoot )
-            m_TreeProject->Expand( prjRoot );
-        if( needEnsureVis )
-            m_TreeProject->EnsureVisible( matchedId );
-        if( needSelect )
-        {
-            m_TreeProject->UnselectAll();
-            m_TreeProject->SelectItem( matchedId );
-        }
-
-        m_TreeProject->RestorePinnedHorzScroll();
-    };
-
-#ifdef __WXMSW__
-    HWND treeHwnd = static_cast<HWND>( m_TreeProject->GetHWND() );
-    if( treeHwnd )
-        ::SendMessageW( treeHwnd, WM_SETREDRAW, FALSE, 0 );
-
-    applyMutations();
-
-    if( treeHwnd )
-    {
-        ::SendMessageW( treeHwnd, WM_SETREDRAW, TRUE, 0 );
-        // SysTreeView32 recalculates horizontal scroll range AFTER WM_SETREDRAW=TRUE;
-        // enforce left-pinned horizontal scroll synchronously and restore pinned scroll after queued paints.
-        m_TreeProject->ResetPinnedHorzScroll();
-        ::InvalidateRect( treeHwnd, nullptr, FALSE );
-        PROJECT_TREE* treePtr = m_TreeProject;
-        CallAfter(
-            [treePtr]()
-            {
-                if( treePtr )
-                    treePtr->RestorePinnedHorzScroll();
-            } );
+        m_TreeProject->UnselectAll();
+        m_TreeProject->SelectItem( matchedId );
     }
-#else
-    wxWindowUpdateLocker treeLock( m_TreeProject );
-    applyMutations();
-#endif
+
+    m_TreeProject->RestorePinnedHorzScroll();
 }
 
 
@@ -1191,6 +1229,420 @@ bool PROJECT_TREE_PANE::SetWorkspaceProjectExpanded( const wxString& aProjectFil
 }
 
 
+void PROJECT_TREE_PANE::bindActiveProjectGitRepo( const wxFileName& aActiveFn )
+{
+    if( !m_TreeProject )
+        return;
+
+    if( m_TreeProject->GetGitRepo() )
+    {
+        releaseGitRepo();
+        m_gitIconsInitialized = false;
+    }
+    m_gitCurrentBranchName.clear();
+    m_gitCurrentUpstream.clear();
+
+    if( Pgm().GetCommonSettings()->m_Git.enableGit
+        && Pgm().GetSettingsManager().IsProjectOpen()
+        && !Prj().GetLocalSettings().m_GitIntegrationDisabled )
+    {
+        m_TreeProject->SetGitRepo(
+                KIGIT::PROJECT_GIT_UTILS::GetRepositoryForFile( aActiveFn.GetPath().c_str() ) );
+
+        if( m_TreeProject->GetGitRepo() )
+        {
+            m_TreeProject->GitCommon()->SetCancelled( false );
+
+            const char* canonicalWorkDir = git_repository_workdir( m_TreeProject->GetGitRepo() );
+            if( canonicalWorkDir )
+            {
+                wxString symlinkWorkDir = KIGIT::PROJECT_GIT_UTILS::ComputeSymlinkPreservingWorkDir(
+                        aActiveFn.GetPath(), wxString::FromUTF8( canonicalWorkDir ) );
+                m_TreeProject->GitCommon()->SetProjectDir( symlinkWorkDir );
+            }
+
+            m_TreeProject->GitCommon()->SetUsername( Prj().GetLocalSettings().m_GitRepoUsername );
+            m_TreeProject->GitCommon()->SetSSHKey( Prj().GetLocalSettings().m_GitSSHKey );
+            m_TreeProject->GitCommon()->UpdateCurrentBranchInfo();
+            m_gitCurrentBranchName = m_TreeProject->GitCommon()->GetCurrentBranchName();
+            m_gitCurrentUpstream   = m_TreeProject->GitCommon()->GetUpstreamShorthand();
+
+            wxString normKey = aActiveFn.GetFullPath();
+            normKey.Replace( wxS( "/" ), wxS( "\\" ) );
+            normKey.MakeLower();
+            if( !m_gitCurrentBranchName.IsEmpty() )
+                m_cachedProjectGitBranch[normKey] = m_gitCurrentBranchName;
+            else
+                m_cachedProjectGitBranch.erase( normKey );
+        }
+    }
+}
+
+
+wxString PROJECT_TREE_PANE::currentActiveGitBranchSuffix() const
+{
+    if( !m_gitCurrentBranchName.IsEmpty() )
+        return wxS( " [" ) + m_gitCurrentBranchName + wxS( "]" );
+
+    if( m_Parent )
+    {
+        wxString normKey = m_Parent->GetProjectFileName();
+        normKey.Replace( wxS( "/" ), wxS( "\\" ) );
+        normKey.MakeLower();
+        if( auto it = m_cachedProjectGitBranch.find( normKey );
+            it != m_cachedProjectGitBranch.end() && !it->second.IsEmpty() )
+        {
+            return wxS( " [" ) + it->second + wxS( "]" );
+        }
+    }
+    return wxEmptyString;
+}
+
+
+void PROJECT_TREE_PANE::populateInactiveWorkspaceProjectExtras( const wxString& aProjectFileWx,
+                                                                wxTreeItemId    aGroupId )
+{
+    if( !m_TreeProject || !aGroupId.IsOk() || aProjectFileWx.IsEmpty() )
+        return;
+
+    const wxFileName projFn( aProjectFileWx );
+    const wxString   projDir = projFn.GetPath();
+    if( projDir.IsEmpty() || !wxDirExists( projDir ) )
+        return;
+
+    wxDir dir( projDir );
+    if( !dir.IsOpened() )
+        return;
+
+    wxTreeItemId catLib;
+    wxTreeItemId catOut;
+
+    auto ensureInactiveCat = [&]( PROJECT_TREE_CATEGORY aCat ) -> wxTreeItemId
+    {
+        wxTreeItemId& slot = ( aCat == PROJECT_TREE_CATEGORY::LIBRARY ) ? catLib : catOut;
+        if( slot.IsOk() )
+            return slot;
+
+        const wxString baseTitle =
+                ( aCat == PROJECT_TREE_CATEGORY::LIBRARY )
+                        ? wxString::FromUTF8( "\xE8\xAE\xBE\xE8\xAE\xA1\xE5\xBA\x93 (0)" )
+                        : wxString::FromUTF8( "\xE6\x96\x87\xE6\xA1\xA3\xE4\xB8\x8E\xE8\xBE\x93\xE5\x87\xBA (0)" );
+        slot = m_TreeProject->AppendItem( aGroupId, baseTitle );
+        PROJECT_TREE_ITEM* cdata = new PROJECT_TREE_ITEM(
+                TREE_FILE_TYPE::DIRECTORY,
+                wxString::Format( wxS( "__category_%d_inactive__" ), static_cast<int>( aCat ) ),
+                m_TreeProject );
+        cdata->SetVirtualCategory( aCat );
+        cdata->SetOwningProjectFile( aProjectFileWx );
+        cdata->SetPopulated( true );
+        m_TreeProject->SetItemData( slot, cdata );
+        cdata->SetState( 0 );
+        m_TreeProject->SetItemBold( slot, true );
+        return slot;
+    };
+
+    wxString filename;
+    bool     haveFile = dir.GetFirst( &filename );
+    while( haveFile )
+    {
+        const wxString fullPath   = projDir + wxFileName::GetPathSeparator() + filename;
+        const wxString entryLower = filename.Lower();
+        haveFile                  = dir.GetNext( &filename );
+
+        if( entryLower == projFn.GetFullName().Lower() || entryLower == wxS( ".history" )
+            || entryLower == wxS( ".git" ) || entryLower == wxS( "fp-info-cache" )
+            || entryLower.StartsWith( wxS( "~" ) ) || entryLower.EndsWith( wxS( ".lck" ) )
+            || KIPLATFORM::IO::IsFileHidden( fullPath ) )
+        {
+            continue;
+        }
+
+        TREE_FILE_TYPE type = TREE_FILE_TYPE::UNKNOWN;
+        if( wxDirExists( fullPath ) )
+        {
+            type = TREE_FILE_TYPE::DIRECTORY;
+        }
+        else
+        {
+            wxRegEx reg;
+            bool    matchedAllowed = false;
+            for( const wxString& flt : m_filters )
+            {
+                if( reg.Compile( flt, wxRE_ICASE ) && reg.Matches( fullPath ) )
+                {
+                    matchedAllowed = true;
+                    break;
+                }
+            }
+            if( !matchedAllowed )
+                continue;
+
+            for( int i = static_cast<int>( TREE_FILE_TYPE::LEGACY_PROJECT );
+                 i < static_cast<int>( TREE_FILE_TYPE::MAX ); ++i )
+            {
+                const wxString ext = GetFileExt( static_cast<TREE_FILE_TYPE>( i ) );
+                if( !ext.IsEmpty()
+                    && reg.Compile( wxString::FromAscii( "^.*\\." ) + ext + wxString::FromAscii( "$" ),
+                                    wxRE_ICASE )
+                    && reg.Matches( fullPath ) )
+                {
+                    type = static_cast<TREE_FILE_TYPE>( i );
+                    break;
+                }
+            }
+        }
+
+        if( type == TREE_FILE_TYPE::LEGACY_SCHEMATIC || type == TREE_FILE_TYPE::SEXPR_SCHEMATIC
+            || type == TREE_FILE_TYPE::LEGACY_PCB || type == TREE_FILE_TYPE::SEXPR_PCB
+            || ( type == TREE_FILE_TYPE::LEGACY_PROJECT
+                 && wxFileName( fullPath ).GetName().CmpNoCase( projFn.GetName() ) == 0 ) )
+        {
+            continue;
+        }
+
+        const PROJECT_TREE_CATEGORY cat = classifyTopLevelCategory( type, fullPath );
+        if( cat != PROJECT_TREE_CATEGORY::LIBRARY && cat != PROJECT_TREE_CATEGORY::OUTPUTS )
+            continue;
+
+        const wxTreeItemId parentCat = ensureInactiveCat( cat );
+        const wxString     baseLabel = wxFileNameFromPath( fullPath );
+        wxTreeItemId       itemId    = m_TreeProject->AppendItem( parentCat, baseLabel );
+        PROJECT_TREE_ITEM* itemData  = new PROJECT_TREE_ITEM( type, fullPath, m_TreeProject );
+        itemData->SetOwningProjectFile( aProjectFileWx );
+        itemData->SetPopulated( false );
+        m_TreeProject->SetItemData( itemId, itemData );
+        itemData->SetState( 0 );
+    }
+
+    if( catLib.IsOk() )
+    {
+        const size_t n = m_TreeProject->GetChildrenCount( catLib, false );
+        m_TreeProject->SetItemText(
+                catLib,
+                wxString::Format( wxS( "%s (%zu)" ),
+                                  wxString::FromUTF8( "\xE8\xAE\xBE\xE8\xAE\xA1\xE5\xBA\x93" ), n ) );
+        m_TreeProject->SortChildren( catLib );
+        m_TreeProject->Collapse( catLib );
+    }
+    if( catOut.IsOk() )
+    {
+        const size_t n = m_TreeProject->GetChildrenCount( catOut, false );
+        m_TreeProject->SetItemText(
+                catOut,
+                wxString::Format(
+                        wxS( "%s (%zu)" ),
+                        wxString::FromUTF8( "\xE6\x96\x87\xE6\xA1\xA3\xE4\xB8\x8E\xE8\xBE\x93\xE5\x87\xBA" ),
+                        n ) );
+        m_TreeProject->SortChildren( catOut );
+        m_TreeProject->Collapse( catOut );
+    }
+}
+
+
+bool PROJECT_TREE_PANE::trySyncWorkspaceTreeInPlace( const wxFileName& aActiveFn,
+                                                     const wxString&   aActiveProKey )
+{
+    if( !m_TreeProject || !m_Parent || !m_root.IsOk() )
+        return false;
+
+    const LIXTEEN_WORKBENCH_HOST* wsHost = m_Parent->GetLixteenWorkbenchHost();
+    if( !wsHost || wsHost->WorkspaceProjects().size() < 2 )
+        return false;
+
+    const auto& wsList = wsHost->WorkspaceProjects();
+    auto pathToWxUtf8  = []( const std::filesystem::path& p ) -> wxString
+    {
+        const auto u8 = p.u8string();
+        return wxString::FromUTF8( reinterpret_cast<const char*>( u8.data() ), u8.size() );
+    };
+    auto normKeyWx = []( const wxString& s ) -> wxString
+    {
+        wxString out = s;
+        out.Replace( wxS( "/" ), wxS( "\\" ) );
+        out.MakeLower();
+        return out;
+    };
+
+    std::vector<wxString> curSig;
+    curSig.reserve( wsList.size() );
+    for( const auto& ws : wsList )
+    {
+        curSig.push_back( normKeyWx( pathToWxUtf8( ws.project_file ) )
+                          + wxString::Format( wxS( "|%zu|%zu" ),
+                                              ws.schematic_files.size(),
+                                              ws.pcb_files.size() ) );
+    }
+
+    if( curSig != m_builtWorkspaceSignature )
+        return false;
+
+    PROJECT_TREE_ITEM* rootData = GetItemIdData( m_root );
+    if( !rootData || !rootData->IsWorkspaceRoot() )
+        return false;
+
+    std::vector<wxTreeItemId> groupIds;
+    wxTreeItemIdValue         cookie;
+    for( wxTreeItemId ch = m_TreeProject->GetFirstChild( m_root, cookie ); ch.IsOk();
+         ch = m_TreeProject->GetNextChild( m_root, cookie ) )
+    {
+        PROJECT_TREE_ITEM* gd = GetItemIdData( ch );
+        if( !gd || !gd->IsProjectGroupRoot() )
+            return false;
+        groupIds.push_back( ch );
+    }
+
+    if( groupIds.size() != wsList.size() )
+        return false;
+
+    wxTreeItemId newActiveGroup;
+    for( size_t i = 0; i < groupIds.size(); ++i )
+    {
+        PROJECT_TREE_ITEM* gd = GetItemIdData( groupIds[i] );
+        if( !gd )
+            return false;
+        const wxString grpKey = normKeyWx( gd->GetOwningProjectFile() );
+        const wxString expKey = normKeyWx( pathToWxUtf8( wsList[i].project_file ) );
+        if( grpKey != expKey )
+            return false;
+        if( grpKey == aActiveProKey
+            || static_cast<int>( i ) == wsHost->ActiveWorkspaceProjectIndex() )
+        {
+            newActiveGroup = groupIds[i];
+        }
+    }
+
+    if( !newActiveGroup.IsOk() )
+        return false;
+
+    // Fast zero-teardown in-place update under reference-counted redraw lock:
+    // ZERO DeleteAllItems(), ZERO vertical scroll jump, ZERO category row shift!
+    ScopedTreeRedrawLock redrawGuard( *this, false );
+    bool                 anyVisualMutation = false;
+
+    bindActiveProjectGitRepo( aActiveFn );
+    const wxString activeGitSuffix = currentActiveGitBranchSuffix();
+
+    m_activeProjectRoot = newActiveGroup;
+    m_categoryNodes.clear();
+    m_cachedSchematicFiles.clear();
+    m_schematicFilesCacheValid = false;
+
+    const wxString wantWsTitle = wxString::FromUTF8(
+            "工作区工程 (" + std::to_string( wsList.size() ) + " 个打开项目)" );
+    if( m_TreeProject->GetItemText( m_root ) != wantWsTitle )
+    {
+        m_TreeProject->SetItemText( m_root, wantWsTitle );
+        anyVisualMutation = true;
+    }
+
+    for( size_t i = 0; i < groupIds.size(); ++i )
+    {
+        const wxTreeItemId grpId    = groupIds[i];
+        const auto&        ws       = wsList[i];
+        const bool         isAct    = ( grpId == newActiveGroup );
+        const size_t       dirtyCnt = wsHost->CountWorkspaceProjectDirtyDocs( ws.project_file );
+
+        wxString wantGrpText;
+        if( isAct )
+        {
+            std::string t = "★ " + ws.display_name + " [当前项目]";
+            if( dirtyCnt > 0 )
+                t += " ●";
+            wantGrpText = wxString::FromUTF8( t ) + activeGitSuffix;
+        }
+        else
+        {
+            std::string t = ws.display_name;
+            if( dirtyCnt > 0 )
+                t += "  ● " + std::to_string( dirtyCnt ) + " 未保存";
+            wantGrpText = wxString::FromUTF8( t );
+        }
+
+        if( m_TreeProject->GetItemText( grpId ) != wantGrpText )
+        {
+            m_TreeProject->SetItemText( grpId, wantGrpText );
+            anyVisualMutation = true;
+        }
+        if( m_TreeProject->IsBold( grpId ) != isAct )
+        {
+            m_TreeProject->SetItemBold( grpId, isAct );
+            anyVisualMutation = true;
+        }
+
+        wxTreeItemIdValue catCookie;
+        for( wxTreeItemId catId = m_TreeProject->GetFirstChild( grpId, catCookie ); catId.IsOk();
+             catId = m_TreeProject->GetNextChild( grpId, catCookie ) )
+        {
+            PROJECT_TREE_ITEM* catItem = GetItemIdData( catId );
+            if( !catItem || !catItem->IsVirtualCategory() )
+                continue;
+
+            const PROJECT_TREE_CATEGORY cat = catItem->GetVirtualCategory();
+            if( isAct )
+                m_categoryNodes[cat] = catId;
+
+            if( cat == PROJECT_TREE_CATEGORY::SCHEMATIC || cat == PROJECT_TREE_CATEGORY::PCB )
+            {
+                wxTreeItemIdValue fileCookie;
+                for( wxTreeItemId fid = m_TreeProject->GetFirstChild( catId, fileCookie );
+                     fid.IsOk();
+                     fid = m_TreeProject->GetNextChild( catId, fileCookie ) )
+                {
+                    PROJECT_TREE_ITEM* fItem = GetItemIdData( fid );
+                    if( !fItem )
+                        continue;
+                    const wxString fullWx = fItem->GetFileName();
+                    wxString       wantLbl = wxFileNameFromPath( fullWx );
+                    if( LixteenHasSessionStageRedirect( fullWx ) )
+                        wantLbl += wxS( " *" );
+                    if( m_TreeProject->GetItemText( fid ) != wantLbl )
+                    {
+                        m_TreeProject->SetItemText( fid, wantLbl );
+                        anyVisualMutation = true;
+                    }
+                    if( !isAct && m_TreeProject->GetItemState( fid ) != wxTREE_ITEMSTATE_NONE )
+                    {
+                        m_TreeProject->SetItemState( fid, wxTREE_ITEMSTATE_NONE );
+                        anyVisualMutation = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if( anyVisualMutation )
+        redrawGuard.MarkDirty();
+
+    const auto docKind = wsHost->ActiveDocumentKind();
+    if( docKind == lixteen::workbench::DocumentKind::Pcb )
+    {
+        if( KIWAY_PLAYER* pcb = m_Parent->Kiway().Player( FRAME_PCB_EDITOR, false ) )
+            HighlightActiveFile( pcb->GetActiveViewFileName() );
+    }
+    else if( docKind == lixteen::workbench::DocumentKind::Schematic )
+    {
+        if( KIWAY_PLAYER* sch = m_Parent->Kiway().Player( FRAME_SCH, false ) )
+            HighlightActiveFile( sch->GetActiveViewFileName() );
+    }
+    else if( KIWAY_PLAYER* activePl = wsHost->ActivePlayer() )
+    {
+        HighlightActiveFile( activePl->GetActiveViewFileName() );
+    }
+
+    wxWeakRef<PROJECT_TREE_PANE> selfRef( this );
+    CallAfter(
+            [selfRef]()
+            {
+                if( !selfRef || selfRef->m_switchingProject.load() || selfRef->IsBeingDeleted() )
+                    return;
+                selfRef->m_gitSyncTimer.Start( 100, wxTIMER_ONE_SHOT );
+                selfRef->m_gitStatusTimer.Start( 500, wxTIMER_ONE_SHOT );
+            } );
+
+    return true;
+}
+
+
 void PROJECT_TREE_PANE::ReCreateTreePrj()
 {
     std::lock_guard<std::mutex> lock1( m_gitStatusMutex );
@@ -1207,6 +1659,7 @@ void PROJECT_TREE_PANE::ReCreateTreePrj()
 
     m_gitTreeCache.clear();
     m_gitStatusIcons.clear();
+    m_switchingProject.store( false );
 
     wxString pro_dir = m_Parent->GetProjectFileName();
 
@@ -1217,6 +1670,15 @@ void PROJECT_TREE_PANE::ReCreateTreePrj()
         out.MakeLower();
         return out;
     };
+
+    if( m_TreeProject && !pro_dir.IsEmpty() )
+    {
+        wxFileName probeFn( pro_dir );
+        if( probeFn.IsOk() && trySyncWorkspaceTreeInPlace( probeFn, normKeyWx( probeFn.GetFullPath() ) ) )
+        {
+            return;
+        }
+    }
 
     std::unordered_map<wxString, bool> prevProjectExpanded;
     int                                prevVertScroll = 0;
@@ -1252,32 +1714,11 @@ void PROJECT_TREE_PANE::ReCreateTreePrj()
         }
     }
 
-#ifdef __WXMSW__
-    struct TreeRedrawScope
-    {
-        HWND hwnd = nullptr;
-        explicit TreeRedrawScope( PROJECT_TREE* aTree )
-        {
-            if( aTree )
-            {
-                hwnd = static_cast<HWND>( aTree->GetHWND() );
-                if( hwnd )
-                    ::SendMessageW( hwnd, WM_SETREDRAW, FALSE, 0 );
-            }
-        }
-        ~TreeRedrawScope()
-        {
-            if( hwnd )
-            {
-                ::SendMessageW( hwnd, WM_SETREDRAW, TRUE, 0 );
-                ::InvalidateRect( hwnd, nullptr, FALSE );
-            }
-        }
-    } redrawGuard( m_TreeProject );
-#endif
+    ScopedTreeRedrawLock redrawGuard( *this, true );
 
     m_TreeProject->DeleteAllItems();
 
+    m_builtWorkspaceSignature.clear();
     m_categoryNodes.clear();
     m_cachedSchematicFiles.clear();
     m_schematicFilesCacheValid = false;
@@ -1287,12 +1728,6 @@ void PROJECT_TREE_PANE::ReCreateTreePrj()
 
     if( !pro_dir )  // This is empty from PROJECT_TREE_PANE constructor
         return;
-
-    if( m_TreeProject->GetGitRepo() )
-    {
-        releaseGitRepo();
-        m_gitIconsInitialized = false;
-    }
 
     wxFileName fn = pro_dir;
     bool prjReset = false;
@@ -1308,32 +1743,7 @@ void PROJECT_TREE_PANE::ReCreateTreePrj()
 
     bool prjOpened = fn.FileExists();
 
-    // Bind the git repository to the project tree (if it exists and not disabled for this project)
-    if( Pgm().GetCommonSettings()->m_Git.enableGit
-        && !Prj().GetLocalSettings().m_GitIntegrationDisabled )
-    {
-        m_TreeProject->SetGitRepo( KIGIT::PROJECT_GIT_UTILS::GetRepositoryForFile( fn.GetPath().c_str() ) );
-
-        if( m_TreeProject->GetGitRepo() )
-        {
-            // Reset the cancel flag so git operations work after project switches.
-            // EmptyTreePrj() sets this to true during shutdown.
-            m_TreeProject->GitCommon()->SetCancelled( false );
-
-            const char* canonicalWorkDir = git_repository_workdir( m_TreeProject->GetGitRepo() );
-
-            if( canonicalWorkDir )
-            {
-                wxString symlinkWorkDir = KIGIT::PROJECT_GIT_UTILS::ComputeSymlinkPreservingWorkDir(
-                        fn.GetPath(), wxString::FromUTF8( canonicalWorkDir ) );
-                m_TreeProject->GitCommon()->SetProjectDir( symlinkWorkDir );
-            }
-
-            m_TreeProject->GitCommon()->SetUsername( Prj().GetLocalSettings().m_GitRepoUsername );
-            m_TreeProject->GitCommon()->SetSSHKey( Prj().GetLocalSettings().m_GitSSHKey );
-            m_TreeProject->GitCommon()->UpdateCurrentBranchInfo();
-        }
-    }
+    bindActiveProjectGitRepo( fn );
 
     // We may have opened a legacy project, in which case GetProjectFileName will return the
     // name of the migrated (new format) file, which may not have been saved to disk yet.
@@ -1351,6 +1761,7 @@ void PROJECT_TREE_PANE::ReCreateTreePrj()
                                                   : std::vector<LixteenWorkspaceProjectEntry>{};
     const bool                    multiProj = ( wsList.size() >= 2 );
     const wxString                activeProKey = normKeyWx( fn.GetFullPath() );
+    const wxString                activeGitSuffix = currentActiveGitBranchSuffix();
 
     if( multiProj )
     {
@@ -1372,30 +1783,38 @@ void PROJECT_TREE_PANE::ReCreateTreePrj()
             return wxString::FromUTF8( reinterpret_cast<const char*>( u8.data() ), u8.size() );
         };
 
+        m_builtWorkspaceSignature.reserve( wsList.size() );
+
         for( size_t pi = 0; pi < wsList.size(); ++pi )
         {
             const auto& ws         = wsList[pi];
             const wxString wsProWx = pathToWxUtf8( ws.project_file );
             const wxString wsKey   = normKeyWx( wsProWx );
+            m_builtWorkspaceSignature.push_back(
+                    wsKey + wxString::Format( wxS( "|%zu|%zu" ),
+                                              ws.schematic_files.size(),
+                                              ws.pcb_files.size() ) );
             const bool     isAct   = ( static_cast<int>( pi ) == wsHost->ActiveWorkspaceProjectIndex() )
                                      || ( wsKey == activeProKey );
             const size_t dirtyCnt  = wsHost ? wsHost->CountWorkspaceProjectDirtyDocs( ws.project_file ) : 0;
-            std::string  grpText;
+            wxString     grpTextWx;
             if( isAct )
             {
-                grpText = "★ " + ws.display_name + " [当前项目]";
+                std::string grpText = "★ " + ws.display_name + " [当前项目]";
                 if( dirtyCnt > 0 )
                     grpText += " ●";
+                grpTextWx = wxString::FromUTF8( grpText ) + activeGitSuffix;
             }
             else
             {
-                grpText = ws.display_name;
+                std::string grpText = ws.display_name;
                 if( dirtyCnt > 0 )
                     grpText += "  ● " + std::to_string( dirtyCnt ) + " 未保存";
+                grpTextWx = wxString::FromUTF8( grpText );
             }
 
             wxTreeItemId grpId = m_TreeProject->AppendItem(
-                    m_root, wxString::FromUTF8( grpText ),
+                    m_root, grpTextWx,
                     static_cast<int>( TREE_FILE_TYPE::ROOT ),
                     static_cast<int>( TREE_FILE_TYPE::ROOT ) );
             PROJECT_TREE_ITEM* grpData =
@@ -1488,6 +1907,10 @@ void PROJECT_TREE_PANE::ReCreateTreePrj()
                 m_TreeProject->Expand( catPcb );
             }
 
+            // Populate collapsed 设计库 & 文档与输出 categories uniformly on inactive projects too
+            // so switching projects NEVER adds or deletes rows under the user's cursor!
+            populateInactiveWorkspaceProjectExtras( wsProWx, grpId );
+
             m_TreeProject->SortChildren( grpId );
             auto expIt = prevProjectExpanded.find( wsKey );
             if( expIt == prevProjectExpanded.end() || expIt->second )
@@ -1502,7 +1925,8 @@ void PROJECT_TREE_PANE::ReCreateTreePrj()
     else
     {
         // root tree:
-        m_root = m_TreeProject->AddRoot( fn.GetFullName(), static_cast<int>( TREE_FILE_TYPE::ROOT ),
+        m_root = m_TreeProject->AddRoot( fn.GetFullName() + activeGitSuffix,
+                                         static_cast<int>( TREE_FILE_TYPE::ROOT ),
                                          static_cast<int>( TREE_FILE_TYPE::ROOT ) );
         m_TreeProject->SetItemBold( m_root, true );
 
@@ -1602,12 +2026,15 @@ void PROJECT_TREE_PANE::ReCreateTreePrj()
     if( prevVertScroll > 0 )
         m_TreeProject->SetScrollPos( wxVERTICAL, prevVertScroll, true );
 
+    wxWeakRef<PROJECT_TREE_PANE> selfRef( this );
     CallAfter(
-            [this] ()
+            [selfRef] ()
             {
+                if( !selfRef || selfRef->m_switchingProject.load() || selfRef->IsBeingDeleted() )
+                    return;
                 wxLogTrace( traceGit, "PROJECT_TREE_PANE::ReCreateTreePrj: starting timers" );
-                m_gitSyncTimer.Start( 100, wxTIMER_ONE_SHOT );
-                m_gitStatusTimer.Start( 500, wxTIMER_ONE_SHOT );
+                selfRef->m_gitSyncTimer.Start( 100, wxTIMER_ONE_SHOT );
+                selfRef->m_gitStatusTimer.Start( 500, wxTIMER_ONE_SHOT );
             } );
 }
 
@@ -2356,10 +2783,6 @@ bool PROJECT_TREE_PANE::triggerQuickWorkspaceSwitch( wxTreeItemId aItemId )
     m_lastQuickSwitchKey    = actionKey;
     m_lastQuickSwitchTickMs = nowMs;
 
-    // Cleanly keep single selection so wxTR_MULTIPLE never leaves stale multi-selection state.
-    m_TreeProject->UnselectAll();
-    m_TreeProject->SelectItem( aItemId );
-
     const std::filesystem::path owningFs = toPath( owningWx.IsEmpty() ? m_Parent->GetProjectFileName() : owningWx );
     const std::filesystem::path fileFs   = toPath( fileWx );
 
@@ -3018,6 +3441,27 @@ void PROJECT_TREE_PANE::FileWatcherReset()
     }
 
 
+void PROJECT_TREE_PANE::PrepareForProjectSwitch()
+{
+    m_switchingProject.store( true );
+    m_gitSyncTimer.Stop();
+    m_gitStatusTimer.Stop();
+    m_gitFeedbackTimer.Stop();
+    shutdownFileWatcher();
+
+    if( m_TreeProject && m_TreeProject->GetGitRepo() )
+        m_TreeProject->GitCommon()->SetCancelled( true );
+
+    if( m_gitSyncTask.valid() )
+        m_gitSyncTask.wait();
+
+    if( m_gitStatusIconTask.valid() )
+        m_gitStatusIconTask.wait();
+
+    releaseGitRepo();
+}
+
+
 void PROJECT_TREE_PANE::EmptyTreePrj()
 {
     // Make sure we don't try to inspect the tree after we've deleted its items.
@@ -3025,7 +3469,9 @@ void PROJECT_TREE_PANE::EmptyTreePrj()
     m_selectedItem = nullptr;
     m_pressedTreeItemId.Unset();
 
+    ScopedTreeRedrawLock redrawGuard( *this, true );
     m_TreeProject->DeleteAllItems();
+    m_builtWorkspaceSignature.clear();
     m_categoryNodes.clear();
     m_cachedSchematicFiles.clear();
     m_schematicFilesCacheValid = false;
@@ -3200,11 +3646,21 @@ void PROJECT_TREE_PANE::onThemeChanged( wxSysColourChangedEvent &aEvent )
 void PROJECT_TREE_PANE::onPaint( wxPaintEvent& event )
 {
     wxPaintDC dc( this );
-    wxColour  bg = GetBackgroundColour();
+    if( m_TreeProject && m_TreeProject->IsShown() && m_TreeProject->GetRect() == GetClientRect() )
+        return;
 
+    wxColour bg = GetBackgroundColour();
     if( !bg.IsOk() )
         bg = wxSystemSettings::GetColour( wxSYS_COLOUR_FRAMEBK );
 
+    if( m_TreeProject && m_TreeProject->IsShown() )
+    {
+        wxRegion reg( GetClientRect() );
+        reg.Subtract( m_TreeProject->GetRect() );
+        if( reg.IsEmpty() )
+            return;
+        dc.SetDeviceClippingRegion( reg );
+    }
     dc.SetBackground( wxBrush( bg ) );
     dc.Clear();
 }
@@ -3698,8 +4154,13 @@ void PROJECT_TREE_PANE::updateGitStatusIcons()
         return;
     }
 
-    std::stack<wxTreeItemId> items;
-    items.push( activeProjectRootItem() );
+    const wxTreeItemId activeRoot = activeProjectRootItem();
+    if( !activeRoot.IsOk() )
+        return;
+
+    std::vector<std::pair<wxTreeItemId, int>> stateUpdates;
+    std::stack<wxTreeItemId>                  items;
+    items.push( activeRoot );
 
     while( !items.empty() )
     {
@@ -3717,7 +4178,9 @@ void PROJECT_TREE_PANE::updateGitStatusIcons()
 
                 if( auto it = m_gitStatusIcons.find( child ); it != m_gitStatusIcons.end() )
                 {
-                    m_TreeProject->SetItemState( child, static_cast<int>( it->second ) );
+                    const int wantState = static_cast<int>( it->second );
+                    if( m_TreeProject->GetItemState( child ) != wantState )
+                        stateUpdates.emplace_back( child, wantState );
                 }
 
                 child = m_TreeProject->GetNextChild( current, cookie );
@@ -3725,24 +4188,44 @@ void PROJECT_TREE_PANE::updateGitStatusIcons()
         }
     }
 
+    wxTreeItemId rootTextItem;
+    wxString     wantRootText;
     if( !m_gitCurrentBranchName.empty() )
     {
-        wxTreeItemId       kid      = activeProjectRootItem();
-        PROJECT_TREE_ITEM* rootItem = kid.IsOk() ? GetItemIdData( kid ) : nullptr;
-
+        PROJECT_TREE_ITEM* rootItem = GetItemIdData( activeRoot );
         if( rootItem )
         {
             wxString baseText = wxFileNameFromPath( rootItem->GetFileName() );
-            if( kid != m_root && m_Parent && m_Parent->GetLixteenWorkbenchHost() )
+            if( activeRoot != m_root && m_Parent && m_Parent->GetLixteenWorkbenchHost() )
             {
-                const std::string disp = m_Parent->GetLixteenWorkbenchHost()->ActiveProjectDisplayName();
+                const auto* wsHost = m_Parent->GetLixteenWorkbenchHost();
+                const std::string disp = wsHost->ActiveProjectDisplayName();
                 if( !disp.empty() )
-                    baseText = wxString::FromUTF8( "★ " + disp + " [当前项目]" );
+                {
+                    std::string t = "★ " + disp + " [当前项目]";
+                    if( const auto* ap = wsHost->ActiveWorkspaceProject();
+                        ap && wsHost->CountWorkspaceProjectDirtyDocs( ap->project_file ) > 0 )
+                    {
+                        t += " ●";
+                    }
+                    baseText = wxString::FromUTF8( t );
+                }
             }
-            m_TreeProject->SetItemText( kid, baseText + " [" + m_gitCurrentBranchName + "]" );
+            wantRootText = baseText + " [" + m_gitCurrentBranchName + "]";
+            if( m_TreeProject->GetItemText( activeRoot ) != wantRootText )
+                rootTextItem = activeRoot;
             m_gitIconsInitialized = true;
         }
     }
+
+    if( stateUpdates.empty() && !rootTextItem.IsOk() )
+        return;
+
+    ScopedTreeRedrawLock redrawGuard( *this, true );
+    for( const auto& [id, st] : stateUpdates )
+        m_TreeProject->SetItemState( id, st );
+    if( rootTextItem.IsOk() )
+        m_TreeProject->SetItemText( rootTextItem, wantRootText );
 
     wxLogTrace( traceGit, wxS( "updateGitStatusIcons: Git status icons updated" ) );
 }
@@ -3807,27 +4290,32 @@ void PROJECT_TREE_PANE::updateTreeCache()
 }
 
 
-void PROJECT_TREE_PANE::updateGitStatusIconMap()
+void PROJECT_TREE_PANE::updateGitStatusIconMap( const wxString& aProjectFullName )
 {
     wxLogTrace( traceGit, wxS( "updateGitStatusIconMap: Updating git status icons" ) );
+    if( m_switchingProject.load() || aProjectFullName.IsEmpty() )
+        return;
+
 #if defined( _WIN32 )
     int refresh = ADVANCED_CFG::GetCfg().m_GitIconRefreshInterval;
 
     if( refresh != 0
-        && KIPLATFORM::ENV::IsNetworkPath( wxPathOnly( m_Parent->GetProjectFileName() ) ) )
+        && KIPLATFORM::ENV::IsNetworkPath( wxPathOnly( aProjectFullName ) ) )
     {
         // Need to treat windows network paths special here until we get the samba bug fixed
         // https://github.com/wxWidgets/wxWidgets/issues/18953
+        wxWeakRef<PROJECT_TREE_PANE> selfRef( this );
         CallAfter(
-                [this, refresh]()
+                [selfRef, refresh]()
                 {
-                    m_gitStatusTimer.Start( refresh, wxTIMER_ONE_SHOT );
+                    if( selfRef && !selfRef->m_switchingProject.load() && !selfRef->IsBeingDeleted() )
+                        selfRef->m_gitStatusTimer.Start( refresh, wxTIMER_ONE_SHOT );
                 } );
     }
 
 #endif
 
-    if( !Pgm().GetCommonSettings()->m_Git.enableGit || !m_TreeProject )
+    if( !Pgm().GetCommonSettings()->m_Git.enableGit || !m_TreeProject || m_switchingProject.load() )
         return;
 
     std::unique_lock<std::mutex> lock1( m_gitStatusMutex, std::try_to_lock );
@@ -3862,7 +4350,7 @@ void PROJECT_TREE_PANE::updateGitStatusIconMap()
     }
 
     // Check if cancellation was requested (e.g., during shutdown)
-    if( gitCommon->IsCancelled() )
+    if( gitCommon->IsCancelled() || m_switchingProject.load() )
     {
         wxLogTrace( traceGit, wxS( "updateGitStatusIconMap: Cancelled" ) );
         return;
@@ -3870,8 +4358,8 @@ void PROJECT_TREE_PANE::updateGitStatusIconMap()
 
     GIT_STATUS_HANDLER statusHandler( gitCommon.get() );
 
-    // Set up pathspec for project files
-    wxFileName         rootFilename( Prj().GetProjectFullName() );
+    // Set up pathspec for project files (captured by value on the UI thread so worker never touches Prj())
+    wxFileName         rootFilename( aProjectFullName );
     wxString           repoWorkDir = statusHandler.GetWorkingDirectory();
 
     wxFileName relative = rootFilename;
@@ -3917,12 +4405,14 @@ void PROJECT_TREE_PANE::updateGitStatusIconMap()
     wxLogTrace( traceGit, wxS( "updateGitStatusIconMap: Updated git status icons" ) );
 
     // Update UI if icons changed
-    if( updated || !m_gitIconsInitialized )
+    if( ( updated || !m_gitIconsInitialized ) && !m_switchingProject.load() )
     {
+        wxWeakRef<PROJECT_TREE_PANE> selfRef( this );
         CallAfter(
-                [this]()
+                [selfRef]()
                 {
-                    updateGitStatusIcons();
+                    if( selfRef && !selfRef->m_switchingProject.load() && !selfRef->IsBeingDeleted() )
+                        selfRef->updateGitStatusIcons();
                 } );
     }
 }
@@ -4586,8 +5076,16 @@ void PROJECT_TREE_PANE::onGitSyncTimer( wxTimerEvent& aEvent )
         handler.PerformFetch();
 
         // Only schedule the follow-up work if not cancelled
-        if( !gitCommon->IsCancelled() )
-            CallAfter( [this]() { gitStatusTimerHandler(); } );
+        if( !gitCommon->IsCancelled() && !m_switchingProject.load() )
+        {
+            wxWeakRef<PROJECT_TREE_PANE> selfRef( this );
+            CallAfter(
+                    [selfRef]()
+                    {
+                        if( selfRef && !selfRef->m_switchingProject.load() && !selfRef->IsBeingDeleted() )
+                            selfRef->gitStatusTimerHandler();
+                    } );
+        }
     } );
 
     if( gitSettings.updatInterval > 0 )
@@ -4601,16 +5099,27 @@ void PROJECT_TREE_PANE::onGitSyncTimer( wxTimerEvent& aEvent )
 
 void PROJECT_TREE_PANE::gitStatusTimerHandler()
 {
+    if( m_switchingProject.load() || !m_Parent || !m_Parent->IsProjectActive() )
+        return;
+
     // Check if git is still available and not cancelled before spawning background work
     KIGIT_COMMON* gitCommon = m_TreeProject ? m_TreeProject->GitCommon() : nullptr;
 
     if( !gitCommon || gitCommon->IsCancelled() )
         return;
 
+    const wxString projectFullName = m_Parent->GetProjectFileName();
+    if( projectFullName.IsEmpty() )
+        return;
+
     updateTreeCache();
     thread_pool& tp = GetKiCadThreadPool();
 
-    m_gitStatusIconTask = tp.submit_task( [this]() { updateGitStatusIconMap(); } );
+    m_gitStatusIconTask = tp.submit_task(
+            [this, projectFullName]()
+            {
+                updateGitStatusIconMap( projectFullName );
+            } );
 }
 
 void PROJECT_TREE_PANE::onGitStatusTimer( wxTimerEvent& aEvent )

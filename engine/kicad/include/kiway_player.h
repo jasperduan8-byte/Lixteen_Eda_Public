@@ -28,6 +28,8 @@
 
 #include <wx/frame.h>
 
+#include <cstdint>
+#include <memory>
 #include <vector>
 #include <kiway_holder.h>
 #include <eda_base_frame.h>
@@ -44,6 +46,25 @@ class wxSocketServer;
 class wxSocketBase;
 class wxSocketEvent;
 class wxCmdLineParser;
+
+
+/**
+ * Polymorphic cross-KIFACE parked document bundle allowing LIXTEEN_WORKBENCH_HOST to hot-park
+ * and restore in-memory BOARD / SCHEMATIC models (along with undo/redo history, active layer/sheet,
+ * and viewport state) across multi-project switches without linking directly to _pcbnew / _eeschema.
+ *
+ * IMPORTANT: Always destroy all parked bundles BEFORE unloading KIFACE DLLs on application exit.
+ */
+struct KICOMMON_API LIXTEEN_PARKED_DOC_BUNDLE
+{
+    virtual ~LIXTEEN_PARKED_DOC_BUNDLE() = default;
+    virtual FRAME_T               GetFrameType() const = 0;
+    virtual wxString              GetPrimaryFilePath() const = 0;
+    virtual std::vector<wxString> GetTrackedFilePaths() const = 0;
+    virtual std::uint64_t         GetEstimatedBytes() const = 0;
+    virtual bool                  IsModified() const = 0;
+    virtual void                  ClearModifiedFlag() = 0;
+};
 
 
 /**
@@ -175,6 +196,32 @@ public:
      * Subclasses should override to implement actual command handlers.
      */
     virtual void ExecuteRemoteCommand( const char* cmdline ){}
+
+    /**
+     * Detach and park the currently loaded project document so the editor frame stays alive
+     * in empty standby across cross-project switches and can restore instantaneously on return.
+     */
+    virtual std::unique_ptr<LIXTEEN_PARKED_DOC_BUNDLE> LixteenParkCurrentDocumentForSwitch()
+    {
+        return nullptr;
+    }
+
+    /**
+     * Re-bind and display a previously parked project document in place (< 50 ms, zero disk re-parse).
+     */
+    virtual bool LixteenRestoreParkedDocument( std::unique_ptr<LIXTEEN_PARKED_DOC_BUNDLE> aBundle,
+                                               const wxString& aTargetViewFile = wxEmptyString )
+    {
+        wxUnusedVar( aBundle );
+        wxUnusedVar( aTargetViewFile );
+        return false;
+    }
+
+    /**
+     * Reset the frame to an empty standby placeholder (HasLoadedProjectDocument() == false)
+     * without destroying the wxWindow, OpenGL context, or docked AUI sidebars.
+     */
+    virtual void LixteenEnterEmptyStandby() {}
 
 protected:
 

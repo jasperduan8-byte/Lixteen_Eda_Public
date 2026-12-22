@@ -66,45 +66,72 @@ protected:
 private:
     void onPaint(wxPaintEvent&)
     {
-        wxAutoBufferedPaintDC dc(this);
+        wxPaintDC             paintDc(this);
         const wxSize          sz  = GetClientSize();
-        const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
-        const wxColour bg = GetParent() ? GetParent()->GetBackgroundColour() : pal.cardBg;
+        if (sz.x <= 4 || sz.y <= 4) return;
+        const auto            mode = LixteenGetActiveThemeMode();
+        const MacThemePalette pal  = GetMacPalette(mode);
+        const wxColour        bg   = GetParent() ? GetParent()->GetBackgroundColour() : pal.cardBg;
+
+        const std::uint64_t stateKey =
+            (static_cast<std::uint64_t>(mode) & 0x7ULL) |
+            (m_value ? 8ULL : 0ULL) |
+            (m_hovered ? 16ULL : 0ULL) |
+            (IsEnabled() ? 32ULL : 0ULL) |
+            (static_cast<std::uint64_t>(bg.GetRGBA()) << 8);
+
+        if (m_cachedBmp.IsOk() && m_cachedSz == sz && m_cachedKey == stateKey)
+        {
+            paintDc.DrawBitmap(m_cachedBmp, 0, 0, false);
+            return;
+        }
+
+        m_cachedBmp = wxBitmap(sz.x, sz.y, 24);
+        if (!m_cachedBmp.IsOk()) return;
+        wxMemoryDC dc(m_cachedBmp);
         dc.SetBackground(wxBrush(bg));
         dc.Clear();
 
-        std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
-        if (!gc) return;
-        gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
-
-        const double pad = 1.0;
-        const double tw  = std::max(28.0, sz.x - pad * 2.0);
-        const double th  = std::max(18.0, sz.y - pad * 2.0);
-        const double r   = th * 0.5;
-
-        wxColour trackCol = m_value ? pal.accent : (pal.dark ? wxColour(74, 82, 98) : wxColour(203, 213, 225));
-        if (!IsEnabled())
+        if (std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc)); gc)
         {
-            trackCol = pal.dark ? wxColour(55, 60, 72) : wxColour(220, 226, 234);
-        }
-        else if (m_hovered && !m_value)
-        {
-            trackCol = pal.dark ? wxColour(88, 96, 114) : wxColour(185, 198, 214);
-        }
+            gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
 
-        gc->SetPen(*wxTRANSPARENT_PEN);
-        gc->SetBrush(gc->CreateBrush(wxBrush(trackCol)));
-        gc->DrawRoundedRectangle(pad, pad, tw, th, r);
+            const double pad = 1.0;
+            const double tw  = std::max(28.0, sz.x - pad * 2.0);
+            const double th  = std::max(18.0, sz.y - pad * 2.0);
+            const double r   = th * 0.5;
 
-        const double knobD = th - 4.0;
-        const double knobX = m_value ? (pad + tw - knobD - 2.0) : (pad + 2.0);
-        const double knobY = pad + 2.0;
-        gc->SetBrush(gc->CreateBrush(wxBrush(wxColour(255, 255, 255))));
-        gc->DrawEllipse(knobX, knobY, knobD, knobD);
+            wxColour trackCol = m_value ? pal.accent : (pal.dark ? wxColour(74, 82, 98) : wxColour(203, 213, 225));
+            if (!IsEnabled())
+            {
+                trackCol = pal.dark ? wxColour(55, 60, 72) : wxColour(220, 226, 234);
+            }
+            else if (m_hovered && !m_value)
+            {
+                trackCol = pal.dark ? wxColour(88, 96, 114) : wxColour(185, 198, 214);
+            }
+
+            gc->SetPen(*wxTRANSPARENT_PEN);
+            gc->SetBrush(gc->CreateBrush(wxBrush(trackCol)));
+            gc->DrawRoundedRectangle(pad, pad, tw, th, r);
+
+            const double knobD = th - 4.0;
+            const double knobX = m_value ? (pad + tw - knobD - 2.0) : (pad + 2.0);
+            const double knobY = pad + 2.0;
+            gc->SetBrush(gc->CreateBrush(wxBrush(wxColour(255, 255, 255))));
+            gc->DrawEllipse(knobX, knobY, knobD, knobD);
+        }
+        dc.SelectObject(wxNullBitmap);
+        m_cachedSz  = sz;
+        m_cachedKey = stateKey;
+        paintDc.DrawBitmap(m_cachedBmp, 0, 0, false);
     }
 
-    bool                      m_value   = false;
-    bool                      m_hovered = false;
+    wxBitmap                  m_cachedBmp;
+    wxSize                    m_cachedSz{-1, -1};
+    std::uint64_t             m_cachedKey = 0;
+    bool                      m_value     = false;
+    bool                      m_hovered   = false;
     std::function<void(bool)> m_onChanged;
 };
 
@@ -418,7 +445,6 @@ inline wxTextCtrl* MakeSequoiaNumberInput(wxWindow* aParent,
     LixteenSetWindowFontRole(tc, LIXTEEN_FONT_ROLE::MONO_CODE, wxFONTWEIGHT_SEMIBOLD);
     tc->SetBackgroundColour(pal.inputBg);
     tc->SetForegroundColour(pal.textPrimary);
-    LixteenSyncMswControlSubtree(tc);
     return tc;
 }
 
@@ -439,7 +465,6 @@ inline wxTextCtrl* MakeSequoiaTextInput(wxWindow* aParent,
     {
         tc->SetHint(aHint);
     }
-    LixteenSyncMswControlSubtree(tc);
     return tc;
 }
 

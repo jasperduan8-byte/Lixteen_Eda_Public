@@ -35,6 +35,7 @@ public:
     void ForceCloseForAppExit();
 
 private:
+    void initWebViewDeferred();
     void injectRuntimePayload(bool aNavigateSection);
     void dispatchHostAction(const std::string& aAction);
     void requestSafeClose();
@@ -46,7 +47,9 @@ private:
     std::string                   m_pendingSection      = "quickstart";
     std::filesystem::path         m_helpHtmlPath;
     std::string                   m_expectedFileUrlLower;
+    wxPanel*                      m_webHostPanel        = nullptr;
     wxWebView*                    m_webView             = nullptr;
+    bool                          m_webViewInitStarted  = false;
     bool                          m_webViewReady        = false;
     bool                          m_webViewLoaded       = false;
     bool                          m_webViewCreateFailed = false;

@@ -70,6 +70,7 @@ public:
 
     void SetInitialPage( const wxString& aPage, const wxString& aParentPage = wxEmptyString ) override;
     bool TransferDataToWindow() override;
+    bool TransferDataFromWindow() override;
 
     // Public APIs for interactive actions and automated desktop verification
     size_t   GetRuleCategoryCount() const;

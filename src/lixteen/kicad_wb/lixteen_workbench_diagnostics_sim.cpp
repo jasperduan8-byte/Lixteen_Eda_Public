@@ -140,7 +140,7 @@ void LIXTEEN_WORKBENCH_HOST::RunPcbDrcWithProfile(const lixteen::pcb::DrcRunProf
 
 void LIXTEEN_WORKBENCH_HOST::SyncExistingPcbDrcToSidebar(bool aShowInspectorPane)
 {
-    if (!m_managerFrame || !m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+    if (!m_managerFrame || !LoadedPlayer(FRAME_PCB_EDITOR))
     {
         return;
     }
@@ -277,13 +277,13 @@ void LIXTEEN_WORKBENCH_HOST::ClearInspectionDiagnostics()
     m_messagesBoard.ClearSource(lixteen::workbench::DiagnosticSource::Drc);
     m_messagesBoard.ClearSource(lixteen::workbench::DiagnosticSource::AiCheck);
     m_messagesBoard.ClearSource(lixteen::workbench::DiagnosticSource::Import);
-    if (m_managerFrame && m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+    if (LoadedPlayer(FRAME_PCB_EDITOR))
     {
         std::string payload = "LIXTEEN_CLEAR_PCB_DRC";
         m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK,
                                              payload, m_managerFrame);
     }
-    if (m_managerFrame && m_managerFrame->Kiway().Player(FRAME_SCH, false))
+    if (LoadedPlayer(FRAME_SCH))
     {
         std::string payload = "LIXTEEN_CLEAR_SCH_ERC";
         m_managerFrame->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK,
@@ -295,7 +295,7 @@ void LIXTEEN_WORKBENCH_HOST::ClearInspectionDiagnostics()
 
 void LIXTEEN_WORKBENCH_HOST::ClearPcbOnlineDrc()
 {
-    if (m_managerFrame && m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+    if (LoadedPlayer(FRAME_PCB_EDITOR))
     {
         std::string payload = "LIXTEEN_CLEAR_PCB_DRC";
         m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK,
@@ -771,7 +771,7 @@ void LIXTEEN_WORKBENCH_HOST::NavigateToDiagnostic(const lixteen::workbench::Diag
                                     : FRAME_PCB_EDITOR;
 
     const bool suppressColdSchRoot =
-        (targetFrame == FRAME_SCH && m_managerFrame->Kiway().Player(FRAME_SCH, false) == nullptr);
+        (targetFrame == FRAME_SCH && LoadedPlayer(FRAME_SCH) == nullptr);
     {
         const ScopedSuppressRecordOpenSheet suppressRec(m_suppressRecordOpenSheetDepth,
                                                         suppressColdSchRoot);

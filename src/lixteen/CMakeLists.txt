@@ -41,6 +41,7 @@ add_library(lixteen_core STATIC
     workbench/command_registry.cpp
     workbench/cross_probe_contract.cpp
     workbench/help_center_catalog.cpp
+    workbench/hot_doc_cache_policy.cpp
     workbench/hotkey_keymap.cpp
     workbench/messages_model.cpp
     workbench/net_occurrence_dedup.cpp
@@ -344,6 +345,17 @@ add_executable(lixteen_mcp_server
 set_target_properties(lixteen_mcp_server PROPERTIES
     OUTPUT_NAME "lixteen-mcp-server"
 )
+if(WIN32)
+    # Build lixteen-mcp-server.exe as SUBSYSTEM:WINDOWS (with standard mainCRTStartup) so that
+    # when external CLI hosts (Antigravity / Electron / Node / Codex) spawn the stdio MCP bridge
+    # on every chat turn without CREATE_NO_WINDOW, Windows NEVER pops up a visible console window!
+    set_target_properties(lixteen_mcp_server PROPERTIES
+        WIN32_EXECUTABLE TRUE
+    )
+    if(MSVC)
+        target_link_options(lixteen_mcp_server PRIVATE "/ENTRY:mainCRTStartup")
+    endif()
+endif()
 if(MSVC)
     target_compile_options(lixteen_mcp_server PRIVATE /utf-8 /W4)
 else()

@@ -657,8 +657,10 @@ private:
 
     std::chrono::steady_clock::time_point                m_lastGlobalScanTime{};
     std::filesystem::path                                m_lastGlobalScanRoot;
+    std::uint64_t                                        m_lastGlobalScanMtimeSig = 0;
     std::chrono::steady_clock::time_point                m_lastExternalPrettyScanTime{};
     std::vector<std::pair<std::string, std::filesystem::path>> m_lastExternalPrettyDirs;
+    std::uint64_t                                        m_lastExternalPrettyMtimeSig = 0;
 };
 
 /// Resolves the active writable global library root directory (<LibRoot>).

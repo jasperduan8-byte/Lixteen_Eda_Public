@@ -636,13 +636,20 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
 
     // Register a call to update the toolbar sizes. It can't be done immediately because
     // it seems to require some sizes calculated that aren't yet (at least on GTK).
-    CallAfter( [this]()
+    wxWeakRef<PCB_EDIT_FRAME> selfRef( this );
+    CallAfter( [selfRef]()
                {
-                   // Ensure the controls on the toolbars all are correctly sized
-                    UpdateToolbarControlSizes();
+                   if( !selfRef || selfRef->IsBeingDeleted() || selfRef->m_isClosing
+                       || !selfRef->GetToolManager() )
+                   {
+                       return;
+                   }
 
-                    // Update the angle snap mode toolbar button to reflect the current preference
-                    GetToolManager()->RunAction( PCB_ACTIONS::angleSnapModeChanged );
+                   // Ensure the controls on the toolbars all are correctly sized
+                   selfRef->UpdateToolbarControlSizes();
+
+                   // Update the angle snap mode toolbar button to reflect the current preference
+                   selfRef->GetToolManager()->RunAction( PCB_ACTIONS::angleSnapModeChanged );
                } );
 
     if( ADVANCED_CFG::GetCfg().m_ShowEventCounters )
@@ -954,7 +961,8 @@ void PCB_EDIT_FRAME::SetPageSettings( const PAGE_INFO& aPageSettings )
 
     drawingSheet->SetSheetName( TO_UTF8( GetScreenDesc() ) );
     drawingSheet->SetSheetPath( TO_UTF8( GetFullScreenDesc() ) );
-    drawingSheet->SetDrawingSheetFile( Prj().GetProjectFile().m_BoardDrawingSheetFile );
+    if( !Prj().IsNullProject() )
+        drawingSheet->SetDrawingSheetFile( Prj().GetProjectFile().m_BoardDrawingSheetFile );
 
     // A board is not like a schematic having a main page and sub sheets.
     // So for the drawing sheet, use only the first page option to display items
@@ -3270,15 +3278,17 @@ void PCB_EDIT_FRAME::ProjectChanged()
 {
     PythonSyncProjectName();
 
-    // Register autosave history saver for the board.
-    // Saver serializes the in-memory BOARD into HISTORY_FILE_DATA. Prettify and
-    // file I/O happen on a background thread to avoid blocking the UI.
-    if( GetBoard() )
+    // Register autosave history saver only when a real project board is loaded (never register
+    // an empty standby placeholder BOARD created during multi-project hot switching).
+    if( GetBoard() && HasLoadedProjectDocument() )
     {
         Kiway().LocalHistory().RegisterSaver(
                 GetBoard(),
                 [this]( const wxString& aProjectPath, std::vector<HISTORY_FILE_DATA>& aFileData )
                 {
+                    if( !GetBoard() || !HasLoadedProjectDocument() )
+                        return;
+
                     // See SCHEMATIC::SaveToHistory: the dirty check is only valid in ZIP
                     // mode.  In INCREMENTAL mode the manual-save flow clears the dirty
                     // flag before the saver runs, so filtering would drop the snapshot.

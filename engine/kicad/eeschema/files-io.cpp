@@ -45,6 +45,9 @@
 #include <pgm_base.h>
 #include <core/profile.h>
 #include <project/project_file.h>
+#include <project/project_local_settings.h>
+#include <dialogs/dialog_sch_find.h>
+#include <sch_painter.h>
 #include <project_rescue.h>
 #include <project_sch.h>
 #include <dialog_HTML_reporter_base.h>
@@ -89,6 +92,7 @@
 #include <tools/sch_selection_tool.h>
 #include <paths.h>
 #include <wx_filename.h>  // For ::ResolvePossibleSymlinks
+#include <lixteen_load_status_bridge.h>
 #include <widgets/wx_progress_reporters.h>
 #include <widgets/wx_html_report_box.h>
 #include <libraries/library_manager.h>
@@ -1165,6 +1169,10 @@ void LixteenClearLastSchImportDiagnostics()
 
 #include <kiplatform/io.h>
 
+#include <dialogs/dialog_erc.h>
+#include <dialogs/dialog_book_reporter.h>
+#include <dialogs/dialog_symbol_fields_table.h>
+#include <lixteen/kicad_wb_gal_beacon.h>
 #include "widgets/filedlg_hook_save_project.h"
 #include "widgets/panel_remote_symbol.h"
 #include "save_project_utils.h"
@@ -1338,9 +1346,30 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
     if( KISTATUSBAR* statusBar = dynamic_cast<KISTATUSBAR*>( GetStatusBar() ) )
         statusBar->ClearWarningMessages( "load" );
 
-    WX_PROGRESS_REPORTER progressReporter( this, is_new ? _( "Create Schematic" )
-                                                        : _( "Load Schematic" ), 1,
-                                           PR_CAN_ABORT );
+    const bool useBottomLoadStatus = !Kiface().IsSingle() && LixteenHasBottomLoadStatusSink();
+    const wxString docShortName    = wxFileName( fullFileName ).GetFullName();
+    std::unique_ptr<LIXTEEN_BOTTOM_PROGRESS_REPORTER> bottomProgress;
+    std::unique_ptr<WX_PROGRESS_REPORTER>             modalProgress;
+    if( useBottomLoadStatus )
+    {
+        bottomProgress = std::make_unique<LIXTEEN_BOTTOM_PROGRESS_REPORTER>(
+                this, docShortName.IsEmpty() ? fullFileName : docShortName, 1, true, !is_new );
+    }
+    else
+    {
+        modalProgress = std::make_unique<WX_PROGRESS_REPORTER>(
+                this, is_new ? _( "Create Schematic" ) : _( "Load Schematic" ), 1, PR_CAN_ABORT );
+    }
+    PROGRESS_REPORTER& progressReporter =
+            bottomProgress ? static_cast<PROGRESS_REPORTER&>( *bottomProgress )
+                           : static_cast<PROGRESS_REPORTER&>( *modalProgress );
+    auto hideProgressReporter = [&]()
+    {
+        if( bottomProgress )
+            bottomProgress->Hide();
+        if( modalProgress )
+            modalProgress->Hide();
+    };
     WX_STRING_REPORTER loadReporter;
     LOAD_INFO_REPORTER_SCOPE loadReporterScope( &loadReporter );
 
@@ -1428,7 +1457,7 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
                            "non-KiCad schematic files." ),
                         fullFileName );
 
-            progressReporter.Hide();
+            hideProgressReporter();
             DisplayErrorMessage( this, msg );
         }
     }
@@ -1445,8 +1474,13 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
         try
         {
             {
-                wxBusyCursor    busy;
-                WINDOW_DISABLER raii( this );
+                std::optional<wxBusyCursor>    busy;
+                std::optional<WINDOW_DISABLER> raii;
+                if( !useBottomLoadStatus )
+                {
+                    busy.emplace();
+                    raii.emplace( this );
+                }
 
                 // Check if project file has top-level sheets defined
                 PROJECT_FILE& projectFile = Prj().GetProjectFile();
@@ -1552,7 +1586,7 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
         {
             newSchematic->CreateDefaultScreens();
             msg.Printf( _( "Error loading schematic '%s'." ), fullFileName );
-            progressReporter.Hide();
+            hideProgressReporter();
             DisplayErrorMessage( this, msg, ffe.Problem() );
 
             failedLoad = true;
@@ -1561,7 +1595,7 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
         {
             newSchematic->CreateDefaultScreens();
             msg.Printf( _( "Error loading schematic '%s'." ), fullFileName );
-            progressReporter.Hide();
+            hideProgressReporter();
             DisplayErrorMessage( this, msg, ioe.What() );
 
             failedLoad = true;
@@ -1570,7 +1604,7 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
         {
             newSchematic->CreateDefaultScreens();
             msg.Printf( _( "Memory exhausted loading schematic '%s'." ), fullFileName );
-            progressReporter.Hide();
+            hideProgressReporter();
             DisplayErrorMessage( this, msg, wxEmptyString );
 
             failedLoad = true;
@@ -1581,7 +1615,8 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
         // This fixes a focus issue after the progress reporter is done on GTK.  It shouldn't
         // cause any issues on macOS and Windows.  If it does, it will have to be conditionally
         // compiled.
-        Raise();
+        if( Kiface().IsSingle() )
+            Raise();
 
         if( failedLoad )
         {
@@ -2000,14 +2035,22 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
     }
 
     UpdateHierarchyNavigator( false, true );
-    CallAfter(
-            [this]()
-            {
-                if( m_netNavigator && m_netNavigator->IsEmpty() )
+    {
+        wxWeakRef<SCH_EDIT_FRAME> selfRef( this );
+        CallAfter(
+                [selfRef]()
                 {
-                    RefreshNetNavigator();
-                }
-            } );
+                    if( !selfRef || selfRef->IsBeingDeleted() || selfRef->m_isClosing
+                        || !selfRef->m_toolManager || !selfRef->m_schematic )
+                    {
+                        return;
+                    }
+                    if( selfRef->m_netNavigator && selfRef->m_netNavigator->IsEmpty() )
+                    {
+                        selfRef->RefreshNetNavigator();
+                    }
+                } );
+    }
 
     wxCommandEvent changedEvt( EDA_EVT_SCHEMATIC_CHANGED );
     ProcessEventLocally( changedEvt );
@@ -2056,13 +2099,23 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
         GetCanvas()->DisplaySheet( GetCurrentSheet().LastScreen() );
 
     // Trigger a library load to handle any project-specific libraries
-    CallAfter( [&]()
-            {
-                KIFACE *schface = Kiway().KiFACE( KIWAY::FACE_SCH );
-                schface->PreloadLibraries( &Kiway() );
+    {
+        wxWeakRef<SCH_EDIT_FRAME> selfRef( this );
+        const wxString            loadedProj = Prj().GetProjectFullName();
+        CallAfter(
+                [selfRef, loadedProj]()
+                {
+                    if( !selfRef || selfRef->IsBeingDeleted() || selfRef->m_isClosing )
+                        return;
+                    if( selfRef->Prj().GetProjectFullName() != loadedProj )
+                        return;
 
-                Pgm().PreloadDesignBlockLibraries( &Kiway() );
-            } );
+                    if( KIFACE* schface = selfRef->Kiway().KiFACE( KIWAY::FACE_SCH ) )
+                        schface->PreloadLibraries( &selfRef->Kiway() );
+
+                    Pgm().PreloadDesignBlockLibraries( &selfRef->Kiway() );
+                } );
+    }
 
     m_remoteSymbolPane->BindWebViewLoaded();
 
@@ -2965,14 +3018,22 @@ bool SCH_EDIT_FRAME::importFile( const wxString& aFileName, int aFileType,
         UpdateVariantSelectionCtrl( m_schematic->GetVariantNamesForUI() );
         SetCurrentVariant( m_schematic->GetCurrentVariant() );
 
-        CallAfter(
-                [this]()
-                {
-                    if( m_netNavigator && m_netNavigator->IsEmpty() )
+        {
+            wxWeakRef<SCH_EDIT_FRAME> selfRef( this );
+            CallAfter(
+                    [selfRef]()
                     {
-                        RefreshNetNavigator();
-                    }
-                } );
+                        if( !selfRef || selfRef->IsBeingDeleted() || selfRef->m_isClosing
+                            || !selfRef->m_toolManager || !selfRef->m_schematic )
+                        {
+                            return;
+                        }
+                        if( selfRef->m_netNavigator && selfRef->m_netNavigator->IsEmpty() )
+                        {
+                            selfRef->RefreshNetNavigator();
+                        }
+                    } );
+        }
 
         wxCommandEvent e( EDA_EVT_SCHEMATIC_CHANGED );
         ProcessEventLocally( e );
@@ -3051,6 +3112,503 @@ bool SCH_EDIT_FRAME::AskToSaveChanges()
                 return false;
             }
         }
+    }
+
+    return true;
+}
+
+
+namespace
+{
+
+struct LIXTEEN_PARKED_SCH_BUNDLE final : public LIXTEEN_PARKED_DOC_BUNDLE
+{
+    std::unique_ptr<SCHEMATIC>      schematic;
+    std::vector<PICKED_ITEMS_LIST*> undoCommands;
+    std::vector<PICKED_ITEMS_LIST*> redoCommands;
+    wxString                        primaryFilePath;
+    std::vector<wxString>           trackedFilePaths;
+    wxString                        savedActiveSheetFile;
+    VECTOR2D                        viewCenter       = VECTOR2D( 0.0, 0.0 );
+    double                          viewScale        = 1.0;
+    bool                            hasSavedViewport = false;
+    bool                            isModified       = false;
+    std::uint64_t                   estimatedBytes   = 0;
+
+    ~LIXTEEN_PARKED_SCH_BUNDLE() override
+    {
+        auto clearCmdVec = []( std::vector<PICKED_ITEMS_LIST*>& aVec )
+        {
+            for( PICKED_ITEMS_LIST* cmd : aVec )
+            {
+                if( cmd )
+                {
+                    cmd->ClearListAndDeleteItems( []( EDA_ITEM* aItem ) { delete aItem; } );
+                    delete cmd;
+                }
+            }
+            aVec.clear();
+        };
+
+        clearCmdVec( undoCommands );
+        clearCmdVec( redoCommands );
+        schematic.reset();
+    }
+
+    FRAME_T GetFrameType() const override { return FRAME_SCH; }
+
+    wxString GetPrimaryFilePath() const override { return primaryFilePath; }
+
+    std::vector<wxString> GetTrackedFilePaths() const override
+    {
+        std::vector<wxString> out;
+        out.reserve( trackedFilePaths.size() * 2 );
+        for( const wxString& fp : trackedFilePaths )
+        {
+            if( fp.IsEmpty() )
+                continue;
+            out.push_back( fp );
+            const wxString staged = LixteenResolveSessionStageReadPath( fp );
+            if( !staged.IsEmpty() )
+                out.push_back( staged );
+        }
+        return out;
+    }
+
+    std::uint64_t GetEstimatedBytes() const override { return estimatedBytes; }
+
+    bool IsModified() const override { return isModified; }
+
+    void ClearModifiedFlag() override
+    {
+        isModified = false;
+        if( schematic && schematic->IsValid() )
+        {
+            SCH_SCREENS allScreens( schematic->Root() );
+            for( size_t i = 0; i < allScreens.GetCount(); ++i )
+            {
+                if( SCH_SCREEN* sc = allScreens.GetScreen( i ) )
+                    sc->SetContentModified( false );
+            }
+        }
+    }
+};
+
+std::uint64_t EstimateParkedSchematicBytes( SCHEMATIC*                             aSch,
+                                            const std::vector<PICKED_ITEMS_LIST*>& aUndo,
+                                            const std::vector<PICKED_ITEMS_LIST*>& aRedo )
+{
+    if( !aSch )
+        return 0;
+
+    std::uint64_t total = 2ULL * 1024ULL * 1024ULL;
+    if( aSch->IsValid() )
+    {
+        SCH_SCREENS screens( aSch->Root() );
+        for( size_t i = 0; i < screens.GetCount(); ++i )
+        {
+            total += 262144ULL;
+            if( SCH_SCREEN* sc = screens.GetScreen( i ) )
+                total += static_cast<std::uint64_t>( sc->Items().size() ) * 2048ULL;
+        }
+    }
+    total += static_cast<std::uint64_t>( aUndo.size() + aRedo.size() ) * 2048ULL;
+    return total;
+}
+
+}  // namespace
+
+
+void SCH_EDIT_FRAME::LixteenEnterEmptyStandby()
+{
+    if( m_isClosing || IsBeingDeleted() )
+        return;
+
+    // Simulator must be closed before swapping out the schematic, otherwise it holds raw pointers.
+    if( Kiway().Player( FRAME_SIMULATOR, false ) )
+        Kiway().PlayerClose( FRAME_SIMULATOR, true );
+
+    m_crossProbeFlashTimer.Stop();
+    m_crossProbeFlashing = false;
+    m_crossProbeFlashItems.clear();
+    lixteen::wb::LixteenStopTargetBeacon( this );
+
+    if( m_toolManager && m_schematic )
+    {
+        m_toolManager->RunAction( ACTIONS::cancelInteractive );
+        m_toolManager->RunAction( ACTIONS::selectionClear );
+    }
+
+    if( m_infoBar )
+        m_infoBar->Dismiss();
+
+    wxCommandEvent changingEvt( EDA_EVT_SCHEMATIC_CHANGING );
+    ProcessEventLocally( changingEvt );
+
+    if( m_schematic )
+        Kiway().LocalHistory().UnregisterSaver( m_schematic );
+
+    ReleaseFile();
+    ClearUndoRedoList();
+    ClearRepeatItemsList();
+    if( m_schematic )
+        SetScreen( nullptr );
+    if( m_toolManager )
+    {
+        if( SCH_INSPECTION_TOOL* insp = m_toolManager->GetTool<SCH_INSPECTION_TOOL>() )
+            insp->Reset( TOOL_BASE::SUPERMODEL_RELOAD );
+    }
+
+    m_highlightedConn.clear();
+    m_highlightedConnChanged = true;
+
+    std::unique_ptr<SCHEMATIC> standby = std::make_unique<SCHEMATIC>( nullptr );
+    standby->CreateDefaultScreens();
+    if( SCH_SCREEN* rootSc = standby->RootScreen() )
+    {
+        rootSc->SetFileName( wxEmptyString );
+        rootSc->SetContentModified( false );
+    }
+
+    // Atomically swap in standby without ever exposing m_schematic == nullptr, and without tying
+    // standby to &Prj() so unloading/reloading projects never saves empty settings to .kicad_pro.
+    SCHEMATIC* outgoing = m_schematic;
+    if( outgoing )
+    {
+        outgoing->RemoveAllListeners();
+        outgoing->SetProject( nullptr );
+        outgoing->SetSchematicHolder( nullptr );
+    }
+    m_schematic = standby.release();
+    m_schematic->SetSchematicHolder( this );
+    delete outgoing;
+
+    if( GetCanvas() && GetCanvas()->GetView() )
+    {
+        KIGFX::SCH_VIEW* view = GetCanvas()->GetView();
+        static_cast<KIGFX::SCH_PAINTER*>( view->GetPainter() )->SetSchematic( m_schematic );
+        if( m_toolManager )
+        {
+            m_toolManager->SetEnvironment( m_schematic, view, GetCanvas()->GetViewControls(),
+                                           config(), this );
+        }
+    }
+    SetScreen( m_schematic->RootScreen() );
+    if( m_netNavigator )
+        m_netNavigator->DeleteAllItems();
+    UpdateHierarchyNavigator( false, true );
+
+    wxCommandEvent changedEvt( EDA_EVT_SCHEMATIC_CHANGED );
+    ProcessEventLocally( changedEvt );
+    for( wxEvtHandler* listener : m_schematicChangeListeners )
+    {
+        if( !listener )
+            continue;
+        if( wxWindow* win = dynamic_cast<wxWindow*>( listener ) )
+            win->HandleWindowEvent( changedEvt );
+        else
+            listener->SafelyProcessEvent( changedEvt );
+    }
+
+    updateTitle();
+}
+
+
+std::unique_ptr<LIXTEEN_PARKED_DOC_BUNDLE> SCH_EDIT_FRAME::LixteenParkCurrentDocumentForSwitch()
+{
+    if( m_isClosing || IsBeingDeleted() || !m_schematic || !HasLoadedProjectDocument() )
+        return nullptr;
+
+    if( Kiway().Player( FRAME_SIMULATOR, false ) )
+        Kiway().PlayerClose( FRAME_SIMULATOR, true );
+
+    m_crossProbeFlashTimer.Stop();
+    m_crossProbeFlashing = false;
+    m_crossProbeFlashItems.clear();
+    lixteen::wb::LixteenStopTargetBeacon( this );
+
+    if( m_toolManager )
+    {
+        m_toolManager->RunAction( ACTIONS::cancelInteractive );
+        m_toolManager->RunAction( ACTIONS::selectionClear );
+    }
+
+    if( m_diffSymbolDialog )
+    {
+        m_diffSymbolDialog->Destroy();
+        m_diffSymbolDialog = nullptr;
+    }
+    if( m_ercDialog )
+    {
+        m_ercDialog->Destroy();
+        m_ercDialog = nullptr;
+    }
+    if( m_symbolFieldsTableDialog )
+    {
+        m_symbolFieldsTableDialog->Destroy();
+        m_symbolFieldsTableDialog = nullptr;
+    }
+    if( m_findReplaceDialog )
+    {
+        m_findReplaceDialog->Destroy();
+        m_findReplaceDialog = nullptr;
+    }
+
+    if( m_infoBar )
+        m_infoBar->Dismiss();
+
+    if( !Prj().IsNullProject() && Prj().GetLocalSettings().ShouldAutoSave() )
+        SaveProjectLocalSettings();
+
+    wxCommandEvent changingEvt( EDA_EVT_SCHEMATIC_CHANGING );
+    ProcessEventLocally( changingEvt );
+
+    Kiway().LocalHistory().UnregisterSaver( m_schematic );
+    ReleaseFile();
+
+    auto bundle                  = std::make_unique<LIXTEEN_PARKED_SCH_BUNDLE>();
+    bundle->primaryFilePath      = Prj().AbsolutePath( m_schematic->GetFileName() );
+    bundle->savedActiveSheetFile = GetActiveViewFileName();
+    bundle->isModified           = IsContentModified();
+
+    if( GetCanvas() && GetCanvas()->GetView() )
+    {
+        KIGFX::SCH_VIEW* view = GetCanvas()->GetView();
+        if( view->GetScale() > 0.0 )
+        {
+            bundle->viewCenter       = view->GetCenter();
+            bundle->viewScale        = view->GetScale();
+            bundle->hasSavedViewport = true;
+            if( SCH_SCREEN* curScreen = GetScreen() )
+            {
+                curScreen->m_LastZoomLevel   = view->GetScale();
+                curScreen->m_ScrollCenter    = view->GetCenter();
+                curScreen->m_zoomInitialized = true;
+            }
+        }
+    }
+
+    if( m_schematic->IsValid() )
+    {
+        SCH_SCREENS allScreens( m_schematic->Root() );
+        for( size_t si = 0; si < allScreens.GetCount(); ++si )
+        {
+            SCH_SCREEN* sc = allScreens.GetScreen( si );
+            if( !sc || sc->GetFileName().IsEmpty() )
+                continue;
+            const wxString absFp = Prj().AbsolutePath( sc->GetFileName() );
+            bundle->trackedFilePaths.push_back( absFp );
+            if( sc->IsContentModified() || LixteenHasSessionStageRedirect( absFp ) )
+                bundle->isModified = true;
+        }
+    }
+    if( bundle->trackedFilePaths.empty() && !bundle->primaryFilePath.IsEmpty() )
+        bundle->trackedFilePaths.push_back( bundle->primaryFilePath );
+
+    std::swap( bundle->undoCommands, m_undoList.m_CommandsList );
+    std::swap( bundle->redoCommands, m_redoList.m_CommandsList );
+    ClearRepeatItemsList();
+
+    // Clear the GAL view while m_schematic is still live, then atomically swap in standby without
+    // ever setting m_schematic = nullptr (preventing any tool/screen callback from dereferencing null).
+    SetScreen( nullptr );
+    if( m_toolManager )
+    {
+        if( SCH_INSPECTION_TOOL* insp = m_toolManager->GetTool<SCH_INSPECTION_TOOL>() )
+            insp->Reset( TOOL_BASE::SUPERMODEL_RELOAD );
+    }
+
+    m_highlightedConn.clear();
+    m_highlightedConnChanged = true;
+
+    std::unique_ptr<SCHEMATIC> standby = std::make_unique<SCHEMATIC>( nullptr );
+    standby->CreateDefaultScreens();
+    if( SCH_SCREEN* rootSc = standby->RootScreen() )
+    {
+        rootSc->SetFileName( wxEmptyString );
+        rootSc->SetContentModified( false );
+    }
+
+    SCHEMATIC* outgoing = m_schematic;
+    outgoing->RemoveAllListeners();
+    outgoing->SetProject( nullptr );
+    outgoing->SetSchematicHolder( nullptr );
+    bundle->schematic.reset( outgoing );
+
+    m_schematic = standby.release();
+    m_schematic->SetSchematicHolder( this );
+
+    if( GetCanvas() && GetCanvas()->GetView() )
+    {
+        KIGFX::SCH_VIEW* view = GetCanvas()->GetView();
+        static_cast<KIGFX::SCH_PAINTER*>( view->GetPainter() )->SetSchematic( m_schematic );
+        if( m_toolManager )
+        {
+            m_toolManager->SetEnvironment( m_schematic, view, GetCanvas()->GetViewControls(),
+                                           config(), this );
+        }
+    }
+    SetScreen( m_schematic->RootScreen() );
+    if( m_netNavigator )
+        m_netNavigator->DeleteAllItems();
+    UpdateHierarchyNavigator( false, true );
+
+    wxCommandEvent changedEvt( EDA_EVT_SCHEMATIC_CHANGED );
+    ProcessEventLocally( changedEvt );
+    for( wxEvtHandler* listener : m_schematicChangeListeners )
+    {
+        if( !listener )
+            continue;
+        if( wxWindow* win = dynamic_cast<wxWindow*>( listener ) )
+            win->HandleWindowEvent( changedEvt );
+        else
+            listener->SafelyProcessEvent( changedEvt );
+    }
+
+    updateTitle();
+
+    bundle->estimatedBytes = EstimateParkedSchematicBytes(
+            bundle->schematic.get(), bundle->undoCommands, bundle->redoCommands );
+
+    return bundle;
+}
+
+
+bool SCH_EDIT_FRAME::LixteenRestoreParkedDocument(
+        std::unique_ptr<LIXTEEN_PARKED_DOC_BUNDLE> aBundle,
+        const wxString&                            aTargetViewFile )
+{
+    auto* schBundle = dynamic_cast<LIXTEEN_PARKED_SCH_BUNDLE*>( aBundle.get() );
+    if( !schBundle || !schBundle->schematic || m_isClosing || IsBeingDeleted() )
+        return false;
+
+    const wxString lockPath = !schBundle->primaryFilePath.IsEmpty()
+                                      ? schBundle->primaryFilePath
+                                      : Prj().AbsolutePath( schBundle->schematic->GetFileName() );
+    if( !lockPath.IsEmpty() )
+    {
+        if( !LockFile( lockPath ) && m_file_checker && Prj().IsLockOverrideGranted() )
+            m_file_checker->OverrideLock();
+    }
+
+    if( m_infoBar )
+        m_infoBar->Dismiss();
+
+    wxCommandEvent changingEvt( EDA_EVT_SCHEMATIC_CHANGING );
+    ProcessEventLocally( changingEvt );
+
+    if( m_schematic )
+        Kiway().LocalHistory().UnregisterSaver( m_schematic );
+    ClearUndoRedoList();
+    ClearRepeatItemsList();
+    SetScreen( nullptr );
+    if( m_toolManager )
+    {
+        if( SCH_INSPECTION_TOOL* insp = m_toolManager->GetTool<SCH_INSPECTION_TOOL>() )
+            insp->Reset( TOOL_BASE::SUPERMODEL_RELOAD );
+    }
+
+    m_highlightedConn.clear();
+    m_highlightedConnChanged = true;
+
+    SCHEMATIC* restoredSch = schBundle->schematic.release();
+    SetSchematic( restoredSch );
+
+    std::swap( m_undoList.m_CommandsList, schBundle->undoCommands );
+    std::swap( m_redoList.m_CommandsList, schBundle->redoCommands );
+
+    LoadDrawingSheet();
+    UpdateVariantSelectionCtrl( Schematic().GetVariantNamesForUI() );
+
+    // Choose target sheet: explicit caller target sheet -> saved active sheet -> current sheet.
+    const wxString desiredFile = !aTargetViewFile.IsEmpty() ? aTargetViewFile
+                                                            : schBundle->savedActiveSheetFile;
+    bool sameAsParkedSheet = false;
+    if( !desiredFile.IsEmpty() )
+    {
+        const wxFileName desiredFn( desiredFile );
+        sameAsParkedSheet = !schBundle->savedActiveSheetFile.IsEmpty()
+                            && wxFileName( schBundle->savedActiveSheetFile ).SameAs( desiredFn );
+
+        for( SCH_SHEET_PATH& sheetPath : m_schematic->Hierarchy() )
+        {
+            SCH_SCREEN* screen = sheetPath.LastScreen();
+            if( screen && wxFileName( Prj().AbsolutePath( screen->GetFileName() ) ).SameAs( desiredFn ) )
+            {
+                m_schematic->SetCurrentSheet( sheetPath );
+                break;
+            }
+        }
+    }
+
+    if( GetCurrentSheet().empty() || !GetCurrentSheet().LastScreen() )
+    {
+        SCH_SHEET_LIST sheets = m_schematic->Hierarchy();
+        if( !sheets.empty() )
+            m_schematic->SetCurrentSheet( sheets.front() );
+    }
+
+    DisplayCurrentSheet();
+
+    if( sameAsParkedSheet && schBundle->hasSavedViewport && GetCanvas() && GetCanvas()->GetView()
+        && schBundle->viewScale > 0.0 )
+    {
+        GetCanvas()->GetView()->SetScale( schBundle->viewScale );
+        GetCanvas()->GetView()->SetCenter( schBundle->viewCenter );
+    }
+
+    if( m_schematic->IsValid() )
+    {
+        SCH_SCREENS allScreens( m_schematic->Root() );
+        for( size_t si = 0; si < allScreens.GetCount(); ++si )
+        {
+            SCH_SCREEN* sc = allScreens.GetScreen( si );
+            if( !sc )
+                continue;
+            const wxString absFp = Prj().AbsolutePath( sc->GetFileName() );
+            if( LixteenHasSessionStageRedirect( absFp ) )
+                sc->SetContentModified( true );
+        }
+    }
+
+    UpdateHierarchyNavigator( false, true );
+    EnsureMultiSheetHierarchyVisible();
+    ProjectChanged();
+    if( m_toolManager )
+    {
+        if( SCH_NAVIGATE_TOOL* nav = m_toolManager->GetTool<SCH_NAVIGATE_TOOL>() )
+            nav->ResetHistory();
+    }
+
+    wxCommandEvent changedEvt( EDA_EVT_SCHEMATIC_CHANGED );
+    ProcessEventLocally( changedEvt );
+    for( wxEvtHandler* listener : m_schematicChangeListeners )
+    {
+        if( !listener )
+            continue;
+        if( wxWindow* win = dynamic_cast<wxWindow*>( listener ) )
+            win->HandleWindowEvent( changedEvt );
+        else
+            listener->SafelyProcessEvent( changedEvt );
+    }
+
+    updateTitle();
+    if( GetCanvas() )
+        GetCanvas()->Refresh( false );
+
+    {
+        wxWeakRef<SCH_EDIT_FRAME> selfRef( this );
+        CallAfter(
+                [selfRef]()
+                {
+                    if( !selfRef || selfRef->IsBeingDeleted() || selfRef->m_isClosing
+                        || !selfRef->m_toolManager || !selfRef->m_schematic )
+                    {
+                        return;
+                    }
+                    if( selfRef->m_netNavigator && selfRef->m_netNavigator->IsEmpty() )
+                        selfRef->RefreshNetNavigator();
+                } );
     }
 
     return true;

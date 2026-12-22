@@ -1,5 +1,9 @@
 #include "kicad_wb/widgets/mac_widgets_internal.h"
 
+#ifdef __WXMSW__
+#include <wx/msw/wrapwin.h>
+#endif
+
 namespace lixteen::wb
 {
 using namespace mac_widgets_detail;
@@ -1621,7 +1625,6 @@ MacCardPanel::MacCardPanel(wxWindow* aParent, int aRadiusDip) :
         m_radiusDip(aRadiusDip)
 {
     SetName(wxS("LixteenSkipTheme"));
-    SetName(wxS("LixteenSkipTheme"));
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
     m_fillColour              = pal.subBarBg;
@@ -1669,88 +1672,191 @@ void MacCardPanel::onPaint(wxPaintEvent&)
         parentBg = GetParent()->GetBackgroundColour();
     }
 
+    const int radPx     = std::max(2, FromDIP(m_radiusDip));
+    const int patchSz   = radPx + 4;
+    const int spriteMid = 8;
+    const int refDim    = patchSz * 2 + spriteMid;
+    const bool use9Slice = (sz.x >= refDim && sz.y >= refDim);
+    const wxSize cacheSz = use9Slice ? wxSize(refDim, refDim) : sz;
+
     std::uint64_t key = 14695981039346656037ULL;
     MixHash64(key, PackColourRgba(parentBg));
     MixHash64(key, PackColourRgba(m_fillColour));
     MixHash64(key, PackColourRgba(m_borderColour));
-    MixHash64(key, static_cast<std::uint64_t>(m_radiusDip));
-    MixHash64(key, static_cast<std::uint64_t>(FromDIP(100)));
-
-    if (m_paintCache.valid && m_paintCache.bmp.IsOk() &&
-        m_paintCache.sz == sz && m_paintCache.key == key)
-    {
-        paintDc.DrawBitmap(m_paintCache.bmp, 0, 0, false);
-        return;
-    }
+    MixHash64(key, static_cast<std::uint64_t>(radPx));
+    MixHash64(key, use9Slice ? 1ULL : 0ULL);
 
     auto& slot = m_paintCache;
-    slot.bmp   = wxBitmap(sz.x, sz.y, 24);
-    slot.valid = false;
-    if (!slot.bmp.IsOk())
+    if (!slot.valid || !slot.bmp.IsOk() || slot.sz != cacheSz || slot.key != key)
     {
-        return;
-    }
-    bool rendered = false;
-    wxMemoryDC memDc(slot.bmp);
-    memDc.SetBackground(wxBrush(parentBg));
-    memDc.Clear();
-    {
-        std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(memDc));
-        if (gc)
+        slot.bmp   = wxBitmap(cacheSz.x, cacheSz.y, 24);
+        slot.valid = false;
+        if (!slot.bmp.IsOk())
         {
-            rendered = true;
-            gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
+            return;
+        }
+        bool rendered = false;
+        wxMemoryDC memDc(slot.bmp);
+        memDc.SetBackground(wxBrush(parentBg));
+        memDc.Clear();
+        {
+            std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(memDc));
+            if (gc)
+            {
+                rendered = true;
+                gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
 
-            const double rad = std::min(static_cast<double>(FromDIP(m_radiusDip)),
-                                        std::min(sz.x, sz.y) * 0.5);
-            const bool isDarkCard = (0.299 * m_fillColour.Red() + 0.587 * m_fillColour.Green() +
-                                     0.114 * m_fillColour.Blue()) < 128.0;
-            if (!isDarkCard && sz.y > 6)
-            {
-                gc->SetBrush(*wxTRANSPARENT_BRUSH);
-                gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(wxColour(0, 0, 0, 14), 1.0)));
-                gc->DrawRoundedRectangle(0.5, 1.35,
-                                         static_cast<double>(sz.x) - 1.0,
-                                         static_cast<double>(sz.y) - 1.5,
+                const double rad = std::min(static_cast<double>(radPx),
+                                            std::min(cacheSz.x, cacheSz.y) * 0.5);
+                const bool isDarkCard = (0.299 * m_fillColour.Red() + 0.587 * m_fillColour.Green() +
+                                         0.114 * m_fillColour.Blue()) < 128.0;
+                if (!isDarkCard && cacheSz.y > 6)
+                {
+                    gc->SetBrush(*wxTRANSPARENT_BRUSH);
+                    gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(wxColour(0, 0, 0, 14), 1.0)));
+                    gc->DrawRoundedRectangle(0.5, 1.35,
+                                             static_cast<double>(cacheSz.x) - 1.0,
+                                             static_cast<double>(cacheSz.y) - 1.5,
+                                             rad);
+                }
+                gc->SetBrush(gc->CreateBrush(wxBrush(m_fillColour)));
+                if (m_borderColour.IsOk())
+                {
+                    gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(m_borderColour, 1.0)));
+                }
+                else
+                {
+                    gc->SetPen(*wxTRANSPARENT_PEN);
+                }
+                gc->DrawRoundedRectangle(0.5, 0.5,
+                                         static_cast<double>(cacheSz.x) - 1.0,
+                                         static_cast<double>(cacheSz.y) - (isDarkCard ? 1.0 : 1.5),
                                          rad);
-            }
-            gc->SetBrush(gc->CreateBrush(wxBrush(m_fillColour)));
-            if (m_borderColour.IsOk())
-            {
-                gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(m_borderColour, 1.0)));
-            }
-            else
-            {
-                gc->SetPen(*wxTRANSPARENT_PEN);
-            }
-            gc->DrawRoundedRectangle(0.5, 0.5,
-                                     static_cast<double>(sz.x) - 1.0,
-                                     static_cast<double>(sz.y) - (isDarkCard ? 1.0 : 1.5),
-                                     rad);
-            if (isDarkCard)
-            {
-                gc->SetBrush(*wxTRANSPARENT_BRUSH);
-                gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(wxColour(255, 255, 255, 16), 1.0)));
-                gc->DrawRoundedRectangle(1.0, 1.0,
-                                         std::max(1.0, static_cast<double>(sz.x) - 2.0),
-                                         std::max(1.0, static_cast<double>(sz.y) - 2.0),
-                                         std::max(2.0, rad - 0.5));
+                if (isDarkCard)
+                {
+                    gc->SetBrush(*wxTRANSPARENT_BRUSH);
+                    gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(wxColour(255, 255, 255, 16), 1.0)));
+                    gc->DrawRoundedRectangle(1.0, 1.0,
+                                             std::max(1.0, static_cast<double>(cacheSz.x) - 2.0),
+                                             std::max(1.0, static_cast<double>(cacheSz.y) - 2.0),
+                                             std::max(2.0, rad - 0.5));
+                }
             }
         }
+        memDc.SelectObject(wxNullBitmap);
+        slot.sz    = cacheSz;
+        slot.key   = key;
+        slot.valid = rendered;
+        if (!rendered)
+        {
+            paintDc.SetBrush(wxBrush(m_fillColour));
+            paintDc.SetPen(m_borderColour.IsOk() ? wxPen(m_borderColour, 1) : *wxTRANSPARENT_PEN);
+            const int rad = std::min(radPx, std::min(sz.x, sz.y) / 2);
+            paintDc.DrawRoundedRectangle(0, 0, sz.x, sz.y, rad);
+            return;
+        }
     }
-    memDc.SelectObject(wxNullBitmap);
-    slot.sz    = sz;
-    slot.key   = key;
-    slot.valid = rendered;
-    if (!rendered)
+
+    if (!use9Slice)
     {
-        paintDc.SetBrush(wxBrush(m_fillColour));
-        paintDc.SetPen(m_borderColour.IsOk() ? wxPen(m_borderColour, 1) : *wxTRANSPARENT_PEN);
-        const int rad = std::min(FromDIP(m_radiusDip), std::min(sz.x, sz.y) / 2);
-        paintDc.DrawRoundedRectangle(0, 0, sz.x, sz.y, rad);
+        paintDc.DrawBitmap(slot.bmp, 0, 0, false);
         return;
     }
 
+#ifdef __WXMSW__
+    // Zero-allocation 9-slice hardware GDI composition during live resize (0 GDI+ calls, 0 DDB allocs!):
+    wxMemoryDC srcMemDc(slot.bmp);
+    HDC        srcHdc = static_cast<HDC>(srcMemDc.GetHDC());
+    HDC        dstHdc = static_cast<HDC>(paintDc.GetHDC());
+    if (srcHdc && dstHdc)
+    {
+        struct ThreadCardScratch
+        {
+            HDC     dc  = nullptr;
+            HBITMAP bmp = nullptr;
+            int     w   = 0;
+            int     h   = 0;
+            ~ThreadCardScratch()
+            {
+                if (bmp) ::DeleteObject(bmp);
+                if (dc) ::DeleteDC(dc);
+            }
+        };
+        thread_local ThreadCardScratch tl_scratch;
+        if (!tl_scratch.dc)
+        {
+            tl_scratch.dc = ::CreateCompatibleDC(dstHdc);
+        }
+        if (tl_scratch.dc && (!tl_scratch.bmp || tl_scratch.w < sz.x || tl_scratch.h < sz.y))
+        {
+            const int capW = std::max(tl_scratch.w, (sz.x + 255) & ~255);
+            const int capH = std::max(tl_scratch.h, (sz.y + 127) & ~127);
+            if (tl_scratch.bmp)
+            {
+                ::DeleteObject(tl_scratch.bmp);
+                tl_scratch.bmp = nullptr;
+            }
+            tl_scratch.bmp = ::CreateCompatibleBitmap(dstHdc, capW, capH);
+            tl_scratch.w   = tl_scratch.bmp ? capW : 0;
+            tl_scratch.h   = tl_scratch.bmp ? capH : 0;
+        }
+
+        HDC     outHdc = (tl_scratch.dc && tl_scratch.bmp) ? tl_scratch.dc : dstHdc;
+        HGDIOBJ oldBmp = (outHdc == tl_scratch.dc) ? ::SelectObject(tl_scratch.dc, tl_scratch.bmp) : nullptr;
+        const int prevStretch = ::SetStretchBltMode(outHdc, COLORONCOLOR);
+
+        const int midW = sz.x - patchSz * 2;
+        const int midH = sz.y - patchSz * 2;
+
+        // 4 anti-aliased corners
+        ::BitBlt(outHdc, 0, 0, patchSz, patchSz, srcHdc, 0, 0, SRCCOPY);
+        ::BitBlt(outHdc, sz.x - patchSz, 0, patchSz, patchSz, srcHdc, refDim - patchSz, 0, SRCCOPY);
+        ::BitBlt(outHdc, 0, sz.y - patchSz, patchSz, patchSz, srcHdc, 0, refDim - patchSz, SRCCOPY);
+        ::BitBlt(outHdc, sz.x - patchSz, sz.y - patchSz, patchSz, patchSz,
+                 srcHdc, refDim - patchSz, refDim - patchSz, SRCCOPY);
+
+        // 4 crisp edge strips (preserving exact border, drop lip, and inner highlight)
+        if (midW > 0)
+        {
+            ::StretchBlt(outHdc, patchSz, 0, midW, patchSz,
+                         srcHdc, patchSz, 0, spriteMid, patchSz, SRCCOPY);
+            ::StretchBlt(outHdc, patchSz, sz.y - patchSz, midW, patchSz,
+                         srcHdc, patchSz, refDim - patchSz, spriteMid, patchSz, SRCCOPY);
+        }
+        if (midH > 0)
+        {
+            ::StretchBlt(outHdc, 0, patchSz, patchSz, midH,
+                         srcHdc, 0, patchSz, patchSz, spriteMid, SRCCOPY);
+            ::StretchBlt(outHdc, sz.x - patchSz, patchSz, patchSz, midH,
+                         srcHdc, refDim - patchSz, patchSz, patchSz, spriteMid, SRCCOPY);
+        }
+
+        // Solid interior center
+        if (midW > 0 && midH > 0)
+        {
+            static COLORREF s_fillRef   = CLR_INVALID;
+            static HBRUSH   s_fillBrush = nullptr;
+            const COLORREF  wantRef     = RGB(m_fillColour.Red(), m_fillColour.Green(), m_fillColour.Blue());
+            if (!s_fillBrush || s_fillRef != wantRef)
+            {
+                if (s_fillBrush) ::DeleteObject(s_fillBrush);
+                s_fillBrush = ::CreateSolidBrush(wantRef);
+                s_fillRef   = wantRef;
+            }
+            RECT centerRc{patchSz, patchSz, sz.x - patchSz, sz.y - patchSz};
+            ::FillRect(outHdc, &centerRc, s_fillBrush);
+        }
+
+        ::SetStretchBltMode(outHdc, prevStretch);
+        if (outHdc == tl_scratch.dc)
+        {
+            ::BitBlt(dstHdc, 0, 0, sz.x, sz.y, tl_scratch.dc, 0, 0, SRCCOPY);
+            if (oldBmp) ::SelectObject(tl_scratch.dc, oldBmp);
+        }
+        srcMemDc.SelectObject(wxNullBitmap);
+        return;
+    }
+#endif
     paintDc.DrawBitmap(slot.bmp, 0, 0, false);
 }
 
@@ -2323,6 +2429,14 @@ void FitAndClampDialogToDisplay(wxTopLevelWindow* aDlg,
         return;
     }
 
+    // All Sequoia dialogs routed through FitAndClampDialogToDisplay already apply their own
+    // custom MacCardPanel/palette hierarchy; mark them so LixteenGlobalThemeEventFilter does not
+    // run a redundant 24-RTTI-per-widget LixteenApplyRecursiveDialogTheme pass on Show().
+    if (aDlg->GetName() == wxS("dialog") || aDlg->GetName().IsEmpty())
+    {
+        aDlg->SetName(wxS("LixteenCustomStyledDialog"));
+    }
+
     int dIdx = wxDisplay::GetFromWindow(aDlg->GetParent() ? aDlg->GetParent() : aDlg);
     if (dIdx < 0)
     {
@@ -2347,7 +2461,6 @@ void FitAndClampDialogToDisplay(wxTopLevelWindow* aDlg,
     const wxSize minPx(std::min(aDlg->FromDIP(aMinDip.x), maxW),
                        std::min(aDlg->FromDIP(aMinDip.y), maxH));
     aDlg->SetMinSize(minPx);
-    aDlg->Layout();
     const wxSize bestSz = aDlg->GetBestSize();
 
     const int prefW   = std::max(aDlg->FromDIP(aPreferredDip.x), bestSz.x);
@@ -2355,36 +2468,29 @@ void FitAndClampDialogToDisplay(wxTopLevelWindow* aDlg,
     const int targetW = std::clamp(prefW, minPx.x, maxW);
     const int targetH = std::clamp(prefH, minPx.y, maxH);
 
-    aDlg->SetSize(targetW, targetH);
-    aDlg->Layout();
-    if (aDlg->GetParent())
+    wxPoint pos(work.x + (work.width - targetW) / 2,
+                work.y + (work.height - targetH) / 2);
+    if (wxWindow* parent = aDlg->GetParent(); parent && parent->IsShown())
     {
-        aDlg->CentreOnParent();
+        const wxRect pr = parent->GetScreenRect();
+        if (pr.width > 0 && pr.height > 0)
+        {
+            pos.x = pr.x + (pr.width - targetW) / 2;
+            pos.y = pr.y + (pr.height - targetH) / 2;
+        }
     }
-    else
-    {
-        aDlg->CentreOnScreen();
-    }
-
-    wxPoint pos = aDlg->GetPosition();
-    const wxSize actual = aDlg->GetSize();
-    if (pos.x + actual.x > work.x + work.width)
-    {
-        pos.x = work.x + work.width - actual.x;
-    }
-    if (pos.y + actual.y > work.y + work.height)
-    {
-        pos.y = work.y + work.height - actual.y;
-    }
+    if (pos.x + targetW > work.x + work.width)
+        pos.x = work.x + work.width - targetW;
+    if (pos.y + targetH > work.y + work.height)
+        pos.y = work.y + work.height - targetH;
     if (pos.x < work.x)
-    {
         pos.x = work.x;
-    }
     if (pos.y < work.y)
-    {
         pos.y = work.y;
-    }
-    aDlg->SetPosition(pos);
+
+    // Single SetSize(x, y, w, h) + single Layout() instead of 3 separate Layout/SetSize/SetPosition cascades!
+    aDlg->SetSize(pos.x, pos.y, targetW, targetH);
+    aDlg->Layout();
 }
 
 MacDropdownButton::MacDropdownButton(wxWindow* aParent,
@@ -2516,20 +2622,53 @@ void MacDropdownButton::onClick(wxMouseEvent&)
 
 void MacDropdownButton::onPaint(wxPaintEvent&)
 {
-    wxAutoBufferedPaintDC dc(this);
-    const MacThemePalette pal      = GetMacPalette(m_mode);
-    const wxSize          sz       = GetClientSize();
-    const wxColour        parentBg = ResolveCornerSurfaceBg(this, pal, false, true);
-    dc.SetBackground(wxBrush(parentBg));
-    dc.Clear();
-
+    wxPaintDC paintDc(this);
+    const MacThemePalette pal = GetMacPalette(m_mode);
+    const wxSize          sz  = GetClientSize();
     if (sz.x <= 4 || sz.y <= 4)
     {
         return;
     }
 
-    int      textLeft = FromDIP(9);
-    wxString label    = GetStringSelection();
+    const wxColour parentBg = ResolveCornerSurfaceBg(this, pal, false, true);
+    const wxString label    = GetStringSelection();
+    wxColour       swatch;
+    if (m_selected >= 0 && m_selected < static_cast<int>(m_options.size()))
+    {
+        swatch = m_options[static_cast<size_t>(m_selected)].swatchColor;
+    }
+
+    std::uint64_t key = 14695981039346656037ULL;
+    MixHash64(key, static_cast<std::uint64_t>(m_mode));
+    MixHash64(key, PackColourRgba(parentBg));
+    MixHash64(key, swatch.IsOk() ? PackColourRgba(swatch) : 0ULL);
+    MixHash64(key, static_cast<std::uint64_t>(m_selected + 2));
+    MixHash64(key, static_cast<std::uint64_t>(FromDIP(100)));
+    MixHash64(key, static_cast<std::uint64_t>(LixteenGetUiFontTenths()));
+    for (wxUniChar ch : label)
+    {
+        MixHash64(key, static_cast<std::uint64_t>(ch.GetValue()));
+    }
+
+    auto& slot = m_paintCache[m_hover ? 1 : 0];
+    if (slot.valid && slot.bmp.IsOk() && slot.sz == sz && slot.key == key)
+    {
+        paintDc.DrawBitmap(slot.bmp, 0, 0, false);
+        return;
+    }
+
+    slot.bmp   = wxBitmap(sz.x, sz.y, 24);
+    slot.valid = false;
+    if (!slot.bmp.IsOk())
+    {
+        return;
+    }
+
+    wxMemoryDC dc(slot.bmp);
+    dc.SetBackground(wxBrush(parentBg));
+    dc.Clear();
+
+    int textLeft = FromDIP(9);
     {
         std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
         if (!gc)
@@ -2543,20 +2682,16 @@ void MacDropdownButton::onPaint(wxPaintEvent&)
         gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(m_hover ? pal.accentBlue : pal.hairline, 1.0)));
         gc->DrawRoundedRectangle(0.5, 0.5, sz.x - 1.0, sz.y - 1.0, r);
 
-        if (m_selected >= 0 && m_selected < static_cast<int>(m_options.size()))
+        if (swatch.IsOk())
         {
-            const wxColour& swatch = m_options[static_cast<size_t>(m_selected)].swatchColor;
-            if (swatch.IsOk())
-            {
-                const double sw = FromDIP(10);
-                const double sx = FromDIP(8);
-                const double sy = (sz.y - sw) * 0.5;
-                gc->SetBrush(gc->CreateBrush(wxBrush(swatch)));
-                gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(
-                    pal.dark ? wxColour(255, 255, 255, 65) : wxColour(0, 0, 0, 55), 1.0)));
-                gc->DrawRoundedRectangle(sx, sy, sw, sw, FromDIP(3));
-                textLeft = FromDIP(23);
-            }
+            const double sw = FromDIP(10);
+            const double sx = FromDIP(8);
+            const double sy = (sz.y - sw) * 0.5;
+            gc->SetBrush(gc->CreateBrush(wxBrush(swatch)));
+            gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(
+                pal.dark ? wxColour(255, 255, 255, 65) : wxColour(0, 0, 0, 55), 1.0)));
+            gc->DrawRoundedRectangle(sx, sy, sw, sw, FromDIP(3));
+            textLeft = FromDIP(23);
         }
 
         const double cx = sz.x - FromDIP(11);
@@ -2573,7 +2708,8 @@ void MacDropdownButton::onPaint(wxPaintEvent&)
 
     const int    chevZone = FromDIP(20);
     const int    availW   = std::max(FromDIP(16), sz.x - textLeft - chevZone);
-    const wxFont lf       = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_NORMAL);
+    const wxFont lf       = LixteenScaleFontForMemoryDC(
+        this, dc, LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_NORMAL));
     dc.SetFont(lf);
     dc.SetTextForeground(label.IsEmpty() ? pal.textSecondary : pal.textPrimary);
     wxString shown = wxControl::Ellipsize(label, dc, wxELLIPSIZE_END, availW);
@@ -2583,6 +2719,12 @@ void MacDropdownButton::onPaint(wxPaintEvent&)
     dc.SetClippingRegion(textLeft, 0, availW, sz.y);
     dc.DrawText(shown, textLeft, (sz.y - th) / 2);
     dc.DestroyClippingRegion();
+    dc.SelectObject(wxNullBitmap);
+
+    slot.sz    = sz;
+    slot.key   = key;
+    slot.valid = true;
+    paintDc.DrawBitmap(slot.bmp, 0, 0, false);
 }
 
 }  // namespace lixteen::wb

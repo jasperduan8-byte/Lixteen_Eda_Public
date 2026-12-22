@@ -501,9 +501,19 @@ public:
 private:
     void onSize( wxSizeEvent& aEvt )
     {
-        RebuildRows();
+        const int curW = GetClientSize().x;
+        if( curW != m_lastRebuiltW || m_rows.empty() )
+        {
+            m_lastRebuiltW = curW;
+            RebuildRows();
+        }
+        else
+        {
+            Refresh( false );
+        }
         aEvt.Skip();
     }
+    int m_lastRebuiltW = -1;
 
     int hitTestRow( const wxPoint& aPos ) const
     {

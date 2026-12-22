@@ -24,6 +24,7 @@
 #include <kiplatform/ui.h>
 #include <widgets/color_swatch.h>
 #include <wx/dcmemory.h>
+#include <wx/graphics.h>
 #include <wx/weakref.h>
 
 #include <dpi_scaling_common.h>
@@ -52,23 +53,50 @@ wxBitmap COLOR_SWATCH::MakeBitmap( const COLOR4D& aColor, const COLOR4D& aBackgr
 
 wxBitmap COLOR_SWATCH::makeBitmap()
 {
-    wxBitmap bitmap = COLOR_SWATCH::MakeBitmap( m_color, m_background, ToPhys( m_size ),
-                                                ToPhys( m_checkerboardSize ), m_checkerboardBg );
+    const wxSize phys = ToPhys( m_size );
+    if( phys.x <= 2 || phys.y <= 2 )
+        return wxBitmap( 4, 4 );
 
-    if( m_drawBorder && bitmap.IsOk() )
+    wxBitmap   bitmap( phys.x, phys.y, 24 );
+    wxMemoryDC dc( bitmap );
+
+    const wxColour parentBg = m_checkerboardBg.ToColour();
+    dc.SetBackground( wxBrush( parentBg ) );
+    dc.Clear();
+
+    std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+    if( gc )
     {
-        wxMemoryDC dc;
-        dc.SelectObject( bitmap );
+        gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
+        const double scale = std::max( 1.0, GetDPIScaleFactor() );
+        const double pad   = 0.5 * scale;
+        const double w     = std::max( 2.0, phys.x - pad * 2.0 );
+        const double h     = std::max( 2.0, phys.y - pad * 2.0 );
+        const double rad   = std::min( { 3.5 * scale, w * 0.36, h * 0.36 } );
+
+        wxColour fillCol = parentBg;
+        if( !m_color.m_text && m_color != COLOR4D::UNSPECIFIED )
+        {
+            const wxColour fg    = m_color.ToColour();
+            const double   alpha = std::clamp( static_cast<double>( fg.Alpha() ) / 255.0, 0.0, 1.0 );
+            // Blend semi-transparent layer colors smoothly over the real surface background
+            // instead of painting a jagged 2x2 dark/light checkerboard grid.
+            const double effA = ( alpha >= 0.99 ) ? 1.0 : std::clamp( 0.25 + alpha * 0.75, 0.30, 1.0 );
+            fillCol = wxColour( wxColour::AlphaBlend( fg.Red(), parentBg.Red(), effA ),
+                                wxColour::AlphaBlend( fg.Green(), parentBg.Green(), effA ),
+                                wxColour::AlphaBlend( fg.Blue(), parentBg.Blue(), effA ) );
+        }
+
         const bool     lightBg   = ( m_checkerboardBg.GetBrightness() > 0.45 );
-        const wxColour borderCol = lightBg ? wxColour( 162, 171, 184 ) : wxColour( 104, 114, 128 );
-        const int      bw        = ( GetDPIScaleFactor() >= 1.75 ) ? 2 : 1;
-        const wxSize   phys      = bitmap.GetSize();
-        dc.SetPen( wxPen( borderCol, bw ) );
-        dc.SetBrush( *wxTRANSPARENT_BRUSH );
-        dc.DrawRectangle( 0, 0, phys.x, phys.y );
-        dc.SelectObject( wxNullBitmap );
+        const wxColour borderCol = m_drawBorder
+                                       ? ( lightBg ? wxColour( 0, 0, 0, 52 ) : wxColour( 255, 255, 255, 72 ) )
+                                       : wxColour( 0, 0, 0, 28 );
+        gc->SetBrush( gc->CreateBrush( wxBrush( fillCol ) ) );
+        gc->SetPen( gc->CreatePen( wxGraphicsPenInfo( borderCol, std::max( 1.0, 1.0 * scale ) ) ) );
+        gc->DrawRoundedRectangle( pad, pad, w, h, rad );
     }
 
+    dc.SelectObject( wxNullBitmap );
     bitmap.SetScaleFactor( GetDPIScaleFactor() );
     return bitmap;
 }

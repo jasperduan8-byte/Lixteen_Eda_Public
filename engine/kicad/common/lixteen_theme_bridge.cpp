@@ -390,26 +390,26 @@ void SyncSingleHwndTheme( HWND aHwnd, const LIXTEEN_UI_PALETTE& aPal )
         }
     };
 
-    if( ::_wcsicmp( cls, L"ComboBox" ) == 0 || ::_wcsicmp( cls, L"ComboLBox" ) == 0 )
+    if( ::_wcsicmp( cls, L"ComboBox" ) == 0 )
     {
         allow( isDark );
-        // Only apply DarkMode_CFD in Dark mode; in Light/EyeCare mode L"CFD" breaks Win32 ComboLBox
-        // hover contrast (white text on white fill). Use standard Explorer theme for crisp highlights.
-        ::SetWindowTheme( aHwnd, isDark ? L"DarkMode_CFD" : L"Explorer", nullptr );
-        ::SendMessageW( aHwnd, WM_THEMECHANGED, 0, 0 );
-        if( ::_wcsicmp( cls, L"ComboBox" ) == 0 )
+        if( lixteen::theme_detail::InstallAppleComboSubclass( aHwnd ) )
         {
-            COMBOBOXINFO cbi{};
-            cbi.cbSize = sizeof( cbi );
-            if( ::GetComboBoxInfo( aHwnd, &cbi ) && cbi.hwndList )
-            {
-                if( ux.allowDarkModeForWindow )
-                    ux.allowDarkModeForWindow( cbi.hwndList, isDark ? TRUE : FALSE );
-                ::SetWindowTheme( cbi.hwndList, isDark ? L"DarkMode_Explorer" : L"Explorer", nullptr );
-                ::SendMessageW( cbi.hwndList, WM_THEMECHANGED, 0, 0 );
-            }
-            lixteen::theme_detail::InstallAppleComboSubclass( aHwnd );
+            // InstallAppleComboSubclass + AppleComboPopupCard own 100% of closed capsule painting
+            // and dropdown popup rendering; skip costly uxtheme reloads on both aHwnd and cbi.hwndList.
+            ::InvalidateRect( aHwnd, nullptr, FALSE );
         }
+        else
+        {
+            ::SetWindowTheme( aHwnd, isDark ? L"DarkMode_CFD" : L"Explorer", nullptr );
+            ::InvalidateRect( aHwnd, nullptr, TRUE );
+        }
+        markApplied();
+    }
+    else if( ::_wcsicmp( cls, L"ComboLBox" ) == 0 )
+    {
+        allow( isDark );
+        ::SetWindowTheme( aHwnd, isDark ? L"DarkMode_Explorer" : L"Explorer", nullptr );
         ::InvalidateRect( aHwnd, nullptr, TRUE );
         markApplied();
     }
@@ -485,7 +485,8 @@ void SyncSingleHwndTheme( HWND aHwnd, const LIXTEEN_UI_PALETTE& aPal )
                 ::SendMessageW( aHwnd, EM_SETPARAFORMAT, 0, reinterpret_cast<LPARAM>( &pf ) );
             }
         }
-        ::RedrawWindow( aHwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE );
+        if( ::IsWindowVisible( aHwnd ) )
+            ::RedrawWindow( aHwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE );
         markApplied();
     }
     else if( ::_wcsicmp( cls, L"Button" ) == 0 )
@@ -756,8 +757,21 @@ public:
             {
                 if( wxWindow* win = wxDynamicCast( aEvent.GetEventObject(), wxWindow ) )
                 {
-                    // Skip static labels & already-exempt custom controls before queuing
-                    if( wxDynamicCast( win, wxStaticText ) == nullptr &&
+                    // Only queue controls dynamically created inside an ALREADY-VISIBLE top-level
+                    // window! Note that wxDialog::Show(true) sets top->m_isShown = true BEFORE
+                    // InitDialog()/TransferDataToWindow() runs, while ::IsWindowVisible(topHwnd)
+                    // is still FALSE — and LixteenCustomStyledDialog manages its own lazy page
+                    // theming synchronously. Checking ::IsWindowVisible avoids hundreds of
+                    // wxWeakRef + wxEVT_DESTROY allocations and redundant CallAfter passes!
+                    wxWindow* top = win;
+                    while( top->GetParent() && !top->IsTopLevel() )
+                        top = top->GetParent();
+                    const HWND topHwnd = top ? reinterpret_cast<HWND>( top->GetHandle() ) : nullptr;
+                    const wxString topName = top ? top->GetName() : wxString();
+                    if( top && topHwnd && ::IsWindowVisible( topHwnd ) &&
+                        topName != wxS( "LixteenCustomStyledDialog" ) &&
+                        topName != wxS( "LixteenSkipTheme" ) &&
+                        wxDynamicCast( win, wxStaticText ) == nullptr &&
                         !ShouldSkipWindowForTheme( win ) )
                     {
                         const wxString name = win->GetName();
@@ -780,6 +794,23 @@ public:
             return Event_Skip;
         }
 #endif
+
+        if( evtType == wxEVT_ACTIVATE )
+        {
+            if( wxTopLevelWindow* tlw = wxDynamicCast( aEvent.GetEventObject(), wxTopLevelWindow ) )
+            {
+                const wxString name = tlw->GetName();
+                if( name != wxS( "LixteenSkipTheme" ) && name != wxS( "LixteenPopupMenu" ) )
+                {
+                    if( auto* actEvt = dynamic_cast<wxActivateEvent*>( &aEvent );
+                        actEvt && !actEvt->GetActive() )
+                    {
+                        LixteenDismissAllFloatingOverlays();
+                    }
+                }
+            }
+            return Event_Skip;
+        }
 
         if( evtType != wxEVT_INIT_DIALOG && evtType != wxEVT_SHOW )
         {
@@ -1166,8 +1197,8 @@ void LixteenApplyRecursiveDialogTheme( wxWindow* aDialogOrPage, bool aIsTopDialo
     const INT_PTR     dlgModeTag =
         static_cast<INT_PTR>( static_cast<int>( pal.mode ) + 1 ) |
         ( static_cast<INT_PTR>( aDialogOrPage->GetChildren().GetCount() & 0xFFFF ) << 4 );
-    HWND              dlgHwnd = aIsTopDialog ? static_cast<HWND>( aDialogOrPage->GetHWND() ) : nullptr;
-    if( aIsTopDialog && dlgHwnd && s_dlgInitAtom != 0 &&
+    HWND              dlgHwnd = static_cast<HWND>( aDialogOrPage->GetHWND() );
+    if( dlgHwnd && s_dlgInitAtom != 0 &&
         reinterpret_cast<INT_PTR>( ::GetPropW( dlgHwnd, MAKEINTATOM( s_dlgInitAtom ) ) ) == dlgModeTag )
     {
         return;
@@ -1379,7 +1410,7 @@ void LixteenApplyRecursiveDialogTheme( wxWindow* aDialogOrPage, bool aIsTopDialo
 
     LixteenSyncMswControlSubtree( aDialogOrPage );
 #ifdef __WXMSW__
-    if( aIsTopDialog && dlgHwnd && s_dlgInitAtom != 0 )
+    if( dlgHwnd && s_dlgInitAtom != 0 )
     {
         ::SetPropW( dlgHwnd, MAKEINTATOM( s_dlgInitAtom ), reinterpret_cast<HANDLE>( dlgModeTag ) );
     }

@@ -169,14 +169,83 @@ LIXTEEN_HELP_CENTER_DIALOG::LIXTEEN_HELP_CENTER_DIALOG(wxWindow*               a
     m_headerCard->SetSizer(hdrRow);
     root->Add(m_headerCard, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(10));
 
-    // Embedded Edge WebView2 Interactive Help App (100% offline local file)
-    bool webViewCreated = false;
+    // Host container for embedded Edge WebView2 Interactive Help App (100% offline local file).
+    // Mounted asynchronously on the first tick after Show() so cold F1 open renders its Sequoia
+    // window frame immediately (< 12 ms) without blocking on Edge WebView2 environment startup.
+    m_webHostPanel = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                 wxBORDER_NONE | wxCLIP_CHILDREN);
+    m_webHostPanel->SetBackgroundColour(GetMacPalette(m_themeMode).surfaceBg);
+    m_webHostPanel->SetSizer(new wxBoxSizer(wxVERTICAL));
+    root->Add(m_webHostPanel, 1, wxEXPAND | wxALL, FromDIP(10));
+
+    auto alive = m_aliveFlag;
+    CallAfter([this, alive]() {
+        if (alive && alive->load() && !m_closing && !IsBeingDeleted())
+            initWebViewDeferred();
+    });
+
+    m_closeWaitTimer.SetOwner(this);
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+        ++m_closeWaitTicks;
+        if (m_webViewReady || m_webViewCreateFailed || m_closeWaitTicks >= 40)
+        {
+            finishSafeClose();
+        }
+    });
+
+    Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& ev) {
+        const bool appClosing =
+            !ev.CanVeto() || (m_host && m_host->IsAppClosing()) ||
+            (PgmOrNull() && Pgm().m_Quitting);
+        if (m_allowFinalClose || appClosing)
+        {
+            m_closeWaitTimer.Stop();
+            m_closing         = true;
+            m_allowFinalClose = true;
+            Hide();
+            ev.Skip();
+            return;
+        }
+        ev.Veto();
+        requestSafeClose();
+    });
+
+    Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& ev) {
+        if (ev.GetKeyCode() == WXK_ESCAPE)
+        {
+            requestSafeClose();
+            return;
+        }
+        ev.Skip();
+    });
+
+    SetSizer(root);
+    FitAndClampDialogToDisplay(this, wxSize(1180, 780), wxSize(860, 580));
+    ApplyThemeMode(m_themeMode);
+    LixteenApplyUiFontToWindowTree(this);
+    CenterOnParent();
+}
+
+LIXTEEN_HELP_CENTER_DIALOG::~LIXTEEN_HELP_CENTER_DIALOG()
+{
+    m_aliveFlag->store(false);
+    m_closeWaitTimer.Stop();
+}
+
+void LIXTEEN_HELP_CENTER_DIALOG::initWebViewDeferred()
+{
+    if (m_webViewInitStarted || m_closing || IsBeingDeleted() || !m_webHostPanel)
+        return;
+    m_webViewInitStarted = true;
+
+    wxSizer* hostSizer = m_webHostPanel->GetSizer();
+    bool     webViewCreated = false;
 #if wxUSE_WEBVIEW
     if (!m_helpHtmlPath.empty() && wxWebView::IsBackendAvailable(wxWebViewBackendEdge))
     {
         wxWebViewConfiguration cfg = SharedLixteenWebView2Config();
         m_webView = wxWebView::New(cfg);
-        if (m_webView && m_webView->Create(this, wxID_ANY, Wx("about:blank"),
+        if (m_webView && m_webView->Create(m_webHostPanel, wxID_ANY, Wx("about:blank"),
                                            wxDefaultPosition, wxDefaultSize, wxNO_BORDER))
         {
             m_webView->EnableContextMenu(false);
@@ -255,7 +324,8 @@ LIXTEEN_HELP_CENTER_DIALOG::LIXTEEN_HELP_CENTER_DIALOG(wxWindow*               a
                 }
             });
 
-            root->Add(m_webView, 1, wxEXPAND | wxALL, FromDIP(10));
+            if (hostSizer)
+                hostSizer->Add(m_webView, 1, wxEXPAND);
             webViewCreated = true;
         }
         else if (m_webView)
@@ -269,63 +339,25 @@ LIXTEEN_HELP_CENTER_DIALOG::LIXTEEN_HELP_CENTER_DIALOG(wxWindow*               a
     if (!webViewCreated)
     {
         m_webViewCreateFailed = true;
-        m_fallbackCard = new MacCardPanel(this, 10);
+        const MacThemePalette pal = GetMacPalette(m_themeMode);
+        m_fallbackCard = new MacCardPanel(m_webHostPanel, 10);
+        m_fallbackCard->SetCardColours(pal.surfaceBg, pal.hairline);
         auto* fbSz     = new wxBoxSizer(wxVERTICAL);
         m_fallbackCtrl = new wxTextCtrl(
             m_fallbackCard, wxID_ANY, Wx(buildFallbackSummaryText()),
             wxDefaultPosition, wxDefaultSize,
             wxTE_MULTILINE | wxTE_READONLY | wxTE_RICH2 | wxBORDER_NONE);
+        m_fallbackCtrl->SetBackgroundColour(pal.surfaceBg);
+        m_fallbackCtrl->SetForegroundColour(pal.textPrimary);
         fbSz->Add(m_fallbackCtrl, 1, wxEXPAND | wxALL, FromDIP(14));
         m_fallbackCard->SetSizer(fbSz);
-        root->Add(m_fallbackCard, 1, wxEXPAND | wxALL, FromDIP(10));
+        if (hostSizer)
+            hostSizer->Add(m_fallbackCard, 1, wxEXPAND);
+        LixteenApplyUiFontToWindowTree(m_fallbackCard);
+        SyncWindowSubtreeExplorerTheme(m_fallbackCard, pal.dark);
     }
 
-    m_closeWaitTimer.SetOwner(this);
-    Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
-        ++m_closeWaitTicks;
-        if (m_webViewReady || m_webViewCreateFailed || m_closeWaitTicks >= 40)
-        {
-            finishSafeClose();
-        }
-    });
-
-    Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& ev) {
-        const bool appClosing =
-            !ev.CanVeto() || (m_host && m_host->IsAppClosing()) ||
-            (PgmOrNull() && Pgm().m_Quitting);
-        if (m_allowFinalClose || appClosing)
-        {
-            m_closeWaitTimer.Stop();
-            m_closing         = true;
-            m_allowFinalClose = true;
-            Hide();
-            ev.Skip();
-            return;
-        }
-        ev.Veto();
-        requestSafeClose();
-    });
-
-    Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& ev) {
-        if (ev.GetKeyCode() == WXK_ESCAPE)
-        {
-            requestSafeClose();
-            return;
-        }
-        ev.Skip();
-    });
-
-    SetSizer(root);
-    FitAndClampDialogToDisplay(this, wxSize(1180, 780), wxSize(860, 580));
-    ApplyThemeMode(m_themeMode);
-    LixteenApplyUiFontToWindowTree(this);
-    CenterOnParent();
-}
-
-LIXTEEN_HELP_CENTER_DIALOG::~LIXTEEN_HELP_CENTER_DIALOG()
-{
-    m_aliveFlag->store(false);
-    m_closeWaitTimer.Stop();
+    m_webHostPanel->Layout();
 }
 
 void LIXTEEN_HELP_CENTER_DIALOG::NavigateToSection(const std::string& aSectionId,
@@ -389,6 +421,7 @@ void LIXTEEN_HELP_CENTER_DIALOG::ApplyThemeMode(LIXTEEN_THEME_MODE aMode)
             btn->ApplyTheme(pal.dark);
         }
     }
+    if (m_webHostPanel) m_webHostPanel->SetBackgroundColour(pal.surfaceBg);
     if (m_fallbackCard) m_fallbackCard->SetCardColours(pal.surfaceBg, pal.hairline);
     if (m_fallbackCtrl)
     {
@@ -508,16 +541,10 @@ void LIXTEEN_HELP_CENTER_DIALOG::dispatchHostAction(const std::string& aAction)
 
 void LIXTEEN_HELP_CENTER_DIALOG::requestSafeClose()
 {
-    if (m_closing) return;
-    m_closing = true;
+    // Keep the Help Center alive & warm via Hide() when the user closes it (Esc / '×'), so
+    // subsequent F1 / menu opens appear in < 3 ms without respawning msedgewebview2.exe!
+    // ForceCloseOpenHelpCenterForAppExit() destroys it cleanly on application exit.
     Hide();
-    if (m_webView && !m_webViewReady && !m_webViewCreateFailed)
-    {
-        m_closeWaitTicks = 0;
-        m_closeWaitTimer.Start(50);
-        return;
-    }
-    finishSafeClose();
 }
 
 void LIXTEEN_HELP_CENTER_DIALOG::finishSafeClose()

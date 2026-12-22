@@ -52,6 +52,7 @@
 #include <string_utils.h>               // for UIDouble2Str()
 #include <lixteen_impedance_bridge.h>
 #include <lixteen_theme_bridge.h>
+#include <lixteen_ui_fonts.h>
 #include <project.h>
 #include <project/project_file.h>
 #include <settings/common_settings.h>
@@ -95,7 +96,7 @@ class JlcStackupCardPanel : public wxPanel
 public:
     JlcStackupCardPanel( wxWindow* aParent ) :
             wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
-                     wxTAB_TRAVERSAL | wxBORDER_NONE | wxFULL_REPAINT_ON_RESIZE,
+                     wxTAB_TRAVERSAL | wxBORDER_NONE | wxFULL_REPAINT_ON_RESIZE | wxCLIP_CHILDREN,
                      wxS( "LixteenMacCard" ) )
     {
         SetBackgroundStyle( wxBG_STYLE_PAINT );
@@ -138,7 +139,7 @@ class JlcSpecStripPanel : public wxPanel
 public:
     JlcSpecStripPanel( wxWindow* aParent ) :
             wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
-                     wxTAB_TRAVERSAL | wxBORDER_NONE | wxFULL_REPAINT_ON_RESIZE,
+                     wxTAB_TRAVERSAL | wxBORDER_NONE | wxFULL_REPAINT_ON_RESIZE | wxCLIP_CHILDREN,
                      wxS( "LixteenSkipTheme" ) )
     {
         SetBackgroundStyle( wxBG_STYLE_PAINT );
@@ -306,9 +307,32 @@ PANEL_SETUP_BOARD_STACKUP::PANEL_SETUP_BOARD_STACKUP( wxWindow* aParentWindow,
     m_panelFinish = aPanelFinish;
     m_brdSettings = &m_board->GetDesignSettings();
 
+    const wxFont ctrlFont = LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CONTROL );
+    SetFont( ctrlFont );
+    SetWindowStyleFlag( GetWindowStyleFlag() | wxCLIP_CHILDREN );
+    if( m_panel1 )
+    {
+        m_panel1->SetFont( ctrlFont );
+        m_panel1->SetWindowStyleFlag( m_panel1->GetWindowStyleFlag() | wxCLIP_CHILDREN );
+    }
+    if( m_scGridWin )
+    {
+        // Pre-seed Resource Han Rounded CN on m_scGridWin BEFORE building any layer rows so all
+        // 340+ child HWNDs (especially 17 owner-drawn wxBitmapComboBoxes × 13 slots) inherit the
+        // exact target font at Win32 CreateWindowExW time — zero post-hoc WM_SETFONT slot rebuilds!
+        m_scGridWin->SetFont( ctrlFont );
+        m_scGridWin->SetWindowStyleFlag( m_scGridWin->GetWindowStyleFlag() | wxCLIP_CHILDREN );
+        // m_fgGridSizer has 9 fixed-width columns and 0 growable cols/rows: its cell coordinates
+        // depend only on layer data/units/DPI, NOT on m_scGridWin's viewport size! Disabling
+        // auto-layout prevents WM_SIZE from calling GetBestSize + SetWindowPos across 340+ child
+        // HWNDs on every single pixel of dialog resize while wxScrollHelper still adjusts scrollbars.
+        m_scGridWin->SetAutoLayout( false );
+    }
+
     m_panel1->SetBorders( false, false, true, true );
 
-    m_panelLayers->SetPhysicalStackupPanel( this );
+    if( m_panelLayers )
+        m_panelLayers->SetPhysicalStackupPanel( this );
 
     m_enabledLayers = m_board->GetEnabledLayers() & BOARD_STACKUP::StackupAllowedBrdLayers();
 
@@ -347,6 +371,8 @@ PANEL_SETUP_BOARD_STACKUP::PANEL_SETUP_BOARD_STACKUP( wxWindow* aParentWindow,
 
     // Clarify native table labels into plain Chinese
     m_lblCopperLayers->SetLabel( _( "铜层数：" ) );
+    if( m_choiceCopperLayers )
+        m_choiceCopperLayers->SetMinSize( wxSize( FromDIP( 84 ), FromDIP( 28 ) ) );
     m_impedanceControlled->SetLabel( _( "需要受控阻抗制造" ) );
     m_buttonAddDielectricLayer->SetLabel( _( "新增介质层" ) );
     m_buttonRemoveDielectricLayer->SetLabel( _( "删除介质层" ) );
@@ -375,14 +401,31 @@ PANEL_SETUP_BOARD_STACKUP::PANEL_SETUP_BOARD_STACKUP( wxWindow* aParentWindow,
 
     {
         wxWindowUpdateLocker buildLock( this );
+        // Hide m_scGridWin while batch-creating 200+ row HWNDs to avoid Win32 O(N^2) visible
+        // sibling clip-region updates and UIAutomation EVENT_OBJECT_SHOW notifications!
+        if( m_scGridWin )
+            m_scGridWin->Hide();
         buildLayerStackPanel( true );
         synchronizeWithBoard( true );
         computeBoardThickness();
         buildJlcpcbGuidedCard();
+        if( m_scGridWin )
+        {
+            m_scGridWin->Layout();
+            m_scGridWin->FitInside();
+            m_scGridWin->Show();
+        }
     }
     notifyLiveStackupChanged();
 
     m_frame->Bind( EDA_EVT_UNITS_CHANGED, &PANEL_SETUP_BOARD_STACKUP::onUnitsChanged, this );
+}
+
+void PANEL_SETUP_BOARD_STACKUP::SetLayersPanel( PANEL_SETUP_LAYERS* aPanelLayers )
+{
+    m_panelLayers = aPanelLayers;
+    if( m_panelLayers )
+        m_panelLayers->SetPhysicalStackupPanel( this );
 }
 
 
@@ -421,6 +464,11 @@ void PANEL_SETUP_BOARD_STACKUP::onUnitsChanged( wxCommandEvent& event )
 
     m_lastUnits = newUnits;
     updateJlcpcbSummaryLabel();
+    if( m_scGridWin )
+    {
+        m_scGridWin->Layout();
+        m_scGridWin->FitInside();
+    }
 
     event.Skip();
 }
@@ -692,7 +740,8 @@ void PANEL_SETUP_BOARD_STACKUP::onExportToClipboard( wxCommandEvent& event )
     if( !transferDataFromUIToStackup() )
         return;
 
-    m_panelFinish->TransferDataFromWindow( m_stackup );
+    if( m_panelFinish )
+        m_panelFinish->TransferDataFromWindow( m_stackup );
 
     // Build a ASCII representation of stackup and copy it in the clipboard
     wxString report = BuildStackupReport( m_stackup, m_frame->GetUserUnits() );
@@ -1006,9 +1055,9 @@ void PANEL_SETUP_BOARD_STACKUP::showOnlyActiveLayers()
     // Calculate copper layer count from m_enabledLayers, and *do not use* brd_stackup
     // for that, because it is not necessary up to date
     // (for instance after modifying the layer count from the panel layers in dialog)
-    LSET copperMask = m_enabledLayers & ( LSET::ExternalCuMask() | LSET::InternalCuMask() );
-    int copperLayersCount = copperMask.count();
-    int  pos = 0;
+    LSET copperMask        = m_enabledLayers & ( LSET::ExternalCuMask() | LSET::InternalCuMask() );
+    int  copperLayersCount = copperMask.count();
+    int  sizerPos          = 9; // Account for 9 header cells at index 0..8
 
     for( BOARD_STACKUP_ROW_UI_ITEM& ui_row_item: m_rowUiItemsList )
     {
@@ -1025,41 +1074,34 @@ void PANEL_SETUP_BOARD_STACKUP::showOnlyActiveLayers()
 
         ui_row_item.m_isEnabled = show_item;
 
-        if( show_item )
-        {
-            // pre-increment (ie: before calling lazyBuildRowUI) to account for header row
-            pos += 9;
-        }
-
         if( show_item && !ui_row_item.m_Icon )
-            lazyBuildRowUI( ui_row_item, pos );
+            lazyBuildRowUI( ui_row_item, sizerPos );
 
         if( ui_row_item.m_Icon )
         {
-            // Show or not items of this row:
-            ui_row_item.m_Icon->Show( show_item );
-            ui_row_item.m_LayerName->Show( show_item );
-            ui_row_item.m_LayerTypeCtrl->Show( show_item );
-            ui_row_item.m_MaterialCtrl->Show( show_item );
+            for( int col = 0; col < 9; ++col )
+                m_fgGridSizer->Show( static_cast<size_t>( sizerPos + col ), show_item );
 
             if( ui_row_item.m_MaterialButt )
                 ui_row_item.m_MaterialButt->Show( show_item );
 
-            ui_row_item.m_ThicknessCtrl->Show( show_item );
-            ui_row_item.m_ThicknessLockCtrl->Show( show_item );
-            ui_row_item.m_ColorCtrl->Show( show_item );
-            ui_row_item.m_EpsilonCtrl->Show( show_item );
-            ui_row_item.m_LossTgCtrl->Show( show_item );
+            sizerPos += 9;
         }
+    }
+
+    if( m_scGridWin )
+    {
+        m_scGridWin->Layout();
+        m_scGridWin->FitInside();
     }
 }
 
 
 wxControl* PANEL_SETUP_BOARD_STACKUP::addSpacer( int aPos )
 {
-    wxStaticText* emptyText = new wxStaticText( m_scGridWin, wxID_ANY, wxEmptyString );
-    m_fgGridSizer->Insert( aPos, emptyText, 0, wxALIGN_CENTER_VERTICAL );
-    return emptyText;
+    // Zero-HWND lightweight sizer spacer (eliminates 86 dummy Win32 STATIC HWNDs on 14L boards!)
+    m_fgGridSizer->Insert( aPos, 0, 0 );
+    return nullptr;
 }
 
 
@@ -1335,6 +1377,7 @@ void PANEL_SETUP_BOARD_STACKUP::rebuildLayerStackPanel( bool aRelinkItems )
     updateIconColor();
 
     m_scGridWin->Layout();
+    m_scGridWin->FitInside();
     m_scGridWin->Show();
 }
 
@@ -1639,7 +1682,7 @@ void PANEL_SETUP_BOARD_STACKUP::ImportSettingsFrom( BOARD* aBoard )
 void PANEL_SETUP_BOARD_STACKUP::OnLayersOptionsChanged( const LSET& aNewLayerSet )
 {
     // Can be called spuriously from events before the layers page is even created
-    if( !m_panelLayers->IsInitialized() )
+    if( !m_panelLayers || !m_panelLayers->IsInitialized() )
         return;
 
     // First, verify the list of layers currently in stackup:
@@ -1953,41 +1996,34 @@ wxBitmapComboBox* PANEL_SETUP_BOARD_STACKUP::createColorBox( BOARD_STACKUP_ITEM*
     }
 
     const bool hasCustomHex = aStackupItem && aStackupItem->GetColor().StartsWith( wxT( "#" ) );
-    for( size_t ii = 0; ii < stdCount; ii++ )
     {
-        if( hasCustomHex && IsCustomColorIdx( itemType, ii ) )
+        wxWindowUpdateLocker comboLock( combo );
+        for( size_t ii = 0; ii < stdCount; ii++ )
         {
-            wxString label      = aStackupItem->GetColor();
-            COLOR4D  curr_color = COLOR4D( label );
-            wxBitmap layerbmp( m_colorSwatchesSize.x, m_colorSwatchesSize.y );
-            LAYER_PRESENTATION::DrawColorSwatch( layerbmp, COLOR4D( 0, 0, 0, 0 ), curr_color );
-            combo->Append( label, layerbmp );
+            if( hasCustomHex && IsCustomColorIdx( itemType, ii ) )
+            {
+                wxString label      = aStackupItem->GetColor();
+                COLOR4D  curr_color = COLOR4D( label );
+                wxBitmap layerbmp( m_colorSwatchesSize.x, m_colorSwatchesSize.y );
+                LAYER_PRESENTATION::DrawColorSwatch( layerbmp, COLOR4D( 0, 0, 0, 0 ), curr_color );
+                combo->Append( label, layerbmp );
+            }
+            else
+            {
+                combo->Append( cached.labels[ii], cached.bitmaps[ii] );
+            }
         }
-        else
-        {
-            combo->Append( cached.labels[ii], cached.bitmaps[ii] );
-        }
     }
 
-    if( !cached.bestSz.IsFullySpecified() || hasCustomHex )
+    if( !cached.bestSz.IsFullySpecified() )
     {
-        int sel = combo->GetSelection();
-        combo->SetSelection( combo->GetCount() - 1 );
-
-        combo->SetMinSize( wxSize( -1, -1 ) );
-        wxSize bestSize = combo->GetBestSize();
-        bestSize.x = bestSize.x + m_colorSwatchesSize.x;
-
-        if( !hasCustomHex )
-            cached.bestSz = bestSize;
-
-        combo->SetMinSize( bestSize );
-        combo->SetSelection( sel );
+        int maxTxtW = 0;
+        for( const wxString& lbl : cached.labels )
+            maxTxtW = std::max( maxTxtW, combo->GetTextExtent( lbl ).x );
+        cached.bestSz = wxSize( std::max( FromDIP( 118 ), maxTxtW + m_colorSwatchesSize.x + FromDIP( 36 ) ),
+                                FromDIP( 26 ) );
     }
-    else
-    {
-        combo->SetMinSize( cached.bestSz );
-    }
+    combo->SetMinSize( cached.bestSz );
 
     // add the wxBitmapComboBox to wxControl list, to be able to disconnect the event
     // on exit
@@ -2467,6 +2503,11 @@ void PANEL_SETUP_BOARD_STACKUP::buildJlcpcbGuidedCard()
     m_jlcCard->Bind( wxEVT_DPI_CHANGED, [this]( wxDPIChangedEvent& aEvt )
     {
         resizeJlcpcbControlsForDpi();
+        if( m_scGridWin )
+        {
+            m_scGridWin->Layout();
+            m_scGridWin->FitInside();
+        }
         aEvt.Skip();
     } );
 

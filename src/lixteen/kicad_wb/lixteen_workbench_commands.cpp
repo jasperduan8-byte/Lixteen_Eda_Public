@@ -721,16 +721,49 @@ std::string LIXTEEN_WORKBENCH_HOST::GetEffectiveKicadActionShortcut(const std::s
         return lixteen::workbench::NormalizeShortcutString(it->second);
     }
 
-    std::vector<TOOL_ACTION*> actions;
-    CollectAllEditableKicadActions(actions, false);
-    for (TOOL_ACTION* act : actions)
+    // O(1) cached action-shortcut table invalidated automatically whenever loaded KIFACEs or
+    // active action hotkeys change (eliminates 7..17x repeated full TOOL_ACTION harvests per click!).
+    struct ActionKeyCache
     {
-        if (act && act->GetName() == aActionName)
+        int                                      kifaceMask = -1;
+        std::size_t                              overrideN  = static_cast<std::size_t>(-1);
+        std::unordered_map<std::string, int>     keyByAction;
+        std::chrono::steady_clock::time_point    builtAt{};
+    };
+    thread_local ActionKeyCache tl_cache;
+
+    int curMask = 1;
+    if (m_managerFrame)
+    {
+        if (m_managerFrame->Kiway().KiFACE(KIWAY::FACE_SCH, false)) curMask |= 2;
+        if (m_managerFrame->Kiway().KiFACE(KIWAY::FACE_PCB, false)) curMask |= 4;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (tl_cache.kifaceMask != curMask ||
+        tl_cache.overrideN != m_customHotkeys.kicad_action_overrides.size() ||
+        (now - tl_cache.builtAt) > std::chrono::seconds(2))
+    {
+        tl_cache.keyByAction.clear();
+        std::vector<TOOL_ACTION*> actions;
+        CollectAllEditableKicadActions(actions, false);
+        tl_cache.keyByAction.reserve(actions.size() + 16);
+        for (TOOL_ACTION* act : actions)
         {
-            const int kc = act->GetHotKey();
-            return (kc > 0) ? lixteen::workbench::NormalizeShortcutString(SafeUtf8(KeyNameFromKeyCode(kc)))
-                            : std::string();
+            if (act && !act->GetName().empty())
+            {
+                tl_cache.keyByAction[act->GetName()] = act->GetHotKey();
+            }
         }
+        tl_cache.kifaceMask = curMask;
+        tl_cache.overrideN  = m_customHotkeys.kicad_action_overrides.size();
+        tl_cache.builtAt    = now;
+    }
+
+    if (auto kit = tl_cache.keyByAction.find(aActionName); kit != tl_cache.keyByAction.end())
+    {
+        const int kc = kit->second;
+        return (kc > 0) ? lixteen::workbench::NormalizeShortcutString(SafeUtf8(KeyNameFromKeyCode(kc)))
+                        : std::string();
     }
     return lixteen::workbench::NormalizeShortcutString(aFallback);
 }

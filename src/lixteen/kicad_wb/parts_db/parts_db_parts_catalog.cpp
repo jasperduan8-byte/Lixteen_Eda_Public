@@ -67,21 +67,13 @@ void LIXTEEN_PARTS_DB_DIALOG::RefreshDatabaseViews()
 {
     m_searchDebounceTimer.Stop();
     m_pendingSearchMask = 0;
-    rebuildFootprintDynamicFacets();
-    rebuildFootprintList();
-    if (m_mode == Mode::Studio || m_symTabPopulated)
-    {
-        m_symTabPopulated = true;
-        rebuildGlobalSymbolList();
-    }
-    if (m_mode == Mode::Studio || m_partsTabPopulated)
-    {
-        m_partsTabPopulated = true;
-        rebuildCategoryTree();
-        rebuildDynamicCategoryFilters();
-        rebuildPartList();
-    }
-    if (m_mode == Mode::Studio) reloadSchematicRows();
+    // Mark inactive tabs dirty so they populate lazily on demand instead of synchronously
+    // rebuilding all 4 tabs (+ schematic IPC query) in a 1.6-second UI-thread stall!
+    m_fpTabPopulated    = false;
+    m_symTabPopulated   = false;
+    m_partsTabPopulated = false;
+    m_schTabPopulated   = false;
+    ensureActiveTabPopulated();
     updateActiveTabLayout();
 }
 

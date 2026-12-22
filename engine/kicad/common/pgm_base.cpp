@@ -939,78 +939,119 @@ void PGM_BASE::PreloadDesignBlockLibraries( KIWAY* aKiway )
     constexpr static int interval = 150;
     constexpr static int timeLimit = 120000;
 
-    if( m_libraryPreloadInProgress.load() )
+    wxCHECK_RET( aKiway, "PreloadDesignBlockLibraries requires a valid KIWAY" );
+
+    bool expected = false;
+    if( !m_libraryPreloadInProgress.compare_exchange_strong( expected, true ) )
         return;
 
-    m_libraryPreloadBackgroundJob =
+    std::lock_guard<std::mutex> preloadLock( m_preloadDesignBlocksMutex );
+    if( m_libraryPreloadReturn.valid() )
+        m_libraryPreloadReturn.wait();
+
+    m_libraryPreloadAbort.store( false );
+
+    std::shared_ptr<BACKGROUND_JOB> bgJob =
             Pgm().GetBackgroundJobMonitor().Create( _( "Loading Design Block Libraries" ) );
+    m_libraryPreloadBackgroundJob = bgJob;
 
     auto preload =
-        [this, aKiway]() -> void
+        [this, aKiway, bgJob]() -> void
         {
             std::shared_ptr<BACKGROUND_JOB_REPORTER> reporter =
-                    m_libraryPreloadBackgroundJob->m_reporter;
+                    bgJob ? bgJob->m_reporter : nullptr;
 
             DESIGN_BLOCK_LIBRARY_ADAPTER* adapter = aKiway->Prj().DesignBlockLibs();
 
-            int elapsed = 0;
-            bool aborted = false;
+            int  elapsed = 0;
+            bool aborted = ( adapter == nullptr ) || m_libraryPreloadAbort.load();
 
-            reporter->Report( _( "Loading Design Block Libraries" ) );
-            adapter->AsyncLoad();
-
-            while( true )
+            if( !aborted && adapter )
             {
-                if( m_libraryPreloadAbort.load() )
+                if( reporter )
+                    reporter->Report( _( "Loading Design Block Libraries" ) );
+                adapter->AsyncLoad();
+
+                while( true )
                 {
-                    m_libraryPreloadAbort.store( false );
-                    aborted = true;
-                    break;
-                }
+                    if( m_libraryPreloadAbort.load() )
+                    {
+                        m_libraryPreloadAbort.store( false );
+                        aborted = true;
+                        break;
+                    }
 
-                std::this_thread::sleep_for( std::chrono::milliseconds( interval ) );
+                    std::this_thread::sleep_for( std::chrono::milliseconds( interval ) );
 
-                if( std::optional<float> loadStatus = adapter->AsyncLoadProgress() )
-                {
-                    float progress = *loadStatus;
-                    reporter->SetCurrentProgress( progress );
+                    if( m_libraryPreloadAbort.load() )
+                    {
+                        m_libraryPreloadAbort.store( false );
+                        aborted = true;
+                        break;
+                    }
 
-                    if( progress >= 1 )
+                    if( std::optional<float> loadStatus = adapter->AsyncLoadProgress() )
+                    {
+                        float progress = *loadStatus;
+                        if( reporter )
+                            reporter->SetCurrentProgress( progress );
+
+                        if( progress >= 1 )
+                            break;
+                    }
+                    else
+                    {
+                        if( reporter )
+                            reporter->SetCurrentProgress( 1 );
+                        break;
+                    }
+
+                    elapsed += interval;
+
+                    if( elapsed > timeLimit )
                         break;
                 }
+
+                // AbortAsyncLoad() sets the adapter's worker abort flag and then blocks,
+                // so workers exit at their next checkpoint. BlockUntilLoaded() alone just
+                // waits for each future to complete naturally, which can hang indefinitely
+                // if a worker is stuck on a stalled network or filesystem operation.
+                if( aborted )
+                    adapter->AbortAsyncLoad();
                 else
-                {
-                    reporter->SetCurrentProgress( 1 );
-                    break;
-                }
-
-                elapsed += interval;
-
-                if( elapsed > timeLimit )
-                    break;
+                    adapter->BlockUntilLoaded();
             }
 
-            // AbortAsyncLoad() sets the adapter's worker abort flag and then blocks,
-            // so workers exit at their next checkpoint. BlockUntilLoaded() alone just
-            // waits for each future to complete naturally, which can hang indefinitely
-            // if a worker is stuck on a stalled network or filesystem operation.
-            if( aborted )
-                adapter->AbortAsyncLoad();
-            else
-                adapter->BlockUntilLoaded();
-
-            Pgm().GetBackgroundJobMonitor().Remove( m_libraryPreloadBackgroundJob );
+            if( bgJob )
+                Pgm().GetBackgroundJobMonitor().Remove( bgJob );
             m_libraryPreloadBackgroundJob.reset();
-            m_libraryPreloadInProgress.store( false );
 
-            std::string payload = "";
-            aKiway->ExpressMail( FRAME_SCH, MAIL_RELOAD_LIB, payload, nullptr, true );
-            aKiway->ExpressMail( FRAME_PCB_EDITOR, MAIL_RELOAD_LIB, payload, nullptr, true );
+            if( !aborted )
+            {
+                std::string payload = "";
+                aKiway->ExpressMail( FRAME_SCH, MAIL_RELOAD_LIB, payload, nullptr, true );
+                aKiway->ExpressMail( FRAME_PCB_EDITOR, MAIL_RELOAD_LIB, payload, nullptr, true );
+            }
+
+            m_libraryPreloadInProgress.store( false );
         };
 
     thread_pool& tp = GetKiCadThreadPool();
-    m_libraryPreloadInProgress.store( true );
     m_libraryPreloadReturn = tp.submit_task( preload );
+}
+
+
+void PGM_BASE::CancelPreloadDesignBlockLibraries( bool aBlock )
+{
+    m_libraryPreloadAbort.store( true );
+
+    if( aBlock )
+    {
+        std::lock_guard<std::mutex> preloadLock( m_preloadDesignBlocksMutex );
+        if( m_libraryPreloadReturn.valid() )
+            m_libraryPreloadReturn.wait();
+        m_libraryPreloadAbort.store( false );
+    }
 }
 
 

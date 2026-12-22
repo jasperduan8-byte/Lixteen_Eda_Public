@@ -927,6 +927,11 @@ public:
     bool NeedsInitialZoomFit() const { return m_lixteenNeedsInitialZoomFit; }
     void ClearNeedsInitialZoomFit() { m_lixteenNeedsInitialZoomFit = false; }
 
+    std::unique_ptr<LIXTEEN_PARKED_DOC_BUNDLE> LixteenParkCurrentDocumentForSwitch() override;
+    bool LixteenRestoreParkedDocument( std::unique_ptr<LIXTEEN_PARKED_DOC_BUNDLE> aBundle,
+                                       const wxString& aTargetViewFile = wxEmptyString ) override;
+    void LixteenEnterEmptyStandby() override;
+
     // Lixteen PCB drawing-sheet / page-fit / titleblock parity helpers
     bool LixteenGetBoardContentBoxMm( double& aMinXMm, double& aMinYMm,
                                       double& aMaxXMm, double& aMaxYMm ) const;

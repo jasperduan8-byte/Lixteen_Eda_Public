@@ -858,7 +858,10 @@ int KICAD_MANAGER_CONTROL::ShowPlayer( const TOOL_EVENT& aEvent )
         return -1;
     }
 
-    if( !player->IsVisible() && ( !player->IsEmbeddedInWorkbench() || !player->HasLoadedProjectDocument() ) )   // A hidden frame might not have the document loaded.
+    const bool needsLoad = player->IsEmbeddedInWorkbench()
+                                   ? !player->HasLoadedProjectDocument()
+                                   : !player->IsVisible();
+    if( needsLoad )   // A hidden or standby frame does not have the active project's document loaded yet.
     {
         wxString filepath;
 

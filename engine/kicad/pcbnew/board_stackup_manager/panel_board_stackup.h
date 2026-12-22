@@ -134,6 +134,8 @@ public:
     lixteen::pcb::StackupSnapshot BuildCurrentStackupSnapshot() const;
     static lixteen::pcb::StackupSnapshot BuildSnapshotFromBoard( const BOARD* aBoard );
     void SetOnStackupChangedCallback( std::function<void()> aCb ) { m_onStackupChangedCb = std::move( aCb ); }
+    void SetLayersPanel( PANEL_SETUP_LAYERS* aPanelLayers );
+    void SetFinishPanel( PANEL_SETUP_BOARD_FINISH* aPanelFinish ) { m_panelFinish = aPanelFinish; }
     void ApplyThemeColors( bool aDark );
     const std::string& GetActiveStackupPresetId() const { return m_activePresetId; }
     bool IsAutoRecalcBoundNetsEnabled() const { return !m_jlcAutoRecalcCb || m_jlcAutoRecalcCb->GetValue(); }

@@ -210,9 +210,9 @@ public:
     {
         SetName( wxS( "LixteenPresetGrid" ) );
         SetBackgroundStyle( wxBG_STYLE_PAINT );
-        const int rows = ( static_cast<int>( m_chips.size() ) + m_cols - 1 ) / m_cols;
-        const int rowH = FromDIP( 23 );
-        const int gapY = FromDIP( 4 );
+        const int rows   = ( static_cast<int>( m_chips.size() ) + m_cols - 1 ) / m_cols;
+        const int rowH   = FromDIP( LixteenScaleUiDip( 26 ) );
+        const int gapY   = FromDIP( 5 );
         const int totalH = rows * rowH + std::max( 0, rows - 1 ) * gapY + FromDIP( 2 );
         SetMinSize( wxSize( 0, totalH ) );
 
@@ -234,12 +234,12 @@ public:
 private:
     wxRect chipRect( int aIndex ) const
     {
-        const wxSize sz   = GetClientSize();
-        const int    gapX = FromDIP( 4 );
-        const int    gapY = FromDIP( 4 );
-        const int    rowH = FromDIP( 23 );
-        const int    col  = aIndex % m_cols;
-        const int    row  = aIndex / m_cols;
+        const wxSize sz     = GetClientSize();
+        const int    gapX   = FromDIP( 5 );
+        const int    gapY   = FromDIP( 5 );
+        const int    rowH   = FromDIP( LixteenScaleUiDip( 26 ) );
+        const int    col    = aIndex % m_cols;
+        const int    row    = aIndex / m_cols;
         const int    availW = std::max( 40, sz.x );
         const int    cellW  = std::max( 24, ( availW - gapX * ( m_cols - 1 ) ) / m_cols );
         const int    x      = col * ( cellW + gapX );
@@ -298,79 +298,120 @@ private:
         wxAutoBufferedPaintDC     dc( this );
         const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
         const wxSize              sz  = GetClientSize();
-        dc.SetBrush( wxBrush( pal.surfaceBg ) );
+        const wxColour            surfaceBg =
+                ( GetParent() && GetParent()->UseBgCol() && GetParent()->GetBackgroundColour().IsOk() )
+                        ? GetParent()->GetBackgroundColour()
+                        : pal.surfaceBg;
+        dc.SetBrush( wxBrush( surfaceBg ) );
         dc.SetPen( *wxTRANSPARENT_PEN );
         dc.DrawRectangle( 0, 0, sz.x, sz.y );
 
-        std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
-        if( !gc )
-            return;
-        gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
+        const wxFont fNorm = LixteenScaleFontForMemoryDC(
+                this, dc, LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BODY_SECONDARY, wxFONTWEIGHT_NORMAL ) );
+        const wxFont fBold = LixteenScaleFontForMemoryDC(
+                this, dc, LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BODY_SECONDARY, wxFONTWEIGHT_SEMIBOLD ) );
 
-        wxFont f = GetFont();
-        f.SetPointSize( std::max( 8, f.GetPointSize() - 1 ) );
-        wxFont fBold = f;
-        fBold.SetWeight( wxFONTWEIGHT_SEMIBOLD );
+        const double rad      = static_cast<double>( FromDIP( 7 ) );
+        const double dotSz    = static_cast<double>( FromDIP( 10 ) );
+        const double innerGap = static_cast<double>( FromDIP( 5 ) );
 
-        const double rad   = FromDIP( 5 );
-        const double dotSz = static_cast<double>( FromDIP( 9 ) );
-
-        for( int i = 0; i < static_cast<int>( m_chips.size() ); ++i )
+        struct LabelDrawItem
         {
-            const wxRect& rc     = chipRect( i );
-            const bool    active = ( i == m_active );
-            const bool    hot    = ( i == m_hover );
+            wxString text;
+            wxFont   font;
+            wxColour color;
+            wxRect   clip;
+            int      x = 0;
+            int      y = 0;
+        };
+        std::vector<LabelDrawItem> labelDraws;
+        labelDraws.reserve( m_chips.size() );
 
-            wxColour bg     = pal.pillSlotBg;
-            wxColour border = pal.hairline;
-            wxColour fg     = pal.textPrimary;
+        {
+            std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+            if( !gc )
+                return;
+            gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
 
-            if( active )
+            for( int i = 0; i < static_cast<int>( m_chips.size() ); ++i )
             {
-                bg     = pal.accentBlueSoftBg;
-                border = pal.accentBlue;
-                fg     = pal.accentBlueSoftFg;
+                const wxRect& rc     = chipRect( i );
+                const bool    active = ( i == m_active );
+                const bool    hot    = ( i == m_hover );
+
+                wxColour bg     = pal.btnCapsuleBg;
+                wxColour border = pal.btnCapsuleBorder;
+                wxColour fg     = pal.textPrimary;
+
+                if( active )
+                {
+                    bg     = pal.accentBlueSoftBg;
+                    border = pal.accentBlue;
+                    fg     = pal.accentBlueSoftFg;
+                }
+                else if( hot )
+                {
+                    bg     = pal.btnHoverBg;
+                    border = pal.accentBlue;
+                }
+
+                gc->SetBrush( gc->CreateBrush( wxBrush( bg ) ) );
+                gc->SetPen( gc->CreatePen( wxGraphicsPenInfo( border, active ? 1.25 : 1.0 ) ) );
+                gc->DrawRoundedRectangle( rc.x + 0.5, rc.y + 0.5,
+                                          std::max( 1.0, rc.width - 1.0 ),
+                                          std::max( 1.0, rc.height - 1.0 ), rad );
+
+                const Chip&   chip = m_chips[i];
+                const wxFont& cf   = active ? fBold : fNorm;
+                dc.SetFont( cf );
+                const int maxTextW = std::max( 12, rc.width - static_cast<int>( std::lround( dotSz + innerGap ) ) - FromDIP( 8 ) );
+                const wxString fitted = wxControl::Ellipsize( chip.label, dc, wxELLIPSIZE_END, maxTextW );
+                int tw = 0, th = 0;
+                dc.GetTextExtent( fitted, &tw, &th );
+
+                const double totalW = dotSz + innerGap + static_cast<double>( tw );
+                const double startX = rc.x + std::max( static_cast<double>( FromDIP( 5 ) ),
+                                                       ( rc.width - totalW ) * 0.5 );
+                const double dotY   = rc.y + ( rc.height - dotSz ) * 0.5;
+
+                if( chip.gradient )
+                {
+                    gc->SetBrush( gc->CreateLinearGradientBrush( startX, dotY, startX, dotY + dotSz,
+                                                                 chip.dotTop, chip.dotBot ) );
+                }
+                else
+                {
+                    gc->SetBrush( gc->CreateBrush( wxBrush( chip.dotTop ) ) );
+                }
+                const wxColour dotRim = pal.dark ? wxColour( 255, 255, 255, 76 ) : wxColour( 0, 0, 0, 52 );
+                gc->SetPen( gc->CreatePen( wxGraphicsPenInfo( dotRim, 1.0 ) ) );
+                gc->DrawEllipse( startX, dotY, dotSz, dotSz );
+
+                wxRect clipRc = rc;
+                clipRc.Deflate( 2, 1 );
+                labelDraws.push_back( {
+                    fitted,
+                    cf,
+                    fg,
+                    clipRc,
+                    static_cast<int>( std::lround( startX + dotSz + innerGap ) ),
+                    rc.y + ( rc.height - th ) / 2,
+                } );
             }
-            else if( hot )
-            {
-                bg     = pal.btnHoverBg;
-                border = pal.accentBlue;
-            }
+        }
 
-            gc->SetBrush( wxBrush( bg ) );
-            gc->SetPen( wxPen( border, active ? 1.25 : 1.0 ) );
-            gc->DrawRoundedRectangle( rc.x + 0.5, rc.y + 0.5,
-                                      std::max( 1.0, rc.width - 1.0 ),
-                                      std::max( 1.0, rc.height - 1.0 ), rad );
-
-            gc->Clip( rc.x + 1.0, rc.y + 1.0, std::max( 1.0, rc.width - 2.0 ),
-                      std::max( 1.0, rc.height - 2.0 ) );
-
-            const Chip& chip = m_chips[i];
-            gc->SetFont( active ? fBold : f, fg );
-            double tw = 0.0, th = 0.0;
-            gc->GetTextExtent( chip.label, &tw, &th );
-
-            const double innerGap = FromDIP( 3 );
-            const double totalW   = dotSz + innerGap + tw;
-            const double startX   = rc.x + std::max( static_cast<double>( FromDIP( 3 ) ),
-                                                     ( rc.width - totalW ) * 0.5 );
-            const double dotY     = rc.y + ( rc.height - dotSz ) * 0.5;
-
-            if( chip.gradient )
-            {
-                gc->SetBrush( gc->CreateLinearGradientBrush( startX, dotY, startX, dotY + dotSz,
-                                                             chip.dotTop, chip.dotBot ) );
-            }
-            else
-            {
-                gc->SetBrush( wxBrush( chip.dotTop ) );
-            }
-            gc->SetPen( wxPen( pal.dark ? wxColour( 255, 255, 255, 75 ) : wxColour( 0, 0, 0, 68 ), 1.0 ) );
-            gc->DrawRoundedRectangle( startX, dotY, dotSz, dotSz, FromDIP( 2 ) );
-
-            gc->DrawText( chip.label, startX + dotSz + innerGap, rc.y + ( rc.height - th ) * 0.5 );
-            gc->ResetClip();
+        // Destroy wxGraphicsContext BEFORE GDI text drawing so ClearType Resource Han Rounded CN
+        // font linking works cleanly without ever falling back to jagged SimSun!
+        dc.SetBackgroundMode( wxBRUSHSTYLE_TRANSPARENT );
+        for( const LabelDrawItem& item : labelDraws )
+        {
+            if( item.clip.width > 0 && item.clip.height > 0 )
+                dc.SetClippingRegion( item.clip );
+            dc.SetFont( item.font );
+            dc.SetTextForeground( item.color );
+            dc.DrawText( item.text, item.x, item.y );
+            if( item.clip.width > 0 && item.clip.height > 0 )
+                dc.DestroyClippingRegion();
         }
     }
 
@@ -649,20 +690,25 @@ void APPEARANCE_CONTROLS_3D::rebuildControls()
 {
     Freeze();
 
+    if( m_panelLayersSizer && m_windowLayers )
+    {
+        if( wxSizerItem* winItem = m_panelLayersSizer->GetItem( m_windowLayers ) )
+            winItem->SetBorder( 0 );
+    }
+
     rebuildLayers();
     m_cbUseBoardStackupColors->SetLabel( wxString::FromUTF8( "使用板厂叠层配色" ) );
     m_cbUseBoardEditorCopperColors->SetLabel( wxString::FromUTF8( "使用 PCB 编辑器铜箔颜色" ) );
+    LixteenSetWindowFontRole( m_cbUseBoardStackupColors, LIXTEEN_FONT_ROLE::BODY_SECONDARY );
+    LixteenSetWindowFontRole( m_cbUseBoardEditorCopperColors, LIXTEEN_FONT_ROLE::BODY_SECONDARY );
+    LixteenSetWindowFontRole( m_presetsLabel, LIXTEEN_FONT_ROLE::BODY_SECONDARY );
+    LixteenSetWindowFontRole( m_viewportsLabel, LIXTEEN_FONT_ROLE::BODY_SECONDARY );
+    LixteenSetWindowFontRole( m_cbLayerPresets, LIXTEEN_FONT_ROLE::CONTROL );
+    LixteenSetWindowFontRole( m_cbViewports, LIXTEEN_FONT_ROLE::CONTROL );
     rebuildLayerPresetsWidget( true );
     rebuildViewportsWidget();
-    LixteenApplyRecursiveDialogTheme( this, true );
-    const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
-    m_layerPanelColour            = pal.surfaceBg;
-    if( m_windowLayers )
-        m_windowLayers->SetBackgroundColour( pal.surfaceBg );
-    if( m_panelLayers )
-        m_panelLayers->SetBackgroundColour( pal.chromeBg );
-    SetBackgroundColour( pal.chromeBg );
-    LixteenSyncMswControlSubtree( this );
+
+    OnDarkModeToggle();
 
     Thaw();
     Refresh();
@@ -680,31 +726,81 @@ void APPEARANCE_CONTROLS_3D::OnLanguageChanged( wxCommandEvent& aEvent )
 void APPEARANCE_CONTROLS_3D::OnDarkModeToggle()
 {
     LixteenApplyRecursiveDialogTheme( this, true );
-    const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
-    m_layerPanelColour            = pal.surfaceBg;
-    if( m_windowLayers )
+    LixteenApplyUiFontToWindowTree( this );
+
+    const LIXTEEN_UI_PALETTE& pal    = LixteenGetActiveUiPalette();
+    const wxFont              secFnt = LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_SEMIBOLD );
+    const wxFont              rowFnt = LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BODY_SECONDARY );
+    m_layerPanelColour               = pal.surfaceBg;
+
+    SetBackgroundColour( pal.surfaceBg );
+    if( m_panelLayers )
+        m_panelLayers->SetBackgroundColour( pal.surfaceBg );
+    if( m_staticline1 )
+        m_staticline1->SetBackgroundColour( pal.hairline );
+
+    auto syncUniformSurface = [&]( auto& aSelf, wxWindow* aParent ) -> void
     {
-        m_windowLayers->SetBackgroundColour( pal.surfaceBg );
-        for( wxWindow* child : m_windowLayers->GetChildren() )
+        if( !aParent )
+            return;
+        for( wxWindow* child : aParent->GetChildren() )
         {
             if( !child )
                 continue;
-            if( child->GetName() == wxS( "LixteenSkipTheme" ) )
-                child->SetBackgroundColour( pal.hairline );
-            else if( child->GetName() == wxS( "LixteenPresetGrid" ) )
-                child->Refresh();
-            else if( auto* swatch = dynamic_cast<COLOR_SWATCH*>( child ) )
-                swatch->OnDarkModeToggle();
-            else if( auto* st = dynamic_cast<wxStaticText*>( child ) )
+            const wxString nm = child->GetName();
+            if( nm == wxS( "LixteenSkipTheme" ) )
             {
-                const bool isSectionHdr = ( st->GetFont().GetWeight() >= wxFONTWEIGHT_SEMIBOLD );
-                st->SetForegroundColour( isSectionHdr ? pal.textSecondary : pal.textPrimary );
+                child->SetBackgroundColour( pal.hairline );
+                continue;
+            }
+            if( nm == wxS( "LixteenPresetGrid" ) )
+            {
+                child->SetBackgroundColour( pal.surfaceBg );
+                child->Refresh( false );
+                continue;
+            }
+            if( auto* swatch = dynamic_cast<COLOR_SWATCH*>( child ) )
+            {
+                swatch->SetBackgroundColour( pal.surfaceBg );
+                swatch->OnDarkModeToggle();
+                continue;
+            }
+            if( auto* st = dynamic_cast<wxStaticText*>( child ) )
+            {
+                st->SetBackgroundColour( pal.surfaceBg );
+                const bool isHdr = ( nm == wxS( "Lixteen3DSectionHdr" ) );
+                st->SetFont( isHdr ? secFnt : rowFnt );
+                st->SetForegroundColour( isHdr ? pal.textSecondary : pal.textPrimary );
+                continue;
+            }
+            if( auto* cb = dynamic_cast<wxCheckBox*>( child ) )
+            {
+                cb->SetBackgroundColour( pal.surfaceBg );
+                cb->SetFont( rowFnt );
+                cb->SetForegroundColour( pal.textPrimary );
+                continue;
+            }
+            if( dynamic_cast<wxChoice*>( child ) == nullptr &&
+                dynamic_cast<wxButton*>( child ) == nullptr &&
+                dynamic_cast<wxTextCtrl*>( child ) == nullptr )
+            {
+                child->SetBackgroundColour( pal.surfaceBg );
+                aSelf( aSelf, child );
             }
         }
-    }
-    if( m_panelLayers )
-        m_panelLayers->SetBackgroundColour( pal.chromeBg );
-    SetBackgroundColour( pal.chromeBg );
+    };
+
+    if( m_windowLayers )
+        m_windowLayers->SetBackgroundColour( pal.surfaceBg );
+    syncUniformSurface( syncUniformSurface, this );
+
+    if( m_presetsLabel )
+        m_presetsLabel->SetForegroundColour( pal.textSecondary );
+    if( m_viewportsLabel )
+        m_viewportsLabel->SetForegroundColour( pal.textSecondary );
+    if( m_txtFlexRmin )
+        m_txtFlexRmin->SetForegroundColour( pal.textSecondary );
+
     LixteenSyncMswControlSubtree( this );
     Refresh();
 }
@@ -1254,15 +1350,18 @@ void APPEARANCE_CONTROLS_3D::openColorQuickMenu( COLOR_SWATCH* aSwatch, int aLay
 
 void APPEARANCE_CONTROLS_3D::rebuildLayers()
 {
-    int swatchWidth = m_windowLayers->ConvertDialogToPixels( wxSize( 8, 0 ) ).x;
+    int swatchWidth    = m_windowLayers->ConvertDialogToPixels( SWATCH_SIZE_SMALL_DU ).x;
+    int visToggleWidth = swatchWidth;
 
     std::bitset<LAYER_3D_END> visibleLayers = m_frame->GetAdapter().GetVisibleLayers();
     std::map<int, COLOR4D>    colors = m_frame->GetAdapter().GetLayerColors();
     std::map<int, COLOR4D>    defaultColors = m_frame->GetAdapter().GetDefaultColors();
     LSET                      enabled = m_frame->GetBoard()->GetEnabledLayers();
 
-    const LIXTEEN_UI_PALETTE& uiPal = LixteenGetActiveUiPalette();
-    m_layerPanelColour              = uiPal.surfaceBg;
+    const LIXTEEN_UI_PALETTE& uiPal  = LixteenGetActiveUiPalette();
+    const wxFont              secFnt = LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_SEMIBOLD );
+    const wxFont              rowFnt = LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BODY_SECONDARY );
+    m_layerPanelColour               = uiPal.surfaceBg;
     m_windowLayers->SetBackgroundColour( uiPal.surfaceBg );
 
     m_layerSettings.clear();
@@ -1288,21 +1387,20 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
             {
                 if( aAddTopLine )
                 {
-                    m_layersOuterSizer->AddSpacer( FromDIP( 6 ) );
+                    m_layersOuterSizer->AddSpacer( FromDIP( 7 ) );
                     wxPanel* rule = new wxPanel( m_windowLayers, wxID_ANY, wxDefaultPosition,
                                                  wxSize( -1, 1 ), wxBORDER_NONE );
                     rule->SetName( wxS( "LixteenSkipTheme" ) );
                     rule->SetBackgroundColour( uiPal.hairline );
-                    m_layersOuterSizer->Add( rule, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP( 8 ) );
+                    m_layersOuterSizer->Add( rule, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP( 10 ) );
                 }
                 wxStaticText* hdr = new wxStaticText( m_windowLayers, wxID_ANY,
                                                       wxString::FromUTF8( aTitleUtf8 ) );
-                wxFont hf = hdr->GetFont();
-                hf.SetPointSize( std::max( 8, hf.GetPointSize() - 1 ) );
-                hf.SetWeight( wxFONTWEIGHT_SEMIBOLD );
-                hdr->SetFont( hf );
+                hdr->SetName( wxS( "Lixteen3DSectionHdr" ) );
+                hdr->SetFont( secFnt );
+                hdr->SetBackgroundColour( uiPal.surfaceBg );
                 hdr->SetForegroundColour( uiPal.textSecondary );
-                m_layersOuterSizer->Add( hdr, 0, wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP( 6 ) );
+                m_layersOuterSizer->Add( hdr, 0, wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP( 8 ) );
             };
 
     appendSectionHeader( "板层与工艺", false );
@@ -1350,6 +1448,7 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
                             } );
 
                     sizer->Add( swatch, 0,  wxALIGN_CENTER_VERTICAL, 0 );
+                    swatchWidth = std::max( swatchWidth, swatch->GetBestSize().x );
                     aSetting->m_Ctl_color = swatch;
 
                     swatch->Bind( COLOR_SWATCH_CHANGED,
@@ -1366,7 +1465,7 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
                     sizer->AddSpacer( swatchWidth  );
                 }
 
-                sizer->AddSpacer( 5 );
+                sizer->AddSpacer( FromDIP( 6 ) );
 
                 wxString     layerName = aSetting->GetLabel();
                 PCB_LAYER_ID boardLayer = Map3DLayerToPCBLayer( layer );
@@ -1375,12 +1474,15 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
                     layerName = m_frame->GetBoard()->GetLayerName( boardLayer );
 
                 wxStaticText* label = new wxStaticText( m_windowLayers, layer, layerName );
+                label->SetFont( rowFnt );
+                label->SetBackgroundColour( uiPal.surfaceBg );
+                label->SetForegroundColour( uiPal.textPrimary );
                 label->Wrap( -1 );
                 label->SetToolTip( aSetting->GetTooltip() );
 
                 if( layer == LAYER_3D_BACKGROUND_TOP || layer == LAYER_3D_BACKGROUND_BOTTOM )
                 {
-                    sizer->AddSpacer( swatchWidth );
+                    sizer->AddSpacer( visToggleWidth );
                     label->SetCursor( wxCursor( wxCURSOR_HAND ) );
                     label->SetToolTip( wxString::FromUTF8( "单击快速选择背景预设或自定义颜色" ) );
                     COLOR_SWATCH* bgSwatch = aSetting->m_Ctl_color;
@@ -1412,14 +1514,15 @@ void APPEARANCE_CONTROLS_3D::rebuildLayers()
                     btn_visible->SetToolTip( tip );
 
                     aSetting->m_Ctl_visibility = btn_visible;
+                    visToggleWidth = std::max( visToggleWidth, btn_visible->GetBestSize().x );
                     sizer->Add( btn_visible, 0, wxALIGN_CENTER_VERTICAL, 0 );
                 }
 
                 sizer->AddSpacer( FromDIP( 6 ) );
                 sizer->Add( label, 0, wxALIGN_CENTER_VERTICAL, 0 );
 
-                m_layersOuterSizer->Add( sizer, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP( 8 ) );
-                m_layersOuterSizer->AddSpacer( FromDIP( 3 ) );
+                m_layersOuterSizer->Add( sizer, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP( 10 ) );
+                m_layersOuterSizer->AddSpacer( FromDIP( 4 ) );
             };
 
     static const char* kSectionTitles[3] = { "元器件模型", "丝印与标注", "视图与背景" };

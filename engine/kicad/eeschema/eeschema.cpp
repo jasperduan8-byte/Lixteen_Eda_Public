@@ -427,6 +427,7 @@ private:
     std::unique_ptr<EESCHEMA_JOBS_HANDLER> m_jobHandler;
     std::shared_ptr<BACKGROUND_JOB>        m_libraryPreloadBackgroundJob;
     std::future<void>                      m_libraryPreloadReturn;
+    std::mutex                             m_libraryPreloadMutex;
     std::atomic_bool                       m_libraryPreloadInProgress;
     std::atomic_bool                       m_libraryPreloadAbort;
 
@@ -499,17 +500,24 @@ void IFACE::PreloadLibraries( KIWAY* aKiway )
     if( !m_libraryPreloadInProgress.compare_exchange_strong( expected, true ) )
         return;
 
+    std::lock_guard<std::mutex> preloadLock( m_libraryPreloadMutex );
+    if( m_libraryPreloadReturn.valid() )
+        m_libraryPreloadReturn.wait();
+
+    m_libraryPreloadAbort.store( false );
+
     Pgm().ClearLibraryLoadMessages();
 
-    m_libraryPreloadBackgroundJob =
+    std::shared_ptr<BACKGROUND_JOB> bgJob =
             Pgm().GetBackgroundJobMonitor().Create( _( "Loading Symbol Libraries" ) );
+    m_libraryPreloadBackgroundJob = bgJob;
 
     auto preload =
-        [this, aKiway]() -> void
+        [this, aKiway, bgJob]() -> void
         {
             BS::this_thread::set_os_thread_priority( BS::os_thread_priority::below_normal );
             std::shared_ptr<BACKGROUND_JOB_REPORTER> reporter =
-                    m_libraryPreloadBackgroundJob->m_reporter;
+                    bgJob ? bgJob->m_reporter : nullptr;
 
             SYMBOL_LIBRARY_ADAPTER* adapter = PROJECT_SCH::SymbolLibAdapter( &aKiway->Prj() );
 
@@ -588,9 +596,9 @@ void IFACE::PreloadLibraries( KIWAY* aKiway )
                 wxLogTrace( traceLibraries, "eeschema PreloadLibraries: aborted, skipping symbol processing" );
             }
 
-            Pgm().GetBackgroundJobMonitor().Remove( m_libraryPreloadBackgroundJob );
+            if( bgJob )
+                Pgm().GetBackgroundJobMonitor().Remove( bgJob );
             m_libraryPreloadBackgroundJob.reset();
-            m_libraryPreloadInProgress.store( false );
 
             // Only send reload notifications if we weren't aborted
             if( !aborted )
@@ -600,6 +608,8 @@ void IFACE::PreloadLibraries( KIWAY* aKiway )
                 aKiway->ExpressMail( FRAME_SCH_SYMBOL_EDITOR, MAIL_RELOAD_LIB, payload, nullptr, true );
                 aKiway->ExpressMail( FRAME_SCH_VIEWER, MAIL_RELOAD_LIB, payload, nullptr, true );
             }
+
+            m_libraryPreloadInProgress.store( false );
         };
 
     std::future<void> preloadFuture = std::async( std::launch::async, preload );
@@ -609,12 +619,14 @@ void IFACE::PreloadLibraries( KIWAY* aKiway )
 
 void IFACE::CancelPreload( bool aBlock )
 {
-    if( m_libraryPreloadInProgress.load() )
-    {
-        m_libraryPreloadAbort.store( true );
+    m_libraryPreloadAbort.store( true );
 
-        if( aBlock )
+    if( aBlock )
+    {
+        std::lock_guard<std::mutex> preloadLock( m_libraryPreloadMutex );
+        if( m_libraryPreloadReturn.valid() )
             m_libraryPreloadReturn.wait();
+        m_libraryPreloadAbort.store( false );
     }
 }
 

@@ -239,13 +239,16 @@ std::filesystem::path FindExecutableOnPathOnly(const wchar_t* exeName)
     return {};
 }
 
-// Resolves an npm cmd-shim (e.g. %APPDATA%\npm\codex.cmd) to the node.exe + JS entry it
-// launches, so the CLI can be started directly via CreateProcess without cmd.exe parsing
-// untrusted prompt text. Returns false when the script is not a recognisable npm shim.
-bool ResolveNpmCmdShim(const std::filesystem::path& shim,
-                       std::filesystem::path&       nodeExe,
-                       std::filesystem::path&       scriptPath)
+// Resolves an npm cmd-shim (e.g. %APPDATA%\npm\codex.cmd) OR an Electron CLI cmd-wrapper
+// (e.g. %LOCALAPPDATA%\Programs\Antigravity\bin\agy.cmd -> Antigravity.exe + cli.js with
+// ELECTRON_RUN_AS_NODE=1) directly to its native executable + JS entry so the CLI can be
+// launched directly via CreateProcessW(CREATE_NO_WINDOW) without spawning cmd.exe.
+bool ResolveNpmOrElectronCmdShim(const std::filesystem::path& shim,
+                                 std::filesystem::path&       runnerExe,
+                                 std::filesystem::path&       scriptPath,
+                                 bool&                        needsElectronRunAsNode)
 {
+    needsElectronRunAsNode = false;
     std::ifstream in(shim, std::ios::binary);
     if (!in)
     {
@@ -255,7 +258,54 @@ bool ResolveNpmCmdShim(const std::filesystem::path& shim,
     in.read(text.data(), static_cast<std::streamsize>(text.size()));
     text.resize(static_cast<std::size_t>(in.gcount()));
 
-    // npm shims reference the entry as "%dp0%\rel\path.js" %*  (or "%~dp0\rel\path.js" %*).
+    // Case A: Electron CLI wrapper (e.g. agy.cmd: "%~dp0..\Antigravity.exe" "%~dp0..\resources\app\out\cli.js" %*)
+    if (text.find("ELECTRON_RUN_AS_NODE=1") != std::string::npos)
+    {
+        const std::string_view pfx = "\"%~dp0";
+        const std::size_t e1 = text.find(pfx);
+        if (e1 != std::string::npos)
+        {
+            const std::size_t e1End = text.find('"', e1 + pfx.size());
+            if (e1End != std::string::npos)
+            {
+                const std::string relExe = text.substr(e1 + pfx.size(), e1End - (e1 + pfx.size()));
+                const std::size_t s1     = text.find(pfx, e1End + 1);
+                if (s1 != std::string::npos)
+                {
+                    const std::size_t s1End = text.find('"', s1 + pfx.size());
+                    if (s1End != std::string::npos)
+                    {
+                        const std::string relJs = text.substr(s1 + pfx.size(), s1End - (s1 + pfx.size()));
+                        std::size_t after = s1End + 1;
+                        while (after < text.size() && (text[after] == ' ' || text[after] == '\t'))
+                            ++after;
+                        if (text.compare(after, 2, "%*") == 0 &&
+                            EndsWithInsensitiveAscii(relExe, ".exe") &&
+                            EndsWithInsensitiveAscii(relJs, ".js") &&
+                            relExe.find('%') == std::string::npos &&
+                            relJs.find('%') == std::string::npos)
+                        {
+                            std::error_code ec;
+                            const auto candExe = std::filesystem::weakly_canonical(
+                                shim.parent_path() / std::filesystem::path(Utf8ToWide(relExe)), ec);
+                            const auto candJs = std::filesystem::weakly_canonical(
+                                shim.parent_path() / std::filesystem::path(Utf8ToWide(relJs)), ec);
+                            if (std::filesystem::is_regular_file(candExe, ec) &&
+                                std::filesystem::is_regular_file(candJs, ec))
+                            {
+                                runnerExe              = candExe;
+                                scriptPath             = candJs;
+                                needsElectronRunAsNode = true;
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Case B: npm shims referencing "%dp0%\rel\path.js" %* (or "%~dp0\rel\path.js" %*).
     for (const std::string_view marker : {std::string_view("\"%dp0%\\"), std::string_view("\"%~dp0\\")})
     {
         std::size_t pos = 0;
@@ -286,13 +336,13 @@ bool ResolveNpmCmdShim(const std::filesystem::path& shim,
                     const std::filesystem::path localNode = shim.parent_path() / L"node.exe";
                     if (std::filesystem::is_regular_file(localNode, ec) && !ec)
                     {
-                        nodeExe = localNode;
+                        runnerExe = localNode;
                     }
                     else
                     {
-                        nodeExe = FindExecutableOnPathOnly(L"node.exe");
+                        runnerExe = FindExecutableOnPathOnly(L"node.exe");
                     }
-                    if (!nodeExe.empty())
+                    if (!runnerExe.empty())
                     {
                         scriptPath = cand;
                         return true;
@@ -806,16 +856,20 @@ ProcessRunOutput RunCliProcessWin32(
             removals.push_back(r);
         }
     }
-    std::vector<wchar_t> envBlock = BuildChildEnvBlock(envOverrides, removals);
 
-    std::wstring appNameW;
-    std::wstring cmdLineW;
-    std::filesystem::path shimNode;
+    std::wstring          appNameW;
+    std::wstring          cmdLineW;
+    std::filesystem::path shimRunner;
     std::filesystem::path shimScript;
-    if (isCmdScript && ResolveNpmCmdShim(exePath, shimNode, shimScript))
+    bool                  shimElectronNode = false;
+    if (isCmdScript && ResolveNpmOrElectronCmdShim(exePath, shimRunner, shimScript, shimElectronNode))
     {
-        // Bypass cmd.exe entirely: prompt text never reaches a shell parser.
-        appNameW = shimNode.wstring();
+        // Bypass cmd.exe entirely: prompt text never reaches a shell parser and zero cmd.exe spawns.
+        if (shimElectronNode)
+        {
+            envOverrides.emplace_back(L"ELECTRON_RUN_AS_NODE", L"1");
+        }
+        appNameW = shimRunner.wstring();
         cmdLineW = QuoteWin32Arg(appNameW) + L" " + QuoteWin32Arg(shimScript.wstring());
         for (const auto& a : args_utf8)
         {
@@ -856,6 +910,8 @@ ProcessRunOutput RunCliProcessWin32(
         }
     }
 
+    std::vector<wchar_t> envBlock = BuildChildEnvBlock(envOverrides, removals);
+
     const std::wstring cwdW = (!working_dir.empty() && std::filesystem::exists(working_dir, ec))
                                   ? working_dir.wstring()
                                   : exePath.parent_path().wstring();
@@ -863,7 +919,9 @@ ProcessRunOutput RunCliProcessWin32(
     if (interactive_console)
     {
         STARTUPINFOW si{};
-        si.cb = sizeof(si);
+        si.cb          = sizeof(si);
+        si.dwFlags     = STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
         PROCESS_INFORMATION pi{};
         if (!CreateProcessW(
                 appNameW.c_str(),
@@ -871,7 +929,7 @@ ProcessRunOutput RunCliProcessWin32(
                 nullptr,
                 nullptr,
                 FALSE,
-                CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_CONSOLE,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
                 envBlock.data(),
                 cwdW.empty() ? nullptr : cwdW.c_str(),
                 &si,

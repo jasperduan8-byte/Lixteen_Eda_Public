@@ -106,7 +106,7 @@ SCH_ITEM::~SCH_ITEM()
 
     SCHEMATIC* sch = Schematic();
 
-    if( sch != nullptr )
+    if( sch != nullptr && sch->ConnectionGraph() != nullptr )
         sch->ConnectionGraph()->RemoveItem( this );
 }
 

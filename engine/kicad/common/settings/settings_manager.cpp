@@ -1131,6 +1131,9 @@ bool SETTINGS_MANAGER::UnloadProject( PROJECT* aProject, bool aSave )
     // invalid when the project list is modified.
     if( wasActiveProject && m_kiway )
     {
+        if( KIFACE* schFace = m_kiway->KiFACE( KIWAY::FACE_SCH, false ) )
+            schFace->CancelPreload( true );
+
         if( KIFACE* pcbFace = m_kiway->KiFACE( KIWAY::FACE_PCB, false ) )
             pcbFace->CancelPreload( true );
     }
@@ -1138,7 +1141,10 @@ bool SETTINGS_MANAGER::UnloadProject( PROJECT* aProject, bool aSave )
     // Abort any async library loads before modifying m_projects_list to prevent race
     // conditions where background threads try to access Prj() while the list is empty.
     if( wasActiveProject && PgmOrNull() )
+    {
+        Pgm().CancelPreloadDesignBlockLibraries( true );
         Pgm().GetLibraryManager().AbortAsyncLoads();
+    }
 
     if( !unloadProjectFile( aProject, aSave ) )
         return false;

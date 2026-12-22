@@ -5,7 +5,10 @@
 #include "lixteen/util/str.h"
 
 #include <wx/dcbuffer.h>
+#include <wx/dcclient.h>
+#include <wx/dcmemory.h>
 #include <wx/graphics.h>
+#include <wx/time.h>
 
 #include <algorithm>
 #include <array>
@@ -34,11 +37,16 @@ PartSymbolPreviewCanvas::PartSymbolPreviewCanvas(wxWindow* aParent, int aHeightD
     : wxPanel(aParent, wxID_ANY, wxDefaultPosition, wxSize(-1, aHeightDip), wxNO_BORDER | wxFULL_REPAINT_ON_RESIZE)
     , m_dark(aDark)
     , m_compact(aCompact)
+    , m_resizeSettleTimer(this)
 {
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     SetMinSize(wxSize(FromDIP(aCompact ? 140 : 220), FromDIP(aHeightDip)));
     Bind(wxEVT_PAINT, &PartSymbolPreviewCanvas::onPaint, this);
     Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+        m_frameCacheDirty = true;
+        Refresh(false);
+    }, m_resizeSettleTimer.GetId());
     Bind(wxEVT_LEFT_DOWN, &PartSymbolPreviewCanvas::onLeftDown, this);
     Bind(wxEVT_LEFT_UP, &PartSymbolPreviewCanvas::onLeftUp, this);
     Bind(wxEVT_MOTION, &PartSymbolPreviewCanvas::onMotion, this);
@@ -47,12 +55,18 @@ PartSymbolPreviewCanvas::PartSymbolPreviewCanvas(wxWindow* aParent, int aHeightD
     Bind(wxEVT_MOUSE_CAPTURE_LOST, &PartSymbolPreviewCanvas::onCaptureLost, this);
 }
 
+void PartSymbolPreviewCanvas::invalidateFrameCache()
+{
+    m_frameCacheDirty = true;
+    Refresh(false);
+}
+
 void PartSymbolPreviewCanvas::ResetView()
 {
     m_zoom = 1.0;
     m_panX = 0.0;
     m_panY = 0.0;
-    Refresh(false);
+    invalidateFrameCache();
 }
 
 void PartSymbolPreviewCanvas::SetHighlightedPinNumber(const std::string& aPinNum)
@@ -60,7 +74,7 @@ void PartSymbolPreviewCanvas::SetHighlightedPinNumber(const std::string& aPinNum
     if (m_highlightPinNum != aPinNum)
     {
         m_highlightPinNum = aPinNum;
-        Refresh(false);
+        invalidateFrameCache();
     }
 }
 
@@ -69,7 +83,7 @@ void PartSymbolPreviewCanvas::SetDnpOverlay(bool aDnp)
     if (m_dnpOverlay != aDnp)
     {
         m_dnpOverlay = aDnp;
-        Refresh(false);
+        invalidateFrameCache();
     }
 }
 
@@ -96,7 +110,7 @@ int PartSymbolPreviewCanvas::SetLiveSymbolGeom(const RealKiCadSymbolGeom& aGeom,
         if (p.unit >= 1) m_maxUnits = std::max(m_maxUnits, p.unit);
     }
     if (m_activeUnit > m_maxUnits) m_activeUnit = 1;
-    Refresh(false);
+    invalidateFrameCache();
     return m_maxUnits;
 }
 
@@ -137,7 +151,7 @@ void PartSymbolPreviewCanvas::onMotion(wxMouseEvent& aEvt)
         m_panX += pos.x - m_lastDragPos.x;
         m_panY += pos.y - m_lastDragPos.y;
         m_lastDragPos = pos;
-        Refresh(false);
+        invalidateFrameCache();
         return;
     }
     if (m_btnResetRect.Contains(pos)) SetCursor(wxCursor(wxCURSOR_HAND));
@@ -152,7 +166,7 @@ void PartSymbolPreviewCanvas::onMouseWheel(wxMouseEvent& aEvt)
     {
         const double factor = (aEvt.GetWheelRotation() > 0) ? 1.18 : (1.0 / 1.18);
         m_zoom = std::clamp(m_zoom * factor, 0.60, 10.0);
-        Refresh(false);
+        invalidateFrameCache();
         return;
     }
     aEvt.Skip();
@@ -852,7 +866,7 @@ int PartSymbolPreviewCanvas::SetPartSymbol(const library::PartRecord* aPart,
             if (p.unit >= 1) m_maxUnits = std::max(m_maxUnits, p.unit);
         if (m_activeUnit > m_maxUnits) m_activeUnit = 1;
     }
-    Refresh(false);
+    invalidateFrameCache();
     return m_maxUnits;
 }
 
@@ -882,8 +896,15 @@ int PartSymbolPreviewCanvas::SetSymbolById(const std::string& aSymbolIdOrName,
 
 void PartSymbolPreviewCanvas::ApplyTheme(bool aDark)
 {
-    m_dark = aDark;
-    Refresh(false);
+    if (m_dark != aDark)
+    {
+        m_dark = aDark;
+        invalidateFrameCache();
+    }
+    else
+    {
+        Refresh(false);
+    }
 }
 
 void PartSymbolPreviewCanvas::paintRealKiCadSymbol(wxGraphicsContext& gc, const wxSize& sz, const wxColour& bg)
@@ -1181,9 +1202,48 @@ void PartSymbolPreviewCanvas::paintRealKiCadSymbol(wxGraphicsContext& gc, const 
 
 void PartSymbolPreviewCanvas::onPaint(wxPaintEvent&)
 {
-    wxAutoBufferedPaintDC dc(this);
-    const wxSize          sz = GetClientSize();
+    wxPaintDC    paintDc(this);
+    const wxSize sz = GetClientSize();
     if (sz.x <= 4 || sz.y <= 4) return;
+
+    if (!m_frameCacheDirty && m_frameCache.IsOk())
+    {
+        const wxSize cachedSz = m_frameCache.GetSize();
+        if (cachedSz == sz)
+        {
+            paintDc.DrawBitmap(m_frameCache, 0, 0, false);
+            return;
+        }
+        if (!m_dragging)
+        {
+            wxMemoryDC srcDc(m_frameCache);
+            paintDc.StretchBlit(0, 0, sz.x, sz.y, &srcDc, 0, 0, cachedSz.x, cachedSz.y);
+            srcDc.SelectObject(wxNullBitmap);
+            m_resizeSettleTimer.StartOnce(40);
+            return;
+        }
+    }
+
+    if (!m_frameCache.IsOk() || m_frameCache.GetSize() != sz)
+        m_frameCache.Create(sz.x, sz.y, 24);
+    if (!m_frameCache.IsOk()) return;
+
+    wxMemoryDC dc(m_frameCache);
+    struct CacheCommitGuard
+    {
+        wxMemoryDC& dc;
+        wxPaintDC&  paintDc;
+        wxBitmap&   bmp;
+        bool&       dirty;
+        long long&  stampMs;
+        ~CacheCommitGuard()
+        {
+            dc.SelectObject(wxNullBitmap);
+            dirty   = false;
+            stampMs = wxGetLocalTimeMillis().GetValue();
+            paintDc.DrawBitmap(bmp, 0, 0, false);
+        }
+    } commitGuard{dc, paintDc, m_frameCache, m_frameCacheDirty, m_lastVectorPaintMs};
 
     const wxColour bg      = m_dark ? wxColour(17, 22, 32) : wxColour(250, 251, 253);
     const wxColour borderC = m_dark ? wxColour(48, 56, 72) : wxColour(210, 218, 230);

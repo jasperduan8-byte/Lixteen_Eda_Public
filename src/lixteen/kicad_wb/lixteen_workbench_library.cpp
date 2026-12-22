@@ -743,14 +743,15 @@ void LIXTEEN_WORKBENCH_HOST::DetachPartsLibraryWindow(const std::string& aInitia
             m_partsStudioDlg->Iconize(false);
         }
         m_partsStudioDlg->ApplyWorkbenchTheme(m_uiPrefs.dark_ui);
-        m_partsStudioDlg->RefreshDatabaseViews();
-        if (aInitialTab == "parts")
+        if (aInitialTab == "params")
+        {
+            // Only Engineering BOM tab needs a live schematic row resync on warm re-show!
+            m_partsStudioDlg->RefreshDatabaseViews();
+            m_partsStudioDlg->SelectMainTab(2);
+        }
+        else if (aInitialTab == "parts")
         {
             m_partsStudioDlg->SelectMainTab(1);
-        }
-        else if (aInitialTab == "params")
-        {
-            m_partsStudioDlg->SelectMainTab(2);
         }
         else if (aInitialTab == "symbols")
         {
@@ -1706,7 +1707,7 @@ bool LIXTEEN_WORKBENCH_HOST::QuerySchematicSymbolPreviewByRefJson(const std::str
     // Never cold-launch the entire Schematic Editor from a passive PCB inspector click!
     // Only query live Eeschema when FRAME_SCH is already open; otherwise let the inspector
     // cleanly fall back to PCB pad nets / cached PartsDB symbol preview.
-    if (!m_managerFrame->Kiway().Player(FRAME_SCH, false))
+    if (!LoadedPlayer(FRAME_SCH))
         return false;
 
     nlohmann::json req = {{"ref", aRef}};
@@ -1727,7 +1728,7 @@ bool LIXTEEN_WORKBENCH_HOST::QueryEditorToolbarStateJson(FRAME_T aFrameType, nlo
     {
         return false;
     }
-    if (!m_managerFrame->Kiway().Player(aFrameType, false))
+    if (!LoadedPlayer(aFrameType))
     {
         return false;
     }
@@ -1772,7 +1773,7 @@ bool LIXTEEN_WORKBENCH_HOST::ApplyActiveInspectorPropJson(KIWAY_PLAYER*         
             if (ft == FRAME_PCB_EDITOR && m_managerFrame->IsProjectActive())
             {
                 const int  prevTab   = m_notebook ? m_notebook->GetSelection() : wxNOT_FOUND;
-                const bool wasClosed = (m_managerFrame->Kiway().Player(FRAME_SCH, false) == nullptr);
+                const bool wasClosed = (LoadedPlayer(FRAME_SCH) == nullptr);
                 bool       schReady  = false;
                 {
                     const ScopedSuppressRecordOpenSheet suppressRec(m_suppressRecordOpenSheetDepth, wasClosed);
@@ -1796,7 +1797,7 @@ bool LIXTEEN_WORKBENCH_HOST::ApplyActiveInspectorPropJson(KIWAY_PLAYER*         
                     OnNotebookPageChanged();
                 }
             }
-            else if (ft == FRAME_SCH && m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+            else if (ft == FRAME_SCH && LoadedPlayer(FRAME_PCB_EDITOR))
             {
                 nlohmann::json syncReq = {
                     {"ref", syncRef},
@@ -2067,7 +2068,7 @@ bool LIXTEEN_WORKBENCH_HOST::RevealAndFocusInspectorForFrame(wxWindow* aFrame, b
 bool LIXTEEN_WORKBENCH_HOST::LocateSchematicComponentByUuidOrRef(const std::string& aUuidOrRef)
 {
     if (!m_managerFrame || !m_managerFrame->IsProjectActive() || aUuidOrRef.empty()) return false;
-    const bool wasSchOpen = (m_managerFrame->Kiway().Player(FRAME_SCH, false) != nullptr);
+    const bool wasSchOpen = (LoadedPlayer(FRAME_SCH) != nullptr);
     {
         const ScopedSuppressRecordOpenSheet suppressRec(m_suppressRecordOpenSheetDepth, !wasSchOpen);
         if (!wasSchOpen && !openOrEnsurePlayer(FRAME_SCH, true))
@@ -2163,7 +2164,7 @@ bool LIXTEEN_WORKBENCH_HOST::RunSilentOneClickEcoSync(bool aFallbackModalOnError
 
     if (res.ok)
     {
-        if (m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+        if (LoadedPlayer(FRAME_PCB_EDITOR))
         {
             std::string impPayload = "LIXTEEN_AUTO_CALC_IMPEDANCE";
             m_managerFrame->Kiway().ExpressMail(
@@ -2692,7 +2693,7 @@ bool LIXTEEN_WORKBENCH_HOST::ListActiveSchematicComponentsJson(nlohmann::json& a
     {
         return false;
     }
-    if (!m_managerFrame->Kiway().Player(FRAME_SCH, false) &&
+    if (!LoadedPlayer(FRAME_SCH) &&
         !openOrEnsurePlayer(FRAME_SCH, false))
     {
         return false;
@@ -2725,7 +2726,7 @@ bool LIXTEEN_WORKBENCH_HOST::BatchUpdateActiveSchematicComponentsJson(
     {
         return false;
     }
-    if (!m_managerFrame->Kiway().Player(FRAME_SCH, false) &&
+    if (!LoadedPlayer(FRAME_SCH) &&
         !openOrEnsurePlayer(FRAME_SCH, false))
     {
         return false;

@@ -112,6 +112,7 @@ LIXTEEN_SERVER_GIT_DIALOG::LIXTEEN_SERVER_GIT_DIALOG(
     m_darkTheme(aDarkTheme),
     m_activeTab(std::clamp(aInitialTab, 0, 2))
 {
+    SetName(wxS("LixteenCustomStyledDialog"));
     SetSize(FromDIP(wxSize(920, 620)));
     SetMinSize(FromDIP(wxSize(780, 520)));
     (void)LoadTrustedSourcesConfig(m_config);
@@ -127,16 +128,32 @@ LIXTEEN_SERVER_GIT_DIALOG::LIXTEEN_SERVER_GIT_DIALOG(
     LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
     titleRow->Add(m_titleLbl, 1, wxALIGN_CENTER_VERTICAL);
 
-    std::filesystem::path gitExe;
-    std::string           gitVer;
-    const bool            gitOk = DetectGitExecutable(gitExe, &gitVer);
     m_gitReadyPill = new MacStatusBadge(
         m_headerPanel,
-        Wx(gitOk ? (gitVer.empty() ? "Git 已就绪" : gitVer) : "未检测到 git.exe（仅支持 SMB/HTTP）"),
-        gitOk ? MacBadgeTone::Success : MacBadgeTone::Warning,
+        Wx("正在检测 Git 环境..."),
+        MacBadgeTone::Neutral,
         true);
     m_badges.push_back(m_gitReadyPill);
     titleRow->Add(m_gitReadyPill, 0, wxALIGN_CENTER_VERTICAL);
+    {
+        wxWeakRef<LIXTEEN_SERVER_GIT_DIALOG> selfRef(this);
+        std::thread([selfRef]()
+        {
+            std::filesystem::path gitExe;
+            std::string           gitVer;
+            const bool            gitOk = DetectGitExecutable(gitExe, &gitVer);
+            if (!wxTheApp) return;
+            wxTheApp->CallAfter([selfRef, gitOk, gitVer]()
+            {
+                if (!selfRef || selfRef->IsBeingDeleted() || !selfRef->m_gitReadyPill) return;
+                selfRef->m_gitReadyPill->SetBadge(
+                    Wx(gitOk ? (gitVer.empty() ? "Git 已就绪" : gitVer) : "未检测到 git.exe（仅支持 SMB/HTTP）"),
+                    gitOk ? MacBadgeTone::Success : MacBadgeTone::Warning,
+                    true);
+                if (selfRef->m_headerPanel) selfRef->m_headerPanel->Layout();
+            });
+        }).detach();
+    }
     hdrSz->Add(titleRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(14));
 
     m_gitEnvBadge = new wxStaticText(

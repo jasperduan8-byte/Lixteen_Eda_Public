@@ -77,7 +77,7 @@ std::vector<lixteen::wb::SpotlightCommandItem> LIXTEEN_WORKBENCH_HOST::CollectLi
     std::map<std::string, NetAgg>  netMap;
     std::map<std::string, PinAgg>  pinMap;
 
-    if (m_managerFrame->Kiway().Player(FRAME_SCH, false))
+    if (LoadedPlayer(FRAME_SCH))
     {
         std::string idxPayload = "LIXTEEN_QUERY_SCH_SEARCH_INDEX";
         m_managerFrame->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK, idxPayload,
@@ -161,7 +161,7 @@ std::vector<lixteen::wb::SpotlightCommandItem> LIXTEEN_WORKBENCH_HOST::CollectLi
         }
     }
 
-    if (m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+    if (LoadedPlayer(FRAME_PCB_EDITOR))
     {
         std::string idxPayload = "LIXTEEN_QUERY_PCB_SEARCH_INDEX";
         m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK, idxPayload,
@@ -643,7 +643,7 @@ std::vector<lixteen::wb::ProjectNetOccurrence> LIXTEEN_WORKBENCH_HOST::CollectPr
         return out;
     }
 
-    if (!m_managerFrame->Kiway().Player(FRAME_SCH, false))
+    if (!LoadedPlayer(FRAME_SCH))
     {
         (void)SwitchToOrOpenPlayer(FRAME_SCH);
     }
@@ -661,7 +661,7 @@ std::vector<lixteen::wb::ProjectNetOccurrence> LIXTEEN_WORKBENCH_HOST::CollectPr
     };
 
     std::unordered_set<std::string> coveredFiles;
-    if (m_managerFrame->Kiway().Player(FRAME_SCH, false))
+    if (LoadedPlayer(FRAME_SCH))
     {
         std::string payload = "LIXTEEN_QUERY_PROJECT_NET_OCCURRENCES";
         m_managerFrame->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK, payload,
@@ -866,7 +866,7 @@ bool LIXTEEN_WORKBENCH_HOST::JumpToNetOccurrence(const lixteen::wb::ProjectNetOc
     {
         return false;
     }
-    const bool wasSchOpen = (m_managerFrame->Kiway().Player(FRAME_SCH, false) != nullptr);
+    const bool wasSchOpen = (LoadedPlayer(FRAME_SCH) != nullptr);
     {
         const ScopedSuppressRecordOpenSheet suppressRec(m_suppressRecordOpenSheetDepth, !wasSchOpen);
         if (!SwitchToOrOpenPlayer(FRAME_SCH))
@@ -946,14 +946,14 @@ void LIXTEEN_WORKBENCH_HOST::ClearActiveHighlight()
     {
         return;
     }
-    if (m_managerFrame->Kiway().Player(FRAME_SCH, false))
+    if (LoadedPlayer(FRAME_SCH))
     {
         std::string payload = std::string(lixteen::contracts::kMailPrefixSchLocate) +
                               R"({"kind":"clear","cross_probe":false})";
         m_managerFrame->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK, payload,
                                             m_managerFrame);
     }
-    if (m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+    if (LoadedPlayer(FRAME_PCB_EDITOR))
     {
         std::string payload = std::string(lixteen::contracts::kMailPrefixPcbLocate) +
                               R"({"kind":"clear","cross_probe":false})";
@@ -1852,7 +1852,7 @@ bool LIXTEEN_WORKBENCH_HOST::NavigateToSchematicSheet(const std::filesystem::pat
     {
         return false;
     }
-    const bool wasSchOpen = (m_managerFrame->Kiway().Player(FRAME_SCH, false) != nullptr);
+    const bool wasSchOpen = (LoadedPlayer(FRAME_SCH) != nullptr);
     {
         // Cold-starting FRAME_SCH loads the project's root sheet (page 1) before we can
         // navigate to aSheetPath. Suppress recording page 1 so multi-sheet projects only
@@ -1927,7 +1927,8 @@ bool QueryModularContextFromPcb(KICAD_MANAGER_FRAME* aMgr,
                                 lixteen::wb::ModularDialogContext& aOutCtx,
                                 std::string& aOutErr)
 {
-    if (!aMgr || !aMgr->Kiway().Player(FRAME_PCB_EDITOR, false))
+    KIWAY_PLAYER* pcbPl = aMgr ? aMgr->Kiway().Player(FRAME_PCB_EDITOR, false) : nullptr;
+    if (!pcbPl || !pcbPl->HasLoadedProjectDocument())
     {
         aOutErr = "请先打开 PCB 编辑器。";
         return false;
@@ -2126,7 +2127,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptSaveSelectedAsModularTemplate()
 
 void LIXTEEN_WORKBENCH_HOST::ModularGroupSelectedPcbItems()
 {
-    if (!m_managerFrame || !m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+    if (!m_managerFrame || !LoadedPlayer(FRAME_PCB_EDITOR))
         return;
 
     std::string rawName;
@@ -2160,7 +2161,7 @@ void LIXTEEN_WORKBENCH_HOST::ModularGroupSelectedPcbItems()
 
 void LIXTEEN_WORKBENCH_HOST::ModularAutoClusterPcbBoard()
 {
-    if (!m_managerFrame || !m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+    if (!m_managerFrame || !LoadedPlayer(FRAME_PCB_EDITOR))
         return;
 
     std::string payload = "LIXTEEN_MODULAR_AUTO_CLUSTER";
@@ -2183,7 +2184,7 @@ void LIXTEEN_WORKBENCH_HOST::ModularAutoClusterPcbBoard()
 
 void LIXTEEN_WORKBENCH_HOST::ModularTransformSelectedPcbGroup(const std::string& aAction)
 {
-    if (!m_managerFrame || !m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false))
+    if (!m_managerFrame || !LoadedPlayer(FRAME_PCB_EDITOR))
         return;
 
     nlohmann::json req     = {{"action", aAction}};

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <frame_type.h>
+#include <lixteen_load_status_bridge.h>
 #include <lixteen_theme_bridge.h>
 #include <wx/panel.h>
 #include <wx/timer.h>
@@ -13,6 +14,14 @@ class LIXTEEN_WORKBENCH_HOST;
 
 namespace lixteen::wb
 {
+
+int  MeasureSequoiaBottomLoadPillWidth(wxWindow*                            aWin,
+                                       wxDC&                                aDc,
+                                       const LIXTEEN_BOTTOM_LOAD_SNAPSHOT&  aSnap);
+void DrawSequoiaBottomLoadPill(wxWindow*                            aWin,
+                               wxDC&                                aDc,
+                               const wxRect&                        aRect,
+                               const LIXTEEN_BOTTOM_LOAD_SNAPSHOT&  aSnap);
 
 /**
  * Compact macOS Sequoia bottom context strip mounted inside LIXTEEN_EDITOR_TAB_PANEL:
@@ -32,6 +41,7 @@ public:
 
     void ApplyTheme(bool aDark);
     void RefreshContent(bool aForce = false);
+    void OnLoadStatusSnapshot(const LIXTEEN_BOTTOM_LOAD_SNAPSHOT& aSnap);
     void HandleDpiChanged();
     void DetachHost() { m_pollTimer.Stop(); m_host = nullptr; }
 
@@ -132,6 +142,8 @@ private:
     std::string                  m_lastPcbFingerprint;
 
     // Layout & interaction
+    LIXTEEN_BOTTOM_LOAD_SNAPSHOT m_loadSnap;
+    wxRect    m_loadStatusRect;
     int       m_scrollOffsetPx = 0;
     int       m_contentWidthPx = 0;
     bool      m_showScrollBtns = false;

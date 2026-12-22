@@ -105,7 +105,11 @@ public:
     void        SetPartFootprintView3D(bool aEnable3D);
     void        SetPartEditMode(bool aEditMode);
     void        RefreshDatabaseViews();
-    void        ApplyWorkbenchTheme(bool aDark) { applyTheme(aDark); }
+    void        ApplyWorkbenchTheme(bool aDark)
+    {
+        if (m_dark != aDark || !m_tabSubtreeThemed[std::clamp(m_activeTab, 0, 2)])
+            applyTheme(aDark);
+    }
     std::size_t GetVisibleFootprintCount() const { return m_filteredFootprints.size(); }
     std::size_t GetVisiblePartCount() const { return m_filteredParts.size(); }
     std::size_t GetSchematicComponentCount() const { return m_schRows.size(); }
@@ -128,6 +132,7 @@ private:
     friend class SchParamsListBox;
 
     void applyTheme(bool aDark);
+    void ensureTabSubtreeThemed(int aTabIndex);
     void setStatusMessage(const wxString& aMsg, bool aWarn = false, bool aSuccess = false);
     void showImportSuccessBanner(const wxString& aBadgeText, const wxString& aMsg);
     void joinWorker();
@@ -246,8 +251,10 @@ private:
     std::string             m_initialFpid;
     std::string                   m_pickerResultFpid;
     bool                          m_pickerFallbackNative = false;
+    bool                          m_fpTabPopulated       = false;
     bool                          m_symTabPopulated      = false;
     bool                          m_partsTabPopulated    = false;
+    bool                          m_schTabPopulated      = false;
     wxTimer                       m_searchDebounceTimer;
     std::uint32_t                 m_pendingSearchMask = 0;
     std::shared_ptr<UiAliveState> m_uiAlive = std::make_shared<UiAliveState>();
@@ -534,6 +541,7 @@ private:
     MacToolbarButton* m_applySyncPcbBtn = nullptr;
     MacToolbarButton* m_nativeFallbackBtn = nullptr;
     MacToolbarButton* m_primaryCloseBtn = nullptr;
+    bool              m_tabSubtreeThemed[3] = {false, false, false};
 };
 
 }  // namespace lixteen::wb

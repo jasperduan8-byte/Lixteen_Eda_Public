@@ -715,6 +715,14 @@ private:
     void onClick(wxMouseEvent&);
     void onPaint(wxPaintEvent&);
 
+    struct DropdownCacheSlot
+    {
+        wxBitmap      bmp;
+        wxSize        sz{-1, -1};
+        std::uint64_t key   = 0;
+        bool          valid = false;
+    };
+    DropdownCacheSlot              m_paintCache[2];
     LIXTEEN_THEME_MODE             m_mode      = LIXTEEN_THEME_MODE::DARK;
     bool                           m_hover     = false;
     int                            m_selected  = wxNOT_FOUND;

@@ -153,6 +153,32 @@ void LIXTEEN_WORKBENCH_HOST::LoadUiPreferences()
     m_uiPrefs.pcb_pns_remove_loops    = parsed.value("pcb_pns_remove_loops", true);
     m_uiPrefs.pcb_3d_suspend_on_2d    = parsed.value("pcb_3d_suspend_on_2d", true);
     m_uiPrefs.pcb_3d_left_orbit       = parsed.value("pcb_3d_left_orbit", true);
+    m_uiPrefs.hot_doc_retention_mode = std::clamp(parsed.value("hot_doc_retention_mode", 0), 0, 2);
+    {
+        int loadedHotPct = lixteen::workbench::kDefaultHotDocFreeRamPercent;
+        if (parsed.contains("hot_doc_free_ram_percent"))
+        {
+            const auto& jPct = parsed["hot_doc_free_ram_percent"];
+            if (jPct.is_number_integer())
+            {
+                loadedHotPct = jPct.get<int>();
+            }
+            else if (jPct.is_number())
+            {
+                loadedHotPct = static_cast<int>(std::lround(jPct.get<double>()));
+            }
+            else if (jPct.is_string())
+            {
+                int parsedStrPct = loadedHotPct;
+                if (lixteen::workbench::ParseHotDocFreeRamPercentText(jPct.get<std::string>(), parsedStrPct))
+                {
+                    loadedHotPct = parsedStrPct;
+                }
+            }
+        }
+        m_uiPrefs.hot_doc_free_ram_percent =
+            lixteen::workbench::ClampHotDocFreeRamPercent(loadedHotPct);
+    }
     {
         lixteen::contracts::SnapConfigState loadedSnap = lixteen::contracts::MakeDefaultSnapConfig();
         if (parsed.contains("snap_config") && parsed["snap_config"].is_object())
@@ -345,6 +371,9 @@ bool LIXTEEN_WORKBENCH_HOST::writeUiPreferencesNow() const
         {"pcb_pns_remove_loops", m_uiPrefs.pcb_pns_remove_loops},
         {"pcb_3d_suspend_on_2d", m_uiPrefs.pcb_3d_suspend_on_2d},
         {"pcb_3d_left_orbit", m_uiPrefs.pcb_3d_left_orbit},
+        {"hot_doc_retention_mode", m_uiPrefs.hot_doc_retention_mode},
+        {"hot_doc_free_ram_percent",
+         lixteen::workbench::ClampHotDocFreeRamPercent(m_uiPrefs.hot_doc_free_ram_percent)},
         {"snap_config", snapJsonObj},
         {"pane_layouts", ParsePaneLayoutsObject(m_uiPrefs.pane_layouts_json)},
         {"ai_quick_commands", quickCmdsArr},
@@ -1430,6 +1459,7 @@ void LIXTEEN_WORKBENCH_HOST::ApplyUiPreferences(bool aPersist)
     KIFONT::FONT::SetPreferredDefaultFontName(wxString::FromUTF8(m_uiPrefs.canvas_font));
     KIFONT::FONT::SetCjkFallbackFontName(wxString::FromUTF8(m_uiPrefs.cjk_fallback_font));
     KIFONT::FONT::SetShowFootprintBadge(m_uiPrefs.show_footprint_badge);
+    EnforceHotDocMemoryPolicy();
 
     bool zoomMigratedNow = false;
     if (PgmOrNull())
@@ -1684,6 +1714,7 @@ void LIXTEEN_WORKBENCH_HOST::ApplyUiPreferences(bool aPersist)
                 if (themeChanged)
                 {
                     if (pl == activePl ||
+                        ft == FRAME_PCB_EDITOR ||
                         (m_splitMode != lixteen::wb::WorkbenchSplitMode::Single && pl->IsShown()))
                     {
                         flushPlayerThemeIfNeeded(pl);

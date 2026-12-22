@@ -462,10 +462,16 @@ private:
 
     void onSize( wxSizeEvent& aEvent )
     {
-        RebuildRows();
-        Refresh();
+        const int curW = GetClientSize().x;
+        if( curW != m_lastRebuiltW || m_rows.empty() )
+        {
+            m_lastRebuiltW = curW;
+            RebuildRows();
+        }
+        Refresh( false );
         aEvent.Skip();
     }
+    int m_lastRebuiltW = -1;
 
     void onMouseMove( wxMouseEvent& aEvent )
     {
@@ -705,6 +711,12 @@ DIALOG_BOARD_SETUP::DIALOG_BOARD_SETUP( PCB_EDIT_FRAME* aFrame, wxWindow* aParen
         m_sidebarDivider( nullptr )
 {
     SetName( wxS( "LixteenCustomStyledDialog" ) );
+    SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CONTROL ) );
+    SetWindowStyleFlag( GetWindowStyleFlag() | wxCLIP_CHILDREN );
+    if( WX_PANEL* tp = getTreebookPanel() )
+        tp->SetWindowStyleFlag( tp->GetWindowStyleFlag() | wxCLIP_CHILDREN );
+    if( m_treebook )
+        m_treebook->SetWindowStyleFlag( m_treebook->GetWindowStyleFlag() | wxCLIP_CHILDREN );
     SetEvtHandlerEnabled( false );
     m_hash_key = "Board Setup_v2";
 
@@ -926,6 +938,11 @@ DIALOG_BOARD_SETUP::DIALOG_BOARD_SETUP( PCB_EDIT_FRAME* aFrame, wxWindow* aParen
             [this]( wxWindow* aParent ) -> wxWindow*
             {
                 m_layers = new PANEL_SETUP_LAYERS( aParent, m_frame );
+                if( m_physicalStackup )
+                {
+                    m_physicalStackup->SetLayersPanel( m_layers );
+                    m_layers->SyncCopperLayers( m_physicalStackup->GetCopperLayerCount() );
+                }
                 return m_layers;
             },
             _( "铜层与功能层" ) );
@@ -939,8 +956,8 @@ DIALOG_BOARD_SETUP::DIALOG_BOARD_SETUP( PCB_EDIT_FRAME* aFrame, wxWindow* aParen
     m_treebook->AddLazySubPage(
             [this]( wxWindow* aParent ) -> wxWindow*
             {
-                m_layers = RESOLVE_PAGE( PANEL_SETUP_LAYERS, m_layersPage );
-                m_boardFinish = RESOLVE_PAGE( PANEL_SETUP_BOARD_FINISH, m_boardFinishPage );
+                // Do NOT eagerly force-construct m_layersPage (~220 HWNDs) and m_boardFinishPage (~60 HWNDs)
+                // when opening Stackup! Wire them lazily on demand if already visited or on copper-count commit.
                 m_physicalStackup = new PANEL_SETUP_BOARD_STACKUP( aParent, m_frame, m_layers, m_boardFinish );
                 m_physicalStackup->SetOnStackupChangedCallback( [this]()
                 {
@@ -985,6 +1002,8 @@ DIALOG_BOARD_SETUP::DIALOG_BOARD_SETUP( PCB_EDIT_FRAME* aFrame, wxWindow* aParen
             [this]( wxWindow* aParent ) -> wxWindow*
             {
                 m_boardFinish = new PANEL_SETUP_BOARD_FINISH( aParent, m_frame );
+                if( m_physicalStackup )
+                    m_physicalStackup->SetFinishPanel( m_boardFinish );
                 return m_boardFinish;
             },
             _( "表面沉金/喷锡工艺" ) );
@@ -1071,6 +1090,7 @@ DIALOG_BOARD_SETUP::DIALOG_BOARD_SETUP( PCB_EDIT_FRAME* aFrame, wxWindow* aParen
     SetEvtHandlerEnabled( true );
 
     finishDialogSettings();
+    SetMinSize( FromDIP( wxSize( 980, 620 ) ) );
 
     if( Prj().IsReadOnly() )
     {
@@ -1112,7 +1132,8 @@ void DIALOG_BOARD_SETUP::buildMacRulesShell()
     m_treebook->SetControlMargin( 0 );
 
     // 2. Top macOS Rule Header + DFM Preset Strip (inserted right under m_infoBar)
-    m_headerPanel = new wxPanel( this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE );
+    m_headerPanel = new wxPanel( this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                 wxBORDER_NONE | wxCLIP_CHILDREN );
     wxBoxSizer* hdrOuter = new wxBoxSizer( wxVERTICAL );
     m_headerPanel->SetSizer( hdrOuter );
 
@@ -1190,7 +1211,8 @@ void DIALOG_BOARD_SETUP::buildMacRulesShell()
     // Lower row: Sleek Guided DFM Preset Bar + Save/Load Rule Pack Dropdown (Pixel-Aligned Sequoia Height)
     const int ctrlH = FromDIP( std::clamp( LixteenScaleUiDip( 30 ), 26, 44 ) );
 
-    m_presetStripPanel = new wxPanel( m_headerPanel, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE );
+    m_presetStripPanel = new wxPanel( m_headerPanel, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                      wxBORDER_NONE | wxCLIP_CHILDREN );
     wxBoxSizer* presetRow = new wxBoxSizer( wxHORIZONTAL );
 
     wxStaticText* presetLabel = new wxStaticText( m_presetStripPanel, wxID_ANY, _( "制板工艺向导" ) );
@@ -1273,7 +1295,7 @@ void DIALOG_BOARD_SETUP::buildMacRulesShell()
 
     const int sidebarW = FromDIP( std::clamp( LixteenScaleUiDip( 248 ), 224, 320 ) );
     m_sidebarPane = new wxPanel( treebookPanel, wxID_ANY, wxDefaultPosition,
-                                 wxSize( sidebarW, -1 ), wxBORDER_NONE );
+                                 wxSize( sidebarW, -1 ), wxBORDER_NONE | wxCLIP_CHILDREN );
     m_sidebarPane->SetMinSize( wxSize( sidebarW, -1 ) );
     wxBoxSizer* sideSizer = new wxBoxSizer( wxVERTICAL );
 
@@ -1384,6 +1406,11 @@ void DIALOG_BOARD_SETUP::SetInitialPage( const wxString& aPage, const wxString& 
 
 bool DIALOG_BOARD_SETUP::TransferDataToWindow()
 {
+    // Apply shell theme BEFORE PAGED_DIALOG::TransferDataToWindow() so m_themedPageModes
+    // is NOT cleared after onPageChanged() already themed the initial page (eliminating a
+    // full second 365-control theme pass on 14-layer stackup open!).
+    applyShellTheme();
+
     // If nothing explicit was requested or last saved page was an empty group header, land on Constraints
     if( m_requestedInitialPage.IsEmpty() )
         PAGED_DIALOG::SetInitialPage( m_treebook->GetPageText( m_constraintsPage ), wxEmptyString );
@@ -1399,8 +1426,6 @@ bool DIALOG_BOARD_SETUP::TransferDataToWindow()
         sel = static_cast<int>( m_constraintsPage );
     }
 
-    applyShellTheme();
-
     if( sel != wxNOT_FOUND )
     {
         wxWindow* page = m_treebook->ResolvePage( static_cast<size_t>( sel ) );
@@ -1413,8 +1438,25 @@ bool DIALOG_BOARD_SETUP::TransferDataToWindow()
     syncDfmPresetSelectionFromSettings();
     refreshSummaryBadges();
     updatePresetSummaryText();
+    SetMinSize( FromDIP( wxSize( 980, 620 ) ) );
     Layout();
     return true;
+}
+
+
+bool DIALOG_BOARD_SETUP::TransferDataFromWindow()
+{
+    if( m_physicalStackup && !m_layers && m_frame && m_frame->GetBoard() )
+    {
+        const int newCu = m_physicalStackup->GetCopperLayerCount();
+        if( newCu != m_frame->GetBoard()->GetCopperLayerCount() )
+        {
+            m_layers = RESOLVE_PAGE( PANEL_SETUP_LAYERS, m_layersPage );
+            if( m_layers )
+                m_layers->SyncCopperLayers( newCu );
+        }
+    }
+    return PAGED_DIALOG::TransferDataFromWindow();
 }
 
 
