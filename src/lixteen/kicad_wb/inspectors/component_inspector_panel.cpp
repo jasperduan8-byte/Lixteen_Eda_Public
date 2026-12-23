@@ -3,11 +3,15 @@
 #include "kicad_wb/lixteen_sequoia_confirm.h"
 #include "lixteen/pcb/component_dnp_policy.h"
 
+#include <kiway.h>
+#include <kiway_mail.h>
 #include <wx/vlbox.h>
+#include <wx/wrapsizer.h>
 
 #include <algorithm>
 #include <cctype>
 #include <map>
+#include <set>
 
 namespace lixteen::wb
 {
@@ -597,6 +601,12 @@ public:
             if (m_fpEye) m_fpEye->SetActive(aState.value("footprint_visible", false));
         }
 
+        bool multiUnitLayoutDirty = false;
+        if (!m_isPcb)
+        {
+            multiUnitLayoutDirty = syncSchematicMultiUnitControls(aState);
+        }
+
         // PCB mode: Live Schematic Symbol Preview + Pinout Verification; Schematic mode: Footprint Preview
         if (m_isPcb)
         {
@@ -607,7 +617,7 @@ public:
             updateEmbeddedFootprintPreview(aState, fp, aState.value("part_id", std::string()), ref, val, libId);
         }
 
-        bool layoutChanged = false;
+        bool layoutChanged = multiUnitLayoutDirty;
         const bool isParamsTab = m_isPcb ? (m_subTabIdx == 1) : (m_subTabIdx == 3);
         const bool isPinsTab   = (!m_isPcb && m_subTabIdx == 1);
 
@@ -741,12 +751,16 @@ public:
         if (m_pcbPinHdrPanel) m_pcbPinHdrPanel->SetBackgroundColour(c.cardBg);
         if (m_pcbPinVList) m_pcbPinVList->ApplyThemeColors();
         if (m_schFpBlock) m_schFpBlock->SetBackgroundColour(c.cardBg);
+        if (m_multiUnitPanel) m_multiUnitPanel->SetBackgroundColour(c.cardBg);
+        if (m_unitCapsulesPanel) m_unitCapsulesPanel->SetBackgroundColour(c.cardBg);
+        applyMissingUnitAlertTheme();
         if (m_paramsContainer) m_paramsContainer->SetBackgroundColour(c.cardBg);
         if (m_pinsPanel) m_pinsPanel->SetBackgroundColour(c.cardBg);
 
         m_lastFieldsSig.clear();
         m_lastPinsSig.clear();
         m_lastSymPreviewSig.clear();
+        m_lastMultiUnitSig.clear();
         if (m_state.is_object() && m_state.value("is_single_component", false))
         {
             UpdateFromStateJson(m_state);
@@ -822,9 +836,15 @@ private:
     void commitPatch(const nlohmann::json& aPatch)
     {
         if (m_syncing || !m_host || !m_ownerPlayer) return;
+        lixteen::library::PartsDatabase::SetGlobalActiveInstance(&m_host->GetPartsDatabase());
         std::string err;
         if (m_host->ApplyActiveInspectorPropJson(m_ownerPlayer, aPatch, &err))
         {
+            // Force field signature invalidation when Value or Footprint changed so reconciled LCSC/MPN refreshes immediately
+            if (!m_isPcb && (aPatch.contains("value") || aPatch.contains("footprint") || aPatch.contains("text")))
+            {
+                m_lastFieldsSig.clear();
+            }
             nlohmann::json st;
             if (m_host->QueryActiveInspectorStateJson(m_ownerPlayer, st))
             {
@@ -1201,6 +1221,46 @@ private:
         m_innerBtns.push_back(swapBtn);
         fpRow->Add(swapBtn, 0, wxALIGN_CENTER_VERTICAL);
         idSz->Add(fpRow, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
+
+        // Multi-Unit Quick-Switch Capsule Row (Unit A / B / C...) + Unplaced Power-Unit Amber Alert
+        m_multiUnitPanel = new wxPanel(idCard, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+        auto* muSz       = new wxBoxSizer(wxVERTICAL);
+
+        auto* muSwitchRow = new wxBoxSizer(wxHORIZONTAL);
+        muSwitchRow->Add(makeFormLabel(m_multiUnitPanel, "单元", 50), 0, wxALIGN_TOP | wxTOP | wxRIGHT, FromDIP(4));
+        m_unitCapsulesPanel = new wxPanel(m_multiUnitPanel, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+        m_unitCapsulesSizer = new wxWrapSizer(wxHORIZONTAL);
+        m_unitCapsulesPanel->SetSizer(m_unitCapsulesSizer);
+        muSwitchRow->Add(m_unitCapsulesPanel, 1, wxEXPAND);
+        muSz->Add(muSwitchRow, 0, wxEXPAND);
+
+        m_missingUnitAlertCard = new MacCardPanel(m_multiUnitPanel, 8);
+        auto* alertOut         = new wxBoxSizer(wxVERTICAL);
+        auto* alertRow         = new wxBoxSizer(wxHORIZONTAL);
+        m_missingUnitAlertLbl  = new wxStaticText(
+            m_missingUnitAlertCard, wxID_ANY,
+            wxString::FromUTF8("⚠ 尚有未放置单元 (如供电单元 Unit C)"),
+            wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
+        m_missingUnitAlertLbl->SetMinSize(wxSize(0, -1));
+        m_missingUnitAlertLbl->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_BOLD, -1.0));
+        alertRow->Add(m_missingUnitAlertLbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+
+        m_placeMissingUnitBtn = new MacToolbarButton(
+            m_missingUnitAlertCard, wxID_ANY, wxString::FromUTF8("放置缺失单元"),
+            MacIconId::PlaceComponent, MacButtonVariant::TintedAccent);
+        m_placeMissingUnitBtn->SetMinHeightDip(24);
+        m_placeMissingUnitBtn->SetFlexibleWidth(false);
+        m_placeMissingUnitBtn->SetToolTip(wxString::FromUTF8("一键在原理图画布交互放置当前器件尚未放置的供电或逻辑子单元"));
+        m_placeMissingUnitBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { triggerPlaceMissingUnit(); });
+        alertRow->Add(m_placeMissingUnitBtn, 0, wxALIGN_CENTER_VERTICAL);
+        alertOut->Add(alertRow, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(7));
+        m_missingUnitAlertCard->SetSizer(alertOut);
+        m_missingUnitAlertCard->Hide();
+        muSz->Add(m_missingUnitAlertCard, 0, wxEXPAND | wxTOP, FromDIP(6));
+
+        m_multiUnitPanel->SetSizer(muSz);
+        m_multiUnitPanel->Hide();
+        idSz->Add(m_multiUnitPanel, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
 
         // 1-Click Symmetric Ref/Value Alignment ("C1 || 4.7uF" / "R1 /\/\/ 100R")
         auto* tidyRow = new wxBoxSizer(wxHORIZONTAL);
@@ -2218,9 +2278,217 @@ private:
         return "@LIXTEEN_CTX:" + ctx.dump();
     }
 
+    void applyMissingUnitAlertTheme()
+    {
+        if (!m_missingUnitAlertCard) return;
+        const wxColour amberBg     = m_dark ? wxColour(66, 44, 16) : wxColour(254, 243, 199);
+        const wxColour amberBorder = m_dark ? wxColour(217, 119, 6) : wxColour(245, 158, 11);
+        const wxColour amberFg     = m_dark ? wxColour(253, 224, 71) : wxColour(146, 64, 14);
+        m_missingUnitAlertCard->SetCardColours(amberBg, amberBorder);
+        if (m_missingUnitAlertLbl)
+        {
+            m_missingUnitAlertLbl->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_BOLD, -1.0));
+            m_missingUnitAlertLbl->SetBackgroundColour(amberBg);
+            m_missingUnitAlertLbl->SetForegroundColour(amberFg);
+        }
+        if (m_placeMissingUnitBtn)
+        {
+            m_placeMissingUnitBtn->SetBackgroundColour(amberBg);
+            m_placeMissingUnitBtn->ApplyTheme(m_dark);
+        }
+    }
+
+    static std::string FormatUnitLetterName(int aUnit)
+    {
+        const int idx = std::max(1, aUnit) - 1;
+        if (idx < 26)
+            return std::string(1, static_cast<char>('A' + idx));
+        return std::to_string(aUnit);
+    }
+
+    bool syncSchematicMultiUnitControls(const nlohmann::json& aState)
+    {
+        if (!m_multiUnitPanel || !m_unitCapsulesPanel || !m_unitCapsulesSizer)
+            return false;
+
+        const int unitCount = std::max(1, aState.value("unit_count", 1));
+        if (unitCount <= 1)
+        {
+            if (m_multiUnitPanel->IsShown())
+            {
+                m_multiUnitPanel->Hide();
+                m_lastMultiUnitSig.clear();
+                m_nextMissingUnitToPlace = 0;
+                if (m_generalPanel) m_generalPanel->Layout();
+                return true;
+            }
+            return false;
+        }
+
+        const int         activeUnit = std::clamp(aState.value("unit", 1), 1, unitCount);
+        const std::string uuid       = aState.value("uuid", std::string());
+        const std::string ref        = aState.value("ref", std::string());
+        const std::string libId      = aState.value("lib_id", std::string());
+
+        std::set<int>      placedUnits{activeUnit};
+        std::set<int>      powerUnits;
+        std::vector<int>   missingUnits;
+        std::vector<int>   missingPowerUnits;
+        if (m_ownerPlayer)
+        {
+            std::string payload = "LIXTEEN_QUERY_MULTI_UNIT_STATUS:" + nlohmann::json({{"uuid", uuid}}).dump();
+            m_ownerPlayer->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK, payload, m_ownerPlayer);
+            const nlohmann::json reply = nlohmann::json::parse(payload, nullptr, false);
+            if (reply.is_object() && reply.value("ok", false))
+            {
+                placedUnits.clear();
+                if (reply.contains("placed_units") && reply["placed_units"].is_array())
+                {
+                    for (const auto& v : reply["placed_units"])
+                        if (v.is_number_integer()) placedUnits.insert(v.get<int>());
+                }
+                if (reply.contains("power_units") && reply["power_units"].is_array())
+                {
+                    for (const auto& v : reply["power_units"])
+                        if (v.is_number_integer()) powerUnits.insert(v.get<int>());
+                }
+                if (reply.contains("missing_units") && reply["missing_units"].is_array())
+                {
+                    for (const auto& v : reply["missing_units"])
+                        if (v.is_number_integer()) missingUnits.push_back(v.get<int>());
+                }
+                if (reply.contains("missing_power_units") && reply["missing_power_units"].is_array())
+                {
+                    for (const auto& v : reply["missing_power_units"])
+                        if (v.is_number_integer()) missingPowerUnits.push_back(v.get<int>());
+                }
+            }
+            else
+            {
+                for (int u = 1; u <= unitCount; ++u)
+                    if (u != activeUnit) missingUnits.push_back(u);
+            }
+        }
+
+        std::string sig = uuid + "|" + ref + "|" + libId + "|" + std::to_string(activeUnit) + "/" + std::to_string(unitCount) + "|";
+        for (int u : missingUnits) sig += std::to_string(u) + ",";
+        sig += "|";
+        for (int u : missingPowerUnits) sig += std::to_string(u) + ",";
+
+        bool changed = !m_multiUnitPanel->IsShown();
+        if (sig != m_lastMultiUnitSig)
+        {
+            m_lastMultiUnitSig = sig;
+            changed            = true;
+
+            const SequoiaInspectorColors c = GetSequoiaInspectorColors();
+            m_unitCapsulesPanel->Freeze();
+            SafeClearSizer(m_unitCapsulesSizer);
+            m_unitCapsulesPanel->SetBackgroundColour(c.cardBg);
+
+            const int maxCapsules = std::min(unitCount, 16);
+            for (int u = 1; u <= maxCapsules; ++u)
+            {
+                const std::string uLetter  = FormatUnitLetterName(u);
+                const bool        isPlaced = (placedUnits.count(u) > 0);
+                const bool        isPwr    = (powerUnits.count(u) > 0);
+                const std::string btnLbl   = "Unit " + uLetter;
+
+                auto* btn = new MacToolbarButton(
+                    m_unitCapsulesPanel, wxID_ANY, wxString::FromUTF8(btnLbl),
+                    MacIconId::None, MacButtonVariant::Capsule);
+                btn->SetMinHeightDip(23);
+                btn->SetFlexibleWidth(false);
+                btn->SetBackgroundColour(c.cardBg);
+                btn->SetActive(u == activeUnit);
+                if (!isPlaced)
+                {
+                    btn->SetStatusDot(true, false);
+                }
+                std::string tip = "切换当前选中符号为 " + btnLbl;
+                if (isPwr) tip += "（供电单元）";
+                if (!isPlaced) tip += " · 当前原理图尚未放置此单元";
+                btn->SetToolTip(wxString::FromUTF8(tip));
+                btn->ApplyTheme(m_dark);
+                btn->Bind(wxEVT_BUTTON, [this, u](wxCommandEvent&) {
+                    if (u != m_state.value("unit", 1))
+                        commitPatch({{"unit", u}});
+                });
+                m_unitCapsulesSizer->Add(btn, 0, wxRIGHT | wxBOTTOM, FromDIP(4));
+            }
+            m_unitCapsulesPanel->Layout();
+            m_unitCapsulesPanel->Thaw();
+
+            if (m_missingUnitAlertCard && m_missingUnitAlertLbl)
+            {
+                if (!missingUnits.empty())
+                {
+                    m_nextMissingUnitToPlace = !missingPowerUnits.empty() ? missingPowerUnits.front() : missingUnits.front();
+                    std::string alertTxt;
+                    if (!missingPowerUnits.empty())
+                    {
+                        const std::string pwrName = "Unit " + FormatUnitLetterName(missingPowerUnits.front());
+                        if (missingUnits.size() == 1)
+                            alertTxt = "⚠ 尚有未放置单元 (如供电单元 " + pwrName + ")";
+                        else
+                            alertTxt = "⚠ 尚有未放置单元 (如供电单元 " + pwrName + " 等 " + std::to_string(missingUnits.size()) + " 个)";
+                    }
+                    else
+                    {
+                        std::string listStr;
+                        for (std::size_t i = 0; i < missingUnits.size() && i < 3; ++i)
+                        {
+                            if (!listStr.empty()) listStr += " / ";
+                            listStr += "Unit " + FormatUnitLetterName(missingUnits[i]);
+                        }
+                        if (missingUnits.size() > 3)
+                            listStr += " 等 " + std::to_string(missingUnits.size()) + " 个";
+                        alertTxt = "⚠ 尚有未放置单元 (" + listStr + ")";
+                    }
+                    m_missingUnitAlertLbl->SetLabel(wxString::FromUTF8(alertTxt));
+                    m_missingUnitAlertLbl->SetToolTip(wxString::FromUTF8(alertTxt));
+                    if (m_placeMissingUnitBtn)
+                    {
+                        const std::string targetLbl = "Unit " + FormatUnitLetterName(m_nextMissingUnitToPlace);
+                        m_placeMissingUnitBtn->SetToolTip(
+                            wxString::FromUTF8("立即在原理图画布放置缺失的 " + targetLbl + "（自动继承同一位号与物料参数）"));
+                    }
+                    applyMissingUnitAlertTheme();
+                    m_missingUnitAlertCard->Show(true);
+                    m_missingUnitAlertCard->Layout();
+                }
+                else
+                {
+                    m_nextMissingUnitToPlace = 0;
+                    m_missingUnitAlertCard->Hide();
+                }
+            }
+        }
+
+        m_multiUnitPanel->Show(true);
+        if (changed)
+        {
+            m_multiUnitPanel->Layout();
+            if (m_generalPanel) m_generalPanel->Layout();
+        }
+        return changed;
+    }
+
+    void triggerPlaceMissingUnit()
+    {
+        if (!m_ownerPlayer || m_isPcb) return;
+        const nlohmann::json req = {
+            {"uuid", m_state.value("uuid", std::string())},
+            {"unit", m_nextMissingUnitToPlace},
+        };
+        std::string payload = "LIXTEEN_PLACE_MISSING_UNIT:" + req.dump();
+        m_ownerPlayer->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK, payload, m_ownerPlayer);
+    }
+
     void promptSwapSchematicFootprint()
     {
         if (!m_host) return;
+        lixteen::library::PartsDatabase::SetGlobalActiveInstance(&m_host->GetPartsDatabase());
         const std::string curFp = m_state.value("footprint", std::string());
         std::string       chosen;
         bool              fallback = false;
@@ -2287,7 +2555,15 @@ private:
     wxPanel*                m_generalPanel    = nullptr;
     wxPanel*                m_paramsTabPanel  = nullptr;
     wxPanel*                m_pinsTabPanel    = nullptr;
-    wxPanel*                m_schFpBlock      = nullptr;
+    wxPanel*                m_schFpBlock             = nullptr;
+    wxPanel*                m_multiUnitPanel         = nullptr;
+    wxPanel*                m_unitCapsulesPanel      = nullptr;
+    wxWrapSizer*            m_unitCapsulesSizer      = nullptr;
+    MacCardPanel*           m_missingUnitAlertCard   = nullptr;
+    wxStaticText*           m_missingUnitAlertLbl    = nullptr;
+    MacToolbarButton*       m_placeMissingUnitBtn    = nullptr;
+    std::string             m_lastMultiUnitSig;
+    int                     m_nextMissingUnitToPlace = 0;
     wxPanel*                m_paramsContainer = nullptr;
     wxBoxSizer*             m_paramsSizer     = nullptr;
     wxPanel*                m_pinsPanel       = nullptr;

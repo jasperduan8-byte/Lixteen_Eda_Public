@@ -1019,6 +1019,33 @@ std::filesystem::path StripTrailingSeparator(const std::filesystem::path& p)
     return norm;
 }
 
+bool IsSensitiveDotSegment(std::string_view lower_name) noexcept
+{
+    if (lower_name.size() <= 1 || lower_name.front() != '.')
+    {
+        return false;
+    }
+    static constexpr std::array<std::string_view, 29> kSensitiveDotNames = {
+        ".git", ".svn", ".hg", ".bzr",
+        ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker",
+        ".gcloud", ".pki", ".cert", ".certs", ".vault", ".terraform", ".ansible",
+        ".npmrc", ".pypirc", ".netrc", ".git-credentials", ".gitconfig",
+        ".pgpass", ".my.cnf", ".boto", ".s3cfg", ".htpasswd",
+        ".env", ".bash_history"
+    };
+    for (const auto s : kSensitiveDotNames)
+    {
+        if (lower_name == s)
+        {
+            return true;
+        }
+    }
+    return lower_name.starts_with(".env.") ||
+           lower_name == ".zsh_history" ||
+           lower_name == ".python_history" ||
+           lower_name == ".lesshst";
+}
+
 bool ShouldSkipDirectoryName(std::string_view lower_name)
 {
     if (lower_name.empty())
@@ -1027,7 +1054,24 @@ bool ShouldSkipDirectoryName(std::string_view lower_name)
     }
     if (lower_name.front() == '.')
     {
-        return true;  // .git, .svn, .hg, .local, .history, .vs, .vscode, .cache, etc.
+        if (IsSensitiveDotSegment(lower_name))
+        {
+            return true;
+        }
+        // Skip VCS/IDE/tooling metadata caches while allowing legitimate user workspace dot-dirs
+        // such as .local, .work, .projects, .cache when explicitly hosting EDA projects.
+        static constexpr std::array<std::string_view, 15> kSkippedToolDotDirs = {
+            ".vs", ".vscode", ".idea", ".clangd", ".cmake", ".history",
+            ".trash", ".ds_store", ".spotlight-v100", ".fseventsd",
+            ".tox", ".venv", ".mypy_cache", ".pytest_cache", ".gradle"
+        };
+        for (const auto d : kSkippedToolDotDirs)
+        {
+            if (lower_name == d)
+            {
+                return true;
+            }
+        }
     }
     if (lower_name.find("_lixteen_kicad") != std::string_view::npos ||
         lower_name.ends_with(".pretty") ||
@@ -1041,6 +1085,7 @@ bool ShouldSkipDirectoryName(std::string_view lower_name)
            lower_name == "autosave" ||
            lower_name.starts_with("project outputs") ||
            lower_name.starts_with("project logs") ||
+           lower_name.starts_with("vcpkg") ||
            lower_name == "gerber" || lower_name == "gerbers" || lower_name == "cam" ||
            lower_name == "build" || lower_name.starts_with("cmake-build") ||
            lower_name == "objects" || lower_name == "listings" ||
@@ -1652,24 +1697,31 @@ bool IsSensitiveSystemOrDotPath(
         return true;
     }
 
-    for (std::size_t i = 0; i + 1 < segs.size(); ++i)
+    for (std::size_t i = 0; i < segs.size(); ++i)
     {
         const std::string& seg = segs[i];
-        if (seg.size() > 1 && seg.front() == '.')
+        if (IsSensitiveDotSegment(seg))
         {
-            return true;  // Dot-config / VCS / credential dirs (.ssh, .gnupg, .aws, .git, .config, etc.)
+            return true;  // Sensitive VCS / credential / secret dot-dirs & dot-files (.git, .ssh, .aws, .npmrc, .env, etc.)
         }
-        if (seg == "windows" || seg == "system32" || seg == "syswow64" ||
-            seg == "program files" || seg == "program files (x86)" || seg == "programdata" ||
-            seg == "$recycle.bin" || seg == "system volume information")
+        if (i + 1 < segs.size())
         {
-            return true;
-        }
-        if (!within_project && !under_sys_tmp_subdir &&
-            (seg == "appdata" || seg == "application data" || seg == "local settings" ||
-             (i == 0 && (seg == "etc" || seg == "proc" || seg == "sys" || seg == "dev"))))
-        {
-            return true;
+            if (seg == "windows" || seg == "system32" || seg == "syswow64" ||
+                seg == "program files" || seg == "program files (x86)" || seg == "programdata" ||
+                seg == "$recycle.bin" || seg == "system volume information")
+            {
+                return true;
+            }
+            if (i == 0 && (seg == "etc" || seg == "proc" || seg == "sys" || seg == "dev" ||
+                           seg == "root" || seg == "boot"))
+            {
+                return true;
+            }
+            if (!within_project && !under_sys_tmp_subdir &&
+                (seg == "appdata" || seg == "application data" || seg == "local settings"))
+            {
+                return true;
+            }
         }
     }
     return false;
@@ -2074,6 +2126,17 @@ void ResolveManifestEntriesStage1(
             ++out_report.blocked_security_count;
             out_warnings.push_back(
                 "Blocked network/UNC DocumentPath in " + std::string(format_label) + ": " + trimmed);
+            continue;
+        }
+
+        const std::string trimmed_low = ToLowerAscii(trimmed);
+        if (trimmed_low.starts_with("/etc/") || trimmed_low.starts_with("/proc/") ||
+            trimmed_low.starts_with("/sys/") || trimmed_low.starts_with("/dev/") ||
+            trimmed_low.starts_with("/root/"))
+        {
+            ++out_report.blocked_security_count;
+            out_warnings.push_back(
+                "Skipped sensitive/system DocumentPath in " + std::string(format_label) + ": " + trimmed);
             continue;
         }
 
@@ -4461,21 +4524,16 @@ HarmonizeImportedDrcResult HarmonizeImportedDrcConstraints(const ImportedDrcRule
         return std::string(buf);
     };
 
-    // 1. Align global min_clearance vs Default NetClass & custom NetClasses
+    // 1. Align global min_clearance vs Default NetClass (scoped NetClasses must NOT collapse global board clearance)
     if (s.default_clearance_mm > 0.01 && s.default_clearance_mm < s.min_clearance_mm - 1e-4)
     {
         s.min_clearance_mm = s.default_clearance_mm;
         out.adjustments.push_back("全局最小间距已同步至默认网络类间距 " + fmtMm(s.min_clearance_mm));
     }
-    if (s.min_netclass_clearance_mm > 0.01 && s.min_netclass_clearance_mm < s.min_clearance_mm - 1e-4)
-    {
-        s.min_clearance_mm = s.min_netclass_clearance_mm;
-        out.adjustments.push_back("全局最小间距已下调以兼容源网络类间距 " + fmtMm(s.min_clearance_mm));
-    }
-    if (s.min_clearance_mm > 0.01 && s.min_clearance_mm < 0.199 &&
+    if (input.min_clearance_mm > 0.01 && input.min_clearance_mm < 0.199 &&
         std::abs(s.default_clearance_mm - 0.20) < 0.002)
     {
-        s.default_clearance_mm = s.min_clearance_mm;
+        s.default_clearance_mm = input.min_clearance_mm;
         out.adjustments.push_back("Default 网络类间距已从默认 0.200 mm 同步为源工程间距 " + fmtMm(s.default_clearance_mm));
     }
 

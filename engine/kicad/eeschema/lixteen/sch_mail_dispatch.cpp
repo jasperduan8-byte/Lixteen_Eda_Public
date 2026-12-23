@@ -61,6 +61,7 @@
 #include <lixteen/ai/design_evidence.h>
 #include <lixteen/kicad_wb_gal_beacon.h>
 #include <lixteen/contracts/cross_probe_contract.h>
+#include <lixteen/workbench/hotkey_keymap.h>
 #include <lixteen/workbench/messages_model.h>
 
 #include <eeschema_settings.h>
@@ -320,7 +321,7 @@ void SCH_EDIT_FRAME::lixteenHandleRunCheckMail( std::string& payload )
                                      ? lixteen::workbench::DiagnosticSeverity::Warning
                                      : lixteen::workbench::DiagnosticSeverity::Error;
             entry.code   = ercItem->GetSettingsKey().ToStdString();
-            entry.title  = ercItem->GetErrorText( true ).ToUTF8().data();
+            const std::string rawRuleTitle = ercItem->GetErrorText( true ).ToUTF8().data();
             entry.detail = ercItem->GetErrorMessage( true ).ToUTF8().data();
 
             KIID mainUuid   = ercItem->GetMainItemID();
@@ -337,11 +338,67 @@ void SCH_EDIT_FRAME::lixteenHandleRunCheckMail( std::string& payload )
             else if( targetUuid != niluuid )
                 m_schematic->ResolveItem( targetUuid, &sheetPath, true );
 
+            SCH_ITEM* mainItem = ( mainUuid != niluuid )
+                                         ? m_schematic->ResolveItem( mainUuid, nullptr, true )
+                                         : nullptr;
+            SCH_ITEM* auxItem  = ( auxUuid != niluuid )
+                                         ? m_schematic->ResolveItem( auxUuid, nullptr, true )
+                                         : nullptr;
+
+            auto describeSchItemLead = [&]( SCH_ITEM* aIt ) -> std::string
+            {
+                if( !aIt )
+                    return {};
+                const SCH_SHEET_PATH* effSp = sheetPath.empty() ? &GetCurrentSheet() : &sheetPath;
+
+                if( auto* pin = dynamic_cast<SCH_PIN*>( aIt ) )
+                {
+                    std::string ref;
+                    if( auto* sym = dynamic_cast<SCH_SYMBOL*>( pin->GetParent() ) )
+                        ref = sym->GetRef( effSp, false ).ToUTF8().data();
+                    const std::string pinNum  = pin->GetNumber().ToUTF8().data();
+                    const std::string pinName = pin->GetName().ToUTF8().data();
+                    std::string       s       = ref;
+                    if( !pinNum.empty() )
+                        s += ( s.empty() ? "Pin " : " · Pin " ) + pinNum;
+                    if( !pinName.empty() && pinName != "~" )
+                        s += " (" + pinName + ")";
+                    return s;
+                }
+                if( auto* sym = dynamic_cast<SCH_SYMBOL*>( aIt ) )
+                {
+                    const std::string ref = sym->GetRef( effSp, false ).ToUTF8().data();
+                    const std::string val = sym->GetValue( false, effSp, false ).ToUTF8().data();
+                    if( !ref.empty() && !val.empty() && val != ref )
+                        return ref + " (" + val + ")";
+                    return !ref.empty() ? ref : val;
+                }
+                if( auto* lbl = dynamic_cast<SCH_LABEL_BASE*>( aIt ) )
+                {
+                    return UnescapeString( lbl->GetText() ).ToUTF8().data();
+                }
+                if( auto* ln = dynamic_cast<SCH_LINE*>( aIt ) )
+                {
+                    if( effSp && ln->Connection( effSp ) && !ln->Connection( effSp )->Name().IsEmpty() )
+                        return ln->Connection( effSp )->Name().ToUTF8().data();
+                }
+                return {};
+            };
+
+            const std::string mainLead = describeSchItemLead( mainItem );
+            const std::string auxLead  = describeSchItemLead( auxItem );
+            if( !mainLead.empty() && !auxLead.empty() && mainLead != auxLead )
+                entry.title = "[" + mainLead + " ∩ " + auxLead + "] " + rawRuleTitle;
+            else if( !mainLead.empty() )
+                entry.title = "[" + mainLead + "] " + rawRuleTitle;
+            else
+                entry.title = lixteen::workbench::FormatSemanticDiagnosticTitle( rawRuleTitle, entry.detail );
+
             VECTOR2I pos = marker ? marker->GetPosition() : VECTOR2I( 0, 0 );
 
             if( !marker && targetUuid != niluuid )
             {
-                if( SCH_ITEM* resolved = m_schematic->ResolveItem( targetUuid, nullptr, true ) )
+                if( SCH_ITEM* resolved = ( mainItem ? mainItem : m_schematic->ResolveItem( targetUuid, nullptr, true ) ) )
                     pos = resolved->GetFocusPosition();
             }
 

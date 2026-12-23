@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <map>
+#include <set>
 #include <sstream>
 #include <unordered_map>
 
@@ -894,6 +895,16 @@ agent::SynthSymbolSpec BuildSynthSymbolSpecFromTable(
     syn.manufacturer      = spec.manufacturer;
     syn.specs             = spec.specs;
 
+    std::set<std::string> explicitSidePinNums;
+    for (const auto& p : spec.pins)
+    {
+        const std::string sd = NormalizeSideToken(p.side);
+        if (sd == "left" || sd == "right" || sd == "top" || sd == "bottom")
+        {
+            explicitSidePinNums.insert(p.number);
+        }
+    }
+
     std::vector<TabularPinRow> arranged = spec.pins;
     bool hasAnyAuto = false;
     for (const auto& p : arranged)
@@ -1052,24 +1063,36 @@ agent::SynthSymbolSpec BuildSynthSymbolSpecFromTable(
             }
             if (uIdx.empty()) continue;
 
-            // Force any lingering top/bottom pins into crisp Left/Right
-            bool isPowerUnit = false;
+            // Force any lingering auto-assigned top/bottom pins into crisp Left/Right while preserving explicit user sides
+            bool isPowerUnit     = false;
+            bool allExplicitUnit = true;
             for (size_t idx : uIdx)
             {
                 auto& p = arranged[idx];
-                if (p.group == "Power" || p.group == "GND") isPowerUnit = true;
-                if (p.side == "top" || p.side == "bottom")
+                p.side  = NormalizeSideToken(p.side);
+                const bool isExplicit = (explicitSidePinNums.count(p.number) > 0);
+                if (!isExplicit)
+                    allExplicitUnit = false;
+                if (p.group == "Power" || p.group == "GND")
+                    isPowerUnit = true;
+                if (!isExplicit && (p.side == "top" || p.side == "bottom"))
                 {
                     p.side = (p.group == "Power" || p.group == "GND") ? "left" : "right";
                 }
             }
 
-            if (isPowerUnit)
+            if (allExplicitUnit)
+            {
+                // Keep all caller-specified sides (left / right / top / bottom) intact
+            }
+            else if (isPowerUnit)
             {
                 // Unit A: Left = Power (top) + GND (bottom), Right = Clock + Reset + Debug + PowerOut
                 for (size_t idx : uIdx)
                 {
                     auto& p = arranged[idx];
+                    if (explicitSidePinNums.count(p.number) > 0)
+                        continue;
                     if (p.group == "Power" || p.group == "GND") p.side = "left";
                     else p.side = "right";
                 }
@@ -1081,6 +1104,8 @@ agent::SynthSymbolSpec BuildSynthSymbolSpecFromTable(
                 std::map<std::string, std::vector<size_t>> grpBuckets;
                 for (size_t idx : uIdx)
                 {
+                    if (explicitSidePinNums.count(arranged[idx].number) > 0)
+                        continue;
                     const std::string g = arranged[idx].group.empty() ? "Signal" : arranged[idx].group;
                     if (grpBuckets.find(g) == grpBuckets.end()) grpOrder.push_back(g);
                     grpBuckets[g].push_back(idx);
@@ -1121,7 +1146,12 @@ agent::SynthSymbolSpec BuildSynthSymbolSpecFromTable(
         // Re-sort deterministically by (unit, side, group rank, natural name, pin#)
         std::stable_sort(arranged.begin(), arranged.end(), [&](const TabularPinRow& a, const TabularPinRow& b) {
             if (a.unit != b.unit) return a.unit < b.unit;
-            auto sr = [](std::string_view s) { return (s == "left") ? 0 : 1; };
+            auto sr = [](std::string_view s) {
+                if (s == "left") return 0;
+                if (s == "right") return 1;
+                if (s == "top") return 2;
+                return 3;
+            };
             if (sr(a.side) != sr(b.side)) return sr(a.side) < sr(b.side);
             const int ga = GroupOrderRank(a.group), gb = GroupOrderRank(b.group);
             if (ga != gb) return ga < gb;

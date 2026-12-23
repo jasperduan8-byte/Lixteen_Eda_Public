@@ -774,18 +774,22 @@ void PopulatePartIndexedParameters(PartRecord& rec)
     if (rec.current_rating_a <= 0.0)
     {
         if (pj.contains("isat_a") && pj["isat_a"].is_number()) rec.current_rating_a = pj["isat_a"].get<double>();
+        else if (pj.contains("irms_a") && pj["irms_a"].is_number()) rec.current_rating_a = pj["irms_a"].get<double>();
         else if (pj.contains("iout_a") && pj["iout_a"].is_number()) rec.current_rating_a = pj["iout_a"].get<double>();
         else if (pj.contains("current_a") && pj["current_a"].is_number()) rec.current_rating_a = pj["current_a"].get<double>();
         else
         {
-            double ca = scanTaggedNumber(lowSpecs, "isat", 0.01, 200.0);
-            if (ca <= 0.0) ca = scanTaggedNumber(lowSpecs, "iout", 0.01, 200.0);
-            if (ca <= 0.0) ca = scanTaggedNumber(lowSpecs, "id", 0.01, 300.0);
-            if (ca <= 0.0) ca = scanTaggedNumber(lowSpecs, "if", 0.01, 200.0);
-            if (ca <= 0.0) ca = scanNumberBeforeUnit(lowSpecs, "a", 0.05, 200.0);
+            double ca = scanTaggedNumber(lowSpecs, "isat", 0.001, 200.0);
+            if (ca <= 0.0) ca = scanTaggedNumber(lowSpecs, "irms", 0.001, 200.0);
+            if (ca <= 0.0) ca = scanTaggedNumber(lowSpecs, "imax", 0.001, 200.0);
+            if (ca <= 0.0) ca = scanTaggedNumber(lowSpecs, "iout", 0.001, 200.0);
+            if (ca <= 0.0) ca = scanTaggedNumber(lowSpecs, "id", 0.001, 300.0);
+            if (ca <= 0.0) ca = scanTaggedNumber(lowSpecs, "if", 0.001, 200.0);
+            if (ca <= 0.0) ca = scanTaggedNumber(lowSpecs, "ic", 0.001, 200.0);
+            if (ca <= 0.0) ca = scanNumberBeforeUnit(lowSpecs, "a", 0.01, 200.0);
             if (ca <= 0.0)
             {
-                const double ma = scanNumberBeforeUnit(lowSpecs, "ma", 1.0, 50000.0);
+                const double ma = scanNumberBeforeUnit(lowSpecs, "ma", 0.5, 50000.0);
                 if (ma > 0.0) ca = ma / 1000.0;
             }
             rec.current_rating_a = ca;
@@ -800,6 +804,12 @@ void PopulatePartIndexedParameters(PartRecord& rec)
         {
             double dm = scanNumberBeforeUnit(lowSpecs, "m\xCE\xA9", 0.1, 100000.0);
             if (dm <= 0.0) dm = scanNumberBeforeUnit(lowSpecs, "mohm", 0.1, 100000.0);
+            if (dm <= 0.0 && lowSpecs.find("dcr") != std::string::npos)
+            {
+                double ohm = scanTaggedNumber(lowSpecs, "dcr", 0.001, 500.0);
+                if (ohm > 0.0 && lowSpecs.find("m\xCE\xA9") == std::string::npos && lowSpecs.find("mohm") == std::string::npos)
+                    dm = ohm * 1000.0;
+            }
             rec.dcr_or_rds_mohm = dm;
         }
     }
@@ -1692,7 +1702,7 @@ void PartsDatabase::seedBuiltinsIntoMemoryAndDb()
     };
 
     const std::string expectedCatalogStamp =
-        "v6_cat2_s" + std::to_string(BuiltinSymbolCatalog().size()) +
+        "v7_cat2_s" + std::to_string(BuiltinSymbolCatalog().size()) +
         "_f" + std::to_string(m_builtinFootprints.size()) +
         "_p" + std::to_string(BuiltinPartsCatalog().size()) +
         "_d" + std::to_string(m_deletedBuiltins.size());

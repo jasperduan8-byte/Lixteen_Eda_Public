@@ -355,8 +355,8 @@ const std::vector<WorkbenchHotkeyDef>& BuiltinWorkbenchHotkeys()
             "运行 AI 智能设计规范审查",
             "对当前工程执行 22 项硬件规范与 AI 设计审查",
             "ai review check 智能 审查 规范",
-            "Ctrl+Shift+A",
-            "Ctrl+Shift+A",
+            "Ctrl+Alt+A",
+            "Ctrl+Alt+A",
             false,
             true,
         },
@@ -379,8 +379,8 @@ const std::vector<WorkbenchHotkeyDef>& BuiltinWorkbenchHotkeys()
             "一键导出制板与贴片包",
             "导出嘉立创 / 通用厂 Gerber ZIP、钻孔、BOM 与 CPL",
             "fab gerber bom cpl jlcpcb 制板 导出 嘉立创",
-            "Ctrl+Shift+M",
-            "Ctrl+Shift+M",
+            "Ctrl+Alt+M",
+            "Ctrl+Alt+M",
             false,
             true,
         },
@@ -415,8 +415,8 @@ const std::vector<WorkbenchHotkeyDef>& BuiltinWorkbenchHotkeys()
             "全部保存 (原理图 + PCB)",
             "保存工作区中全部已修改的原理图与 PCB",
             "save all 全部保存",
-            "Ctrl+Shift+S",
-            "Ctrl+Shift+S",
+            "Ctrl+Alt+S",
+            "Ctrl+Alt+S",
             false,
             true,
         },
@@ -705,7 +705,7 @@ const std::vector<WorkbenchHotkeyDef>& BuiltinWorkbenchHotkeys()
             "按顺序点击焊盘快速重新编号，支持顺逆时针与 BGA 球号",
             "renumber enumerate pins 重编号 编号 焊盘",
             "N",
-            "N",
+            "Shift+N",
             false,
             true,
         },
@@ -964,10 +964,15 @@ const std::vector<CuratedKicadActionMeta>& CuratedCoreKicadActions()
         {"eeschema.InteractiveDrawing.placeGlobalLabel", HotkeyScope::Schematic, "放置全局跨页标签", "放置跨多页原理图互联的全局网络标签", "global label 全局 标签 跨页"},
         {"eeschema.InteractiveDrawing.placeNoConnect", HotkeyScope::Schematic, "放置未连接标志 (NC)", "标记悬空引脚以消除 ERC 误报", "no connect nc 未连接"},
         {"eeschema.InteractiveDrawingLineWireBus.drawBuses", HotkeyScope::Schematic, "绘制多线总线 (Bus)", "绘制信号总线群组", "bus 总线"},
+        {"eeschema.InteractiveDrawing.placeBusWireEntry", HotkeyScope::Schematic, "放置总线分支入口 (Bus Entry)", "在导线与总线之间放置 45° 斜线总线分支入口", "bus entry 总线 分支 入口"},
         {"eeschema.InteractiveDrawing.placeJunction", HotkeyScope::Schematic, "放置电气连接结点", "在十字交叉导线上显式放置连接结点", "junction 结点"},
+        {"eeschema.InteractiveMove.drag", HotkeyScope::Schematic, "带线正交拖动器件 (保持连线跟随)", "拖动原理图器件并保持相连的正交导线自动跟随拉伸", "drag wire 拖动 连线 跟随"},
+        {"eeschema.EditorControl.setDNP", HotkeyScope::Schematic, "一键切换不贴装 (DNP / NC)", "快速标记或取消器件不贴装状态，并同步至 PCB/3D/BOM", "dnp nc 不贴装 屏蔽"},
         {"eeschema.InteractiveEdit.rotateCCW", HotkeyScope::Schematic, "旋转原理图器件 (90°)", "围绕锚点旋转当前选中或悬停的原理图对象", "rotate 旋转 原理图 器件"},
         {"eeschema.InteractiveEdit.mirrorH", HotkeyScope::Schematic, "水平镜像翻转器件", "沿垂直轴左右镜像翻转原理图符号", "mirror horizontal 水平 镜像 翻转"},
         {"eeschema.InteractiveEdit.mirrorV", HotkeyScope::Schematic, "垂直镜像翻转器件", "沿水平轴上下镜像翻转原理图符号", "mirror vertical 垂直 镜像 翻转"},
+        {"common.Control.saveAs", HotkeyScope::Global, "当前文档另存为...", "将当前活动工程或图纸另存为新文件", "save as 另存为"},
+        {"common.Interactive.measureTool", HotkeyScope::Global, "2D 尺寸与间距测量标尺", "在原理图或 PCB 画布上交互测量两点距离、dx/dy 与角度", "measure distance ruler 测量 测距 标尺"},
         {"common.Interactive.properties", HotkeyScope::Global, "编辑选中对象属性", "打开当前选中器件、导线或焊盘的属性对话框", "properties edit 属性 编辑"},
         {"eeschema.EditorControl.annotate", HotkeyScope::Schematic, "原理图器件自动编号", "批量检查并重排原理图器件位号", "annotate reference 位号 自动编号"},
         {"pcbnew.InteractiveRouter.SingleTrack", HotkeyScope::Pcb, "PCB 单路推挤交互布线", "启动推挤 / 绕障单路交互布线工具", "route track shove 单路 布线 走线 推挤"},
@@ -994,6 +999,7 @@ const std::vector<CuratedKicadActionMeta>& CuratedCoreKicadActions()
         {"pcbnew.ZoneFiller.lixteenZoneClearRegion", HotkeyScope::Pcb, "选区局部清除铜皮", "仅清除与当前选区相交的覆铜填充", "zone clear region 局部 清除 覆铜"},
         {"pcbnew.InteractiveEdit.lixteenDxfOutlineOrigin", HotkeyScope::Pcb, "非正交 DXF 板框与原点精确定位", "导入非正交 DXF 轮廓至 Edge.Cuts 并对齐辅助/网格原点", "dxf outline origin 板框 原点"},
         {"pcbnew.InteractiveDrawing.text", HotkeyScope::Pcb, "放置 PCB 图层文本 (当前活动层)", "直接在当前活动层放置 PCB 文本并在右侧属性栏实时编辑内容与所在层", "text label pcb 文本 文字 图层"},
+        {"pcbnew.InteractiveDrawing.arc", HotkeyScope::Pcb, "绘制圆弧 (Arc)", "在当前图层绘制几何圆弧或圆弧板框", "arc draw 圆弧 绘制"},
         {"pcbnew.InteractiveDrawing.textSilk", HotkeyScope::Pcb, "放置丝印层文本 (T.Silk / B.Silk)", "快捷在丝印层 (T.Silk / B.Silk) 放置文本并在右侧属性栏编辑属性", "silk silkscreen text 丝印 文本 文字"},
         {"pcbnew.InteractiveDrawing.textComments", HotkeyScope::Pcb, "放置 PCB 说明文本 (User.Comments)", "快捷在 PCB 说明层 (User.Comments) 放置注释与说明文本", "comments note text 说明 注释 文本"},
         {"pcbnew.InteractiveDrawing.textbox", HotkeyScope::Pcb, "放置多行文本框 (Text Box)", "在 PCB 画布绘制带边框与换行排版的多行文本框", "textbox text box 文本框"},
@@ -1192,13 +1198,14 @@ const std::map<std::string, std::string>& GetProfileKicadActionPreset(std::strin
         {"common.Control.gridNext", "G"},
         {"common.Control.editGrids", "Shift+G"},
         {"eeschema.InteractiveMove.drag", "Shift+D"},
+        {"eeschema.EditorControl.setDNP", "Alt+D"},
         {"pcbnew.InteractiveRouter.DragFreeAngle", "Shift+D"},
         {"eeschema.InteractiveEdit.rotateCCW", "Space"},
         {"pcbnew.InteractiveRouter.SingleTrack", "X"},
         {"pcbnew.InteractiveEdit.rotateCw", "Space"},
         {"pcbnew.InteractiveEdit.flip", "L"},
         {"pcbnew.InteractiveEdit.moveExact", "Shift+M"},
-        {"common.Interactive.measureTool", "Ctrl+M"},
+        {"common.Interactive.measureTool", "Ctrl+Shift+M"},
         {"pcbnew.ZoneFiller.zoneFillAll", "B"},
         {"pcbnew.Control.zoneDisplayToggle", "Shift+B"},
         {"pcbnew.InteractiveDrawing.via", "V"},
@@ -1214,9 +1221,11 @@ const std::map<std::string, std::string>& GetProfileKicadActionPreset(std::strin
         {"eeschema.InteractiveDrawing.placeSymbol", "P"},
         {"eeschema.InteractiveDrawing.placePowerSymbol", "F"},
         {"eeschema.InteractiveDrawing.placeLabel", "N"},
+        {"eeschema.InteractiveDrawing.placeBusWireEntry", "U"},
         {"common.Control.gridNext", "G"},
         {"common.Control.editGrids", "Shift+G"},
         {"eeschema.InteractiveMove.drag", "Shift+D"},
+        {"eeschema.EditorControl.setDNP", "Alt+D"},
         {"pcbnew.InteractiveRouter.DragFreeAngle", "Shift+D"},
         {"eeschema.InteractiveEdit.rotateCCW", "R"},
         {"pcbnew.InteractiveRouter.SingleTrack", "F3"},
@@ -1225,7 +1234,7 @@ const std::map<std::string, std::string>& GetProfileKicadActionPreset(std::strin
         {"pcbnew.InteractiveEdit.rotateCw", "R"},
         {"pcbnew.InteractiveEdit.flip", "F"},
         {"pcbnew.InteractiveEdit.moveExact", "Shift+M"},
-        {"common.Interactive.measureTool", "Ctrl+M"},
+        {"common.Interactive.measureTool", "Ctrl+Shift+M"},
         {"pcbnew.InteractiveDrawing.text", "Ctrl+Shift+T"},
         {"pcbnew.InteractiveDrawing.textSilk", "Alt+T"},
         {"pcbnew.InteractiveDrawing.textComments", "Alt+Shift+T"},
@@ -1237,9 +1246,11 @@ const std::map<std::string, std::string>& GetProfileKicadActionPreset(std::strin
         {"eeschema.InteractiveDrawingLineWireBus.drawWires", "F2"},
         {"eeschema.InteractiveDrawing.placeSymbol", "A"},
         {"eeschema.InteractiveDrawing.placeLabel", "N"},
+        {"eeschema.InteractiveDrawing.placeBusWireEntry", "U"},
         {"common.Control.gridNext", "G"},
         {"common.Control.editGrids", "Shift+G"},
         {"eeschema.InteractiveMove.drag", "Shift+D"},
+        {"eeschema.EditorControl.setDNP", "Alt+D"},
         {"pcbnew.InteractiveRouter.DragFreeAngle", "Shift+D"},
         {"eeschema.InteractiveEdit.rotateCCW", "Ctrl+R"},
         {"pcbnew.InteractiveRouter.SingleTrack", "F2"},
@@ -1247,7 +1258,7 @@ const std::map<std::string, std::string>& GetProfileKicadActionPreset(std::strin
         {"pcbnew.InteractiveEdit.rotateCw", "Ctrl+R"},
         {"pcbnew.InteractiveEdit.flip", "F"},
         {"pcbnew.InteractiveEdit.moveExact", "Shift+M"},
-        {"common.Interactive.measureTool", "Q"},
+        {"pcbnew.Interactive.measureTool", "Q"},
         {"pcbnew.InteractiveDrawing.text", "Ctrl+Shift+T"},
         {"pcbnew.InteractiveDrawing.textSilk", "Alt+T"},
         {"pcbnew.InteractiveDrawing.textComments", "Alt+Shift+T"},
@@ -1258,9 +1269,11 @@ const std::map<std::string, std::string>& GetProfileKicadActionPreset(std::strin
     static const std::map<std::string, std::string> kLceda = {
         {"eeschema.InteractiveDrawingLineWireBus.drawWires", "W"},
         {"eeschema.InteractiveDrawing.placeLabel", "N"},
+        {"eeschema.InteractiveDrawing.placeBusWireEntry", "U"},
         {"common.Control.gridNext", "G"},
         {"common.Control.editGrids", "Shift+G"},
         {"eeschema.InteractiveMove.drag", "Shift+D"},
+        {"eeschema.EditorControl.setDNP", "Alt+D"},
         {"pcbnew.InteractiveRouter.DragFreeAngle", "Shift+D"},
         {"eeschema.InteractiveDrawing.placePowerSymbol", "Alt+P"},
         {"eeschema.InteractiveEdit.rotateCCW", "Space"},
@@ -1334,6 +1347,546 @@ std::string ResolveWorkbenchHotkey(std::string_view aId,
         return NormalizeShortcutString(it->second);
     }
     return GetDefaultWorkbenchHotkey(aId, aProfile);
+}
+
+HotkeyScope InferKicadActionScope(std::string_view aActionName)
+{
+    if (const CuratedKicadActionMeta* meta = FindCuratedCoreKicadAction(aActionName))
+    {
+        return meta->scope;
+    }
+    if (aActionName.rfind("eeschema.SymbolEditor.", 0) == 0 ||
+        aActionName.rfind("symboleditor.", 0) == 0)
+    {
+        return HotkeyScope::Symbol;
+    }
+    if (aActionName.rfind("pcbnew.ModuleEditor.", 0) == 0 ||
+        aActionName.rfind("pcbnew.PadTool.", 0) == 0 ||
+        aActionName.rfind("fpedit.", 0) == 0)
+    {
+        return HotkeyScope::Footprint;
+    }
+    if (aActionName.rfind("eeschema.", 0) == 0)
+    {
+        return HotkeyScope::Schematic;
+    }
+    if (aActionName.rfind("pcbnew.", 0) == 0)
+    {
+        return HotkeyScope::Pcb;
+    }
+    return HotkeyScope::Global;
+}
+
+std::string LookupUpstreamKicadActionDefaultHotkey(std::string_view aActionName)
+{
+    static const std::map<std::string_view, std::string_view> kUpstreamDefaults = {
+        {"common.Control.save", "Ctrl+S"},
+        {"common.Control.saveAs", "Ctrl+Shift+S"},
+        {"common.Interactive.measureTool", "Ctrl+Shift+M"},
+        {"common.Interactive.properties", "E"},
+        {"common.Control.gridNext", "N"},
+        {"common.Control.zoomCenter", "F4"},
+        {"eeschema.InteractiveDrawing.placeSymbol", "A"},
+        {"eeschema.InteractiveDrawingLineWireBus.drawWires", "W"},
+        {"eeschema.InteractiveDrawing.placePowerSymbol", "P"},
+        {"eeschema.InteractiveDrawing.placeLabel", "L"},
+        {"eeschema.InteractiveDrawing.placeGlobalLabel", "Ctrl+L"},
+        {"eeschema.InteractiveDrawing.placeNoConnect", "Q"},
+        {"eeschema.InteractiveDrawingLineWireBus.drawBuses", "B"},
+        {"eeschema.InteractiveDrawing.placeBusWireEntry", "Z"},
+        {"eeschema.InteractiveDrawing.placeJunction", "J"},
+        {"eeschema.InteractiveMove.move", "M"},
+        {"eeschema.InteractiveMove.drag", "G"},
+        {"eeschema.EditorControl.setDNP", "Shift+D"},
+        {"eeschema.InteractiveEdit.rotateCCW", "R"},
+        {"eeschema.InteractiveEdit.mirrorH", "X"},
+        {"eeschema.InteractiveEdit.mirrorV", "Y"},
+        {"eeschema.Align.distributeHorizontally", "Alt+Shift+H"},
+        {"eeschema.Align.distributeVertically", "Alt+Shift+V"},
+        {"eeschema.InteractiveEdit.lixteenAutoPinStubs", "Alt+B"},
+        {"eeschema.InteractiveEdit.lixteenQuickSwapPart", "Alt+Q"},
+        {"pcbnew.InteractiveRouter.SingleTrack", "X"},
+        {"pcbnew.InteractiveRouter.DiffPair", "6"},
+        {"pcbnew.LengthTuner.TuneSingleTrack", "7"},
+        {"pcbnew.InteractiveDrawing.via", "Ctrl+Shift+X"},
+        {"pcbnew.InteractiveDrawing.zone", "Ctrl+Shift+Z"},
+        {"pcbnew.InteractiveDrawing.zoneCutout", "Shift+C"},
+        {"pcbnew.InteractiveDrawing.arc", "Ctrl+Shift+A"},
+        {"pcbnew.InteractiveDrawing.line", "Ctrl+Shift+L"},
+        {"pcbnew.InteractiveDrawing.bezier", "Ctrl+Shift+B"},
+        {"pcbnew.ZoneFiller.zoneFillAll", "B"},
+        {"pcbnew.InteractiveEdit.rotateCw", "R"},
+        {"pcbnew.InteractiveMove.move", "M"},
+        {"pcbnew.InteractiveEdit.flip", "F"},
+        {"common.Control.show3DViewer", "Alt+3"},
+        {"pcbnew.InteractiveEdit.lixteenFanoutFootprint", "Alt+F"},
+        {"pcbnew.ZoneFiller.lixteenZoneRefillRegion", "Alt+B"},
+        {"pcbnew.ZoneFiller.lixteenZoneClearRegion", "Ctrl+Alt+B"},
+        {"pcbnew.InteractiveEdit.lixteenDxfOutlineOrigin", "Ctrl+Shift+O"},
+    };
+    const auto it = kUpstreamDefaults.find(aActionName);
+    return (it != kUpstreamDefaults.end()) ? NormalizeShortcutString(it->second) : std::string();
+}
+
+namespace
+{
+
+int ActionClaimDomain(std::string_view aActionName)
+{
+    if (aActionName.rfind("eeschema.", 0) == 0)
+        return 1;
+    if (aActionName.rfind("pcbnew.", 0) == 0)
+        return 2;
+    return 0;
+}
+
+bool DomainsOverlap(int aDomA, int aDomB)
+{
+    return aDomA == 0 || aDomB == 0 || aDomA == aDomB;
+}
+
+}  // namespace
+
+std::string ResolveProfileDefaultKicadActionHotkey(std::string_view aActionName,
+                                                   std::string_view aProfile,
+                                                   std::string_view aUpstreamDefaultKey)
+{
+    const std::string prof   = NormalizeHotkeyProfileName(aProfile);
+    const auto&       preset = GetProfileKicadActionPreset(prof);
+    if (const auto pit = preset.find(std::string(aActionName)); pit != preset.end())
+    {
+        return NormalizeShortcutString(pit->second);
+    }
+
+    const std::string upDef = !aUpstreamDefaultKey.empty()
+                                  ? NormalizeShortcutString(aUpstreamDefaultKey)
+                                  : LookupUpstreamKicadActionDefaultHotkey(aActionName);
+    if (upDef.empty())
+    {
+        return {};
+    }
+
+    const int myDom = ActionClaimDomain(aActionName);
+
+    // 1. Check if claimed by another action in GetProfileKicadActionPreset(prof)
+    for (const auto& [otherAct, otherKey] : preset)
+    {
+        if (otherAct == aActionName)
+            continue;
+        if (DomainsOverlap(myDom, ActionClaimDomain(otherAct)) &&
+            NormalizeShortcutString(otherKey) == upDef)
+        {
+            return {};
+        }
+    }
+
+    // 2. Check if claimed by a reserved global BuiltinWorkbenchHotkeys() default
+    // (excluding Ctrl+S save_active_doc which intentionally coexists with common.Control.save).
+    for (const auto& wb : BuiltinWorkbenchHotkeys())
+    {
+        if (wb.scope != HotkeyScope::Global || wb.id == "lixteen.save_active_doc")
+            continue;
+        const std::string wbDef = NormalizeShortcutString(GetDefaultWorkbenchHotkey(wb.id, prof));
+        if (!wbDef.empty() && wbDef == upDef)
+        {
+            return {};
+        }
+    }
+
+    return upDef;
+}
+
+std::string ResolveEffectiveKicadActionHotkey(std::string_view          aActionName,
+                                              std::string_view          aProfile,
+                                              const HotkeyCustomConfig& aCfg,
+                                              std::string_view          aUpstreamDefaultKey)
+{
+    const auto it = aCfg.kicad_action_overrides.find(std::string(aActionName));
+    if (it != aCfg.kicad_action_overrides.end())
+    {
+        return NormalizeShortcutString(it->second);
+    }
+    return ResolveProfileDefaultKicadActionHotkey(aActionName, aProfile, aUpstreamDefaultKey);
+}
+
+std::size_t CountCustomizedHotkeys(std::string_view aProfile, const HotkeyCustomConfig& aCfg)
+{
+    const std::string prof = NormalizeHotkeyProfileName(aProfile);
+    std::size_t       cnt  = 0;
+
+    for (const auto& [wbId, rawKey] : aCfg.workbench_overrides)
+    {
+        if (!FindWorkbenchHotkeyDef(wbId))
+            continue;
+        const std::string curKey = NormalizeShortcutString(rawKey);
+        const std::string defKey = NormalizeShortcutString(GetDefaultWorkbenchHotkey(wbId, prof));
+        if (curKey != defKey)
+        {
+            ++cnt;
+        }
+    }
+
+    for (const auto& [actName, rawKey] : aCfg.kicad_action_overrides)
+    {
+        if (actName.empty())
+            continue;
+        const std::string curKey = NormalizeShortcutString(rawKey);
+        const std::string defKey = ResolveProfileDefaultKicadActionHotkey(actName, prof);
+        if (curKey != defKey)
+        {
+            ++cnt;
+        }
+    }
+
+    return cnt;
+}
+
+bool IsMirroredWorkbenchKicadActionPair(std::string_view aWorkbenchId, std::string_view aKicadActionName)
+{
+    static constexpr std::pair<std::string_view, std::string_view> kMirrors[] = {
+        {"lixteen.sch.ad_rotate", "eeschema.InteractiveEdit.rotateCCW"},
+        {"lixteen.pcb.ad_rotate", "pcbnew.InteractiveEdit.rotateCw"},
+        {"lixteen.sch.ad_draw_wire", "eeschema.InteractiveDrawingLineWireBus.drawWires"},
+        {"lixteen.pcb.ad_route_track", "pcbnew.InteractiveRouter.SingleTrack"},
+        {"lixteen.sch.distribute_h", "eeschema.Align.distributeHorizontally"},
+        {"lixteen.sch.distribute_v", "eeschema.Align.distributeVertically"},
+        {"lixteen.sch.auto_pin_stubs", "eeschema.InteractiveEdit.lixteenAutoPinStubs"},
+        {"lixteen.sch.quick_swap_part", "eeschema.InteractiveEdit.lixteenQuickSwapPart"},
+        {"lixteen.pcb.fanout_footprint", "pcbnew.InteractiveEdit.lixteenFanoutFootprint"},
+        {"lixteen.pcb.zone_refill_region", "pcbnew.ZoneFiller.lixteenZoneRefillRegion"},
+        {"lixteen.pcb.zone_clear_region", "pcbnew.ZoneFiller.lixteenZoneClearRegion"},
+        {"lixteen.pcb.dxf_outline_origin", "pcbnew.InteractiveEdit.lixteenDxfOutlineOrigin"},
+        {"lixteen.fp.grid_cycle", "common.Control.gridNext"},
+    };
+    for (const auto& [wbId, actName] : kMirrors)
+    {
+        if (wbId == aWorkbenchId && actName == aKicadActionName)
+            return true;
+    }
+    return false;
+}
+
+std::string ResolveContextualPartsDbTab(bool aIsPcbActive)
+{
+    return aIsPcbActive ? "footprints" : "parts";
+}
+
+bool IsSerifFontUnsuitableForPcbSilkscreen(std::string_view aFontName)
+{
+    const std::string low = LowerAscii(TrimAscii(aFontName));
+    return low == "times new roman" || low == "times" || low == "georgia" ||
+           low == "simsun" || low == "nsimsun" || low == "fangsong";
+}
+
+std::string SanitizePcbSilkscreenDefaultFont(std::string_view aRequestedFont)
+{
+    const std::string trimmed = TrimAscii(aRequestedFont);
+    if (trimmed.empty() || IsSerifFontUnsuitableForPcbSilkscreen(trimmed))
+    {
+        return "KiCad Font";
+    }
+    return trimmed;
+}
+
+namespace
+{
+
+bool StartsWithBracketedIdentifier(std::string_view aText)
+{
+    const std::string t = TrimAscii(aText);
+    return !t.empty() && t.front() == '[' && t.find(']') != std::string::npos;
+}
+
+bool LooksLikeLeadingCoordText(std::string_view aText)
+{
+    const std::string t = TrimAscii(aText);
+    if (t.empty())
+        return false;
+    if (t.front() == '@' || t.front() == '(')
+    {
+        return t.find("mm") != std::string::npos || t.find("mil") != std::string::npos;
+    }
+    return false;
+}
+
+std::string StripLeadingCoordPrefix(std::string_view aText)
+{
+    std::string t = TrimAscii(aText);
+    if (!LooksLikeLeadingCoordText(t))
+        return t;
+    const std::size_t closeParen = t.find(')');
+    if (closeParen != std::string::npos && closeParen + 1 < t.size())
+    {
+        std::string rest = TrimAscii(std::string_view(t).substr(closeParen + 1));
+        while (!rest.empty() && (rest.front() == ':' || rest.front() == '-' || rest.front() == '/'))
+        {
+            rest.erase(rest.begin());
+            rest = TrimAscii(rest);
+        }
+        if (!rest.empty())
+            return rest;
+    }
+    return t;
+}
+
+struct ParsedDiagSide
+{
+    std::string ref;
+    std::string pin;
+    std::string pin_name;
+    std::string net;
+};
+
+ParsedDiagSide ParseDiagDetailLine(std::string_view aRawLine)
+{
+    ParsedDiagSide out;
+    std::string    line = TrimAscii(aRawLine);
+    if (line.empty())
+        return out;
+
+    // Strip leading @(x, y mm): prefix if present
+    if (line.front() == '@')
+    {
+        const std::size_t colonPos = line.find(':');
+        if (colonPos != std::string::npos && colonPos + 1 < line.size())
+        {
+            line = TrimAscii(std::string_view(line).substr(colonPos + 1));
+        }
+    }
+
+    auto isRefToken = [](std::string_view tok) -> bool
+    {
+        if (tok.size() < 2 || tok.size() > 16)
+            return false;
+        if (!std::isalpha(static_cast<unsigned char>(tok.front())))
+            return false;
+        bool hasDigitOrQ = false;
+        for (char c : tok)
+        {
+            const unsigned char uc = static_cast<unsigned char>(c);
+            if (std::isdigit(uc) || c == '?')
+                hasDigitOrQ = true;
+            else if (!std::isalpha(uc) && c != '_' && c != '-')
+                return false;
+        }
+        return hasDigitOrQ;
+    };
+
+    // 1. Schematic ERC format: "Symbol U1 [Pin 5 (VDD, Power input)]" or "符号 U1 [引脚 5 (VDD, ...)]"
+    for (const char* symKw : {"Symbol ", "符号 "})
+    {
+        const std::size_t kwPos = line.find(symKw);
+        if (kwPos != std::string::npos)
+        {
+            const std::size_t refStart = kwPos + std::char_traits<char>::length(symKw);
+            std::size_t       refEnd   = refStart;
+            while (refEnd < line.size() && line[refEnd] != ' ' && line[refEnd] != '[')
+                ++refEnd;
+            const std::string cand = line.substr(refStart, refEnd - refStart);
+            if (isRefToken(cand))
+                out.ref = cand;
+            break;
+        }
+    }
+
+    // 2. PCB DRC Pad format: "Pad 5 [VDD] of U1 on F.Cu" or "U1 的焊盘 5 [VDD]"
+    if (out.ref.empty())
+    {
+        const std::size_t ofPos = line.find(" of ");
+        if (ofPos != std::string::npos)
+        {
+            const std::size_t rs = ofPos + 4;
+            std::size_t       re = rs;
+            while (re < line.size() && line[re] != ' ' && line[re] != ',' && line[re] != ')')
+                ++re;
+            const std::string cand = line.substr(rs, re - rs);
+            if (isRefToken(cand))
+                out.ref = cand;
+        }
+    }
+    if (out.ref.empty())
+    {
+        const std::size_t dePad = line.find(" 的焊盘 ");
+        if (dePad != std::string::npos)
+        {
+            const std::string cand = TrimAscii(std::string_view(line).substr(0, dePad));
+            if (isRefToken(cand))
+                out.ref = cand;
+        }
+    }
+
+    for (const char* padKw : {"Pad ", "焊盘 "})
+    {
+        const std::size_t pPos = line.find(padKw);
+        if (pPos != std::string::npos)
+        {
+            const std::size_t ns = pPos + std::char_traits<char>::length(padKw);
+            std::size_t       ne = ns;
+            while (ne < line.size() && line[ne] != ' ' && line[ne] != '[' && line[ne] != '(')
+                ++ne;
+            if (ne > ns)
+                out.pin = "Pad " + line.substr(ns, ne - ns);
+            break;
+        }
+    }
+
+    // 3. Bracketed token: "[Pin 5 (VDD, Power input)]" or "[引脚 5 (VDD, ...)]" or "[NetName]"
+    const std::size_t lb = line.find('[');
+    const std::size_t rb = (lb != std::string::npos) ? line.find(']', lb + 1) : std::string::npos;
+    if (lb != std::string::npos && rb != std::string::npos && rb > lb + 1)
+    {
+        const std::string inside = TrimAscii(std::string_view(line).substr(lb + 1, rb - lb - 1));
+        bool              isPinBracket = false;
+        for (const char* pinKw : {"Pin ", "引脚 "})
+        {
+            if (inside.rfind(pinKw, 0) == 0)
+            {
+                isPinBracket = true;
+                const std::size_t ps = std::char_traits<char>::length(pinKw);
+                std::size_t       pe = ps;
+                while (pe < inside.size() && inside[pe] != ' ' && inside[pe] != '(')
+                    ++pe;
+                if (pe > ps)
+                    out.pin = "Pin " + inside.substr(ps, pe - ps);
+                const std::size_t op = inside.find('(', pe);
+                const std::size_t cp = (op != std::string::npos) ? inside.find(')', op + 1) : std::string::npos;
+                if (op != std::string::npos && cp != std::string::npos && cp > op + 1)
+                {
+                    const std::string pinfo = inside.substr(op + 1, cp - op - 1);
+                    const std::size_t comma = pinfo.find(',');
+                    const std::string pname = TrimAscii(comma != std::string::npos
+                                                            ? std::string_view(pinfo).substr(0, comma)
+                                                            : std::string_view(pinfo));
+                    if (!pname.empty() && pname != "~" &&
+                        pname.find("input") == std::string::npos &&
+                        pname.find("output") == std::string::npos &&
+                        pname.find("输入") == std::string::npos &&
+                        pname.find("输出") == std::string::npos)
+                    {
+                        out.pin_name = pname;
+                    }
+                }
+                break;
+            }
+        }
+        if (!isPinBracket && inside != "<no net>" && inside != "<无网络>")
+        {
+            out.net = inside;
+        }
+    }
+
+    // 4. Label / Net quotes: "Label 'SPI_CLK'" or "标号 \"SPI_CLK\""
+    if (out.net.empty() && out.ref.empty())
+    {
+        const std::size_t q1 = line.find_first_of("'\"");
+        if (q1 != std::string::npos)
+        {
+            const char        qc = line[q1];
+            const std::size_t q2 = line.find(qc, q1 + 1);
+            if (q2 != std::string::npos && q2 > q1 + 1 && (q2 - q1 - 1) <= 40)
+            {
+                out.net = TrimAscii(std::string_view(line).substr(q1 + 1, q2 - q1 - 1));
+            }
+        }
+    }
+
+    return out;
+}
+
+std::string FormatSingleSideBadge(const ParsedDiagSide& aSide)
+{
+    if (!aSide.ref.empty())
+    {
+        std::string s = aSide.ref;
+        if (!aSide.pin.empty())
+        {
+            s += " · " + aSide.pin;
+            if (!aSide.pin_name.empty())
+                s += " (" + aSide.pin_name + ")";
+            else if (!aSide.net.empty())
+                s += " (" + aSide.net + ")";
+        }
+        else if (!aSide.net.empty())
+        {
+            s += " (" + aSide.net + ")";
+        }
+        return s;
+    }
+    return aSide.net;
+}
+
+}  // namespace
+
+std::string ExtractDiagnosticEntityLead(std::string_view aTitle, std::string_view aDetail)
+{
+    if (StartsWithBracketedIdentifier(aTitle))
+    {
+        const std::string t  = TrimAscii(aTitle);
+        const std::size_t rb = t.find(']');
+        return t.substr(0, rb + 1);
+    }
+
+    std::vector<ParsedDiagSide> sides;
+    std::size_t                 pos = 0;
+    while (pos < aDetail.size())
+    {
+        const std::size_t nl   = aDetail.find('\n', pos);
+        const std::string_view line = (nl == std::string_view::npos)
+                                          ? aDetail.substr(pos)
+                                          : aDetail.substr(pos, nl - pos);
+        pos = (nl == std::string_view::npos) ? aDetail.size() : (nl + 1);
+        const ParsedDiagSide parsed = ParseDiagDetailLine(line);
+        if (!parsed.ref.empty() || !parsed.net.empty())
+        {
+            sides.push_back(parsed);
+            if (sides.size() >= 2)
+                break;
+        }
+    }
+
+    if (sides.empty())
+    {
+        return {};
+    }
+
+    if (sides.size() >= 2)
+    {
+        // Two distinct nets interacting (short / clearance / conflict): [NetA ∩ NetB]
+        if (!sides[0].net.empty() && !sides[1].net.empty() && sides[0].net != sides[1].net &&
+            (sides[0].ref.empty() || sides[1].ref.empty()))
+        {
+            return "[" + sides[0].net + " ∩ " + sides[1].net + "]";
+        }
+        const std::string b0 = FormatSingleSideBadge(sides[0]);
+        const std::string b1 = FormatSingleSideBadge(sides[1]);
+        if (!b0.empty() && !b1.empty() && b0 != b1)
+        {
+            if (!sides[0].net.empty() && !sides[1].net.empty() && sides[0].net != sides[1].net &&
+                sides[0].pin.empty() && sides[1].pin.empty())
+            {
+                return "[" + sides[0].net + " ∩ " + sides[1].net + "]";
+            }
+            return "[" + b0 + " ∩ " + b1 + "]";
+        }
+    }
+
+    const std::string single = FormatSingleSideBadge(sides[0]);
+    return single.empty() ? std::string() : ("[" + single + "]");
+}
+
+std::string FormatSemanticDiagnosticTitle(std::string_view aRuleOrRawTitle, std::string_view aDetail)
+{
+    const std::string cleanTitle = StripLeadingCoordPrefix(aRuleOrRawTitle);
+    if (StartsWithBracketedIdentifier(cleanTitle))
+    {
+        return cleanTitle;
+    }
+    const std::string lead = ExtractDiagnosticEntityLead(cleanTitle, aDetail);
+    if (lead.empty())
+    {
+        return cleanTitle;
+    }
+    return cleanTitle.empty() ? lead : (lead + " " + cleanTitle);
 }
 
 std::string SerializeHotkeyCustomConfigJson(const HotkeyCustomConfig& aCfg)

@@ -1,4 +1,7 @@
 #include "kicad_wb/parts_db/parts_db_internal.h"
+#include "kicad_wb/lixteen_sequoia_confirm.h"
+
+#include <cstring>
 
 namespace lixteen::wb
 {
@@ -386,6 +389,15 @@ void LIXTEEN_PARTS_DB_DIALOG::rebuildDynamicCategoryFilters()
         m_partMatchBadge = new MacStatusBadge(m_dynFilterPanel, Wx("0 项"), MacBadgeTone::Accent, false);
         m_dynFilterSizer->Add(m_partMatchBadge, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
 
+        auto* snapBadge = new MacStatusBadge(
+            m_dynFilterPanel,
+            Wx("离线精选快照 · 参考价与库存以立创实时行情为准"),
+            MacBadgeTone::Neutral,
+            false);
+        snapBadge->SetName(wxS("lx_catalog_snapshot_badge"));
+        snapBadge->SetToolTip(Wx("内置精选阻容感与常用芯片为离线参考快照；点击右侧「刷新行情」可实时同步立创最新库存与阶梯单价"));
+        m_dynFilterSizer->Add(snapBadge, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
+
         m_partNativeSymBtn = new MacToolbarButton(m_dynFilterPanel, wxID_ANY, Wx("原生库 (A)"),
                                                   MacIconId::PlaceComponent, MacButtonVariant::Ghost);
         m_partNativeSymBtn->SetMinHeightDip(22);
@@ -478,6 +490,11 @@ void LIXTEEN_PARTS_DB_DIALOG::rebuildDynamicCategoryFilters()
         m_partMatchBadge->SetBackgroundColour(pal.surfaceBg);
         m_partMatchBadge->ApplyTheme(m_dark);
     }
+    if (auto* snapBadge = dynamic_cast<MacStatusBadge*>(m_dynFilterPanel->FindWindow(wxS("lx_catalog_snapshot_badge"))))
+    {
+        snapBadge->SetBackgroundColour(pal.surfaceBg);
+        snapBadge->ApplyTheme(m_dark);
+    }
     syncBtn(m_partNativeSymBtn, true, Wx("原生库 (A)"), false);
 
     if (layoutDirty)
@@ -516,11 +533,22 @@ void LIXTEEN_PARTS_DB_DIALOG::rebuildPartList()
     for (const auto& [ek, ev] : m_partExtraFacets)
         q.extra_facet_filters.emplace_back(ek, ev);
 
+    auto isForeignProjectLocalLibId = [](std::string_view libId) -> bool
+    {
+        const std::string nick = LowerAscii(ExtractLibNick(libId));
+        return nick.size() > 6 && nick.compare(nick.size() - 6, 6, "_agent") == 0;
+    };
+
     auto raw = m_host->GetPartsDatabase().QueryParts(q);
     m_filteredParts.clear();
     m_filteredParts.reserve(raw.size());
     for (auto& rec : raw)
     {
+        if (rec.is_user_custom &&
+            (isForeignProjectLocalLibId(rec.symbol_lib_id) || isForeignProjectLocalLibId(rec.footprint_id)))
+        {
+            continue;
+        }
         if (m_partSourceMode == 2 && LowerAscii(rec.jlcpcb_class) == "basic") continue;
         if (m_partSourceMode == 3 && !rec.is_user_custom) continue;
         m_filteredParts.push_back(std::move(rec));
@@ -729,15 +757,16 @@ void LIXTEEN_PARTS_DB_DIALOG::updatePartInspector(bool aFillEditor)
 
     if (m_partMarketLbl)
     {
-        char mbuf[160]{};
+        char mbuf[192]{};
+        const char* srcTag = (p.market_updated_at > 0) ? "  ·  已联网刷新" : "  ·  离线快照参考";
         if (p.lcsc_price_cny > 0.0 && p.lcsc_stock >= 0)
-            std::snprintf(mbuf, sizeof(mbuf), "库存: %d  |  单价: ¥%.4f", p.lcsc_stock, p.lcsc_price_cny);
+            std::snprintf(mbuf, sizeof(mbuf), "库存: %d  |  单价: ¥%.4f%s", p.lcsc_stock, p.lcsc_price_cny, srcTag);
         else if (p.lcsc_stock >= 0)
-            std::snprintf(mbuf, sizeof(mbuf), "库存: %d  |  单价: -", p.lcsc_stock);
+            std::snprintf(mbuf, sizeof(mbuf), "库存: %d  |  单价: -%s", p.lcsc_stock, srcTag);
         else if (p.lcsc_price_cny > 0.0)
-            std::snprintf(mbuf, sizeof(mbuf), "单价: ¥%.4f  |  库存: -", p.lcsc_price_cny);
+            std::snprintf(mbuf, sizeof(mbuf), "单价: ¥%.4f  |  库存: -%s", p.lcsc_price_cny, srcTag);
         else
-            std::snprintf(mbuf, sizeof(mbuf), "库存: -  |  单价: -");
+            std::snprintf(mbuf, sizeof(mbuf), "库存: -  |  单价: -%s", srcTag);
         m_partMarketLbl->SetLabel(Wx(mbuf));
     }
 
@@ -1257,11 +1286,181 @@ void LIXTEEN_PARTS_DB_DIALOG::openFootprintRowContextMenu(const std::string& aFp
 void LIXTEEN_PARTS_DB_DIALOG::applySelectedPartToSchematicSelection()
 {
     if (!m_host || m_selectedPartId.empty()) return;
-    const auto* p = m_host->GetPartsDatabase().FindPart(m_selectedPartId);
+    auto&       db = m_host->GetPartsDatabase();
+    library::PartsDatabase::SetGlobalActiveInstance(&db);
+    const auto* p  = db.FindPart(m_selectedPartId);
     if (!p) return;
 
     nlohmann::json listArr;
     if (!m_host->ListActiveSchematicComponentsJson(listArr) || !listArr.is_array()) return;
+
+    auto extractCanonicalRefFamily = [](std::string_view aRawRef,
+                                        std::string_view aLibId,
+                                        std::string_view aCategory) -> std::string
+    {
+        std::string lead;
+        for (char ch : TrimAscii(aRawRef))
+        {
+            if (std::isalpha(static_cast<unsigned char>(ch)) != 0)
+                lead.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
+            else
+                break;
+        }
+        if (lead == "FB") lead = "L";
+        if (lead == "CN" || lead == "P" || lead == "CON") lead = "J";
+        if (lead == "VT" || lead == "TR") lead = "Q";
+        if (lead == "X" || lead == "XTAL") lead = "Y";
+        if (lead == "IC") lead = "U";
+        if (lead == "LED") lead = "D";
+        if (lead == "KEY" || lead == "BTN" || lead == "S") lead = "SW";
+        if (!lead.empty()) return lead;
+
+        const std::string catLow = LowerAscii(TrimAscii(aCategory));
+        if (catLow.rfind("resistor", 0) == 0) return "R";
+        if (catLow.rfind("capacitor", 0) == 0) return "C";
+        if (catLow.rfind("inductor", 0) == 0) return "L";
+        if (catLow.rfind("crystal", 0) == 0) return "Y";
+        if (catLow.rfind("switch", 0) == 0) return "SW";
+        if (catLow.rfind("connector", 0) == 0) return "J";
+
+        const std::string itemLow = LowerAscii(StripLibPrefix(aLibId));
+        if (itemLow == "r" || itemLow.rfind("res", 0) == 0) return "R";
+        if (itemLow == "c" || itemLow.rfind("cap", 0) == 0 || itemLow.rfind("cp", 0) == 0) return "C";
+        if (itemLow == "l" || itemLow == "fb" || itemLow.rfind("ind", 0) == 0) return "L";
+        if (itemLow == "d" || itemLow.rfind("led", 0) == 0 || itemLow.rfind("diode", 0) == 0) return "D";
+        if (itemLow.rfind("nmos", 0) == 0 || itemLow.rfind("pmos", 0) == 0 ||
+            itemLow.rfind("npn", 0) == 0 || itemLow.rfind("pnp", 0) == 0 || itemLow.rfind("q_", 0) == 0)
+            return "Q";
+        if (itemLow.rfind("conn", 0) == 0 || itemLow.rfind("usb", 0) == 0 || itemLow.rfind("hdr", 0) == 0)
+            return "J";
+        if (!catLow.empty() && (catLow.rfind("mcu", 0) == 0 || catLow.rfind("power_ic", 0) == 0 ||
+                                catLow.rfind("analog", 0) == 0 || catLow.rfind("memory", 0) == 0 ||
+                                catLow.rfind("interface", 0) == 0 || catLow.rfind("sensor", 0) == 0))
+            return "U";
+        return {};
+    };
+
+    auto inferPinCountFromFootprintText = [](std::string_view aFpText) -> int
+    {
+        const std::string s = LowerAscii(StripLibPrefix(aFpText));
+        if (s.rfind("r_", 0) == 0 || s.rfind("c_", 0) == 0 || s.rfind("l_", 0) == 0 ||
+            s.rfind("fb_", 0) == 0 || s.rfind("sod", 0) == 0 || s.rfind("d_sod", 0) == 0 ||
+            s.rfind("sma", 0) == 0 || s.rfind("smb", 0) == 0 || s.rfind("smc", 0) == 0 ||
+            s.rfind("led_0", 0) == 0 || s.rfind("led_1", 0) == 0)
+            return 2;
+        if (s == "sot-23" || s == "sot-323" || s == "sot-223")
+            return 3;
+        static const char* kICPrefixes[] = {
+            "lqfp-", "tqfp-", "qfp-", "qfn-", "vqfn-", "wqfn-", "dfn-", "soic-", "sop-",
+            "tssop-", "ssop-", "msop-", "vssop-", "esop-", "sot-23-", "bga-"
+        };
+        for (const char* pfx : kICPrefixes)
+        {
+            const std::size_t pos = s.find(pfx);
+            if (pos != std::string::npos)
+            {
+                const char* numStart = s.c_str() + pos + std::strlen(pfx);
+                char*       endPtr   = nullptr;
+                const long  n        = std::strtol(numStart, &endPtr, 10);
+                if (endPtr != numStart && n >= 2 && n <= 2000)
+                    return static_cast<int>(n);
+            }
+        }
+        return 0;
+    };
+
+    std::string partSymRefPfx;
+    int         partPinCount = 0;
+    if (const auto* symRec = db.FindSymbol(p->symbol_lib_id))
+    {
+        partSymRefPfx = symRec->reference_prefix;
+        partPinCount  = symRec->pin_count;
+    }
+    if (partPinCount <= 0)
+    {
+        if (const auto* fpRec = db.FindFootprint(p->footprint_id))
+            partPinCount = fpRec->pin_count;
+    }
+    if (partPinCount <= 0)
+    {
+        partPinCount = inferPinCountFromFootprintText(p->footprint_id.empty() ? p->package_code : p->footprint_id);
+    }
+    const std::string targetFam = extractCanonicalRefFamily(partSymRefPfx, p->symbol_lib_id, p->category);
+
+    std::vector<std::string> mismatchLines;
+    for (const auto& c : listArr)
+    {
+        if (!c.is_object() || !c.value("is_selected", false))
+            continue;
+
+        const std::string cRef   = c.value("ref", std::string());
+        const std::string cLibId = c.value("lib_id", std::string());
+        const std::string cFp    = c.value("footprint", std::string());
+        int               cPins  = c.value("pin_count", 0);
+        std::string       cSymRefPfx;
+        if (const auto* cSym = db.FindSymbol(cLibId))
+        {
+            cSymRefPfx = cSym->reference_prefix;
+            if (cPins <= 0) cPins = cSym->pin_count;
+        }
+        if (cPins <= 0 && !cFp.empty())
+        {
+            if (const auto* cFpRec = db.FindFootprint(cFp))
+                cPins = cFpRec->pin_count;
+            if (cPins <= 0)
+                cPins = inferPinCountFromFootprintText(cFp);
+        }
+
+        const std::string cFam = extractCanonicalRefFamily(cRef.empty() ? cSymRefPfx : cRef, cLibId, {});
+        const bool famMismatch = (!cFam.empty() && !targetFam.empty() && cFam != targetFam);
+        // Allow +1 pad tolerance solely for exposed thermal pad (EP) variants of same pin-count IC
+        const bool pinMismatch = (cPins > 0 && partPinCount > 0 &&
+                                  cPins != partPinCount &&
+                                  !(cFam == targetFam && partPinCount == cPins + 1 && cPins >= 6));
+
+        if (famMismatch || pinMismatch)
+        {
+            std::string desc = "• " + (cRef.empty() ? cLibId : cRef) + " (当前: ";
+            if (!cFam.empty()) desc += cFam + " 类";
+            if (cPins > 0) desc += (cFam.empty() ? "" : " / ") + std::to_string(cPins) + " 引脚";
+            desc += ")  →  目标物料 " + (!p->lcsc_part.empty() ? p->lcsc_part : p->part_id) +
+                    " (" + p->value + " · ";
+            if (!targetFam.empty()) desc += targetFam + " 类";
+            if (partPinCount > 0) desc += (targetFam.empty() ? "" : " / ") + std::to_string(partPinCount) + " 引脚";
+            desc += ")";
+            mismatchLines.push_back(std::move(desc));
+        }
+    }
+
+    if (!mismatchLines.empty())
+    {
+        std::string detailMsg = "检测到选中原理图符号与待套用物料在器件类型或引脚数上不兼容：\n\n";
+        const std::size_t showCnt = std::min<std::size_t>(mismatchLines.size(), 5);
+        for (std::size_t i = 0; i < showCnt; ++i)
+        {
+            detailMsg += mismatchLines[i] + "\n";
+        }
+        if (mismatchLines.size() > showCnt)
+        {
+            detailMsg += "… 等共 " + std::to_string(mismatchLines.size()) + " 个不匹配器件\n";
+        }
+        detailMsg += "\n强行套用将覆盖原理图符号的数值、封装与 BOM 料号，可能导致网表引脚无法对应焊盘。确定仍要继续套用吗？";
+
+        SequoiaActionDialogSpec cfg;
+        cfg.title             = "器件类型 / 引脚数不兼容确认";
+        cfg.message           = detailMsg;
+        cfg.icon              = SequoiaDialogIcon::Warning;
+        cfg.primary_label     = "仍要强制套用";
+        cfg.primary_variant   = MacButtonVariant::DangerSoft;
+        cfg.cancel_label      = "取消套用";
+        cfg.default_to_cancel = true;
+        const auto confirmRes = ShowSequoiaActionDialog(this, cfg);
+        if (confirmRes.action != SequoiaDialogAction::Primary)
+        {
+            setStatusMessage(Wx("已取消跨类型/跨引脚数物料套用"));
+            return;
+        }
+    }
 
     const std::string resolvedFp = m_host->ProvisionDatabaseFootprintForActiveProject(p->footprint_id);
     nlohmann::json    updates    = nlohmann::json::array();
@@ -1303,6 +1502,11 @@ void LIXTEEN_PARTS_DB_DIALOG::placeSelectedPartOnSchematicCanvas(bool aBatchAllU
     if (m_host->PlaceDatabasePartInSchematic(m_selectedPartId, false, m_partSymbolUnit, stepAll, aBatchAllUnits))
     {
         setStatusMessage(Wx(aBatchAllUnits ? "已在原理图并排放置全部分区" : "已在原理图发起交互放置"));
+        if (!aBatchAllUnits && m_mode == Mode::Studio && IsShown())
+        {
+            Hide();
+            m_host->NotifyPartsLibraryWindowHidden();
+        }
     }
 }
 
@@ -1320,6 +1524,11 @@ void LIXTEEN_PARTS_DB_DIALOG::placeSelectedPartOnPcbCanvas()
     if (m_host->PlaceGlobalFootprintInPcb(fpid, p->value, p->part_id, p->lcsc_part, p->mpn, p->manufacturer))
     {
         setStatusMessage(Wx("已在 PCB 发起交互放置: " + fpid));
+        if (m_mode == Mode::Studio && IsShown())
+        {
+            Hide();
+            m_host->NotifyPartsLibraryWindowHidden();
+        }
     }
     else
     {

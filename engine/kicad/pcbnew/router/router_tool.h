@@ -69,6 +69,13 @@ public:
 
     void UpdateMessagePanel();
 
+    /**
+     * Switches the active routing layer (up to 32 copper layers: F.Cu, In1..In30.Cu, B.Cu)
+     * when triggered from the bottom layer strip, routing inspector, or direct shortcut.
+     * Places a pending via when a track or differential pair is actively in progress.
+     */
+    bool RequestLiveLayerSwitch( PCB_LAYER_ID aTargetLayer );
+
 private:
     void performRouting( VECTOR2D aStartPosition );
     void performDragging( int aMode = PNS::DM_ANY );

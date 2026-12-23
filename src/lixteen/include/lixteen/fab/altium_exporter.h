@@ -41,6 +41,7 @@ struct AltiumExportStats
     int schematic_no_ercs     = 0;
     int schematic_diff_pairs  = 0;
     int schematic_subsheets   = 0;
+    int net_identifier_scope  = 1;  ///< Altium .PrjPcb NetIdentifierScope: 0=Auto, 1=Flat, 2=Hierarchical, 3=Global
 
     int pcb_copper_layers = 0;
     int pcb_nets          = 0;
@@ -68,6 +69,18 @@ struct AltiumExportResult
     std::filesystem::path               zip_path;
     AltiumExportStats                   stats;
     std::vector<AltiumExportDiagnostic> diagnostics;
+};
+
+struct AltiumSheetExportContext
+{
+    bool                     is_root                   = true;
+    int                      net_identifier_scope      = 1;  ///< 0=Auto, 1=Flat, 2=Hierarchical, 3=Global
+    std::size_t              instance_ordinal_for_file = 0;  ///< 0-based instance ordinal for multi-channel .kicad_sch
+    std::string              project_name;
+    std::string              kiid_path;                      ///< KiCad UUID hierarchy path, e.g. "/root-uuid/sheet-uuid"
+    std::string              sheet_symbol_uuid;              ///< UUID of parent (sheet ...) instance
+    std::string              human_path;                     ///< Human sheet path, e.g. "/" or "/Buck1/"
+    std::vector<std::string> child_sheet_ad_names;           ///< Pre-allocated .SchDoc names for child (sheet ...) blocks
 };
 
 /**

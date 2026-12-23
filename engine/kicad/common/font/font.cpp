@@ -130,8 +130,30 @@ static std::mutex s_defaultFontMutex;
 static std::mutex s_fontMapMutex;
 static std::mutex s_fontPrefMutex;
 static wxString   s_preferredDefaultFontName = wxS( "Times New Roman" );
+static wxString   s_preferredPcbSilkFontName = wxS( "KiCad Font" );
 static wxString   s_cjkFallbackFontName      = wxS( "Sarasa UI SC" );
 static std::atomic<bool> s_showFootprintBadge{ false };
+
+
+static wxString sanitizePcbSilkFontName( const wxString& aFontName )
+{
+    wxString trimmed = aFontName;
+    trimmed.Trim( true ).Trim( false );
+
+    if( trimmed.IsEmpty() )
+        return wxString( KICAD_FONT_NAME );
+
+    const wxString low = trimmed.Lower();
+    // Never default PCB silkscreen to thin-serif fonts (e.g. Times New Roman),
+    // whose fine serifs violate min text_thickness DRC rules on 0402/0603 silkscreen.
+    if( low == wxS( "times new roman" ) || low == wxS( "times" ) || low == wxS( "georgia" )
+        || low == wxS( "simsun" ) || low == wxS( "nsimsun" ) || low == wxS( "fangsong" ) )
+    {
+        return wxString( KICAD_FONT_NAME );
+    }
+
+    return trimmed;
+}
 
 
 void FONT::SetPreferredDefaultFontName( const wxString& aFontName )
@@ -146,6 +168,20 @@ wxString FONT::GetPreferredDefaultFontName()
 {
     std::lock_guard lock( s_fontPrefMutex );
     return s_preferredDefaultFontName;
+}
+
+
+void FONT::SetPreferredPcbSilkFontName( const wxString& aFontName )
+{
+    std::lock_guard lock( s_fontPrefMutex );
+    s_preferredPcbSilkFontName = sanitizePcbSilkFontName( aFontName );
+}
+
+
+wxString FONT::GetPreferredPcbSilkFontName()
+{
+    std::lock_guard lock( s_fontPrefMutex );
+    return s_preferredPcbSilkFontName;
 }
 
 

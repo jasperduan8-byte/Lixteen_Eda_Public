@@ -76,7 +76,7 @@ void ZONE_FILLER_TOOL::CheckAllZones( wxWindow* aCaller, PROGRESS_REPORTER* aRep
 
     for( ZONE* zone : board()->Zones() )
     {
-        if( !LixteenIsZoneFillFrozen( zone ) )
+        if( !LixteenIsZoneFillFrozen( zone ) || !zone->IsFilled() )
             toFill.push_back( zone );
     }
 
@@ -142,7 +142,7 @@ void ZONE_FILLER_TOOL::FillAllZones( wxWindow* aCaller, PROGRESS_REPORTER* aRepo
 
     for( ZONE* zone : board()->Zones() )
     {
-        if( !LixteenIsZoneFillFrozen( zone ) )
+        if( !LixteenIsZoneFillFrozen( zone ) || !zone->IsFilled() )
             toFill.push_back( zone );
     }
 
@@ -414,17 +414,17 @@ int ZONE_FILLER_TOOL::ZoneUnfill( const TOOL_EVENT& aEvent )
     }
 
     BOARD_COMMIT commit( this );
+    ZONE_FILLER  filler( board(), &commit );
 
-    for( ZONE* zone : toUnfill )
+    if( filler.Unfill( toUnfill, /* aSkipLocked */ true ) > 0 )
     {
-        commit.Modify( zone );
-
-        zone->UnFill();
+        commit.Push( _( "Unfill Zone" ), ZONE_FILL_OP );
+        refresh();
     }
-
-    commit.Push( _( "Unfill Zone" ), ZONE_FILL_OP );
-
-    refresh();
+    else if( PCB_EDIT_FRAME* pcbFrame = getEditFrame<PCB_EDIT_FRAME>() )
+    {
+        pcbFrame->ShowInfoBarMsg( _( "已保护锁定/冻结铜皮的灌铜几何（解锁后可清除填充）。" ) );
+    }
 
     return 0;
 }
@@ -432,18 +432,20 @@ int ZONE_FILLER_TOOL::ZoneUnfill( const TOOL_EVENT& aEvent )
 
 int ZONE_FILLER_TOOL::ZoneUnfillAll( const TOOL_EVENT& aEvent )
 {
-    BOARD_COMMIT commit( this );
+    BOARD_COMMIT       commit( this );
+    ZONE_FILLER        filler( board(), &commit );
+    std::vector<ZONE*> allZones( board()->Zones().begin(), board()->Zones().end() );
 
-    for( ZONE* zone : board()->Zones() )
+    if( filler.Unfill( allZones, /* aSkipLocked */ true ) > 0 )
     {
-        commit.Modify( zone );
-
-        zone->UnFill();
+        commit.Push( _( "Unfill All Zones" ), ZONE_FILL_OP );
+        refresh();
     }
-
-    commit.Push( _( "Unfill All Zones" ), ZONE_FILL_OP );
-
-    refresh();
+    else if( !allZones.empty() )
+    {
+        if( PCB_EDIT_FRAME* pcbFrame = getEditFrame<PCB_EDIT_FRAME>() )
+            pcbFrame->ShowInfoBarMsg( _( "所有已灌铜层均处于锁定/冻结保护状态，已保留原有电源/地平面覆铜。" ) );
+    }
 
     return 0;
 }

@@ -1,7 +1,10 @@
 #include "lixteen/workbench/hot_doc_cache_policy.h"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <chrono>
+#include <fstream>
 #include <system_error>
 
 #ifdef _WIN32
@@ -285,6 +288,98 @@ std::vector<std::string> ComputeHotDocEvictionPlan(
     return plan;
 }
 
+std::uint64_t ComputeHotDocFileHash64(const std::filesystem::path& aPath,
+                                      bool*                        aOutOk) noexcept
+{
+    if (aOutOk)
+    {
+        *aOutOk = false;
+    }
+    if (aPath.empty())
+    {
+        return 0;
+    }
+
+    constexpr std::uint64_t kFnvOffset64 = 14695981039346656037ULL;
+    constexpr std::uint64_t kFnvPrime64  = 1099511628211ULL;
+    std::uint64_t           hash         = kFnvOffset64;
+
+#ifdef _WIN32
+    HANDLE hFile = ::CreateFileW(aPath.c_str(),
+                                 GENERIC_READ,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                 nullptr,
+                                 OPEN_EXISTING,
+                                 FILE_FLAG_SEQUENTIAL_SCAN,
+                                 nullptr);
+    if (hFile == INVALID_HANDLE_VALUE)
+    {
+        return 0;
+    }
+
+    std::array<unsigned char, 65536> buf{};
+    DWORD                            bytesRead = 0;
+    bool                             readOk    = true;
+    while (true)
+    {
+        if (!::ReadFile(hFile, buf.data(), static_cast<DWORD>(buf.size()), &bytesRead, nullptr))
+        {
+            readOk = false;
+            break;
+        }
+        if (bytesRead == 0)
+        {
+            break;
+        }
+        for (DWORD i = 0; i < bytesRead; ++i)
+        {
+            hash ^= static_cast<std::uint64_t>(buf[i]);
+            hash *= kFnvPrime64;
+        }
+    }
+    ::CloseHandle(hFile);
+    if (!readOk)
+    {
+        return 0;
+    }
+#else
+    std::ifstream ifs(aPath, std::ios::binary);
+    if (!ifs.is_open())
+    {
+        return 0;
+    }
+    std::array<char, 65536> buf{};
+    while (ifs.good())
+    {
+        ifs.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+        const std::streamsize got = ifs.gcount();
+        if (got <= 0)
+        {
+            break;
+        }
+        for (std::streamsize i = 0; i < got; ++i)
+        {
+            hash ^= static_cast<std::uint64_t>(static_cast<unsigned char>(buf[static_cast<std::size_t>(i)]));
+            hash *= kFnvPrime64;
+        }
+    }
+    if (ifs.bad())
+    {
+        return 0;
+    }
+#endif
+
+    if (hash == 0)
+    {
+        hash = 1ULL;
+    }
+    if (aOutOk)
+    {
+        *aOutOk = true;
+    }
+    return hash;
+}
+
 HotDocFileStamp CaptureHotDocFileStamp(const std::filesystem::path& aPath) noexcept
 {
     HotDocFileStamp stamp;
@@ -316,9 +411,18 @@ HotDocFileStamp CaptureHotDocFileStamp(const std::filesystem::path& aPath) noexc
         return stamp;
     }
 
-    stamp.exists      = true;
-    stamp.size_bytes  = static_cast<std::uint64_t>(sz);
-    stamp.mtime_ticks = static_cast<std::int64_t>(ftime.time_since_epoch().count());
+    bool                hashOk = false;
+    const std::uint64_t hash64 = ComputeHotDocFileHash64(aPath, &hashOk);
+    if (!hashOk)
+    {
+        stamp.exists = false;
+        return stamp;
+    }
+
+    stamp.exists         = true;
+    stamp.size_bytes     = static_cast<std::uint64_t>(sz);
+    stamp.mtime_ticks    = static_cast<std::int64_t>(ftime.time_since_epoch().count());
+    stamp.content_hash64 = hash64;
     return stamp;
 }
 
@@ -336,14 +440,444 @@ bool AreHotDocFileStampsFresh(const std::vector<HotDocFileStamp>& aCapturedStamp
         {
             return false;
         }
-        if (oldStamp.exists &&
-            (curStamp.size_bytes != oldStamp.size_bytes ||
-             curStamp.mtime_ticks != oldStamp.mtime_ticks))
+        if (oldStamp.exists)
+        {
+            if (curStamp.size_bytes != oldStamp.size_bytes ||
+                curStamp.mtime_ticks != oldStamp.mtime_ticks)
+            {
+                return false;
+            }
+            if (oldStamp.content_hash64 != 0 &&
+                curStamp.content_hash64 != oldStamp.content_hash64)
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+namespace
+{
+
+bool TryExtractLockFilePid(std::string_view aLockContent, std::uint32_t& aOutPid) noexcept
+{
+    const std::size_t keyPos = aLockContent.find("\"pid\"");
+    if (keyPos == std::string_view::npos)
+    {
+        return false;
+    }
+    std::size_t pos = aLockContent.find(':', keyPos + 5);
+    if (pos == std::string_view::npos)
+    {
+        return false;
+    }
+    ++pos;
+    while (pos < aLockContent.size() &&
+           (aLockContent[pos] == ' ' || aLockContent[pos] == '\t' ||
+            aLockContent[pos] == '\r' || aLockContent[pos] == '\n' ||
+            aLockContent[pos] == '"'))
+    {
+        ++pos;
+    }
+    if (pos >= aLockContent.size() || aLockContent[pos] < '0' || aLockContent[pos] > '9')
+    {
+        return false;
+    }
+    std::uint64_t val = 0;
+    while (pos < aLockContent.size() && aLockContent[pos] >= '0' && aLockContent[pos] <= '9')
+    {
+        val = val * 10ULL + static_cast<std::uint64_t>(aLockContent[pos] - '0');
+        if (val > 0xFFFFFFFFULL)
+        {
+            return false;
+        }
+        ++pos;
+    }
+    if (val == 0)
+    {
+        return false;
+    }
+    aOutPid = static_cast<std::uint32_t>(val);
+    return true;
+}
+
+}  // namespace
+
+bool HasForeignLockFile(const std::filesystem::path& aDocPath, std::uint32_t aSelfPid) noexcept
+{
+    if (aDocPath.empty())
+    {
+        return false;
+    }
+
+    const std::uint32_t effectiveSelfPid =
+#ifdef _WIN32
+        (aSelfPid != 0) ? aSelfPid : static_cast<std::uint32_t>(::GetCurrentProcessId());
+#else
+        aSelfPid;
+#endif
+
+    std::vector<std::filesystem::path> candidates;
+    candidates.reserve(3);
+
+    const std::filesystem::path parentDir = aDocPath.parent_path();
+    const std::wstring          fileNameW = aDocPath.filename().wstring();
+    if (!fileNameW.empty())
+    {
+        // KiCad canonical lockfile format: ~<filename>.lck
+        candidates.push_back(parentDir / (L"~" + fileNameW + L".lck"));
+        // Direct sibling lockfile format: <filename>.lck
+        candidates.push_back(std::filesystem::path(aDocPath.wstring() + L".lck"));
+    }
+
+    std::wstring extW = aDocPath.extension().wstring();
+    for (wchar_t& ch : extW)
+    {
+        if (ch >= L'A' && ch <= L'Z')
+        {
+            ch = static_cast<wchar_t>(ch - L'A' + L'a');
+        }
+    }
+    if (extW == L".lck")
+    {
+        candidates.push_back(aDocPath);
+    }
+
+    for (const std::filesystem::path& lockPath : candidates)
+    {
+        std::error_code ec;
+        if (!std::filesystem::exists(lockPath, ec) || ec)
+        {
+            continue;
+        }
+
+        std::string lockText;
+#ifdef _WIN32
+        HANDLE hLock = ::CreateFileW(lockPath.c_str(),
+                                     GENERIC_READ,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                     nullptr,
+                                     OPEN_EXISTING,
+                                     FILE_ATTRIBUTE_NORMAL,
+                                     nullptr);
+        if (hLock == INVALID_HANDLE_VALUE)
+        {
+            // An exclusively locked `.lck` file held by another process is definitely foreign.
+            return true;
+        }
+        char  buf[4096]{};
+        DWORD bytesRead = 0;
+        if (::ReadFile(hLock, buf, sizeof(buf), &bytesRead, nullptr) && bytesRead > 0)
+        {
+            lockText.assign(buf, bytesRead);
+        }
+        ::CloseHandle(hLock);
+#else
+        std::ifstream ifs(lockPath, std::ios::binary);
+        if (!ifs.is_open())
+        {
+            return true;
+        }
+        char buf[4096]{};
+        ifs.read(buf, sizeof(buf));
+        if (ifs.gcount() > 0)
+        {
+            lockText.assign(buf, static_cast<std::size_t>(ifs.gcount()));
+        }
+#endif
+
+        std::uint32_t lockPid = 0;
+        if (effectiveSelfPid != 0 && TryExtractLockFilePid(lockText, lockPid) &&
+            lockPid == effectiveSelfPid)
+        {
+            continue;
+        }
+        return true;
+    }
+
+    return false;
+}
+
+std::string NormalizeCanonicalHotDocPathKey(const std::filesystem::path& aPath) noexcept
+{
+    if (aPath.empty())
+    {
+        return {};
+    }
+
+    std::error_code       ec;
+    std::filesystem::path norm = std::filesystem::weakly_canonical(aPath, ec);
+    if (ec || norm.empty())
+    {
+        ec.clear();
+        norm = std::filesystem::absolute(aPath, ec);
+        if (ec || norm.empty())
+        {
+            norm = aPath;
+        }
+        norm = norm.lexically_normal();
+    }
+
+#ifdef _WIN32
+    std::wstring w = norm.wstring();
+    for (wchar_t& ch : w)
+    {
+        if (ch == L'/')
+        {
+            ch = L'\\';
+        }
+    }
+    while (w.size() > 3 && w.back() == L'\\')
+    {
+        w.pop_back();
+    }
+    if (!w.empty())
+    {
+        ::CharLowerBuffW(w.data(), static_cast<DWORD>(w.size()));
+    }
+    const int needed = ::WideCharToMultiByte(
+        CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0)
+    {
+        return {};
+    }
+    std::string utf8(static_cast<std::size_t>(needed), '\0');
+    ::WideCharToMultiByte(
+        CP_UTF8, 0, w.data(), static_cast<int>(w.size()), utf8.data(), needed, nullptr, nullptr);
+    return utf8;
+#else
+    return norm.generic_string();
+#endif
+}
+
+bool DoesHotDocBundleMatchTargetPath(
+    const std::filesystem::path&              aParkedPrimaryPath,
+    const std::vector<std::filesystem::path>& aParkedTrackedPaths,
+    const std::filesystem::path&              aExpectedRootPath,
+    const std::filesystem::path&              aRequestedViewPath) noexcept
+{
+    const std::string primaryKey = NormalizeCanonicalHotDocPathKey(aParkedPrimaryPath);
+    if (primaryKey.empty())
+    {
+        return false;
+    }
+
+    if (!aExpectedRootPath.empty())
+    {
+        const std::string expectedRootKey = NormalizeCanonicalHotDocPathKey(aExpectedRootPath);
+        if (expectedRootKey.empty() || primaryKey != expectedRootKey)
         {
             return false;
         }
     }
+
+    if (!aRequestedViewPath.empty())
+    {
+        const std::string reqViewKey = NormalizeCanonicalHotDocPathKey(aRequestedViewPath);
+        if (reqViewKey.empty())
+        {
+            return false;
+        }
+        if (reqViewKey == primaryKey)
+        {
+            return true;
+        }
+        for (const std::filesystem::path& tracked : aParkedTrackedPaths)
+        {
+            if (NormalizeCanonicalHotDocPathKey(tracked) == reqViewKey)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     return true;
+}
+
+bool AtomicReplaceFileFromSource(const std::filesystem::path& aSourcePath,
+                                 const std::filesystem::path& aTargetPath,
+                                 std::string*                 aOutError) noexcept
+{
+    if (aOutError)
+    {
+        aOutError->clear();
+    }
+
+    std::error_code ec;
+    if (aSourcePath.empty() || aTargetPath.empty() ||
+        !std::filesystem::is_regular_file(aSourcePath, ec) || ec)
+    {
+        if (aOutError)
+        {
+            *aOutError = "源暂存文件不存在或目标路径为空";
+        }
+        return false;
+    }
+
+    const std::filesystem::path parentDir = aTargetPath.parent_path();
+    if (!parentDir.empty())
+    {
+        std::filesystem::create_directories(parentDir, ec);
+        if (ec)
+        {
+            if (aOutError)
+            {
+                *aOutError = "无法创建目标父目录";
+            }
+            return false;
+        }
+    }
+
+#ifdef _WIN32
+    const DWORD pid  = ::GetCurrentProcessId();
+    const auto  tick = static_cast<unsigned long long>(::GetTickCount64());
+    const std::filesystem::path tmpTarget =
+        parentDir / (aTargetPath.filename().wstring() + L".lixteen_atomic_" +
+                     std::to_wstring(pid) + L"_" + std::to_wstring(tick) + L".tmp");
+
+    HANDLE hSrc = ::CreateFileW(aSourcePath.c_str(),
+                                GENERIC_READ,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr,
+                                OPEN_EXISTING,
+                                FILE_FLAG_SEQUENTIAL_SCAN,
+                                nullptr);
+    if (hSrc == INVALID_HANDLE_VALUE)
+    {
+        if (aOutError)
+        {
+            *aOutError = "无法打开源暂存文件读取";
+        }
+        return false;
+    }
+
+    HANDLE hTmp = ::CreateFileW(tmpTarget.c_str(),
+                                GENERIC_WRITE,
+                                0,
+                                nullptr,
+                                CREATE_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL,
+                                nullptr);
+    if (hTmp == INVALID_HANDLE_VALUE)
+    {
+        ::CloseHandle(hSrc);
+        if (aOutError)
+        {
+            *aOutError = "无法在目标目录创建原子写入临时文件";
+        }
+        return false;
+    }
+
+    std::array<char, 65536> buf{};
+    DWORD                   bytesRead = 0;
+    bool                    copyOk    = true;
+    while (true)
+    {
+        if (!::ReadFile(hSrc, buf.data(), static_cast<DWORD>(buf.size()), &bytesRead, nullptr))
+        {
+            copyOk = false;
+            break;
+        }
+        if (bytesRead == 0)
+        {
+            break;
+        }
+        DWORD totalWritten = 0;
+        while (totalWritten < bytesRead)
+        {
+            DWORD chunkWritten = 0;
+            if (!::WriteFile(hTmp,
+                             buf.data() + totalWritten,
+                             bytesRead - totalWritten,
+                             &chunkWritten,
+                             nullptr) ||
+                chunkWritten == 0)
+            {
+                copyOk = false;
+                break;
+            }
+            totalWritten += chunkWritten;
+        }
+        if (!copyOk)
+        {
+            break;
+        }
+    }
+
+    if (copyOk && !::FlushFileBuffers(hTmp))
+    {
+        copyOk = false;
+    }
+    ::CloseHandle(hTmp);
+    ::CloseHandle(hSrc);
+
+    if (!copyOk)
+    {
+        ::DeleteFileW(tmpTarget.c_str());
+        if (aOutError)
+        {
+            *aOutError = "写入并刷盘原子临时文件失败";
+        }
+        return false;
+    }
+
+    const DWORD targetAttrs = ::GetFileAttributesW(aTargetPath.c_str());
+    const bool  targetExists =
+        (targetAttrs != INVALID_FILE_ATTRIBUTES) && ((targetAttrs & FILE_ATTRIBUTE_DIRECTORY) == 0);
+    if (targetExists && (targetAttrs & FILE_ATTRIBUTE_READONLY) != 0)
+    {
+        ::SetFileAttributesW(aTargetPath.c_str(), targetAttrs & ~FILE_ATTRIBUTE_READONLY);
+    }
+
+    bool replaced = false;
+    if (targetExists)
+    {
+        replaced = (::ReplaceFileW(aTargetPath.c_str(),
+                                   tmpTarget.c_str(),
+                                   nullptr,
+                                   REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS,
+                                   nullptr,
+                                   nullptr) != FALSE);
+    }
+    if (!replaced)
+    {
+        replaced = (::MoveFileExW(tmpTarget.c_str(),
+                                  aTargetPath.c_str(),
+                                  MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE);
+    }
+
+    if (!replaced)
+    {
+        const DWORD lastErr = ::GetLastError();
+        ::DeleteFileW(tmpTarget.c_str());
+        if (aOutError)
+        {
+            *aOutError = "原子替换目标文件失败 (Win32 error=" + std::to_string(lastErr) + ")";
+        }
+        return false;
+    }
+    return true;
+#else
+    const std::filesystem::path tmpTarget =
+        parentDir / (aTargetPath.filename().string() + ".lixteen_atomic.tmp");
+    std::filesystem::copy_file(aSourcePath, tmpTarget,
+                               std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec)
+    {
+        std::filesystem::remove(tmpTarget, ec);
+        return false;
+    }
+    std::filesystem::rename(tmpTarget, aTargetPath, ec);
+    if (ec)
+    {
+        std::error_code rmEc;
+        std::filesystem::remove(tmpTarget, rmEc);
+        return false;
+    }
+    return true;
+#endif
 }
 
 std::string FormatBottomLoadStatusText(BottomLoadPhase  aPhase,

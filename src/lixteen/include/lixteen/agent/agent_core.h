@@ -461,6 +461,8 @@ struct McpSessionInfo
 std::filesystem::path ResolveDefaultMcpSessionFilePath();
 std::string GenerateSessionTokenHex(std::size_t num_bytes = 24);
 bool WriteMcpSessionFile(const std::filesystem::path& path, const McpSessionInfo& info);
+bool TightenMcpSessionFilePermissions(const std::filesystem::path& path);
+bool IsMcpSessionFileAclRestrictedToCurrentUser(const std::filesystem::path& path);
 bool ReadMcpSessionFile(const std::filesystem::path& path, McpSessionInfo& out_info);
 void RemoveMcpSessionFileIfOwned(const std::filesystem::path& path,
                                  unsigned long pid,

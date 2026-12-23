@@ -765,6 +765,90 @@ SequentialPinFanoutPlan PlanSequentialPinFanoutLabels(
     // Optional orthogonal Bus spine + 45-degree bus wire entries for sides with >= 2 stubs
     if (aOpts.draw_bus_spine)
     {
+        auto formatBusSpineLabel = [&](const std::vector<std::size_t>& aSideIdxs) -> std::string
+        {
+            auto splitPrefixNum = [](const std::string& aLbl, std::string& aOutPrefix, int& aOutNum) -> bool
+            {
+                if (aLbl.empty())
+                    return false;
+                std::size_t pos = aLbl.size();
+                while (pos > 0 && std::isdigit(static_cast<unsigned char>(aLbl[pos - 1])))
+                    --pos;
+                if (pos == 0 || pos == aLbl.size())
+                    return false;
+                aOutPrefix = aLbl.substr(0, pos);
+                try
+                {
+                    aOutNum = std::stoi(aLbl.substr(pos));
+                }
+                catch (...)
+                {
+                    return false;
+                }
+                return true;
+            };
+
+            std::string commonPrefix;
+            int         firstNum = 0;
+            int         prevNum  = 0;
+            int         stepDir  = 0;
+            bool        allSeq   = true;
+
+            for (std::size_t k = 0; k < aSideIdxs.size(); ++k)
+            {
+                std::string pfx;
+                int         num = 0;
+                if (!splitPrefixNum(plan.stubs[aSideIdxs[k]].net_label, pfx, num))
+                {
+                    allSeq = false;
+                    break;
+                }
+                if (k == 0)
+                {
+                    commonPrefix = pfx;
+                    firstNum     = num;
+                    prevNum      = num;
+                }
+                else
+                {
+                    if (pfx != commonPrefix)
+                    {
+                        allSeq = false;
+                        break;
+                    }
+                    const int diff = num - prevNum;
+                    if ((diff != 1 && diff != -1) || (stepDir != 0 && diff != stepDir))
+                    {
+                        allSeq = false;
+                        break;
+                    }
+                    stepDir = diff;
+                    prevNum = num;
+                }
+            }
+
+            if (allSeq && !commonPrefix.empty())
+            {
+                // Valid KiCad vector bus label syntax recognized by NET_SETTINGS::ParseBusVector
+                return commonPrefix + "[" + std::to_string(firstNum) + ".." + std::to_string(prevNum) + "]";
+            }
+
+            // Valid KiCad bus group syntax recognized by NET_SETTINGS::ParseBusGroup: BUS{M1 M2 ...}
+            std::string members;
+            std::set<std::string> seenMembers;
+            for (std::size_t idx : aSideIdxs)
+            {
+                const std::string& m = plan.stubs[idx].net_label;
+                if (!m.empty() && m.find(' ') == std::string::npos && seenMembers.insert(m).second)
+                {
+                    if (!members.empty())
+                        members.push_back(' ');
+                    members += m;
+                }
+            }
+            return members.empty() ? std::string("BUS") : ("BUS{" + members + "}");
+        };
+
         const double entryStep = SnapToGrid(2.54, grid);
         for (const auto& [side, idxs] : sideBuckets)
         {
@@ -773,10 +857,8 @@ SequentialPinFanoutPlan PlanSequentialPinFanoutLabels(
                 continue;
             }
             PlannedBusSpine spine;
-            spine.side = side;
-            const std::string& firstLbl = plan.stubs[idxs.front()].net_label;
-            const std::string& lastLbl  = plan.stubs[idxs.back()].net_label;
-            spine.bus_label = firstLbl + ".." + lastLbl;
+            spine.side      = side;
+            spine.bus_label = formatBusSpineLabel(idxs);
 
             if (side == "left" || side == "right")
             {
@@ -1810,7 +1892,7 @@ WorkflowReachabilityAuditReport BuildCoreWorkflowReachabilityAudit()
          "BGA/QFN 一键扇出+电源地就近打孔、差分实时 mil/ps 悬浮气泡、选区局部重灌/清除铜皮与非正交 DXF 原点定位"},
         {6, "ERC / DRC 与 AI 联合审查", "顶栏「检查」/「AI 审查」侧边栏", "F7", "F7", 4, 1, 0, true,
          "一键并行跑 ERC+DRC 并归入右侧分组检查器，单点直达违规坐标"},
-        {7, "一键导出制板与贴片包", "顶栏「出图」/ Ctrl+Shift+M", "Ctrl+Shift+M", "Ctrl+Shift+M", 5, 1, 0, true,
+        {7, "一键导出制板与贴片包", "顶栏「出图」/ Ctrl+Alt+M", "Ctrl+Alt+M", "Ctrl+Alt+M", 5, 1, 0, true,
          "一键生成嘉立创/通用 Gerber ZIP + 钻孔 + 精准 BOM + CPL"},
     };
 

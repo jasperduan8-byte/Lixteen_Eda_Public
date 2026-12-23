@@ -27,7 +27,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <accctrl.h>
+#include <aclapi.h>
 #include <bcrypt.h>
+#include <sddl.h>
 #endif
 
 namespace lixteen::agent
@@ -390,6 +393,224 @@ std::string GenerateSessionTokenHex(std::size_t num_bytes)
     return out;
 }
 
+#ifdef _WIN32
+namespace
+{
+
+bool QueryCurrentProcessUserSidStringWin32(std::wstring& out_sid_str,
+                                           std::vector<unsigned char>* out_sid_bytes = nullptr)
+{
+    out_sid_str.clear();
+    if (out_sid_bytes)
+    {
+        out_sid_bytes->clear();
+    }
+
+    HANDLE hToken = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &hToken) || !hToken)
+    {
+        return false;
+    }
+
+    DWORD needed = 0;
+    ::GetTokenInformation(hToken, TokenUser, nullptr, 0, &needed);
+    if (needed == 0)
+    {
+        ::CloseHandle(hToken);
+        return false;
+    }
+
+    std::vector<unsigned char> buf(needed, 0);
+    if (!::GetTokenInformation(hToken, TokenUser, buf.data(), needed, &needed))
+    {
+        ::CloseHandle(hToken);
+        return false;
+    }
+    ::CloseHandle(hToken);
+
+    const auto* tokenUser = reinterpret_cast<const TOKEN_USER*>(buf.data());
+    if (!tokenUser->User.Sid || !::IsValidSid(tokenUser->User.Sid))
+    {
+        return false;
+    }
+
+    if (out_sid_bytes)
+    {
+        const DWORD sidLen = ::GetLengthSid(tokenUser->User.Sid);
+        out_sid_bytes->assign(static_cast<const unsigned char*>(tokenUser->User.Sid),
+                              static_cast<const unsigned char*>(tokenUser->User.Sid) + sidLen);
+    }
+
+    LPWSTR sidWide = nullptr;
+    if (!::ConvertSidToStringSidW(tokenUser->User.Sid, &sidWide) || !sidWide)
+    {
+        return false;
+    }
+    out_sid_str.assign(sidWide);
+    ::LocalFree(sidWide);
+    return !out_sid_str.empty();
+}
+
+}  // namespace
+#endif
+
+bool TightenMcpSessionFilePermissions(const std::filesystem::path& path)
+{
+    if (path.empty())
+    {
+        return false;
+    }
+#ifdef _WIN32
+    std::wstring userSid;
+    if (!QueryCurrentProcessUserSidStringWin32(userSid))
+    {
+        return false;
+    }
+
+    // Protected DACL (D:P) disabling parent inheritance; full access ONLY to:
+    // SY (LocalSystem), BA (Built-in Administrators), and the current process user SID.
+    const std::wstring sddl =
+        L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + userSid + L")";
+
+    PSECURITY_DESCRIPTOR pSD = nullptr;
+    if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.c_str(), SDDL_REVISION_1, &pSD, nullptr) ||
+        !pSD)
+    {
+        return false;
+    }
+
+    BOOL daclPresent   = FALSE;
+    BOOL daclDefaulted = FALSE;
+    PACL pDacl         = nullptr;
+    if (!::GetSecurityDescriptorDacl(pSD, &daclPresent, &pDacl, &daclDefaulted) ||
+        !daclPresent || !pDacl)
+    {
+        ::LocalFree(pSD);
+        return false;
+    }
+
+    std::wstring mutablePath = path.wstring();
+    const DWORD  rc          = ::SetNamedSecurityInfoW(
+        mutablePath.data(),
+        SE_FILE_OBJECT,
+        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+        nullptr,
+        nullptr,
+        pDacl,
+        nullptr);
+    ::LocalFree(pSD);
+    return rc == ERROR_SUCCESS;
+#else
+    std::error_code ec;
+    std::filesystem::permissions(
+        path,
+        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+        std::filesystem::perm_options::replace,
+        ec);
+    return !ec;
+#endif
+}
+
+bool IsMcpSessionFileAclRestrictedToCurrentUser(const std::filesystem::path& path)
+{
+    if (path.empty())
+    {
+        return false;
+    }
+#ifdef _WIN32
+    std::wstring               userSidStr;
+    std::vector<unsigned char> userSidBytes;
+    if (!QueryCurrentProcessUserSidStringWin32(userSidStr, &userSidBytes) || userSidBytes.empty())
+    {
+        return false;
+    }
+    PSID currentUserSid = reinterpret_cast<PSID>(userSidBytes.data());
+
+    BYTE  sysSidBuf[SECURITY_MAX_SID_SIZE]{};
+    DWORD sysSidLen = sizeof(sysSidBuf);
+    const BOOL hasSysSid =
+        ::CreateWellKnownSid(WinLocalSystemSid, nullptr, sysSidBuf, &sysSidLen);
+
+    BYTE  adminSidBuf[SECURITY_MAX_SID_SIZE]{};
+    DWORD adminSidLen = sizeof(adminSidBuf);
+    const BOOL hasAdminSid =
+        ::CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, adminSidBuf, &adminSidLen);
+
+    PACL                 pDacl = nullptr;
+    PSECURITY_DESCRIPTOR pSD   = nullptr;
+    const DWORD          rc    = ::GetNamedSecurityInfoW(
+        path.c_str(),
+        SE_FILE_OBJECT,
+        DACL_SECURITY_INFORMATION,
+        nullptr,
+        nullptr,
+        &pDacl,
+        nullptr,
+        &pSD);
+    if (rc != ERROR_SUCCESS || !pSD || !pDacl)
+    {
+        if (pSD)
+        {
+            ::LocalFree(pSD);
+        }
+        return false;
+    }
+
+    SECURITY_DESCRIPTOR_CONTROL ctrl = 0;
+    DWORD                       rev  = 0;
+    const bool                  isProtected =
+        (::GetSecurityDescriptorControl(pSD, &ctrl, &rev) != FALSE) &&
+        ((ctrl & SE_DACL_PROTECTED) != 0);
+
+    ACL_SIZE_INFORMATION aclInfo{};
+    if (!isProtected ||
+        !::GetAclInformation(pDacl, &aclInfo, sizeof(aclInfo), AclSizeInformation) ||
+        aclInfo.AceCount == 0)
+    {
+        ::LocalFree(pSD);
+        return false;
+    }
+
+    bool sawCurrentUser = false;
+    bool allAllowedSafe = true;
+    for (DWORD i = 0; i < aclInfo.AceCount; ++i)
+    {
+        void* pAceRaw = nullptr;
+        if (!::GetAce(pDacl, i, &pAceRaw) || !pAceRaw)
+        {
+            allAllowedSafe = false;
+            break;
+        }
+        const auto* hdr = static_cast<const ACE_HEADER*>(pAceRaw);
+        if (hdr->AceType == ACCESS_ALLOWED_ACE_TYPE)
+        {
+            const auto* allowAce = static_cast<const ACCESS_ALLOWED_ACE*>(pAceRaw);
+            PSID        aceSid   = const_cast<DWORD*>(&allowAce->SidStart);
+            if (::EqualSid(aceSid, currentUserSid))
+            {
+                sawCurrentUser = true;
+            }
+            else if ((hasSysSid && ::EqualSid(aceSid, sysSidBuf)) ||
+                     (hasAdminSid && ::EqualSid(aceSid, adminSidBuf)))
+            {
+                continue;
+            }
+            else
+            {
+                allAllowedSafe = false;
+                break;
+            }
+        }
+    }
+
+    ::LocalFree(pSD);
+    return sawCurrentUser && allAllowedSafe;
+#else
+    return true;
+#endif
+}
+
 bool WriteMcpSessionFile(const std::filesystem::path& path, const McpSessionInfo& info)
 {
     std::error_code ec;
@@ -397,19 +618,87 @@ bool WriteMcpSessionFile(const std::filesystem::path& path, const McpSessionInfo
     {
         std::filesystem::create_directories(path.parent_path(), ec);
     }
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out.is_open())
-    {
-        return false;
-    }
     const std::string payload = json({
         {"pid", info.pid},
         {"pipe_name", info.pipe_name},
         {"session_token", info.session_token},
         {"version", info.version},
     }).dump(2);
+
+#ifdef _WIN32
+    PSECURITY_DESCRIPTOR pCreateSd = nullptr;
+    SECURITY_ATTRIBUTES  sa{};
+    sa.nLength        = sizeof(sa);
+    sa.bInheritHandle = FALSE;
+    std::wstring userSid;
+    if (QueryCurrentProcessUserSidStringWin32(userSid))
+    {
+        const std::wstring sddl =
+            L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + userSid + L")";
+        if (::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.c_str(), SDDL_REVISION_1, &pCreateSd, nullptr))
+        {
+            sa.lpSecurityDescriptor = pCreateSd;
+        }
+    }
+
+    HANDLE hFile = ::CreateFileW(
+        path.c_str(),
+        GENERIC_WRITE,
+        FILE_SHARE_READ,
+        pCreateSd ? &sa : nullptr,
+        CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (pCreateSd)
+    {
+        ::LocalFree(pCreateSd);
+    }
+    if (hFile == INVALID_HANDLE_VALUE)
+    {
+        return false;
+    }
+
+    DWORD totalWritten = 0;
+    const auto totalBytes = static_cast<DWORD>(payload.size());
+    bool writeOk = true;
+    while (totalWritten < totalBytes)
+    {
+        DWORD chunkWritten = 0;
+        if (!::WriteFile(hFile,
+                         payload.data() + totalWritten,
+                         totalBytes - totalWritten,
+                         &chunkWritten,
+                         nullptr) ||
+            chunkWritten == 0)
+        {
+            writeOk = false;
+            break;
+        }
+        totalWritten += chunkWritten;
+    }
+    ::CloseHandle(hFile);
+    if (!writeOk)
+    {
+        return false;
+    }
+    (void)TightenMcpSessionFilePermissions(path);
+    return true;
+#else
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out.is_open())
+    {
+        return false;
+    }
     out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
-    return out.good();
+    out.close();
+    if (!out.good())
+    {
+        return false;
+    }
+    (void)TightenMcpSessionFilePermissions(path);
+    return true;
+#endif
 }
 
 bool ReadMcpSessionFile(const std::filesystem::path& path, McpSessionInfo& out_info)

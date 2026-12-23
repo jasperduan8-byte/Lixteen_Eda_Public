@@ -24,6 +24,8 @@
 
 #include "altium_pcb.h"
 #include "altium_parser_pcb.h"
+#include "altium_rule_transformer.h"
+#include <algorithm>
 #include <altium_pcb_compound_file.h>
 #include <io/altium/altium_binary_parser.h>
 #include <io/altium/altium_parser_utils.h>
@@ -59,11 +61,16 @@
 #include <compoundfilereader.h>
 #include <convert_basic_shapes_to_polygon.h>
 #include <font/outline_font.h>
+#include <pgm_base.h>
 #include <project.h>
 #include <reporter.h>
+#include <settings/settings_manager.h>
 #include <trigo.h>
 #include <utf.h>
+#include <wildcards_and_files_ext.h>
 #include <wx/docview.h>
+#include <wx/file.h>
+#include <wx/filename.h>
 #include <wx/log.h>
 #include <wx/mstream.h>
 #include <wx/wfstream.h>
@@ -951,13 +958,23 @@ const ARULE6* ALTIUM_PCB::GetRuleDefault( ALTIUM_RULE_KIND aKind ) const
     if( rules == m_rules.end() )
         return nullptr;
 
+    const ARULE6* disabledGlobal = nullptr;
+
     for( const ARULE6& rule : rules->second )
     {
-        if( rule.scope1expr == wxT( "All" ) && rule.scope2expr == wxT( "All" ) )
-            return &rule;
+        const wxString s1 = rule.scope1expr.Strip( wxString::both );
+        const wxString s2 = rule.scope2expr.Strip( wxString::both );
+        if( ( s1.IsEmpty() || s1.CmpNoCase( wxT( "All" ) ) == 0 )
+            && ( s2.IsEmpty() || s2.CmpNoCase( wxT( "All" ) ) == 0 ) )
+        {
+            if( rule.enabled )
+                return &rule;
+            if( !disabledGlobal )
+                disabledGlobal = &rule;
+        }
     }
 
-    return nullptr;
+    return disabledGlobal;
 }
 
 
@@ -2786,25 +2803,28 @@ void ALTIUM_PCB::ParseRules6Data( const ALTIUM_PCB_COMPOUND_FILE&     aAltiumPcb
                 } );
     }
 
+    auto isGlobalScopeExpr = []( const wxString& aExpr ) -> bool
+    {
+        const wxString s = aExpr.Strip( wxString::both );
+        return s.IsEmpty() || s.CmpNoCase( wxT( "All" ) ) == 0;
+    };
+
+    // Only accept truly global (All / empty on both scopes) enabled rules for global board defaults.
+    // Never fall back to a scoped rule (e.g. BGA InComponent('U1') 0.09 mm) as the global board rule!
     auto getEnabledDefault = [&]( ALTIUM_RULE_KIND aKind ) -> const ARULE6*
     {
         auto it = m_rules.find( aKind );
         if( it == m_rules.end() )
             return nullptr;
 
-        const ARULE6* fallback = nullptr;
         for( const ARULE6& r : it->second )
         {
             if( !r.enabled )
                 continue;
-            const wxString s1 = r.scope1expr.Lower().Trim( true ).Trim( false );
-            const wxString s2 = r.scope2expr.Lower().Trim( true ).Trim( false );
-            if( ( s1.IsEmpty() || s1 == wxT( "all" ) ) && ( s2.IsEmpty() || s2 == wxT( "all" ) ) )
+            if( isGlobalScopeExpr( r.scope1expr ) && isGlobalScopeExpr( r.scope2expr ) )
                 return &r;
-            if( !fallback )
-                fallback = &r;
         }
-        return fallback ? fallback : GetRuleDefault( aKind );
+        return nullptr;
     };
 
     auto extractQuotedArg = []( const wxString& aExpr, const wxString& aFuncPrefix ) -> wxString
@@ -2930,9 +2950,238 @@ void ALTIUM_PCB::ParseRules6Data( const ALTIUM_PCB_COMPOUND_FILE&     aAltiumPcb
     }
 
     // Apply scoped Altium rules targeting NetClasses or DifferentialPairClasses,
-    // and track unmappable complex query rules for honest import diagnostics.
+    // translate scoped clearance/width/via queries into custom .kicad_dru rules without
+    // collapsing global board m_MinClearance, and report any unmappable complex query rules.
     int scopedNetclassRulesApplied = 0;
+    int scopedDruRulesEmitted      = 0;
     int unmappedComplexRules       = 0;
+
+    auto sanitizeDruQuoted = []( wxString aVal ) -> wxString
+    {
+        aVal.Replace( wxT( "\\" ), wxT( "/" ) );
+        aVal.Replace( wxT( "'" ), wxT( "" ) );
+        aVal.Replace( wxT( "\"" ), wxT( "" ) );
+        aVal.Replace( wxT( "\r" ), wxT( " " ) );
+        aVal.Replace( wxT( "\n" ), wxT( " " ) );
+        return aVal.Strip( wxString::both );
+    };
+
+    auto mapAltiumLayerNameToKicad = [&]( const wxString& aAltLayerName ) -> wxString
+    {
+        const wxString clean = aAltLayerName.Strip( wxString::both );
+        const wxString low   = clean.Lower();
+        if( low == wxT( "toplayer" ) || low == wxT( "top layer" ) || low == wxT( "top" ) )
+            return wxT( "F.Cu" );
+        if( low == wxT( "bottomlayer" ) || low == wxT( "bottom layer" ) || low == wxT( "bottom" ) )
+            return wxT( "B.Cu" );
+        if( low.StartsWith( wxT( "midlayer" ) ) || low.StartsWith( wxT( "mid-layer" ) )
+            || low.StartsWith( wxT( "mid layer" ) ) || low.StartsWith( wxT( "mid" ) ) )
+        {
+            wxString digits;
+            for( wxUniChar ch : low )
+            {
+                if( wxIsdigit( ch ) )
+                    digits += ch;
+            }
+            long n = 0;
+            if( !digits.IsEmpty() && digits.ToLong( &n ) && n >= 1 && n <= 30 )
+                return wxString::Format( wxT( "In%ld.Cu" ), n );
+        }
+        for( const auto& [aLay, lName] : m_layerNames )
+        {
+            if( lName.CmpNoCase( clean ) == 0 )
+            {
+                auto lmIt = m_layermap.find( aLay );
+                if( lmIt != m_layermap.end() && IsCopperLayer( lmIt->second ) )
+                    return BOARD::GetStandardLayerName( lmIt->second );
+            }
+        }
+        return wxEmptyString;
+    };
+
+    auto translateAltiumScopeExpr = [&]( const wxString& aExpr, const wxString& aSide ) -> wxString
+    {
+        if( isGlobalScopeExpr( aExpr ) )
+            return wxEmptyString;
+
+        wxString normExpr = aExpr;
+        normExpr.Replace( wxT( "\"" ), wxT( "'" ) );
+
+        // ALTIUM_RULE_TOKENIZER ctor primes m_nextToken (Peek()) to the first token;
+        // do not copy-assign tok because ALTIUM_RULE_TOKENIZER holds a const wxString member.
+        ALTIUM_RULE_TOKENIZER tok( normExpr );
+
+        bool ok = true;
+        std::function<wxString()> parseOr;
+        std::function<wxString()> parseAnd;
+        std::function<wxString()> parseUnary;
+        std::function<wxString()> parsePrimary;
+
+        parsePrimary = [&]() -> wxString
+        {
+            const ALTIUM_RULE_TOKEN cur = tok.Next();
+            if( cur.kind == ALTIUM_RULE_TOKEN_KIND::LPAR )
+            {
+                wxString inner = parseOr();
+                if( tok.Next().kind != ALTIUM_RULE_TOKEN_KIND::RPAR )
+                {
+                    ok = false;
+                    return wxEmptyString;
+                }
+                return inner.IsEmpty() ? wxString() : ( wxT( "(" ) + inner + wxT( ")" ) );
+            }
+            if( cur.kind == ALTIUM_RULE_TOKEN_KIND::CONST_TRUE )
+                return wxEmptyString;
+            if( cur.kind != ALTIUM_RULE_TOKEN_KIND::IDENT )
+            {
+                ok = false;
+                return wxEmptyString;
+            }
+
+            const wxString idLow = cur.sValue.Lower();
+            if( tok.Peek().kind == ALTIUM_RULE_TOKEN_KIND::LPAR )
+            {
+                tok.Next(); // consume '('
+                const ALTIUM_RULE_TOKEN argTok = tok.Next();
+                if( argTok.kind != ALTIUM_RULE_TOKEN_KIND::CONST_STRING
+                    && argTok.kind != ALTIUM_RULE_TOKEN_KIND::IDENT )
+                {
+                    ok = false;
+                    return wxEmptyString;
+                }
+                if( tok.Next().kind != ALTIUM_RULE_TOKEN_KIND::RPAR )
+                {
+                    ok = false;
+                    return wxEmptyString;
+                }
+                const wxString arg = sanitizeDruQuoted( argTok.sValue );
+                if( arg.IsEmpty() )
+                {
+                    ok = false;
+                    return wxEmptyString;
+                }
+
+                if( idLow == wxT( "incomponent" ) )
+                    return wxString::Format( wxT( "%s.memberOfFootprint('%s')" ), aSide, arg );
+                if( idLow == wxT( "hasfootprint" ) )
+                {
+                    const wxString sel = arg.Contains( wxT( ":" ) ) ? arg : ( wxT( "*:" ) + arg );
+                    return wxString::Format( wxT( "%s.memberOfFootprint('%s')" ), aSide, sel );
+                }
+                if( idLow == wxT( "incomponentclass" ) )
+                    return wxString::Format( wxT( "%s.hasComponentClass('%s')" ), aSide, arg );
+                if( idLow == wxT( "innetclass" ) || idLow == wxT( "indifferentialpairclass" ) )
+                    return wxString::Format( wxT( "%s.hasNetclass('%s')" ), aSide, arg );
+                if( idLow == wxT( "innet" ) )
+                    return wxString::Format( wxT( "%s.NetName == '%s'" ), aSide, arg );
+                if( idLow == wxT( "indifferentialpair" ) )
+                    return wxString::Format( wxT( "%s.inDiffPair('%s')" ), aSide, arg );
+                if( idLow == wxT( "withinroom" ) || idLow == wxT( "touchesroom" ) || idLow == wxT( "inregion" ) )
+                    return wxString::Format( wxT( "%s.intersectsArea('%s')" ), aSide, arg );
+                if( idLow == wxT( "onlayer" ) )
+                {
+                    const wxString kiLay = mapAltiumLayerNameToKicad( arg );
+                    if( kiLay.IsEmpty() )
+                    {
+                        ok = false;
+                        return wxEmptyString;
+                    }
+                    return wxString::Format( wxT( "%s.existsOnLayer('%s')" ), aSide, kiLay );
+                }
+
+                ok = false;
+                return wxEmptyString;
+            }
+
+            if( idLow == wxT( "all" ) )
+                return wxEmptyString;
+            if( idLow == wxT( "isvia" ) )
+                return aSide + wxT( ".Type == 'Via'" );
+            if( idLow == wxT( "istrack" ) )
+                return aSide + wxT( ".Type == 'Track'" );
+            if( idLow == wxT( "ispad" ) )
+                return aSide + wxT( ".Type == 'Pad'" );
+            if( idLow == wxT( "issmd" ) )
+                return aSide + wxT( ".Pad_Type == 'SMD'" );
+            if( idLow == wxT( "isthrupin" ) )
+                return aSide + wxT( ".Pad_Type == 'Through-hole'" );
+            if( idLow == wxT( "ispoly" ) || idLow == wxT( "isregion" ) || idLow == wxT( "inpoly" ) )
+                return aSide + wxT( ".Type == 'Zone'" );
+            if( idLow == wxT( "ontoplayer" ) )
+                return aSide + wxT( ".existsOnLayer('F.Cu')" );
+            if( idLow == wxT( "onbottomlayer" ) )
+                return aSide + wxT( ".existsOnLayer('B.Cu')" );
+            if( idLow == wxT( "iscopper" ) )
+                return wxEmptyString;
+
+            ok = false;
+            return wxEmptyString;
+        };
+
+        parseUnary = [&]() -> wxString
+        {
+            if( tok.Peek().kind == ALTIUM_RULE_TOKEN_KIND::NOT )
+            {
+                tok.Next();
+                wxString sub = parseUnary();
+                if( !ok || sub.IsEmpty() )
+                {
+                    ok = false;
+                    return wxEmptyString;
+                }
+                return wxT( "!(" ) + sub + wxT( ")" );
+            }
+            return parsePrimary();
+        };
+
+        parseAnd = [&]() -> wxString
+        {
+            wxString lhs = parseUnary();
+            while( ok && ( tok.Peek().kind == ALTIUM_RULE_TOKEN_KIND::AND
+                           || tok.Peek().kind == ALTIUM_RULE_TOKEN_KIND::LOW_AND ) )
+            {
+                tok.Next();
+                wxString rhs = parseUnary();
+                if( !ok )
+                    return wxEmptyString;
+                if( lhs.IsEmpty() )
+                    lhs = rhs;
+                else if( !rhs.IsEmpty() )
+                    lhs = wxT( "(" ) + lhs + wxT( " && " ) + rhs + wxT( ")" );
+            }
+            return lhs;
+        };
+
+        parseOr = [&]() -> wxString
+        {
+            wxString lhs = parseAnd();
+            while( ok && ( tok.Peek().kind == ALTIUM_RULE_TOKEN_KIND::OR
+                           || tok.Peek().kind == ALTIUM_RULE_TOKEN_KIND::LOW_OR ) )
+            {
+                tok.Next();
+                wxString rhs = parseAnd();
+                if( !ok )
+                    return wxEmptyString;
+                if( lhs.IsEmpty() || rhs.IsEmpty() )
+                    lhs.Clear();
+                else
+                    lhs = wxT( "(" ) + lhs + wxT( " || " ) + rhs + wxT( ")" );
+            }
+            return lhs;
+        };
+
+        wxString out = parseOr();
+        if( !ok || tok.Peek().kind != ALTIUM_RULE_TOKEN_KIND::END_OF_EXPR )
+            return wxEmptyString;
+        return out;
+    };
+
+    struct PendingDruRule
+    {
+        int      priority = 0;
+        wxString text;
+    };
+    std::vector<PendingDruRule> pendingDruRules;
 
     if( netSettings )
     {
@@ -2947,6 +3196,14 @@ void ALTIUM_PCB::ParseRules6Data( const ALTIUM_PCB_COMPOUND_FILE&     aAltiumPcb
             return nc;
         };
 
+        auto extractNetclassArg = [&]( const wxString& aScope ) -> wxString
+        {
+            wxString nc = extractQuotedArg( aScope, wxT( "InNetClass(" ) );
+            if( nc.IsEmpty() )
+                nc = extractQuotedArg( aScope, wxT( "InDifferentialPairClass(" ) );
+            return nc;
+        };
+
         for( const auto& [rKind, rList] : m_rules )
         {
             for( const ARULE6& r : rList )
@@ -2955,24 +3212,25 @@ void ALTIUM_PCB::ParseRules6Data( const ALTIUM_PCB_COMPOUND_FILE&     aAltiumPcb
                     continue;
                 const wxString s1 = r.scope1expr.Strip( wxString::both );
                 const wxString s2 = r.scope2expr.Strip( wxString::both );
-                const bool isGlobal = ( s1.IsEmpty() || s1.CmpNoCase( wxT( "All" ) ) == 0 )
-                                      && ( s2.IsEmpty() || s2.CmpNoCase( wxT( "All" ) ) == 0 );
+                const bool isGlobal = isGlobalScopeExpr( s1 ) && isGlobalScopeExpr( s2 );
                 if( isGlobal )
                     continue;
 
-                wxString ncName = extractQuotedArg( s1, wxT( "InNetClass(" ) );
-                if( ncName.IsEmpty() )
-                    ncName = extractQuotedArg( s1, wxT( "InDifferentialPairClass(" ) );
+                wxString ncName;
+                if( isGlobalScopeExpr( s2 ) )
+                    ncName = extractNetclassArg( s1 );
+                else if( isGlobalScopeExpr( s1 ) )
+                    ncName = extractNetclassArg( s2 );
 
-                if( !ncName.IsEmpty() && ( s2.IsEmpty() || s2.CmpNoCase( wxT( "All" ) ) == 0 ) )
+                if( !ncName.IsEmpty() )
                 {
                     if( auto nc = findOrEnsureNetclass( ncName ) )
                     {
                         if( rKind == ALTIUM_RULE_KIND::CLEARANCE && r.clearanceGap >= 0 )
                         {
+                            // Scoped NetClass clearance applies strictly to that NetClass;
+                            // NEVER collapse global board m_MinClearance!
                             nc->SetClearance( r.clearanceGap );
-                            if( r.clearanceGap < bds.m_MinClearance )
-                                bds.m_MinClearance = r.clearanceGap;
                             ++scopedNetclassRulesApplied;
                         }
                         else if( rKind == ALTIUM_RULE_KIND::WIDTH && r.minLimit > 0 )
@@ -3016,18 +3274,153 @@ void ALTIUM_PCB::ParseRules6Data( const ALTIUM_PCB_COMPOUND_FILE&     aAltiumPcb
                 else if( rKind == ALTIUM_RULE_KIND::CLEARANCE || rKind == ALTIUM_RULE_KIND::WIDTH
                          || rKind == ALTIUM_RULE_KIND::ROUTING_VIAS || rKind == ALTIUM_RULE_KIND::DIFF_PAIR_ROUTINGS )
                 {
-                    // Lower global minimum floor if a valid narrower Altium scoped rule exists
-                    if( rKind == ALTIUM_RULE_KIND::CLEARANCE && r.clearanceGap > 0 && r.clearanceGap < bds.m_MinClearance )
-                        bds.m_MinClearance = r.clearanceGap;
+                    // Preserve global bds.m_MinClearance (scoped BGA / component / region clearance
+                    // must never drop global board clearance!). Translate scoped rules to .kicad_dru.
                     if( rKind == ALTIUM_RULE_KIND::WIDTH && r.minLimit > 0 && r.minLimit < bds.m_TrackMinWidth )
                         bds.m_TrackMinWidth = r.minLimit;
                     if( rKind == ALTIUM_RULE_KIND::ROUTING_VIAS && r.minWidth > 0 && r.minWidth < bds.m_ViasMinSize )
                         bds.m_ViasMinSize = r.minWidth;
                     if( rKind == ALTIUM_RULE_KIND::ROUTING_VIAS && r.minHoleWidth > 0 && r.minHoleWidth < bds.m_MinThroughDrill )
                         bds.m_MinThroughDrill = r.minHoleWidth;
-                    ++unmappedComplexRules;
+
+                    bool     translated = false;
+                    wxString condA      = isGlobalScopeExpr( s1 ) ? wxString() : translateAltiumScopeExpr( s1, wxT( "A" ) );
+                    const bool okA      = isGlobalScopeExpr( s1 ) || !condA.IsEmpty();
+
+                    if( rKind == ALTIUM_RULE_KIND::CLEARANCE && r.clearanceGap >= 0 && okA )
+                    {
+                        wxString   condB = isGlobalScopeExpr( s2 ) ? wxString() : translateAltiumScopeExpr( s2, wxT( "B" ) );
+                        const bool okB   = isGlobalScopeExpr( s2 ) || !condB.IsEmpty();
+                        if( okB && ( !condA.IsEmpty() || !condB.IsEmpty() ) )
+                        {
+                            wxString fullCond;
+                            if( !condA.IsEmpty() && !condB.IsEmpty() )
+                                fullCond = condA + wxT( " && " ) + condB;
+                            else
+                                fullCond = !condA.IsEmpty() ? condA : condB;
+
+                            wxString ruleTitle = sanitizeDruQuoted( r.name );
+                            if( ruleTitle.IsEmpty() )
+                                ruleTitle = wxString::Format( wxT( "Altium_Clearance_P%d" ), r.priority );
+
+                            const wxString minMm = wxString::FromCDouble( pcbIUScale.IUTomm( r.clearanceGap ), 4 );
+                            PendingDruRule dr;
+                            dr.priority = r.priority;
+                            dr.text     = wxString::Format(
+                                    wxT( "(rule \"%s\"\n  (condition \"%s\")\n  (constraint clearance (min %smm)))\n" ),
+                                    ruleTitle, fullCond, minMm );
+                            pendingDruRules.push_back( std::move( dr ) );
+                            translated = true;
+                        }
+                    }
+                    else if( rKind == ALTIUM_RULE_KIND::WIDTH && r.minLimit > 0 && okA && !condA.IsEmpty() )
+                    {
+                        wxString ruleTitle = sanitizeDruQuoted( r.name );
+                        if( ruleTitle.IsEmpty() )
+                            ruleTitle = wxString::Format( wxT( "Altium_Width_P%d" ), r.priority );
+
+                        const int      optW  = r.preferredWidth > 0 ? r.preferredWidth : r.minLimit;
+                        const wxString minMm = wxString::FromCDouble( pcbIUScale.IUTomm( r.minLimit ), 4 );
+                        const wxString optMm = wxString::FromCDouble( pcbIUScale.IUTomm( optW ), 4 );
+                        wxString       cBody = wxString::Format( wxT( "(min %smm) (opt %smm)" ), minMm, optMm );
+                        if( r.maxLimit >= r.minLimit && r.maxLimit > 0 )
+                            cBody += wxString::Format( wxT( " (max %smm)" ),
+                                                       wxString::FromCDouble( pcbIUScale.IUTomm( r.maxLimit ), 4 ) );
+
+                        PendingDruRule dr;
+                        dr.priority = r.priority;
+                        dr.text     = wxString::Format(
+                                wxT( "(rule \"%s\"\n  (condition \"%s\")\n  (constraint track_width %s))\n" ),
+                                ruleTitle, condA, cBody );
+                        pendingDruRules.push_back( std::move( dr ) );
+                        translated = true;
+                    }
+
+                    if( translated )
+                        ++scopedDruRulesEmitted;
+                    else
+                        ++unmappedComplexRules;
                 }
             }
+        }
+    }
+
+    if( !pendingDruRules.empty() )
+    {
+        // In KiCad .kicad_dru, later rules override earlier rules; sort descending by Altium
+        // priority number so Altium priority 1 (highest specificity) is emitted last.
+        std::stable_sort( pendingDruRules.begin(), pendingDruRules.end(),
+                          []( const PendingDruRule& a, const PendingDruRule& b )
+                          {
+                              return a.priority > b.priority;
+                          } );
+
+        wxFileName druFn;
+        if( PROJECT* boardPrj = m_board->GetProject();
+            boardPrj && !boardPrj->GetProjectPath().IsEmpty() && !boardPrj->GetProjectName().IsEmpty() )
+        {
+            druFn.Assign( boardPrj->GetProjectPath(), boardPrj->GetProjectName(),
+                          FILEEXT::DesignRulesFileExtension );
+        }
+        else if( PgmOrNull() && !Pgm().GetSettingsManager().Prj().IsNullProject() )
+        {
+            const PROJECT& activePrj = Pgm().GetSettingsManager().Prj();
+            if( !activePrj.GetProjectPath().IsEmpty() && !activePrj.GetProjectName().IsEmpty()
+                && wxDirExists( activePrj.GetProjectPath() ) )
+            {
+                druFn.Assign( activePrj.GetProjectPath(), activePrj.GetProjectName(),
+                              FILEEXT::DesignRulesFileExtension );
+            }
+        }
+
+        if( !druFn.IsOk() && !m_board->GetFileName().IsEmpty() )
+        {
+            wxFileName boardFn( m_board->GetFileName() );
+            if( wxDirExists( boardFn.GetPath() ) )
+            {
+                boardFn.SetExt( FILEEXT::DesignRulesFileExtension );
+                druFn = boardFn;
+            }
+        }
+
+        if( druFn.IsOk() )
+        {
+            static const wxString kBeginMarker = wxT( "# BEGIN LIXTEEN_ALTIUM_SCOPED_RULES" );
+            static const wxString kEndMarker   = wxT( "# END LIXTEEN_ALTIUM_SCOPED_RULES" );
+
+            wxString existingDru;
+            if( druFn.FileExists() )
+            {
+                wxFile inFile( druFn.GetFullPath(), wxFile::read );
+                if( inFile.IsOpened() )
+                    inFile.ReadAll( &existingDru );
+            }
+
+            const int bPos = existingDru.Find( kBeginMarker );
+            const int ePos = existingDru.Find( kEndMarker );
+            if( bPos != wxNOT_FOUND && ePos != wxNOT_FOUND && ePos > bPos )
+            {
+                int cutEnd = ePos + static_cast<int>( kEndMarker.length() );
+                while( cutEnd < static_cast<int>( existingDru.length() )
+                       && ( existingDru[cutEnd] == '\r' || existingDru[cutEnd] == '\n' ) )
+                {
+                    ++cutEnd;
+                }
+                existingDru.erase( static_cast<size_t>( bPos ), static_cast<size_t>( cutEnd - bPos ) );
+            }
+
+            existingDru.Trim( true );
+            if( existingDru.IsEmpty() )
+                existingDru = wxT( "(version 1)" );
+
+            wxString block = wxT( "\n\n" ) + kBeginMarker + wxT( "\n" );
+            for( const PendingDruRule& dr : pendingDruRules )
+                block += dr.text;
+            block += kEndMarker + wxT( "\n" );
+
+            wxFile outFile( druFn.GetFullPath(), wxFile::write );
+            if( outFile.IsOpened() )
+                outFile.Write( existingDru + block );
         }
     }
 
@@ -3047,13 +3440,14 @@ void ALTIUM_PCB::ParseRules6Data( const ALTIUM_PCB_COMPOUND_FILE&     aAltiumPcb
     {
         m_reporter->Report(
                 wxString::Format(
-                        _( "已同步 Altium DRC 规则: 最小间距 %s mm / 最小线宽 %s mm / 最小过孔 %s/%s mm / 板边退铜 %s mm（网络类定向规则 %d 条）" ),
+                        _( "已同步 Altium DRC 规则: 最小间距 %s mm / 最小线宽 %s mm / 最小过孔 %s/%s mm / 板边退铜 %s mm（网络类定向规则 %d 条，自定义作用域规则 %d 条）" ),
                         wxString::FromCDouble( pcbIUScale.IUTomm( bds.m_MinClearance ), 3 ),
                         wxString::FromCDouble( pcbIUScale.IUTomm( bds.m_TrackMinWidth ), 3 ),
                         wxString::FromCDouble( pcbIUScale.IUTomm( bds.m_ViasMinSize ), 3 ),
                         wxString::FromCDouble( pcbIUScale.IUTomm( bds.m_MinThroughDrill ), 3 ),
                         wxString::FromCDouble( pcbIUScale.IUTomm( bds.m_CopperEdgeClearance ), 3 ),
-                        scopedNetclassRulesApplied ),
+                        scopedNetclassRulesApplied,
+                        scopedDruRulesEmitted ),
                 RPT_SEVERITY_INFO );
 
         if( unmappedComplexRules > 0 )

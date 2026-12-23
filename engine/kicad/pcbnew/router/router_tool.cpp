@@ -303,8 +303,9 @@ protected:
     void update() override
     {
         BOARD_DESIGN_SETTINGS& bds = m_frame.GetBoard()->GetDesignSettings();
-        bool                   useIndex = !bds.m_UseConnectedTrackWidth &&
-                                          !bds.UseCustomTrackViaSize();
+        bool                   useTrackIndex = !bds.m_UseConnectedTrackWidth &&
+                                               !bds.UseCustomTrackWidth();
+        bool                   useViaIndex   = !bds.UseCustomViaSize();
         wxString               msg;
 
         Clear();
@@ -312,12 +313,13 @@ protected:
         Append( ID_POPUP_PCB_SELECT_AUTO_WIDTH, _( "Use Starting Track Width" ),
                 _( "Route using the width of the starting track." ), wxITEM_CHECK );
         Check( ID_POPUP_PCB_SELECT_AUTO_WIDTH,
-               bds.m_UseConnectedTrackWidth && !bds.UseCustomTrackViaSize() );
+               bds.m_UseConnectedTrackWidth && !bds.UseCustomTrackWidth() );
 
         Append( ID_POPUP_PCB_SELECT_USE_NETCLASS_VALUES, _( "Use Net Class Values" ),
                 _( "Use track and via sizes from the net class" ), wxITEM_CHECK );
         Check( ID_POPUP_PCB_SELECT_USE_NETCLASS_VALUES,
-               useIndex && bds.GetTrackWidthIndex() == 0 && bds.GetViaSizeIndex() == 0 );
+               useTrackIndex && useViaIndex
+               && bds.GetTrackWidthIndex() == 0 && bds.GetViaSizeIndex() == 0 );
 
         Append( ID_POPUP_PCB_SELECT_CUSTOM_WIDTH, _( "Use Custom Values..." ),
                 _( "Specify custom track and via sizes" ), wxITEM_CHECK );
@@ -337,7 +339,7 @@ protected:
 
             int menuIdx = ID_POPUP_PCB_SELECT_WIDTH1 + i;
             Append( menuIdx, msg, wxEmptyString, wxITEM_CHECK );
-            Check( menuIdx, useIndex && bds.GetTrackWidthIndex() == (int) i );
+            Check( menuIdx, useTrackIndex && bds.GetTrackWidthIndex() == (int) i );
         }
 
         AppendSeparator();
@@ -365,7 +367,7 @@ protected:
 
             int menuIdx = ID_POPUP_PCB_SELECT_VIASIZE1 + i;
             Append( menuIdx, msg, wxEmptyString, wxITEM_CHECK );
-            Check( menuIdx, useIndex && bds.GetViaSizeIndex() == (int) i );
+            Check( menuIdx, useViaIndex && bds.GetViaSizeIndex() == (int) i );
         }
     }
 
@@ -385,7 +387,7 @@ protected:
         }
         else if( id == ID_POPUP_PCB_SELECT_AUTO_WIDTH )
         {
-            bds.UseCustomTrackViaSize( false );
+            bds.UseCustomTrackWidth( false );
             bds.m_UseConnectedTrackWidth = true;
             bds.m_TempOverrideTrackWidth = false;
         }
@@ -398,14 +400,17 @@ protected:
         }
         else if( id >= ID_POPUP_PCB_SELECT_VIASIZE1 && id <= ID_POPUP_PCB_SELECT_VIASIZE16 )
         {
-            bds.UseCustomTrackViaSize( false );
+            bds.UseCustomViaSize( false );
             bds.SetViaSizeIndex( id - ID_POPUP_PCB_SELECT_VIASIZE1 );
         }
         else if( id >= ID_POPUP_PCB_SELECT_WIDTH1 && id <= ID_POPUP_PCB_SELECT_WIDTH16 )
         {
-            bds.UseCustomTrackViaSize( false );
-            bds.m_TempOverrideTrackWidth = true;
-            bds.SetTrackWidthIndex( id - ID_POPUP_PCB_SELECT_WIDTH1 );
+            const int wIdx = id - ID_POPUP_PCB_SELECT_WIDTH1;
+            bds.UseCustomTrackWidth( false );
+            if( wIdx == 0 )
+                bds.m_UseConnectedTrackWidth = false;
+            bds.m_TempOverrideTrackWidth = ( wIdx > 0 );
+            bds.SetTrackWidthIndex( wIdx );
         }
 
         return OPT_TOOL_EVENT( PCB_ACTIONS::trackViaSizeChanged.MakeEvent() );
@@ -689,7 +694,19 @@ bool ROUTER_TOOL::Init()
 void ROUTER_TOOL::Reset( RESET_REASON aReason )
 {
     if( aReason == RUN )
+    {
+        PCBNEW_SETTINGS* settings        = frame() ? frame()->GetPcbNewSettings() : nullptr;
+        const bool       hadSavedPnsMode = settings && ( settings->m_PnsSettings != nullptr
+                                                         || settings->Contains( "tools.pns.mode" ) );
         TOOL_BASE::Reset( aReason );
+
+        // Default clean profiles to Push-and-Shove (推挤) instead of Walkaround
+        if( !hadSavedPnsMode && settings && settings->m_PnsSettings && m_router )
+        {
+            settings->m_PnsSettings->SetMode( PNS::RM_Shove );
+            m_router->Settings().SetMode( PNS::RM_Shove );
+        }
+    }
 }
 
 // Saves the complete event log and the dump of the PCB, allowing us to
@@ -877,19 +894,22 @@ PCB_LAYER_ID ROUTER_TOOL::getStartLayer( const PNS::ITEM* aItem )
 
 void ROUTER_TOOL::switchLayerOnViaPlacement()
 {
-    int activeLayer = m_iface->GetPNSLayerFromBoardLayer( frame()->GetActiveLayer() );
-    int currentLayer = m_router->GetCurrentLayer();
-
-    if( currentLayer != activeLayer )
-        m_router->SwitchLayer( activeLayer );
-
-    std::optional<int> newLayer = m_router->Sizes().PairedLayer( currentLayer );
+    const int          currentLayer = m_router->GetCurrentLayer();
+    std::optional<int> newLayer     = m_router->Sizes().PairedLayer( currentLayer );
 
     if( !newLayer )
-        newLayer = m_router->Sizes().GetLayerTop();
+    {
+        const int activeLayer = m_iface->GetPNSLayerFromBoardLayer( frame()->GetActiveLayer() );
+        if( activeLayer >= 0 && activeLayer != currentLayer )
+            newLayer = activeLayer;
+        else
+            newLayer = m_router->Sizes().GetLayerTop();
+    }
 
     m_router->SwitchLayer( *newLayer );
     m_lastTargetLayer = m_iface->GetBoardLayerFromPNSLayer( *newLayer );
+    if( IsCopperLayer( m_lastTargetLayer ) )
+        frame()->SetActiveLayer( m_lastTargetLayer );
 
     updateSizesAfterRouterEvent( *newLayer, m_endSnapPoint );
     UpdateMessagePanel();
@@ -1172,8 +1192,11 @@ int ROUTER_TOOL::handleLayerSwitch( const TOOL_EVENT& aEvent, bool aForceVia )
         if( targetLayer == currentLayer )
             return 0;
 
-        if( !aForceVia && m_router && m_router->SwitchLayer( m_iface->GetPNSLayerFromBoardLayer( targetLayer ) ) )
+        if( !aForceVia && m_router && !m_router->IsPlacingVia()
+            && m_router->SwitchLayer( m_iface->GetPNSLayerFromBoardLayer( targetLayer ) ) )
         {
+            m_lastTargetLayer = targetLayer;
+            frame()->SetActiveLayer( targetLayer );
             updateEndItem( aEvent );
             updateSizesAfterRouterEvent( m_iface->GetPNSLayerFromBoardLayer( targetLayer ), m_endSnapPoint );
             m_router->Move( m_endSnapPoint, m_endItem );        // refresh
@@ -1372,6 +1395,12 @@ int ROUTER_TOOL::handleLayerSwitch( const TOOL_EVENT& aEvent, bool aForceVia )
     if( !m_router->IsPlacingVia() )
         m_router->ToggleViaPlacement();
 
+    if( IsCopperLayer( targetLayer ) )
+    {
+        m_lastTargetLayer = targetLayer;
+        frame()->SetActiveLayer( targetLayer );
+    }
+
     if( m_router->RoutingInProgress() )
     {
         updateEndItem( aEvent );
@@ -1383,6 +1412,122 @@ int ROUTER_TOOL::handleLayerSwitch( const TOOL_EVENT& aEvent, bool aForceVia )
     }
 
     return 0;
+}
+
+
+bool ROUTER_TOOL::RequestLiveLayerSwitch( PCB_LAYER_ID aTargetLayer )
+{
+    if( !board() || !frame() || !IsCopperLayer( aTargetLayer ) )
+        return false;
+
+    if( !board()->GetEnabledLayers().test( aTargetLayer ) )
+        return false;
+
+    if( !IsToolActive() || !m_router || !m_iface )
+        return false;
+
+    m_iface->SetBoard( board() );
+    const int pnsTarget = m_iface->GetPNSLayerFromBoardLayer( aTargetLayer );
+
+    // Idle router tool (waiting for first click in MainLoop)
+    if( !m_router->RoutingInProgress() )
+    {
+        m_lastTargetLayer = aTargetLayer;
+        frame()->SetActiveLayer( aTargetLayer );
+        m_router->SwitchLayer( pnsTarget );
+        updateSizesAfterRouterEvent( pnsTarget, m_startSnapPoint );
+        UpdateMessagePanel();
+        return true;
+    }
+
+    // InlineDrag / segment dragger mode: update active layer without attaching a line-placer via
+    if( m_router->GetState() != PNS::ROUTER::ROUTE_TRACK )
+    {
+        m_lastTargetLayer = aTargetLayer;
+        frame()->SetActiveLayer( aTargetLayer );
+        UpdateMessagePanel();
+        return true;
+    }
+
+    const int          pnsCurrent   = m_router->GetCurrentLayer();
+    const PCB_LAYER_ID currentLayer = m_iface->GetBoardLayerFromPNSLayer( pnsCurrent );
+
+    if( aTargetLayer == currentLayer )
+    {
+        if( m_router->IsPlacingVia() )
+            m_router->ToggleViaPlacement();
+
+        m_lastTargetLayer = currentLayer;
+        frame()->SetActiveLayer( currentLayer );
+        m_router->Move( m_endSnapPoint, m_endItem );
+        UpdateMessagePanel();
+        return true;
+    }
+
+    // Direct layer switch without via succeeds when starting on a through-hole pad with 0 segments placed
+    if( !m_router->IsPlacingVia() && m_router->SwitchLayer( pnsTarget ) )
+    {
+        m_lastTargetLayer = aTargetLayer;
+        frame()->SetActiveLayer( aTargetLayer );
+        updateSizesAfterRouterEvent( pnsTarget, m_endSnapPoint );
+        m_router->Move( m_endSnapPoint, m_endItem );
+        UpdateMessagePanel();
+        return true;
+    }
+
+    // Active track / diff-pair in progress: attach pending via targeting aTargetLayer
+    BOARD_DESIGN_SETTINGS& bds     = board()->GetDesignSettings();
+    PNS::SIZES_SETTINGS    sizes   = m_router->Sizes();
+    VIATYPE                viaType = bds.m_CurrentViaType;
+
+    if( viaType != VIATYPE::THROUGH
+        && ( ( aTargetLayer == B_Cu && currentLayer == F_Cu )
+             || ( aTargetLayer == F_Cu && currentLayer == B_Cu ) ) )
+    {
+        viaType = VIATYPE::THROUGH;
+    }
+
+    sizes.ClearLayerPairs();
+    sizes.SetViaDiameter( bds.m_ViasMinSize );
+    sizes.SetViaDrill( bds.m_MinThroughDrill );
+
+    if( bds.UseNetClassVia() || viaType == VIATYPE::MICROVIA )
+    {
+        PCB_VIA dummyVia( board() );
+        dummyVia.SetViaType( viaType );
+        dummyVia.SetLayerPair( currentLayer, aTargetLayer );
+
+        if( !m_router->GetCurrentNets().empty() )
+            dummyVia.SetNet( static_cast<NETINFO_ITEM*>( m_router->GetCurrentNets()[0] ) );
+
+        DRC_CONSTRAINT constraint = bds.m_DRCEngine->EvalRules( VIA_DIAMETER_CONSTRAINT, &dummyVia,
+                                                                nullptr, currentLayer );
+        if( !constraint.IsNull() )
+            sizes.SetViaDiameter( constraint.m_Value.Opt() );
+
+        constraint = bds.m_DRCEngine->EvalRules( HOLE_SIZE_CONSTRAINT, &dummyVia,
+                                                 nullptr, currentLayer );
+        if( !constraint.IsNull() )
+            sizes.SetViaDrill( constraint.m_Value.Opt() );
+    }
+    else
+    {
+        sizes.SetViaDiameter( bds.GetCurrentViaSize() );
+        sizes.SetViaDrill( bds.GetCurrentViaDrill() );
+    }
+
+    sizes.SetViaType( viaType );
+    sizes.AddLayerPair( pnsCurrent, pnsTarget );
+    m_router->UpdateSizes( sizes );
+
+    if( !m_router->IsPlacingVia() )
+        m_router->ToggleViaPlacement();
+
+    m_lastTargetLayer = aTargetLayer;
+    frame()->SetActiveLayer( aTargetLayer );
+    m_router->Move( m_endSnapPoint, m_endItem );
+    UpdateMessagePanel();
+    return true;
 }
 
 
@@ -1676,7 +1821,7 @@ void ROUTER_TOOL::performRouting( VECTOR2D aStartPosition )
                 {
                     if( chosen == 2000 )
                     {
-                        bds.UseCustomTrackViaSize( false );
+                        bds.UseCustomTrackWidth( false );
                         bds.m_UseConnectedTrackWidth = false;
                         bds.SetTrackWidthIndex( 0 );
                         updateSizesAfterRouterEvent( m_router->GetCurrentLayer(), m_endSnapPoint );
@@ -1706,7 +1851,7 @@ void ROUTER_TOOL::performRouting( VECTOR2D aStartPosition )
                         {
                             const int wIU = pcbIUScale.mmToIU( ws[idx] );
                             bds.SetCustomTrackWidth( wIU );
-                            bds.UseCustomTrackViaSize( true );
+                            bds.UseCustomTrackWidth( true );
                             rsz.SetTrackWidth( wIU );
                             m_router->UpdateSizes( rsz );
                         }
@@ -1790,9 +1935,22 @@ void ROUTER_TOOL::performRouting( VECTOR2D aStartPosition )
             // Live AD/Allegro Floating Cursor HUD (Real Width/Gap/Z0/Zdiff/Length/Delay/Skew)
             if( m_router->Placer() && board() && m_iface )
             {
-                const PCB_LAYER_ID pcbLyr = m_iface->GetBoardLayerFromPNSLayer( m_router->GetCurrentLayer() );
-                const wxString     lyrWx  = board()->GetLayerName( pcbLyr );
-                const std::string  lyrUtf8 = lyrWx.ToUTF8().data() ? std::string( lyrWx.ToUTF8().data() ) : std::string( "F.Cu" );
+                PCB_LAYER_ID pcbLyr = m_iface->GetBoardLayerFromPNSLayer( m_router->GetCurrentLayer() );
+                wxString     lyrWx  = board()->GetLayerName( pcbLyr );
+                if( m_router->IsPlacingVia() )
+                {
+                    if( std::optional<int> pairedPns = m_router->Sizes().PairedLayer( m_router->GetCurrentLayer() ) )
+                    {
+                        const PCB_LAYER_ID dstLyr = m_iface->GetBoardLayerFromPNSLayer( *pairedPns );
+                        if( IsCopperLayer( dstLyr ) && dstLyr != pcbLyr )
+                        {
+                            lyrWx  = lyrWx + wxS( " -> " ) + board()->GetLayerName( dstLyr );
+                            pcbLyr = dstLyr;
+                        }
+                    }
+                }
+                const wxString    canonLyrWx = board()->GetLayerName( pcbLyr );
+                const std::string lyrUtf8 = canonLyrWx.ToUTF8().data() ? std::string( canonLyrWx.ToUTF8().data() ) : std::string( "F.Cu" );
                 const PNS::SIZES_SETTINGS& rsz = m_router->Sizes();
 
                 if( m_router->Mode() == PNS::PNS_MODE_ROUTE_DIFF_PAIR )
@@ -2083,7 +2241,7 @@ void ROUTER_TOOL::performRouting( VECTOR2D aStartPosition )
         else if( evt->IsKeyPressed() && !evt->Modifier( MD_CTRL ) && !evt->Modifier( MD_ALT ) && !evt->Modifier( MD_SHIFT ) &&
                  evt->KeyCode() >= '1' && evt->KeyCode() <= '9' && board() )
         {
-            // PADS / AD habit: Number keys 1..9 switch directly to Nth copper layer (placing via)
+            // PADS / AD habit: Number keys 1..9 switch directly to Nth enabled copper layer (across all up-to-32 copper layers, placing via)
             const size_t wantIdx = static_cast<size_t>( evt->KeyCode() - '1' );
             std::vector<PCB_LAYER_ID> cuStack;
             for( PCB_LAYER_ID lid : board()->GetEnabledLayers().CuStack() )
@@ -2091,36 +2249,19 @@ void ROUTER_TOOL::performRouting( VECTOR2D aStartPosition )
             if( wantIdx < cuStack.size() )
             {
                 const PCB_LAYER_ID targetLyr = cuStack[wantIdx];
-                const TOOL_ACTION* act = nullptr;
-                if( targetLyr == F_Cu )       act = &PCB_ACTIONS::layerTop;
-                else if( targetLyr == B_Cu )  act = &PCB_ACTIONS::layerBottom;
-                else if( targetLyr >= In1_Cu && targetLyr <= In8_Cu )
+                updateEndItem( *evt );
+                if( RequestLiveLayerSwitch( targetLyr ) && m_router->IsPlacingVia() )
                 {
-                    static const TOOL_ACTION* kInnerActs[] = {
-                        &PCB_ACTIONS::layerInner1, &PCB_ACTIONS::layerInner2,
-                        &PCB_ACTIONS::layerInner3, &PCB_ACTIONS::layerInner4,
-                        &PCB_ACTIONS::layerInner5, &PCB_ACTIONS::layerInner6,
-                        &PCB_ACTIONS::layerInner7, &PCB_ACTIONS::layerInner8,
-                    };
-                    act = kInnerActs[static_cast<int>( targetLyr ) - static_cast<int>( In1_Cu )];
-                }
-                if( act )
-                {
+                    const VECTOR2I dropPt = m_endSnapPoint;
+                    if( m_router->FixRoute( m_endSnapPoint, m_endItem, false, false ) )
+                        break;
+                    baseLenDirty = true;
+                    switchLayerOnViaPlacement();
+                    maybeDropDiffPairReturnGndVias( dropPt );
+                    syncRouterAndFrameLayer();
                     updateEndItem( *evt );
-                    handleLayerSwitch( act->MakeEvent(), true );
-                    if( m_router->IsPlacingVia() )
-                    {
-                        const VECTOR2I dropPt = m_endSnapPoint;
-                        if( m_router->FixRoute( m_endSnapPoint, m_endItem, false, false ) )
-                            break;
-                        baseLenDirty = true;
-                        switchLayerOnViaPlacement();
-                        maybeDropDiffPairReturnGndVias( dropPt );
-                        syncRouterAndFrameLayer();
-                        updateEndItem( *evt );
-                        m_router->Move( m_endSnapPoint, m_endItem );
-                        m_startItem = nullptr;
-                    }
+                    m_router->Move( m_endSnapPoint, m_endItem );
+                    m_startItem = nullptr;
                 }
             }
         }

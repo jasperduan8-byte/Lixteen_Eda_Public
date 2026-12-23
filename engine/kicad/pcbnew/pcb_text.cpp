@@ -63,14 +63,24 @@ KIFONT::FONT* PCB_TEXT::GetDrawFont( const RENDER_SETTINGS* aSettings ) const
 {
     KIFONT::FONT* font = GetFont();
 
-    // Default PCB text & silkscreen labels (m_Font == nullptr) render with the active
-    // system/canvas font instead of forcing KiCad vector stroke font.
+    // Decouple PCB silkscreen (F.SilkS / B.SilkS) default font from the schematic canvas
+    // default font ("Times New Roman"): silkscreen reference/value labels use a uniform-stroke
+    // vector or rounded sans font so 0402/0603 silkscreen passes min text_thickness DRC cleanly.
     if( !font )
     {
-        if( aSettings && !aSettings->GetDefaultFont().IsEmpty() )
+        if( GetLayer() == F_SilkS || GetLayer() == B_SilkS )
+        {
+            font = KIFONT::FONT::GetFont( KIFONT::FONT::GetPreferredPcbSilkFontName(),
+                                          IsBold(), IsItalic() );
+        }
+        else if( aSettings && !aSettings->GetDefaultFont().IsEmpty() )
+        {
             font = KIFONT::FONT::GetFont( aSettings->GetDefaultFont(), IsBold(), IsItalic() );
+        }
         else
+        {
             font = KIFONT::FONT::GetFont( wxEmptyString, IsBold(), IsItalic() );
+        }
     }
 
     if( !font )

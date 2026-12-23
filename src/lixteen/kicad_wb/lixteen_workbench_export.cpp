@@ -1,7 +1,10 @@
 #include "kicad_wb/lixteen_workbench_host_internal.h"
 #include "kicad_wb/lixteen_pdf_export_dialog.h"
+#include "kicad_wb/lixteen_sequoia_confirm.h"
 #include "kicad_wb/lixteen_settings_widgets.h"
 #include "lixteen/fab/pdf_merger.h"
+#include "lixteen/fab/smt_rotation_db.h"
+#include "lixteen/library/naming_standard.h"
 #include <wx/utils.h>
 #include "lixteen/fab/altium_exporter.h"
 #include "lixteen/pcb/component_dnp_policy.h"
@@ -74,22 +77,45 @@ void MergeSchematicBomAttrsIntoFabComponents(
         {
             continue;
         }
-        const auto& s = itSch->second;
-        auto pickIf = [](std::string& dst, const std::string& src)
+        const auto&       s      = itSch->second;
+        const std::string schVal = s.value("value", std::string());
+        const std::string schFp  = s.value("footprint", std::string());
+        const bool valChangedOnSch = !schVal.empty() &&
+            lixteen::library::NormalizeComponentValueToken(schVal) !=
+                lixteen::library::NormalizeComponentValueToken(comp.value);
+        const bool fpChangedOnSch = !schFp.empty() && !comp.footprint.empty() &&
+            lixteen::library::NormalizeBomBasePackage(schFp, false) !=
+                lixteen::library::NormalizeBomBasePackage(comp.footprint, false);
+
+        if (!schVal.empty())
         {
-            if (!src.empty()) dst = src;
-        };
-        if (!s.value("value", std::string()).empty())
-        {
-            comp.value = s.value("value", std::string());
+            comp.value = schVal;
         }
-        pickIf(comp.lcsc_part, s.value("lcsc_part", std::string()));
-        pickIf(comp.mpn, s.value("mpn", std::string()));
-        pickIf(comp.manufacturer, s.value("manufacturer", std::string()));
-        pickIf(comp.specs, s.value("specs", std::string()));
-        if (s.value("dnp", false) || lixteen::pcb::IsComponentValueMarkedNc(comp.value)) comp.dnp = true;
-        if (s.value("exclude_from_bom", false) || comp.dnp) comp.exclude_from_bom = true;
-        if (comp.dnp) comp.exclude_from_pos = true;
+        if (!schFp.empty() && fpChangedOnSch)
+        {
+            comp.footprint = schFp;
+        }
+
+        // Schematic is authoritative for SKU attributes: if schematic value/footprint diverged or cleared
+        // a stale LCSC, overwrite PCB's stale LCSC instead of keeping it via one-way non-empty fallback!
+        const std::string schLcsc  = s.value("lcsc_part", std::string());
+        const std::string schMpn   = s.value("mpn", std::string());
+        const std::string schMfr   = s.value("manufacturer", std::string());
+        const std::string schSpecs = s.value("specs", std::string());
+        if (valChangedOnSch || fpChangedOnSch || !schLcsc.empty() || !schMpn.empty())
+        {
+            comp.lcsc_part    = schLcsc;
+            comp.mpn          = schMpn;
+            comp.manufacturer = schMfr;
+            comp.specs        = schSpecs;
+        }
+
+        // Two-way DNP / NC synchronization (unlatches stale PCB FP_DNP when schematic cleared DNP)
+        const bool schValNc   = lixteen::pcb::IsComponentValueMarkedNc(comp.value);
+        const bool schDnp     = s.value("dnp", false) || schValNc;
+        comp.dnp              = schDnp;
+        comp.exclude_from_bom = s.value("exclude_from_bom", false) || schDnp;
+        comp.exclude_from_pos = schDnp || (comp.exclude_from_pos && !comp.is_smd && comp.is_tht);
     }
 }
 
@@ -231,11 +257,19 @@ bool LIXTEEN_WORKBENCH_HOST::ExportManufacturingPackage(
         }
     }
 
-    (void)lixteen::fab::EnrichBomInputsFromDatabase(comps, GetPartsDatabase(), false);
+    auto& partsDb = GetPartsDatabase();
+    lixteen::library::PartsDatabase::SetGlobalActiveInstance(&partsDb);
+
+    lixteen::fab::FabBomEnrichReport enrichReport;
+    (void)lixteen::fab::EnrichBomInputsFromDatabase(comps, partsDb, false, &enrichReport);
 
     const auto bomRows      = lixteen::fab::BuildNormalizedBomRows(comps, profile, aExcludeDnp);
     const std::string bomCsv = lixteen::fab::FormatBomCsvUtf8Bom(bomRows, profile);
     const std::string cplCsv = lixteen::fab::FormatCplCsvUtf8Bom(comps, profile, aSmdOnlyCpl, aExcludeDnp);
+    const int smtCompensatedCount =
+        (profile == lixteen::fab::FabVendorProfile::Jlcpcb)
+            ? lixteen::fab::CountJlcpcbRotationCompensatedComponents(comps, aSmdOnlyCpl, aExcludeDnp)
+            : 0;
 
     const std::filesystem::path bomPath = outDir / PathFromUtf8(projStem + "_BOM_" + slug + ".csv");
     const std::filesystem::path cplPath = outDir / PathFromUtf8(projStem + "_CPL_" + slug + ".csv");
@@ -261,6 +295,19 @@ bool LIXTEEN_WORKBENCH_HOST::ExportManufacturingPackage(
         --cplRowCount;  // subtract header row
     }
 
+    nlohmann::json mismatchArr = nlohmann::json::array();
+    for (const auto& w : enrichReport.sku_mismatch_warnings)
+    {
+        mismatchArr.push_back({
+            {"ref", w.ref},
+            {"value", w.schematic_value},
+            {"footprint", w.schematic_footprint},
+            {"stale_lcsc", w.stale_lcsc},
+            {"resolved_lcsc", w.resolved_lcsc},
+            {"message", w.message},
+        });
+    }
+
     std::error_code szEc;
     const auto zipSize = std::filesystem::file_size(zipPath, szEc);
 
@@ -273,11 +320,15 @@ bool LIXTEEN_WORKBENCH_HOST::ExportManufacturingPackage(
         {"zip_size_bytes", szEc ? 0ULL : static_cast<unsigned long long>(zipSize)},
         {"gerber_file_count", gerberCount},
         {"drill_file_count", drillCount},
+        {"has_vcut_gerber", pcbReply.value("has_vcut_gerber", false)},
         {"bom_csv_path", PathToUtf8(bomPath)},
         {"bom_group_count", static_cast<int>(bomRows.size())},
         {"bom_total_parts", bomTotalParts},
         {"cpl_csv_path", PathToUtf8(cplPath)},
         {"cpl_component_count", cplRowCount},
+        {"smt_rotation_compensated_count", smtCompensatedCount},
+        {"sku_mismatch_count", static_cast<int>(enrichReport.sku_mismatch_warnings.size())},
+        {"sku_mismatch_warnings", std::move(mismatchArr)},
         {"board_width_mm", pcbReply.value("board_width_mm", 0.0)},
         {"board_height_mm", pcbReply.value("board_height_mm", 0.0)},
         {"copper_layers", pcbReply.value("copper_layers", 2)},
@@ -294,8 +345,30 @@ bool LIXTEEN_WORKBENCH_HOST::ExportManufacturingPackage(
             " 文件): " + PathToUtf8(zipPath) +
             " | BOM (" + std::to_string(bomRows.size()) + " 组 / " +
             std::to_string(bomTotalParts) + " 颗): " + PathToUtf8(bomPath) +
-            " | CPL (" + std::to_string(cplRowCount) + " 颗): " + PathToUtf8(cplPath),
+            " | CPL (" + std::to_string(cplRowCount) + " 颗 · Pin-1/B.Cu 极性角校准 " +
+            std::to_string(smtCompensatedCount) + " 颗): " + PathToUtf8(cplPath),
         fabTarget);
+
+    if (!enrichReport.sku_mismatch_warnings.empty())
+    {
+        std::string warnSummary;
+        const std::size_t maxShow = std::min<std::size_t>(enrichReport.sku_mismatch_warnings.size(), 4);
+        for (std::size_t wi = 0; wi < maxShow; ++wi)
+        {
+            if (wi > 0) warnSummary += " ; ";
+            warnSummary += enrichReport.sku_mismatch_warnings[wi].message;
+        }
+        if (enrichReport.sku_mismatch_warnings.size() > maxShow)
+        {
+            warnSummary += " 等共 " + std::to_string(enrichReport.sku_mismatch_warnings.size()) + " 项";
+        }
+        AppendSystemConsoleMessage(
+            lixteen::workbench::DiagnosticSeverity::Warning,
+            "fab_bom_sku_mismatch_guarded",
+            "BOM 料号防错门禁拦截到 " + std::to_string(enrichReport.sku_mismatch_warnings.size()) + " 项陈旧料号冲突",
+            warnSummary,
+            fabTarget);
+    }
 
     return true;
 }
@@ -375,7 +448,7 @@ bool LIXTEEN_WORKBENCH_HOST::ShowManufacturingExportModal(bool aAutoCancelForTes
 
     auto* profileNote = new wxStaticText(
         profileCard, wxID_ANY,
-        wxString::FromUTF8("Protel 扩展名 Gerber + Excellon 钻孔 + JLC 格式 BOM / CPL 坐标表"));
+        wxString::FromUTF8("Protel 扩展名 Gerber + Excellon 钻孔 + JLC 格式 BOM / CPL（含 IPC→JLC Pin-1 零位角补偿、B.Cu 背面镜像、SMD 焊盘几何中心与 BOM 料号防错门禁）"));
     profileNote->SetName(wxS("LixteenMacMuted"));
     LixteenSetWindowFontRole(profileNote, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
     profileNote->SetBackgroundColour(pal.surfaceBg);
@@ -425,8 +498,8 @@ bool LIXTEEN_WORKBENCH_HOST::ShowManufacturingExportModal(bool aAutoCancelForTes
         }
         profileNote->SetLabel(wxString::FromUTF8(
             selectedProfileIdx == 0
-                ? "Protel 扩展名 Gerber + Excellon 钻孔 + JLC 格式 BOM / CPL 坐标表"
-                : "标准 Gerber X2 + 制板工程清单 (Jobfile) + 通用 CSV BOM / CPL"));
+                ? "Protel 扩展名 Gerber + Excellon 钻孔 + JLC 格式 BOM / CPL（含 IPC→JLC Pin-1 零位角补偿、B.Cu 背面镜像、SMD 焊盘几何中心与 BOM 料号防错门禁）"
+                : "标准 Gerber X2 + 制板工程清单 (Jobfile) + 通用 CSV BOM / CPL（含 B.Cu 背面镜像、SMD 焊盘几何中心与 BOM 料号防错门禁）"));
     });
 
     browseBtn->Bind(wxEVT_BUTTON, [&dlg, dirCtrl](wxCommandEvent&)
@@ -607,17 +680,64 @@ bool LIXTEEN_WORKBENCH_HOST::ShowManufacturingExportModal(bool aAutoCancelForTes
         return ExportPcbMechanicalDxf(dxfPath, true, e);
     });
 
+    const int skuMismatchCount    = res.value("sku_mismatch_count", 0);
+    const int smtCompensatedCount = res.value("smt_rotation_compensated_count", 0);
+    const int cplCompCount        = res.value("cpl_component_count", 0);
+
+    std::string smtGuardSummary =
+        "\n\nSMT 贴片极性角与中心校准：已计算 SMD 焊盘几何中心";
+    if (res.value("profile", prof) == "jlcpcb")
+    {
+        smtGuardSummary += "，并完成 " + std::to_string(smtCompensatedCount) + " / " +
+                           std::to_string(cplCompCount) + " 颗器件的嘉立创 Pin-1 零位角及 B.Cu 背面镜像补偿";
+    }
+    if (res.value("has_vcut_gerber", false))
+    {
+        smtGuardSummary += "\n拼板 V-CUT 图层：已包含独立 V-CUT 分板 Gerber 文件";
+    }
+
+    if (skuMismatchCount > 0)
+    {
+        smtGuardSummary += "\nBOM 料号防错门禁：拦截并自动重匹配 " +
+                           std::to_string(skuMismatchCount) + " 项陈旧 LCSC 料号冲突";
+        if (res.contains("sku_mismatch_warnings") && res["sku_mismatch_warnings"].is_array())
+        {
+            const auto& arr = res["sku_mismatch_warnings"];
+            const std::size_t nShow = std::min<std::size_t>(arr.size(), 3);
+            for (std::size_t i = 0; i < nShow; ++i)
+            {
+                if (arr[i].is_object())
+                {
+                    smtGuardSummary += "\n  • " + arr[i].value("message", std::string());
+                }
+            }
+            if (arr.size() > nShow)
+            {
+                smtGuardSummary += "\n  • … 等共 " + std::to_string(arr.size()) + " 项（详见系统控制台）";
+            }
+        }
+    }
+    else
+    {
+        smtGuardSummary += "\nBOM 料号防错核查：0 项料号与数值/封装冲突";
+    }
+
     const std::string msg =
         "制造生产包导出成功！\n\n"
         "规范：" + res.value("profile", prof) + "\n"
         "Gerber/钻孔 ZIP：" + res.value("zip_path", std::string()) + "\n"
         "BOM 清单：" + res.value("bom_csv_path", std::string()) +
-        " (" + std::to_string(res.value("bom_group_count", 0)) + " 组)\n"
+        " (" + std::to_string(res.value("bom_group_count", 0)) + " 组 / " +
+        std::to_string(res.value("bom_total_parts", 0)) + " 颗)\n"
         "CPL 坐标：" + res.value("cpl_csv_path", std::string()) +
-        " (" + std::to_string(res.value("cpl_component_count", 0)) + " 颗)" + extraSummary;
-    LixteenShowMessageBox(wxString::FromUTF8(msg),
-                 wxString::FromUTF8("一键制板包导出完成"),
-                 wxOK | wxICON_INFORMATION, m_managerFrame);
+        " (" + std::to_string(cplCompCount) + " 颗)" + extraSummary + smtGuardSummary;
+
+    lixteen::wb::ShowSequoiaNotice(
+        m_managerFrame,
+        "一键制板包导出完成",
+        msg,
+        skuMismatchCount > 0 ? lixteen::wb::SequoiaDialogIcon::Warning
+                             : lixteen::wb::SequoiaDialogIcon::Info);
     return true;
 }
 

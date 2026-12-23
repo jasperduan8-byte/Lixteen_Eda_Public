@@ -634,6 +634,129 @@ IpcFootprintParams MakeDefaultIpcFootprintParams(IpcPackageArchetype archetype)
     return p;
 }
 
+std::set<std::string> ParseExcludedBgaBallsSpec(std::string_view spec, int max_rows, int max_cols)
+{
+    std::set<std::string> out;
+    if (spec.empty())
+        return out;
+
+    const int rowLim = std::clamp(max_rows > 0 ? max_rows : 32, 1, 64);
+    const int colLim = std::clamp(max_cols > 0 ? max_cols : 32, 1, 64);
+
+    auto parseBallCoord = [&](std::string_view tok, int& outRow, int& outCol) -> bool
+    {
+        while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.front()))) tok.remove_prefix(1);
+        while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.back()))) tok.remove_suffix(1);
+        if (!tok.empty() && (tok.front() == '-' || tok.front() == '!'))
+            tok.remove_prefix(1);
+        if (tok.size() < 2 || tok.size() > 5)
+            return false;
+
+        std::string rowAlpha;
+        std::size_t idx = 0;
+        while (idx < tok.size() && std::isalpha(static_cast<unsigned char>(tok[idx])))
+        {
+            rowAlpha.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(tok[idx]))));
+            ++idx;
+        }
+        if (rowAlpha.empty() || rowAlpha.size() > 2 || idx == tok.size())
+            return false;
+
+        int col = 0;
+        for (; idx < tok.size(); ++idx)
+        {
+            if (!std::isdigit(static_cast<unsigned char>(tok[idx])))
+                return false;
+            col = col * 10 + (tok[idx] - '0');
+        }
+        if (col < 1 || col > 64)
+            return false;
+
+        int matchedRow = -1;
+        for (int r = 0; r < 64; ++r)
+        {
+            if (FormatJedecBgaRowLabel(r) == rowAlpha)
+            {
+                matchedRow = r;
+                break;
+            }
+        }
+        if (matchedRow < 0)
+            return false;
+
+        outRow = matchedRow;
+        outCol = col;
+        return true;
+    };
+
+    std::size_t pos = 0;
+    while (pos < spec.size())
+    {
+        while (pos < spec.size() &&
+               (spec[pos] == ',' || spec[pos] == ';' || std::isspace(static_cast<unsigned char>(spec[pos]))))
+        {
+            ++pos;
+        }
+        if (pos >= spec.size())
+            break;
+
+        std::size_t end = pos;
+        while (end < spec.size() &&
+               spec[end] != ',' && spec[end] != ';' && !std::isspace(static_cast<unsigned char>(spec[end])))
+        {
+            ++end;
+        }
+
+        std::string_view item = spec.substr(pos, end - pos);
+        pos                   = end;
+
+        std::size_t sepPos = item.find(':');
+        std::size_t sepLen = 1;
+        if (sepPos == std::string_view::npos)
+        {
+            sepPos = item.find("..");
+            sepLen = 2;
+        }
+        if (sepPos == std::string_view::npos)
+        {
+            const std::size_t dashPos = item.find('-', 1);
+            if (dashPos != std::string_view::npos)
+            {
+                sepPos = dashPos;
+                sepLen = 1;
+            }
+        }
+
+        if (sepPos != std::string_view::npos)
+        {
+            int r1 = 0, c1 = 0, r2 = 0, c2 = 0;
+            if (parseBallCoord(item.substr(0, sepPos), r1, c1) &&
+                parseBallCoord(item.substr(sepPos + sepLen), r2, c2))
+            {
+                const int rLo = std::max(0, std::min(r1, r2));
+                const int rHi = std::min(rowLim - 1, std::max(r1, r2));
+                const int cLo = std::max(1, std::min(c1, c2));
+                const int cHi = std::min(colLim, std::max(c1, c2));
+                for (int r = rLo; r <= rHi; ++r)
+                {
+                    const std::string rl = FormatJedecBgaRowLabel(r);
+                    for (int c = cLo; c <= cHi; ++c)
+                        out.insert(rl + std::to_string(c));
+                }
+            }
+        }
+        else
+        {
+            int r = 0, c = 0;
+            if (parseBallCoord(item, r, c) && r < rowLim && c <= colLim)
+            {
+                out.insert(FormatJedecBgaRowLabel(r) + std::to_string(c));
+            }
+        }
+    }
+    return out;
+}
+
 IpcFootprintResult ComputeIpc7351Footprint(const IpcFootprintParams& raw)
 {
     IpcFootprintResult res;
@@ -821,12 +944,51 @@ IpcFootprintResult ComputeIpc7351Footprint(const IpcFootprintParams& raw)
     case IpcPackageArchetype::QFN_DFN:
     {
         res.package_family = std::string(lixteen::contracts::kPkgFamQfnQfp);
-        const bool isDfn   = (raw.pin_count <= 10 && (raw.pin_count % 4 != 0));
-        const int  n       = isDfn
-                                 ? std::clamp(((raw.pin_count + 1) / 2) * 2, 2, 24)
-                                 : std::clamp(((raw.pin_count + 3) / 4) * 4, 8, 128);
+        const bool hasExplicitRectPins = (raw.pins_horizontal > 0 || raw.pins_vertical > 0);
+        const bool isDfn = !hasExplicitRectPins && (raw.pin_count <= 10 && (raw.pin_count % 4 != 0));
+        int        nx    = 0;
+        int        ny    = 0;
+        int        n     = 0;
+        if (isDfn)
+        {
+            n = std::clamp(((raw.pin_count + 1) / 2) * 2, 2, 24);
+        }
+        else if (hasExplicitRectPins)
+        {
+            nx = raw.pins_horizontal;
+            ny = raw.pins_vertical;
+            if (nx > 0 && ny <= 0)
+                ny = (raw.pin_count > 2 * nx) ? ((raw.pin_count - 2 * nx + 1) / 2) : nx;
+            else if (ny > 0 && nx <= 0)
+                nx = (raw.pin_count > 2 * ny) ? ((raw.pin_count - 2 * ny + 1) / 2) : ny;
+            nx = std::clamp(nx, 1, 128);
+            ny = std::clamp(ny, 1, 128);
+            n  = 2 * (nx + ny);
+        }
+        else
+        {
+            n  = std::clamp(((raw.pin_count + 3) / 4) * 4, 8, 128);
+            nx = n / 4;
+            ny = n / 4;
+        }
+
+        if (!isDfn && hasExplicitRectPins)
+        {
+            const double reqSpanX = static_cast<double>(std::max(0, nx - 1)) * pitch;
+            const double reqSpanY = static_cast<double>(std::max(0, ny - 1)) * pitch;
+            if (res.body_w_mm < reqSpanX + 0.60)
+                res.body_w_mm = RoundStep(reqSpanX + 1.00, 0.05);
+            if (res.body_h_mm < reqSpanY + 0.60)
+                res.body_h_mm = RoundStep(reqSpanY + 1.00, 0.05);
+        }
+
         double padL = 0.0, padW = 0.0, spanCX = 0.0;
-        const double leadSpanX = raw.lead_span_nom_mm > 0.5 ? raw.lead_span_nom_mm : res.body_w_mm;
+        const bool untouchedSopDefaultSpan =
+            hasExplicitRectPins && std::abs(raw.lead_span_nom_mm - 6.00) < 1e-6 &&
+            std::abs(res.body_w_mm - 6.00) > 0.20;
+        const double leadSpanX = (!untouchedSopDefaultSpan && raw.lead_span_nom_mm > 0.5)
+                                     ? raw.lead_span_nom_mm
+                                     : res.body_w_mm;
         ComputeIpcRssPad(leadSpanX, raw.lead_span_tol_mm,
                          raw.lead_len_nom_mm, raw.lead_len_tol_mm,
                          raw.lead_wid_nom_mm, raw.lead_wid_tol_mm,
@@ -868,37 +1030,44 @@ IpcFootprintResult ComputeIpc7351Footprint(const IpcFootprintParams& raw)
         }
         else
         {
-            // Strict JEDEC CCW perimeter 1..N (left -> bottom -> right -> top)
-            const int    perSide = n / 4;
-            const double span    = static_cast<double>(perSide - 1) * pitch;
-            double       edgeY   = edgeX;
-            if (std::abs(res.body_h_mm - res.body_w_mm) > 0.05)
+            // Strict JEDEC CCW perimeter 1..N (left ny -> bottom nx -> right ny -> top nx)
+            const double spanX = static_cast<double>(std::max(0, nx - 1)) * pitch;
+            const double spanY = static_cast<double>(std::max(0, ny - 1)) * pitch;
+            const double leadSpanY = (raw.lead_span_y_nom_mm > 0.5) ? raw.lead_span_y_nom_mm : res.body_h_mm;
+            double       edgeY     = edgeX;
+            if (std::abs(leadSpanY - leadSpanX) > 0.02 || std::abs(res.body_h_mm - res.body_w_mm) > 0.05)
             {
                 double dummyZ, dummyG, dummyX, dummyL, dummyW, spanCY;
-                ComputeIpcRssPad(res.body_h_mm, raw.lead_span_tol_mm,
+                ComputeIpcRssPad(leadSpanY, raw.lead_span_tol_mm,
                                  raw.lead_len_nom_mm, raw.lead_len_tol_mm,
                                  raw.lead_wid_nom_mm, raw.lead_wid_tol_mm,
                                  fabTol, plcTol, fg,
                                  dummyZ, dummyG, dummyX, dummyL, dummyW, spanCY);
                 edgeY = RoundStep(spanCY * 0.5, 0.01);
             }
-            for (int i = 0; i < n; ++i)
+            int pinIdx = 1;
+            for (int k = 0; k < ny; ++k, ++pinIdx)
             {
-                const std::string pnum = std::to_string(i + 1);
-                const int    s   = i / perSide;
-                const int    k   = i % perSide;
-                const double off = RoundStep(-span * 0.5 + k * pitch, 0.01);
-                if (s == 0)
-                    res.pads.push_back({pnum, "smd", "roundrect", -edgeX, off, padL, padW, 0.0, 0.0, rratio, smMarg, spRatio});
-                else if (s == 1)
-                    res.pads.push_back({pnum, "smd", "roundrect", off, edgeY, padW, padL, 0.0, 0.0, rratio, smMarg, spRatio});
-                else if (s == 2)
-                    res.pads.push_back({pnum, "smd", "roundrect", edgeX, -off, padL, padW, 0.0, 0.0, rratio, smMarg, spRatio});
-                else
-                    res.pads.push_back({pnum, "smd", "roundrect", -off, -edgeY, padW, padL, 0.0, 0.0, rratio, smMarg, spRatio});
+                const double offY = RoundStep(-spanY * 0.5 + k * pitch, 0.01);
+                res.pads.push_back({std::to_string(pinIdx), "smd", "roundrect", -edgeX, offY, padL, padW, 0.0, 0.0, rratio, smMarg, spRatio});
             }
-            maxX = std::max(res.body_w_mm * 0.5, edgeX + padL * 0.5);
-            maxY = std::max(res.body_h_mm * 0.5, edgeY + padL * 0.5);
+            for (int k = 0; k < nx; ++k, ++pinIdx)
+            {
+                const double offX = RoundStep(-spanX * 0.5 + k * pitch, 0.01);
+                res.pads.push_back({std::to_string(pinIdx), "smd", "roundrect", offX, edgeY, padW, padL, 0.0, 0.0, rratio, smMarg, spRatio});
+            }
+            for (int k = 0; k < ny; ++k, ++pinIdx)
+            {
+                const double offY = RoundStep(spanY * 0.5 - k * pitch, 0.01);
+                res.pads.push_back({std::to_string(pinIdx), "smd", "roundrect", edgeX, offY, padL, padW, 0.0, 0.0, rratio, smMarg, spRatio});
+            }
+            for (int k = 0; k < nx; ++k, ++pinIdx)
+            {
+                const double offX = RoundStep(spanX * 0.5 - k * pitch, 0.01);
+                res.pads.push_back({std::to_string(pinIdx), "smd", "roundrect", offX, -edgeY, padW, padL, 0.0, 0.0, rratio, smMarg, spRatio});
+            }
+            maxX = std::max({res.body_w_mm * 0.5, edgeX + padL * 0.5, spanX * 0.5 + padW * 0.5});
+            maxY = std::max({res.body_h_mm * 0.5, edgeY + padL * 0.5, spanY * 0.5 + padW * 0.5});
         }
 
         res.signal_pad_count = n;
@@ -916,15 +1085,51 @@ IpcFootprintResult ComputeIpc7351Footprint(const IpcFootprintParams& raw)
     case IpcPackageArchetype::QFP_LQFP:
     {
         res.package_family = std::string(lixteen::contracts::kPkgFamQfnQfp);
-        const int n        = std::clamp(((raw.pin_count + 3) / 4) * 4, 16, 256);
-        const int perSide  = n / 4;
-        double padL = 0.0, padW = 0.0, spanC = 0.0;
-        ComputeIpcRssPad(raw.lead_span_nom_mm, raw.lead_span_tol_mm,
+        const bool hasExplicitRectPins = (raw.pins_horizontal > 0 || raw.pins_vertical > 0);
+        int        nx                  = 0;
+        int        ny                  = 0;
+        int        n                   = 0;
+        if (hasExplicitRectPins)
+        {
+            nx = raw.pins_horizontal;
+            ny = raw.pins_vertical;
+            if (nx > 0 && ny <= 0)
+                ny = (raw.pin_count > 2 * nx) ? ((raw.pin_count - 2 * nx + 1) / 2) : nx;
+            else if (ny > 0 && nx <= 0)
+                nx = (raw.pin_count > 2 * ny) ? ((raw.pin_count - 2 * ny + 1) / 2) : ny;
+            nx = std::clamp(nx, 1, 256);
+            ny = std::clamp(ny, 1, 256);
+            n  = 2 * (nx + ny);
+        }
+        else
+        {
+            n  = std::clamp(((raw.pin_count + 3) / 4) * 4, 16, 256);
+            nx = n / 4;
+            ny = n / 4;
+        }
+
+        const double spanX = static_cast<double>(std::max(0, nx - 1)) * pitch;
+        const double spanY = static_cast<double>(std::max(0, ny - 1)) * pitch;
+        if (hasExplicitRectPins)
+        {
+            if (res.body_w_mm < spanX + 1.00)
+                res.body_w_mm = RoundStep(spanX + 1.50, 0.10);
+            if (res.body_h_mm < spanY + 1.00)
+                res.body_h_mm = RoundStep(spanY + 1.50, 0.10);
+        }
+
+        const bool isAsymmetricQfp = hasExplicitRectPins || (std::abs(res.body_h_mm - res.body_w_mm) > 0.05);
+        const double leadSpanX = (!isAsymmetricQfp)
+                                     ? raw.lead_span_nom_mm
+                                     : ((raw.lead_span_nom_mm > res.body_w_mm + 0.40) ? raw.lead_span_nom_mm
+                                                                                      : (res.body_w_mm + 2.00));
+        double padL = 0.0, padW = 0.0, spanCX = 0.0;
+        ComputeIpcRssPad(leadSpanX, raw.lead_span_tol_mm,
                          raw.lead_len_nom_mm, raw.lead_len_tol_mm,
                          raw.lead_wid_nom_mm, raw.lead_wid_tol_mm,
                          fabTol, plcTol, fg,
                          res.z_max_mm, res.g_min_mm, res.x_max_mm,
-                         padL, padW, spanC);
+                         padL, padW, spanCX);
         applyManualOverride(padL, padW);
 
         if (padW > pitch - 0.14)
@@ -934,32 +1139,53 @@ IpcFootprintResult ComputeIpc7351Footprint(const IpcFootprintParams& raw)
         }
         res.pad_length_mm      = padL;
         res.pad_width_mm       = padW;
-        res.pad_center_span_mm = spanC;
+        res.pad_center_span_mm = spanCX;
         res.min_pad_gap_mm     = std::max(0.0, pitch - padW);
         res.solder_mask_dam_mm = res.min_pad_gap_mm - 2.0 * smMarg;
 
-        const double edge = RoundStep(spanC * 0.5, 0.01);
-        const double span = static_cast<double>(perSide - 1) * pitch;
-        for (int i = 0; i < n; ++i)
+        const double edgeX = RoundStep(spanCX * 0.5, 0.01);
+        double       edgeY = edgeX;
+        if (isAsymmetricQfp)
         {
-            const std::string pnum = std::to_string(i + 1);
-            const int    s   = i / perSide;
-            const int    k   = i % perSide;
-            const double off = RoundStep(-span * 0.5 + k * pitch, 0.01);
-            if (s == 0)
-                res.pads.push_back({pnum, "smd", "roundrect", -edge, off, padL, padW, 0.0, 0.0, rratio, smMarg, spRatio});
-            else if (s == 1)
-                res.pads.push_back({pnum, "smd", "roundrect", off, edge, padW, padL, 0.0, 0.0, rratio, smMarg, spRatio});
-            else if (s == 2)
-                res.pads.push_back({pnum, "smd", "roundrect", edge, -off, padL, padW, 0.0, 0.0, rratio, smMarg, spRatio});
-            else
-                res.pads.push_back({pnum, "smd", "roundrect", -off, -edge, padW, padL, 0.0, 0.0, rratio, smMarg, spRatio});
+            const double gullOverhang = std::max(1.20, leadSpanX - res.body_w_mm);
+            const double leadSpanY    = (raw.lead_span_y_nom_mm > res.body_h_mm + 0.40)
+                                            ? raw.lead_span_y_nom_mm
+                                            : (res.body_h_mm + gullOverhang);
+            double dummyZ, dummyG, dummyX, dummyL, dummyW, spanCY;
+            ComputeIpcRssPad(leadSpanY, raw.lead_span_tol_mm,
+                             raw.lead_len_nom_mm, raw.lead_len_tol_mm,
+                             raw.lead_wid_nom_mm, raw.lead_wid_tol_mm,
+                             fabTol, plcTol, fg,
+                             dummyZ, dummyG, dummyX, dummyL, dummyW, spanCY);
+            edgeY = RoundStep(spanCY * 0.5, 0.01);
+        }
+
+        int pinIdx = 1;
+        for (int k = 0; k < ny; ++k, ++pinIdx)
+        {
+            const double offY = RoundStep(-spanY * 0.5 + k * pitch, 0.01);
+            res.pads.push_back({std::to_string(pinIdx), "smd", "roundrect", -edgeX, offY, padL, padW, 0.0, 0.0, rratio, smMarg, spRatio});
+        }
+        for (int k = 0; k < nx; ++k, ++pinIdx)
+        {
+            const double offX = RoundStep(-spanX * 0.5 + k * pitch, 0.01);
+            res.pads.push_back({std::to_string(pinIdx), "smd", "roundrect", offX, edgeY, padW, padL, 0.0, 0.0, rratio, smMarg, spRatio});
+        }
+        for (int k = 0; k < ny; ++k, ++pinIdx)
+        {
+            const double offY = RoundStep(spanY * 0.5 - k * pitch, 0.01);
+            res.pads.push_back({std::to_string(pinIdx), "smd", "roundrect", edgeX, offY, padL, padW, 0.0, 0.0, rratio, smMarg, spRatio});
+        }
+        for (int k = 0; k < nx; ++k, ++pinIdx)
+        {
+            const double offX = RoundStep(spanX * 0.5 - k * pitch, 0.01);
+            res.pads.push_back({std::to_string(pinIdx), "smd", "roundrect", offX, -edgeY, padW, padL, 0.0, 0.0, rratio, smMarg, spRatio});
         }
         res.signal_pad_count = n;
         appendThermalPadAndVias(n);
 
-        maxX = std::max(res.body_w_mm * 0.5, edge + padL * 0.5);
-        maxY = std::max(res.body_h_mm * 0.5, edge + padL * 0.5);
+        maxX = std::max({res.body_w_mm * 0.5, edgeX + padL * 0.5, spanX * 0.5 + padW * 0.5});
+        maxY = std::max({res.body_h_mm * 0.5, edgeY + padL * 0.5, spanY * 0.5 + padW * 0.5});
         res.resolved_name = raw.custom_name.empty()
                                 ? ("LQFP-" + std::to_string(n) + (raw.has_exposed_pad ? "-1EP_" : "_") +
                                    FmtCompactDim(res.body_w_mm) + "x" + FmtCompactDim(res.body_h_mm) +
@@ -1004,7 +1230,8 @@ IpcFootprintResult ComputeIpc7351Footprint(const IpcFootprintParams& raw)
         if (res.body_w_mm < spanX + ballD + 0.30) res.body_w_mm = RoundStep(spanX + ballD + 0.60, 0.10);
         if (res.body_h_mm < spanY + ballD + 0.30) res.body_h_mm = RoundStep(spanY + ballD + 0.60, 0.10);
 
-        const int ring = std::clamp(raw.bga_perimeter_rows, 0, std::min(rows, cols) / 2);
+        const int                   ring          = std::clamp(raw.bga_perimeter_rows, 0, std::min(rows, cols) / 2);
+        const std::set<std::string> excludedBalls = ParseExcludedBgaBallsSpec(raw.excluded_balls, rows, cols);
         for (int r = 0; r < rows; ++r)
         {
             const std::string rowLbl = FormatJedecBgaRowLabel(r);
@@ -1013,8 +1240,11 @@ IpcFootprintResult ComputeIpc7351Footprint(const IpcFootprintParams& raw)
             {
                 if (ring > 0 && r >= ring && r < rows - ring && c >= ring && c < cols - ring)
                     continue;
+                const std::string ballName = rowLbl + std::to_string(c + 1);
+                if (!excludedBalls.empty() && excludedBalls.count(ballName) > 0)
+                    continue;
                 const double px = RoundStep(-spanX * 0.5 + c * pitchX, 0.01);
-                res.pads.push_back({rowLbl + std::to_string(c + 1), "smd", "circle",
+                res.pads.push_back({ballName, "smd", "circle",
                                     px, py, padD, padD, 0.0, 0.0, 0.0, effSm, spRatio});
                 ++res.signal_pad_count;
             }

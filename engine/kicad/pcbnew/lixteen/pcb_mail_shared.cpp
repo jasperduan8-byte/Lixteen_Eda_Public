@@ -101,6 +101,8 @@
 #include <filesystem>
 #include <lixteen/agent/pcb_synthesis.h>
 #include <lixteen/contracts/cross_probe_contract.h>
+#include <lixteen/fab/smt_rotation_db.h>
+#include <lixteen/pcb/component_dnp_policy.h>
 #include <lixteen/agent/sch_synthesis.h>
 #include <lixteen/cad/efficiency_ops.h>
 #include <lixteen/pcb/stackup_impedance.h>
@@ -158,6 +160,16 @@ nlohmann::json CollectPcbFabComponentsJson( BOARD* aBoard, const VECTOR2I& aAuxO
         std::string mpnStr;
         std::string mfrStr;
         std::string specsStr;
+        std::string origValBackup;
+        PCB_FIELD*  origValField = nullptr;
+
+        const std::string kOrigKeyLow = []()
+        {
+            std::string k( lixteen::pcb::kLixteenOrigValueField );
+            for( char& ch : k )
+                ch = static_cast<char>( std::tolower( static_cast<unsigned char>( ch ) ) );
+            return k;
+        }();
 
         for( PCB_FIELD* fld : fp->GetFields() )
         {
@@ -169,6 +181,12 @@ nlohmann::json CollectPcbFabComponentsJson( BOARD* aBoard, const VECTOR2I& aAuxO
                 ch = static_cast<char>( std::tolower( static_cast<unsigned char>( ch ) ) );
 
             const std::string fVal = PcbUtf8( fld->GetText() );
+            if( fName == kOrigKeyLow )
+            {
+                origValField  = fld;
+                origValBackup = fVal;
+                continue;
+            }
             if( fVal.empty() )
                 continue;
 
@@ -199,25 +217,83 @@ nlohmann::json CollectPcbFabComponentsJson( BOARD* aBoard, const VECTOR2I& aAuxO
             }
         }
 
-        const int      attrs = fp->GetAttributes();
-        const VECTOR2I fpPos = fp->GetPosition();
+        const int         attrs  = fp->GetAttributes();
+        const VECTOR2I    fpPos  = fp->GetPosition();
+        const std::string valStr = PcbUtf8( fp->GetValue() );
+        const bool        valNc  = lixteen::pcb::IsComponentValueMarkedNc( valStr );
+
+        // Compute true SMD pick-and-place nozzle center (excluding NPTH / unnumbered mechanical holes)
+        std::vector<lixteen::fab::SmdPadGeomMm> padGeoms;
+        padGeoms.reserve( fp->Pads().size() );
+        for( const PAD* pad : fp->Pads() )
+        {
+            if( !pad )
+                continue;
+            const PAD_ATTRIB pattr = pad->GetAttribute();
+            const VECTOR2I   pPos  = pad->GetPosition();
+            const VECTOR2I   pSize = pad->GetSize( fp->GetLayer() == B_Cu ? B_Cu : F_Cu );
+            lixteen::fab::SmdPadGeomMm pg;
+            pg.center_x_mm  = pcbIUScale.IUTomm( pPos.x - aAuxOrigin.x );
+            pg.center_y_mm  = pcbIUScale.IUTomm( pPos.y - aAuxOrigin.y );
+            pg.size_x_mm    = pcbIUScale.IUTomm( pSize.x );
+            pg.size_y_mm    = pcbIUScale.IUTomm( pSize.y );
+            pg.rotation_deg = pad->GetOrientation().AsDegrees();
+            pg.is_smd       = ( pattr == PAD_ATTRIB::SMD || pattr == PAD_ATTRIB::CONN );
+            pg.is_npth_mech = ( pattr == PAD_ATTRIB::NPTH );
+            pg.pin_number   = PcbUtf8( pad->GetNumber() );
+            padGeoms.push_back( std::move( pg ) );
+        }
+        const lixteen::fab::Point2DMm anchorMm{
+            pcbIUScale.IUTomm( fpPos.x - aAuxOrigin.x ),
+            pcbIUScale.IUTomm( fpPos.y - aAuxOrigin.y )
+        };
+        const lixteen::fab::Point2DMm pickCenter =
+            lixteen::fab::ComputeSmdPadCentroidMm( padGeoms, anchorMm );
+
+        // Prevent one-way FP_DNP latching when schematic is not loaded:
+        // - If Value is currently marked NC/DNP, effective DNP/BOM/POS exclusion is true.
+        // - If Value was previously marked NC (leaving non-empty Lixteen_OrigValue + latched FP_DNP)
+        //   and later edited back to a real electrical value without schematic sync, unlatch FP_DNP!
+        bool effDnp     = fp->IsDNP();
+        bool effExclBom = ( attrs & FP_EXCLUDE_FROM_BOM ) != 0;
+        bool effExclPos = ( attrs & FP_EXCLUDE_FROM_POS_FILES ) != 0;
+        if( valNc )
+        {
+            effDnp     = true;
+            effExclBom = true;
+            effExclPos = true;
+        }
+        else if( !origValBackup.empty() && effDnp )
+        {
+            effDnp     = false;
+            effExclBom = false;
+            effExclPos = false;
+            fp->SetDNP( false );
+            fp->SetExcludedFromBOM( false );
+            fp->SetExcludedFromPosFiles( false );
+            if( origValField )
+                origValField->SetText( wxEmptyString );
+        }
+
         components.push_back( {
             { "ref", PcbUtf8( fp->GetReference() ) },
-            { "value", PcbUtf8( fp->GetValue() ) },
+            { "value", valStr },
             { "footprint", PcbUtf8( fp->GetFPID().Format() ) },
             { "lcsc_part", lcscPart },
             { "mpn", mpnStr },
             { "manufacturer", mfrStr },
             { "specs", specsStr },
             { "layer", ( fp->GetLayer() == B_Cu ) ? "B.Cu" : "F.Cu" },
-            { "x_mm", pcbIUScale.IUTomm( fpPos.x - aAuxOrigin.x ) },
-            { "y_mm", pcbIUScale.IUTomm( fpPos.y - aAuxOrigin.y ) },
+            { "x_mm", pickCenter.x },
+            { "y_mm", pickCenter.y },
+            { "anchor_x_mm", anchorMm.x },
+            { "anchor_y_mm", anchorMm.y },
             { "rotation_deg", fp->GetOrientationDegrees() },
             { "is_smd", ( attrs & FP_SMD ) != 0 },
             { "is_tht", ( attrs & FP_THROUGH_HOLE ) != 0 },
-            { "dnp", fp->IsDNP() },
-            { "exclude_from_bom", ( attrs & FP_EXCLUDE_FROM_BOM ) != 0 },
-            { "exclude_from_pos", ( attrs & FP_EXCLUDE_FROM_POS_FILES ) != 0 },
+            { "dnp", effDnp },
+            { "exclude_from_bom", effExclBom },
+            { "exclude_from_pos", effExclPos },
         } );
     }
 

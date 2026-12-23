@@ -65,21 +65,25 @@ public:
 private:
     struct CategoryCard
     {
-        wxString      title;
-        wxPanel*      cardPanel = nullptr;
-        wxStaticText* headerLabel = nullptr;
-        wxStaticText* countLabel = nullptr;
+        wxString title;
+        wxRect   cardRect;
+        size_t   visibleCount = 0;
+        size_t   totalCount   = 0;
     };
 
     struct RuleRowEntry
     {
-        int           errorCode = 0;
-        wxString      categoryTitle;
-        wxString      searchHaystack;
-        wxPanel*      rowPanel = nullptr;
-        wxStaticText* label = nullptr;
-        size_t        categoryIdx = 0;
-        bool          visible = true;
+        int      errorCode      = 0;
+        wxString displayText;
+        wxString categoryTitle;
+        wxString searchHaystack;
+        SEVERITY currentSev     = RPT_SEVERITY_ERROR;
+        size_t   categoryIdx    = 0;
+        bool     isPinMapRow    = false;
+        bool     visible        = true;
+        bool     evenStripe     = false;
+        wxRect   rowRect;
+        wxRect   optRects[3];
     };
 
     bool TransferDataToWindow() override;
@@ -88,6 +92,11 @@ private:
     void checkReload();
     void applyFilterAndRefresh();
     void updateStatsLabel();
+    void recomputeVirtualLayout();
+    void onScrollPaint( wxPaintEvent& aEvt );
+    void onScrollLeftDown( wxMouseEvent& aEvt );
+    void onScrollMotion( wxMouseEvent& aEvt );
+    void onScrollLeave( wxMouseEvent& aEvt );
 
 private:
     std::map<int, SEVERITY>& m_severities;
@@ -97,8 +106,6 @@ private:
 
     /// For ERC settings; a pointer to ERC_ITEM::pinTableConflict
     RC_ITEM* m_pinMapSpecialCase;
-
-    std::map<int, wxRadioButton*[4]> m_buttonMap;   // map from DRC error code to button group
 
     std::map<int, SEVERITY> m_lastLoaded;
     std::map<int, SEVERITY> m_initialSeverities;
@@ -113,6 +120,8 @@ private:
     wxScrolledWindow*         m_scrollWin = nullptr;
     std::vector<CategoryCard> m_cards;
     std::vector<RuleRowEntry> m_rows;
+    int                       m_hoverRow = -1;
+    int                       m_hoverOpt = -1;
     bool                      m_isDark = true;
 };
 

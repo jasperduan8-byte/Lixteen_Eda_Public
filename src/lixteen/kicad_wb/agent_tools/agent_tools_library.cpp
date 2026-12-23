@@ -1,4 +1,5 @@
 #include "kicad_wb/agent_tools/agent_tools_handlers.h"
+#include "lixteen/library/ipc7351_wizard.h"
 
 using namespace lixteen::wb::host_detail;
 
@@ -688,24 +689,66 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleLibGenerateSymbo
         if (argsObj.contains("description")) symSpec.description = argsObj["description"].get<std::string>();
     }
 
+    if (argsObj.contains("unit_names") && argsObj["unit_names"].is_array())
+    {
+        symSpec.unit_names.clear();
+        for (const auto& un : argsObj["unit_names"])
+        {
+            if (un.is_string())
+                symSpec.unit_names.push_back(un.get<std::string>());
+        }
+    }
+
     if (argsObj.contains("pins") && argsObj["pins"].is_array() && !argsObj["pins"].empty())
     {
         symSpec.pins.clear();
         for (const auto& p : argsObj["pins"])
         {
             if (!p.is_object()) continue;
-            symSpec.pins.push_back({
-                p.value("number", "1"),
-                p.value("name", "~"),
-                p.value("electrical_type", "passive"),
-                p.value("side", "left"),
-            });
+            std::string pinNum = "1";
+            if (p.contains("number"))
+            {
+                if (p["number"].is_string()) pinNum = p["number"].get<std::string>();
+                else if (p["number"].is_number_integer()) pinNum = std::to_string(p["number"].get<int>());
+            }
+            std::string rawElec = "passive";
+            if (p.contains("electrical_type") && p["electrical_type"].is_string())
+                rawElec = p["electrical_type"].get<std::string>();
+            else if (p.contains("type") && p["type"].is_string())
+                rawElec = p["type"].get<std::string>();
+            else if (p.contains("elec_type") && p["elec_type"].is_string())
+                rawElec = p["elec_type"].get<std::string>();
+
+            std::string rawSide = "left";
+            if (p.contains("side") && p["side"].is_string())
+                rawSide = p["side"].get<std::string>();
+            else if (p.contains("orientation") && p["orientation"].is_string())
+                rawSide = p["orientation"].get<std::string>();
+            else if (p.contains("position") && p["position"].is_string())
+                rawSide = p["position"].get<std::string>();
+
+            const int pinUnit = (p.contains("unit") && p["unit"].is_number_integer())
+                                    ? std::max(1, p["unit"].get<int>())
+                                    : 1;
+
+            lixteen::agent::SynthPinSpec sp;
+            sp.number          = pinNum;
+            sp.name            = p.value("name", "~");
+            sp.electrical_type = lixteen::agent::NormalizePinElectricalType(rawElec);
+            sp.side            = lixteen::agent::NormalizePinSide(rawSide);
+            sp.unit            = pinUnit;
+            symSpec.pins.push_back(std::move(sp));
         }
     }
 
     const std::string nick = self.activeAgentLibNick();
     lixteen::agent::SynthFootprintSpec fpSpec;
-    std::string rawFpName = symSpec.default_footprint;
+    std::string rawFpName       = symSpec.default_footprint;
+    int         pinsHorizontal  = 0;
+    int         pinsVertical    = 0;
+    double      leadSpanNomMm   = 0.0;
+    double      leadSpanYNomMm  = 0.0;
+    std::string excludedBalls;
     if (argsObj.contains("package_spec") && argsObj["package_spec"].is_object())
     {
         const auto& ps = argsObj["package_spec"];
@@ -725,6 +768,33 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleLibGenerateSymbo
         fpSpec.bga_cols           = ps.value("bga_cols", 0);
         fpSpec.ball_diameter_mm   = ps.value("ball_diameter_mm", 0.0);
         fpSpec.bga_perimeter_rows = ps.value("bga_perimeter_rows", 0);
+
+        pinsHorizontal = ps.value("pins_horizontal", ps.value("pins_top_bottom", ps.value("nx", 0)));
+        pinsVertical   = ps.value("pins_vertical", ps.value("pins_left_right", ps.value("ny", 0)));
+        leadSpanNomMm  = ps.value("lead_span_nom_mm", ps.value("lead_span_x_mm", 0.0));
+        leadSpanYNomMm = ps.value("lead_span_y_nom_mm", ps.value("lead_span_y_mm", 0.0));
+
+        auto extractExcluded = [&](const char* key)
+        {
+            if (!ps.contains(key)) return;
+            if (ps[key].is_string())
+            {
+                excludedBalls = ps[key].get<std::string>();
+            }
+            else if (ps[key].is_array())
+            {
+                std::string joined;
+                for (const auto& el : ps[key])
+                {
+                    if (!el.is_string()) continue;
+                    if (!joined.empty()) joined.push_back(',');
+                    joined += el.get<std::string>();
+                }
+                excludedBalls = std::move(joined);
+            }
+        };
+        extractExcluded("excluded_balls");
+        if (excludedBalls.empty()) extractExcluded("depopulated_balls");
     }
     if (rawFpName.empty())
     {
@@ -795,7 +865,74 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleLibGenerateSymbo
 
     std::vector<lixteen::agent::SynthFootprintPadInfo> padInfos;
     double cw = 0.0, ch = 0.0;
-    (void)lixteen::agent::SynthesizeKiCadFootprintMod(fpSpec, &padInfos, &cw, &ch);
+    const bool useIpc7351CustomFp = (pinsHorizontal > 0 || pinsVertical > 0 || !excludedBalls.empty());
+    if (useIpc7351CustomFp)
+    {
+        lixteen::library::IpcPackageArchetype ipcArch = lixteen::library::IpcPackageArchetype::QFN_DFN;
+        if (nameSaysBga || nameSaysWlcsp)
+            ipcArch = lixteen::library::IpcPackageArchetype::BGA;
+        else if (lowPkgType.find("qfp") != std::string::npos || lowHint.find("qfp") != std::string::npos)
+            ipcArch = lixteen::library::IpcPackageArchetype::QFP_LQFP;
+
+        lixteen::library::IpcFootprintParams ipcP = lixteen::library::MakeDefaultIpcFootprintParams(ipcArch);
+        ipcP.custom_name        = fpSpec.name;
+        ipcP.pin_count          = fpSpec.pin_count;
+        ipcP.pins_horizontal    = pinsHorizontal;
+        ipcP.pins_vertical      = pinsVertical;
+        if (fpSpec.pitch_mm > 0.05) ipcP.pitch_mm = fpSpec.pitch_mm;
+        if (fpSpec.body_width_mm > 0.20) ipcP.body_w_mm = fpSpec.body_width_mm;
+        if (fpSpec.body_height_mm > 0.20) ipcP.body_h_mm = fpSpec.body_height_mm;
+        if (leadSpanNomMm > 0.20) ipcP.lead_span_nom_mm = leadSpanNomMm;
+        else if (ipcArch == lixteen::library::IpcPackageArchetype::QFN_DFN && fpSpec.body_width_mm > 0.20)
+            ipcP.lead_span_nom_mm = fpSpec.body_width_mm;
+        if (leadSpanYNomMm > 0.20) ipcP.lead_span_y_nom_mm = leadSpanYNomMm;
+
+        if (ipcArch == lixteen::library::IpcPackageArchetype::BGA)
+        {
+            if (fpSpec.bga_rows >= 2) ipcP.bga_rows = fpSpec.bga_rows;
+            if (fpSpec.bga_cols >= 2) ipcP.bga_cols = fpSpec.bga_cols;
+            ipcP.bga_perimeter_rows = fpSpec.bga_perimeter_rows;
+            ipcP.excluded_balls     = excludedBalls;
+            if (fpSpec.ball_diameter_mm > 0.08) ipcP.lead_wid_nom_mm = fpSpec.ball_diameter_mm;
+        }
+        else
+        {
+            ipcP.has_exposed_pad = (fpSpec.exposed_pad_w_mm > 0.10 || fpSpec.exposed_pad_h_mm > 0.10);
+            if (ipcP.has_exposed_pad)
+            {
+                ipcP.ep_w_mm          = fpSpec.exposed_pad_w_mm;
+                ipcP.ep_h_mm          = fpSpec.exposed_pad_h_mm > 0.10 ? fpSpec.exposed_pad_h_mm : fpSpec.exposed_pad_w_mm;
+                ipcP.ep_pad_number    = fpSpec.exposed_pad_number;
+                ipcP.thermal_via_rows = fpSpec.thermal_via_rows;
+                ipcP.thermal_via_cols = fpSpec.thermal_via_cols;
+            }
+        }
+
+        const auto ipcOut = lixteen::library::WriteIpc7351FootprintAnd3d(ipcP, prettyDir, usedNick);
+        if (ipcOut.ok)
+        {
+            cw = ipcOut.computed.crtyd_w_mm;
+            ch = ipcOut.computed.crtyd_h_mm;
+            for (const auto& cp : ipcOut.computed.pads)
+            {
+                if (cp.paste_only_aperture) continue;
+                padInfos.push_back({
+                    cp.number, cp.pad_type, cp.shape, cp.x_mm, cp.y_mm, cp.w_mm, cp.h_mm, cp.drill_mm
+                });
+            }
+        }
+        else
+        {
+            (void)lixteen::agent::SynthesizeKiCadFootprintMod(fpSpec, &padInfos, &cw, &ch);
+        }
+    }
+    else
+    {
+        (void)lixteen::agent::SynthesizeKiCadFootprintMod(fpSpec, &padInfos, &cw, &ch);
+    }
+
+    self.SyncAndBroadcastLibraryMutation(usedNick, true, false);
+    self.SyncAndBroadcastLibraryMutation(usedNick, false, false);
 
     nlohmann::json pinsArr = nlohmann::json::array();
     for (const auto& p : pinInfos)

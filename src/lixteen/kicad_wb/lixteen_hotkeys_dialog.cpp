@@ -1195,10 +1195,12 @@ void LIXTEEN_HOTKEYS_DIALOG::reloadAllItems()
                                 ? (meta->keywords + " " + name + " " + SafeUtf8(friendly))
                                 : (name + " " + SafeUtf8(friendly));
 
-            const int defCode = action->GetDefaultHotKey();
-            item.default_key  = (defCode > 0)
-                                    ? workbench::NormalizeShortcutString(SafeUtf8(KeyNameFromKeyCode(defCode)))
-                                    : std::string();
+            const int         defCode  = action->GetDefaultHotKey();
+            const std::string rawUpDef = (defCode > 0)
+                                             ? workbench::NormalizeShortcutString(SafeUtf8(KeyNameFromKeyCode(defCode)))
+                                             : std::string();
+            item.default_key = workbench::ResolveProfileDefaultKicadActionHotkey(
+                name, profile, rawUpDef);
 
             const auto itOver = custom.kicad_action_overrides.find(name);
             if (itOver != custom.kicad_action_overrides.end())
@@ -1207,10 +1209,7 @@ void LIXTEEN_HOTKEYS_DIALOG::reloadAllItems()
             }
             else
             {
-                const int curCode = action->GetHotKey();
-                item.current_key  = (curCode > 0)
-                                        ? workbench::NormalizeShortcutString(SafeUtf8(KeyNameFromKeyCode(curCode)))
-                                        : std::string();
+                item.current_key = item.default_key;
             }
             item.icon = IconForEntry(item.scope, name);
             m_allItems.push_back(std::move(item));
@@ -1446,7 +1445,7 @@ void LIXTEEN_HOTKEYS_DIALOG::updateHeaderStats()
         else
         {
             m_modifiedBadge->SetBadge(
-                wxString::FromUTF8("默认快捷键"),
+                wxString::FromUTF8("已自定义 0 项"),
                 MacBadgeTone::Neutral, true);
         }
     }

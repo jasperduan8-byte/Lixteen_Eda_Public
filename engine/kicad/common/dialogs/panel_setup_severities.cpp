@@ -23,6 +23,7 @@
 
 #include <widgets/paged_dialog.h>
 #include <lixteen_theme_bridge.h>
+#include <lixteen_ui_fonts.h>
 #include <widgets/ui_common.h>
 #include <pgm_base.h>
 #include <settings/common_settings.h>
@@ -30,22 +31,18 @@
 #include <dialogs/panel_setup_severities.h>
 #include <wx/button.h>
 #include <wx/choice.h>
+#include <wx/control.h>
 #include <wx/dcbuffer.h>
 #include <wx/graphics.h>
-#include <wx/radiobut.h>
 #include <wx/scrolwin.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
 #include "confirm.h"
 
-#ifdef __WXMSW__
-#include <wx/msw/wrapwin.h>
-#include <uxtheme.h>
-#ifdef _MSC_VER
-#pragma comment(lib, "uxtheme.lib")
-#endif
-#endif
+#include <algorithm>
+#include <cmath>
+#include <memory>
 
 namespace
 {
@@ -64,7 +61,7 @@ public:
 private:
     void onPaint( wxPaintEvent& )
     {
-        wxAutoBufferedPaintDC dc( this );
+        wxAutoBufferedPaintDC     dc( this );
         const LIXTEEN_UI_PALETTE& pal      = LixteenGetActiveUiPalette();
         const wxColour            outerBg  = pal.chromeBg;
         const wxColour            cardBg   = pal.cardBg;
@@ -83,7 +80,7 @@ private:
             gc->DrawRoundedRectangle( 0.5, 0.5,
                                       std::max( 2.0, sz.x - 1.0 ),
                                       std::max( 2.0, sz.y - 1.0 ),
-                                      FromDIP( 10 ) );
+                                      FromDIP( 12 ) );
         }
     }
 };
@@ -132,17 +129,15 @@ PANEL_SETUP_SEVERITIES::PANEL_SETUP_SEVERITIES( wxWindow* aParentWindow,
     m_categoryChoice->Bind( wxEVT_CHOICE, [this]( wxCommandEvent& ) { applyFilterAndRefresh(); } );
     filterRow->Add( m_categoryChoice, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 10 ) );
 
+    const wxFont stFont = LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_SEMIBOLD );
     m_statsLabel = new wxStaticText( m_topBar, wxID_ANY, wxEmptyString );
-    wxFont stFont = m_statsLabel->GetFont();
-    stFont.SetPointSize( std::max( 8, stFont.GetPointSize() - 1 ) );
-    stFont.SetWeight( wxFONTWEIGHT_SEMIBOLD );
     m_statsLabel->SetFont( stFont );
     filterRow->Add( m_statsLabel, 0, wxALIGN_CENTER_VERTICAL );
 
     topCol->Add( filterRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
 
-    wxBoxSizer* presetRow = new wxBoxSizer( wxHORIZONTAL );
-    wxStaticText* batchLbl = new wxStaticText( m_topBar, wxID_ANY, _( "批量模式：" ) );
+    wxBoxSizer*   presetRow = new wxBoxSizer( wxHORIZONTAL );
+    wxStaticText* batchLbl  = new wxStaticText( m_topBar, wxID_ANY, _( "批量模式：" ) );
     batchLbl->SetName( wxS( "LixteenMacMuted" ) );
     batchLbl->SetFont( stFont );
     presetRow->Add( batchLbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 6 ) );
@@ -151,7 +146,7 @@ PANEL_SETUP_SEVERITIES::PANEL_SETUP_SEVERITIES( wxWindow* aParentWindow,
     {
         if( !aBtn )
             return;
-        const int tw = aBtn->GetTextExtent( aBtn->GetLabel() ).x;
+        const int    tw = aBtn->GetTextExtent( aBtn->GetLabel() ).x;
         const wxSize sz( std::max( FromDIP( aMinW ), tw + FromDIP( 24 ) ), FromDIP( 28 ) );
         aBtn->SetMinSize( sz );
         aBtn->SetSize( sz );
@@ -182,68 +177,51 @@ PANEL_SETUP_SEVERITIES::PANEL_SETUP_SEVERITIES( wxWindow* aParentWindow,
     panelSizer->Add( m_topBar, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP( 6 ) );
 
     // =========================================================================
-    // Scrollable Categorized Severity Cards
+    // Zero-HWND Virtual Categorized Severity Canvas (eliminates ~368 child HWNDs!)
     // =========================================================================
     m_scrollWin = new wxScrolledWindow( this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
-                                        wxTAB_TRAVERSAL | wxVSCROLL );
-    m_scrollWin->SetScrollRate( 0, FromDIP( 12 ) );
+                                        wxTAB_TRAVERSAL | wxVSCROLL | wxNO_BORDER | wxFULL_REPAINT_ON_RESIZE );
+    m_scrollWin->SetBackgroundStyle( wxBG_STYLE_PAINT );
+    m_scrollWin->SetScrollRate( 0, FromDIP( LixteenScaleUiDip( 14 ) ) );
+    m_scrollWin->Bind( wxEVT_PAINT, &PANEL_SETUP_SEVERITIES::onScrollPaint, this );
+    m_scrollWin->Bind( wxEVT_ERASE_BACKGROUND, []( wxEraseEvent& ) {} );
+    m_scrollWin->Bind( wxEVT_LEFT_DOWN, &PANEL_SETUP_SEVERITIES::onScrollLeftDown, this );
+    m_scrollWin->Bind( wxEVT_LEFT_DCLICK, &PANEL_SETUP_SEVERITIES::onScrollLeftDown, this );
+    m_scrollWin->Bind( wxEVT_MOTION, &PANEL_SETUP_SEVERITIES::onScrollMotion, this );
+    m_scrollWin->Bind( wxEVT_LEAVE_WINDOW, &PANEL_SETUP_SEVERITIES::onScrollLeave, this );
+    m_scrollWin->Bind( wxEVT_SIZE, [this]( wxSizeEvent& aEvt ) {
+        aEvt.Skip();
+        recomputeVirtualLayout();
+        if( m_scrollWin )
+            m_scrollWin->Refresh( false );
+    } );
 
-    wxBoxSizer* scrollWinSizer = new wxBoxSizer( wxVERTICAL );
-    m_scrollWin->SetSizer( scrollWinSizer );
-
-    wxString severities[]  = { _( "Error" ), _( "Warning" ), _( "Ignore" ) };
-    int      severityCount = 3;
-    int      baseID        = 1000;
-
-    wxBoxSizer* currentCardBody = nullptr;
-    wxString    currentCategory = _( "常规规则检查" );
-
+    wxString currentCategory = _( "常规规则检查" );
     auto ensureCard = [&]( const wxString& aCatTitle )
     {
-        SeverityCardPanel* card = new SeverityCardPanel( m_scrollWin );
-        wxBoxSizer*        box  = new wxBoxSizer( wxVERTICAL );
-        card->SetSizer( box );
-
-        wxBoxSizer* hdrRow = new wxBoxSizer( wxHORIZONTAL );
-        wxStaticText* heading = new wxStaticText( card, wxID_ANY, aCatTitle );
-        wxFont hf = heading->GetFont();
-        hf.SetWeight( wxFONTWEIGHT_BOLD );
-        heading->SetFont( hf );
-        hdrRow->Add( heading, 1, wxALIGN_CENTER_VERTICAL );
-
-        wxStaticText* countLbl = new wxStaticText( card, wxID_ANY, wxEmptyString );
-        countLbl->SetName( wxS( "LixteenMacMuted" ) );
-        wxFont cf = countLbl->GetFont();
-        cf.SetPointSize( std::max( 8, cf.GetPointSize() - 1 ) );
-        countLbl->SetFont( cf );
-        hdrRow->Add( countLbl, 0, wxALIGN_CENTER_VERTICAL );
-
-        box->Add( hdrRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 12 ) );
-
-        wxPanel* div = new wxPanel( card, wxID_ANY, wxDefaultPosition, wxSize( -1, 1 ), wxBORDER_NONE );
-        div->SetName( wxS( "LixteenHairline" ) );
-        box->Add( div, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP( 6 ) );
-
-        currentCardBody = new wxBoxSizer( wxVERTICAL );
-        box->Add( currentCardBody, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP( 8 ) );
-
-        scrollWinSizer->Add( card, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP( 8 ) );
-
         CategoryCard meta;
-        meta.title       = aCatTitle;
-        meta.cardPanel   = card;
-        meta.headerLabel = heading;
-        meta.countLabel  = countLbl;
-        m_cards.push_back( meta );
+        meta.title = aCatTitle;
+        m_cards.push_back( std::move( meta ) );
         m_categoryChoice->Append( aCatTitle );
+    };
+
+    auto lookupInitialSev = [&]( int aCode, bool aPinMap ) -> SEVERITY
+    {
+        auto it = m_severities.find( aCode );
+        const SEVERITY raw = ( it != m_severities.end() ) ? it->second : RPT_SEVERITY_ERROR;
+        if( aPinMap )
+            return ( raw == RPT_SEVERITY_IGNORE ) ? RPT_SEVERITY_IGNORE : RPT_SEVERITY_ERROR;
+        if( raw == RPT_SEVERITY_WARNING || raw == RPT_SEVERITY_IGNORE )
+            return raw;
+        return RPT_SEVERITY_ERROR;
     };
 
     for( const RC_ITEM& item : m_items )
     {
-        int      errorCode = item.GetErrorCode();
-        wxString msg       = item.GetErrorText( true );
-        wxString rawMsg    = item.GetErrorText( false );
-        wxString key       = item.GetSettingsKey();
+        const int      errorCode = item.GetErrorCode();
+        const wxString msg       = item.GetErrorText( true );
+        const wxString rawMsg    = item.GetErrorText( false );
+        const wxString key       = item.GetSettingsKey();
 
         if( m_pinMapSpecialCase && errorCode == m_pinMapSpecialCase->GetErrorCode() )
             continue;
@@ -261,42 +239,17 @@ PANEL_SETUP_SEVERITIES::PANEL_SETUP_SEVERITIES( wxWindow* aParentWindow,
         if( m_cards.empty() )
             ensureCard( currentCategory );
 
-        CategoryCard& cardMeta = m_cards.back();
-        wxPanel*      rowPanel = new wxPanel( cardMeta.cardPanel, wxID_ANY, wxDefaultPosition,
-                                              wxDefaultSize, wxBORDER_NONE );
-        wxBoxSizer*   rowSizer = new wxBoxSizer( wxHORIZONTAL );
-
-        wxStaticText* errorLabel = new wxStaticText( rowPanel, wxID_ANY, msg );
-        rowSizer->Add( errorLabel, 1, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP( 6 ) );
-
-        wxBoxSizer* radioSizer = new wxBoxSizer( wxHORIZONTAL );
-        for( int i = 0; i < severityCount; ++i )
-        {
-            KI_MAC_RADIOBUTTON* rb = new KI_MAC_RADIOBUTTON(
-                    rowPanel,
-                    baseID + errorCode * 10 + i,
-                    severities[i],
-                    wxDefaultPosition, wxDefaultSize,
-                    i == 0 ? wxRB_GROUP : 0 );
-            rb->Bind( wxEVT_RADIOBUTTON, [this]( wxCommandEvent& ) { updateStatsLabel(); } );
-            m_buttonMap[errorCode][i] = rb;
-            radioSizer->Add( rb, 0, wxRIGHT | wxALIGN_CENTER_VERTICAL, FromDIP( 18 ) );
-        }
-
-        rowSizer->Add( radioSizer, 0, wxALIGN_CENTER_VERTICAL );
-        rowPanel->SetSizer( rowSizer );
-        rowPanel->SetMinSize( wxSize( -1, FromDIP( 28 ) ) );
-        currentCardBody->Add( rowPanel, 0, wxEXPAND | wxTOP | wxBOTTOM, FromDIP( 1 ) );
-
-        RuleRowEntry rowEntry;
+        const CategoryCard& cardMeta = m_cards.back();
+        RuleRowEntry        rowEntry;
         rowEntry.errorCode      = errorCode;
+        rowEntry.displayText    = msg;
         rowEntry.categoryTitle  = cardMeta.title;
         rowEntry.searchHaystack = ( cardMeta.title + wxT( " " ) + msg + wxT( " " ) + rawMsg + wxT( " " ) + key ).Lower();
-        rowEntry.rowPanel       = rowPanel;
-        rowEntry.label          = errorLabel;
+        rowEntry.currentSev     = lookupInitialSev( errorCode, false );
         rowEntry.categoryIdx    = m_cards.size() - 1;
+        rowEntry.isPinMapRow    = false;
         rowEntry.visible        = true;
-        m_rows.push_back( rowEntry );
+        m_rows.push_back( std::move( rowEntry ) );
     }
 
     if( m_pinMapSpecialCase )
@@ -304,57 +257,23 @@ PANEL_SETUP_SEVERITIES::PANEL_SETUP_SEVERITIES( wxWindow* aParentWindow,
         if( m_cards.empty() )
             ensureCard( currentCategory );
 
-        CategoryCard& cardMeta         = m_cards.back();
-        wxString      pinMapSeverities[] = { _( "From Pin Conflicts Map" ), wxT( "" ), _( "Ignore" ) };
-        int           errorCode        = m_pinMapSpecialCase->GetErrorCode();
-        wxString      msg              = m_pinMapSpecialCase->GetErrorText( true );
-        wxString      rawMsg           = m_pinMapSpecialCase->GetErrorText( false );
-
-        wxPanel*    rowPanel = new wxPanel( cardMeta.cardPanel, wxID_ANY, wxDefaultPosition,
-                                            wxDefaultSize, wxBORDER_NONE );
-        wxBoxSizer* rowSizer = new wxBoxSizer( wxHORIZONTAL );
-
-        wxStaticText* errorLabel = new wxStaticText( rowPanel, wxID_ANY, msg );
-        rowSizer->Add( errorLabel, 1, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP( 6 ) );
-
-        wxBoxSizer* radioSizer = new wxBoxSizer( wxHORIZONTAL );
-        for( size_t i = 0; i < 3; ++i )
-        {
-            if( pinMapSeverities[i].IsEmpty() )
-            {
-                radioSizer->AddSpacer( FromDIP( 18 ) );
-            }
-            else
-            {
-                KI_MAC_RADIOBUTTON* rb = new KI_MAC_RADIOBUTTON(
-                        rowPanel,
-                        baseID + errorCode * 10 + static_cast<int>( i ),
-                        pinMapSeverities[i],
-                        wxDefaultPosition, wxDefaultSize,
-                        i == 0 ? wxRB_GROUP : 0 );
-                rb->Bind( wxEVT_RADIOBUTTON, [this]( wxCommandEvent& ) { updateStatsLabel(); } );
-                m_buttonMap[errorCode][i] = rb;
-                radioSizer->Add( rb, 0, wxRIGHT | wxALIGN_CENTER_VERTICAL, FromDIP( 14 ) );
-            }
-        }
-
-        rowSizer->Add( radioSizer, 0, wxALIGN_CENTER_VERTICAL );
-        rowPanel->SetSizer( rowSizer );
-        rowPanel->SetMinSize( wxSize( -1, FromDIP( 28 ) ) );
-        currentCardBody->Add( rowPanel, 0, wxEXPAND | wxTOP | wxBOTTOM, FromDIP( 1 ) );
+        const CategoryCard& cardMeta  = m_cards.back();
+        const int           errorCode = m_pinMapSpecialCase->GetErrorCode();
+        const wxString      msg       = m_pinMapSpecialCase->GetErrorText( true );
+        const wxString      rawMsg    = m_pinMapSpecialCase->GetErrorText( false );
 
         RuleRowEntry rowEntry;
         rowEntry.errorCode      = errorCode;
+        rowEntry.displayText    = msg;
         rowEntry.categoryTitle  = cardMeta.title;
         rowEntry.searchHaystack = ( cardMeta.title + wxT( " " ) + msg + wxT( " " ) + rawMsg ).Lower();
-        rowEntry.rowPanel       = rowPanel;
-        rowEntry.label          = errorLabel;
+        rowEntry.currentSev     = lookupInitialSev( errorCode, true );
         rowEntry.categoryIdx    = m_cards.size() - 1;
+        rowEntry.isPinMapRow    = true;
         rowEntry.visible        = true;
-        m_rows.push_back( rowEntry );
+        m_rows.push_back( std::move( rowEntry ) );
     }
 
-    scrollWinSizer->FitInside( m_scrollWin );
     panelSizer->Add( m_scrollWin, 1, wxEXPAND, 0 );
 
     Bind( wxEVT_IDLE,
@@ -362,7 +281,7 @@ PANEL_SETUP_SEVERITIES::PANEL_SETUP_SEVERITIES( wxWindow* aParentWindow,
           {
               if( m_lastLoaded != m_severities )
               {
-                  wxWindow* dialog = wxGetTopLevelParent( this );
+                  wxWindow* dialog        = wxGetTopLevelParent( this );
                   wxWindow* topLevelFocus = wxGetTopLevelParent( wxWindow::FindFocus() );
 
                   if( topLevelFocus == dialog )
@@ -378,22 +297,413 @@ PANEL_SETUP_SEVERITIES::PANEL_SETUP_SEVERITIES( wxWindow* aParentWindow,
 }
 
 
+void PANEL_SETUP_SEVERITIES::recomputeVirtualLayout()
+{
+    if( !m_scrollWin )
+        return;
+
+    const int clientW    = std::max( FromDIP( 540 ), m_scrollWin->GetClientSize().x );
+    const int sidePad    = FromDIP( 8 );
+    const int cardW      = std::max( FromDIP( 360 ), clientW - sidePad * 2 );
+    const int cardGap    = FromDIP( 10 );
+    const int hdrH       = FromDIP( LixteenScaleUiDip( 38 ) );
+    const int rowH       = FromDIP( LixteenScaleUiDip( 31 ) );
+    const int rowGap     = FromDIP( 2 );
+    const int cardBotPad = FromDIP( 8 );
+
+    const int optWStd    = FromDIP( LixteenScaleUiDip( 78 ) );
+    const int optWPinMap = FromDIP( LixteenScaleUiDip( 176 ) );
+    const int optRight   = sidePad + cardW - FromDIP( 14 );
+
+    int curY = FromDIP( 4 );
+
+    for( size_t ci = 0; ci < m_cards.size(); ++ci )
+    {
+        CategoryCard& card = m_cards[ci];
+        card.visibleCount  = 0;
+        card.totalCount    = 0;
+        for( const auto& r : m_rows )
+        {
+            if( r.categoryIdx == ci )
+            {
+                ++card.totalCount;
+                if( r.visible )
+                    ++card.visibleCount;
+            }
+        }
+
+        if( card.visibleCount == 0 )
+        {
+            card.cardRect = wxRect();
+            continue;
+        }
+
+        const int cardTop = curY;
+        int       rowY    = cardTop + hdrH + FromDIP( 4 );
+        size_t    visIdx  = 0;
+
+        for( auto& r : m_rows )
+        {
+            if( r.categoryIdx != ci )
+                continue;
+            if( !r.visible )
+            {
+                r.rowRect = wxRect();
+                for( auto& rc : r.optRects )
+                    rc = wxRect();
+                continue;
+            }
+
+            r.evenStripe = ( ( visIdx++ % 2 ) == 1 );
+            r.rowRect    = wxRect( sidePad + FromDIP( 6 ), rowY, cardW - FromDIP( 12 ), rowH );
+
+            if( r.isPinMapRow )
+            {
+                const int ignX = optRight - optWStd;
+                const int mapX = ignX - FromDIP( 10 ) - optWPinMap;
+                r.optRects[0]  = wxRect( mapX, rowY + FromDIP( 2 ), optWPinMap, rowH - FromDIP( 4 ) );
+                r.optRects[1]  = wxRect();
+                r.optRects[2]  = wxRect( ignX, rowY + FromDIP( 2 ), optWStd, rowH - FromDIP( 4 ) );
+            }
+            else
+            {
+                const int ignX  = optRight - optWStd;
+                const int warnX = ignX - FromDIP( 8 ) - optWStd;
+                const int errX  = warnX - FromDIP( 8 ) - optWStd;
+                r.optRects[0]   = wxRect( errX, rowY + FromDIP( 2 ), optWStd, rowH - FromDIP( 4 ) );
+                r.optRects[1]   = wxRect( warnX, rowY + FromDIP( 2 ), optWStd, rowH - FromDIP( 4 ) );
+                r.optRects[2]   = wxRect( ignX, rowY + FromDIP( 2 ), optWStd, rowH - FromDIP( 4 ) );
+            }
+
+            rowY += rowH + rowGap;
+        }
+
+        const int cardH = ( rowY - cardTop ) + cardBotPad;
+        card.cardRect   = wxRect( sidePad, cardTop, cardW, cardH );
+        curY            = cardTop + cardH + cardGap;
+    }
+
+    m_scrollWin->SetVirtualSize( clientW, std::max( curY + FromDIP( 6 ), m_scrollWin->GetClientSize().y ) );
+}
+
+
+void PANEL_SETUP_SEVERITIES::onScrollPaint( wxPaintEvent& )
+{
+    if( !m_scrollWin )
+        return;
+
+    wxAutoBufferedPaintDC     dc( m_scrollWin );
+    const LIXTEEN_UI_PALETTE& pal      = LixteenGetActiveUiPalette();
+    const wxSize              clientSz = m_scrollWin->GetClientSize();
+
+    dc.SetBackground( wxBrush( pal.chromeBg ) );
+    dc.Clear();
+
+    if( clientSz.x <= 8 || clientSz.y <= 8 )
+        return;
+
+    int vx = 0, vy = 0, ux = 0, uy = 0;
+    m_scrollWin->GetViewStart( &vx, &vy );
+    m_scrollWin->GetScrollPixelsPerUnit( &ux, &uy );
+    const int scrollY = vy * uy;
+
+    const wxColour stripeBg = pal.dark ? wxColour( 43, 45, 52 ) : pal.subBarBg;
+    const wxColour errCol   = pal.dark ? wxColour( 248, 113, 113 ) : wxColour( 220, 38, 38 );
+    const wxColour warnCol  = pal.dark ? wxColour( 251, 191, 36 )  : wxColour( 217, 119, 6 );
+    const wxColour ignCol   = pal.dark ? wxColour( 148, 163, 184 ) : wxColour( 100, 116, 139 );
+    const wxColour mapCol   = pal.accentBlue;
+
+    // Pass 1: Vector rounded cards, stripes, hover pills & Sequoia radio indicators via wxGraphicsContext
+    {
+        std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
+        if( gc )
+        {
+            gc->SetAntialiasMode( wxANTIALIAS_DEFAULT );
+            const double cardRad = static_cast<double>( FromDIP( 12 ) );
+            const double rowRad  = static_cast<double>( FromDIP( 6 ) );
+
+            for( const auto& card : m_cards )
+            {
+                if( card.cardRect.IsEmpty() )
+                    continue;
+                const int cy = card.cardRect.y - scrollY;
+                if( cy + card.cardRect.height < 0 || cy > clientSz.y )
+                    continue;
+
+                gc->SetBrush( gc->CreateBrush( wxBrush( pal.cardBg ) ) );
+                gc->SetPen( gc->CreatePen( wxGraphicsPenInfo( pal.hairline, 1.0 ) ) );
+                gc->DrawRoundedRectangle( card.cardRect.x + 0.5, cy + 0.5,
+                                          card.cardRect.width - 1.0, card.cardRect.height - 1.0,
+                                          cardRad );
+
+                const double divY = cy + FromDIP( LixteenScaleUiDip( 36 ) ) + 0.5;
+                gc->SetPen( gc->CreatePen( wxGraphicsPenInfo( pal.hairline, 1.0 ) ) );
+                gc->StrokeLine( card.cardRect.x + FromDIP( 12 ), divY,
+                                card.cardRect.GetRight() - FromDIP( 12 ), divY );
+            }
+
+            for( size_t ri = 0; ri < m_rows.size(); ++ri )
+            {
+                const RuleRowEntry& row = m_rows[ri];
+                if( !row.visible || row.rowRect.IsEmpty() )
+                    continue;
+                const int ry = row.rowRect.y - scrollY;
+                if( ry + row.rowRect.height < 0 || ry > clientSz.y )
+                    continue;
+
+                if( row.evenStripe )
+                {
+                    gc->SetBrush( gc->CreateBrush( wxBrush( stripeBg ) ) );
+                    gc->SetPen( *wxTRANSPARENT_PEN );
+                    gc->DrawRoundedRectangle( row.rowRect.x, ry,
+                                              row.rowRect.width, row.rowRect.height, rowRad );
+                }
+
+                const int activeOpt = ( row.currentSev == RPT_SEVERITY_WARNING ) ? 1
+                                    : ( row.currentSev == RPT_SEVERITY_IGNORE ? 2 : 0 );
+
+                for( int k = 0; k < 3; ++k )
+                {
+                    const wxRect& orc = row.optRects[k];
+                    if( orc.IsEmpty() )
+                        continue;
+
+                    const int    oy       = orc.y - scrollY;
+                    const bool   selected = ( activeOpt == k );
+                    const bool   hovered  = ( static_cast<int>( ri ) == m_hoverRow && m_hoverOpt == k );
+                    const wxColour accent = ( k == 0 ) ? ( row.isPinMapRow ? mapCol : errCol )
+                                          : ( k == 1 ? warnCol : ignCol );
+
+                    if( selected || hovered )
+                    {
+                        const wxColour pillBg( accent.Red(), accent.Green(), accent.Blue(),
+                                               static_cast<unsigned char>( selected ? ( pal.dark ? 44 : 28 )
+                                                                                    : ( pal.dark ? 24 : 16 ) ) );
+                        gc->SetBrush( gc->CreateBrush( wxBrush( pillBg ) ) );
+                        if( selected )
+                            gc->SetPen( gc->CreatePen( wxGraphicsPenInfo( accent, 1.0 ) ) );
+                        else
+                            gc->SetPen( *wxTRANSPARENT_PEN );
+                        gc->DrawRoundedRectangle( orc.x + 0.5, oy + 0.5,
+                                                  orc.width - 1.0, orc.height - 1.0,
+                                                  static_cast<double>( FromDIP( 6 ) ) );
+                    }
+
+                    const double rOuter = static_cast<double>( FromDIP( 7 ) );
+                    const double rCx    = orc.x + FromDIP( 13 );
+                    const double rCy    = oy + orc.height * 0.5;
+                    if( selected )
+                    {
+                        gc->SetBrush( gc->CreateBrush( wxBrush( accent ) ) );
+                        gc->SetPen( gc->CreatePen( wxGraphicsPenInfo( accent, 1.2 ) ) );
+                        gc->DrawEllipse( rCx - rOuter, rCy - rOuter, rOuter * 2.0, rOuter * 2.0 );
+
+                        const double rDot = static_cast<double>( FromDIP( 3 ) );
+                        gc->SetBrush( gc->CreateBrush( wxBrush( *wxWHITE ) ) );
+                        gc->SetPen( *wxTRANSPARENT_PEN );
+                        gc->DrawEllipse( rCx - rDot, rCy - rDot, rDot * 2.0, rDot * 2.0 );
+                    }
+                    else
+                    {
+                        gc->SetBrush( gc->CreateBrush( wxBrush( pal.inputBg ) ) );
+                        gc->SetPen( gc->CreatePen( wxGraphicsPenInfo( hovered ? accent : pal.hairline, 1.2 ) ) );
+                        gc->DrawEllipse( rCx - rOuter, rCy - rOuter, rOuter * 2.0, rOuter * 2.0 );
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 2: Native GDI ClearType text rendering with Resource Han Rounded CN
+    dc.SetBackgroundMode( wxBRUSHSTYLE_TRANSPARENT );
+    const wxFont hdrFont = LixteenScaleFontForMemoryDC(
+            m_scrollWin, dc, LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_BOLD ) );
+    const wxFont cntFont = LixteenScaleFontForMemoryDC(
+            m_scrollWin, dc, LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_SEMIBOLD ) );
+    const wxFont rowFont = LixteenScaleFontForMemoryDC(
+            m_scrollWin, dc, LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::BODY_PRIMARY ) );
+    const wxFont optFontNorm = LixteenScaleFontForMemoryDC(
+            m_scrollWin, dc, LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CONTROL ) );
+    const wxFont optFontBold = LixteenScaleFontForMemoryDC(
+            m_scrollWin, dc, LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_SEMIBOLD ) );
+
+    const wxString stdLabels[3]    = { _( "Error" ), _( "Warning" ), _( "Ignore" ) };
+    const wxString pinMapLabels[3] = { _( "From Pin Conflicts Map" ), wxEmptyString, _( "Ignore" ) };
+
+    for( const auto& card : m_cards )
+    {
+        if( card.cardRect.IsEmpty() )
+            continue;
+        const int cy = card.cardRect.y - scrollY;
+        if( cy + card.cardRect.height < 0 || cy > clientSz.y )
+            continue;
+
+        const int hdrBandH = FromDIP( LixteenScaleUiDip( 36 ) );
+        dc.SetFont( hdrFont );
+        dc.SetTextForeground( pal.textPrimary );
+        int tw = 0, th = 0;
+        dc.GetTextExtent( card.title, &tw, &th );
+        dc.DrawText( card.title, card.cardRect.x + FromDIP( 14 ), cy + ( hdrBandH - th ) / 2 );
+
+        const wxString cntStr = wxString::Format( _( "%zu / %zu 项" ), card.visibleCount, card.totalCount );
+        dc.SetFont( cntFont );
+        dc.SetTextForeground( pal.textSecondary );
+        dc.GetTextExtent( cntStr, &tw, &th );
+        dc.DrawText( cntStr, card.cardRect.GetRight() - FromDIP( 14 ) - tw, cy + ( hdrBandH - th ) / 2 );
+    }
+
+    for( const auto& row : m_rows )
+    {
+        if( !row.visible || row.rowRect.IsEmpty() )
+            continue;
+        const int ry = row.rowRect.y - scrollY;
+        if( ry + row.rowRect.height < 0 || ry > clientSz.y )
+            continue;
+
+        const int leftX   = row.rowRect.x + FromDIP( 10 );
+        const int rightLim = row.optRects[0].IsEmpty()
+                                 ? ( row.rowRect.GetRight() - FromDIP( 12 ) )
+                                 : ( row.optRects[0].x - FromDIP( 12 ) );
+        const int availW = std::max( 24, rightLim - leftX );
+
+        dc.SetFont( rowFont );
+        dc.SetTextForeground( pal.textPrimary );
+        const wxString fitted = wxControl::Ellipsize( row.displayText, dc, wxELLIPSIZE_END, availW );
+        int tw = 0, th = 0;
+        dc.GetTextExtent( fitted, &tw, &th );
+        dc.DrawText( fitted, leftX, ry + ( row.rowRect.height - th ) / 2 );
+
+        const int activeOpt = ( row.currentSev == RPT_SEVERITY_WARNING ) ? 1
+                            : ( row.currentSev == RPT_SEVERITY_IGNORE ? 2 : 0 );
+
+        for( int k = 0; k < 3; ++k )
+        {
+            const wxRect& orc = row.optRects[k];
+            if( orc.IsEmpty() )
+                continue;
+            const wxString& lbl = row.isPinMapRow ? pinMapLabels[k] : stdLabels[k];
+            if( lbl.IsEmpty() )
+                continue;
+
+            const bool selected = ( activeOpt == k );
+            dc.SetFont( selected ? optFontBold : optFontNorm );
+            dc.SetTextForeground( selected ? pal.textPrimary : pal.textSecondary );
+            dc.GetTextExtent( lbl, &tw, &th );
+            const int oy = orc.y - scrollY;
+            dc.DrawText( lbl, orc.x + FromDIP( 25 ), oy + ( orc.height - th ) / 2 );
+        }
+    }
+}
+
+
+void PANEL_SETUP_SEVERITIES::onScrollLeftDown( wxMouseEvent& aEvt )
+{
+    aEvt.Skip();
+    if( !m_scrollWin )
+        return;
+
+    int vx = 0, vy = 0, ux = 0, uy = 0;
+    m_scrollWin->GetViewStart( &vx, &vy );
+    m_scrollWin->GetScrollPixelsPerUnit( &ux, &uy );
+    const wxPoint vpt( aEvt.GetX(), aEvt.GetY() + vy * uy );
+
+    for( auto& row : m_rows )
+    {
+        if( !row.visible || !row.rowRect.Contains( vpt ) )
+            continue;
+
+        for( int k = 0; k < 3; ++k )
+        {
+            if( !row.optRects[k].IsEmpty() && row.optRects[k].Contains( vpt ) )
+            {
+                const SEVERITY nextSev = ( k == 0 ) ? RPT_SEVERITY_ERROR
+                                       : ( k == 1 ? RPT_SEVERITY_WARNING : RPT_SEVERITY_IGNORE );
+                if( row.currentSev != nextSev )
+                {
+                    row.currentSev = nextSev;
+                    updateStatsLabel();
+                    wxRect dirty = row.rowRect;
+                    dirty.y -= vy * uy;
+                    dirty.Inflate( 2, 2 );
+                    m_scrollWin->RefreshRect( dirty, false );
+                }
+                return;
+            }
+        }
+        break;
+    }
+}
+
+
+void PANEL_SETUP_SEVERITIES::onScrollMotion( wxMouseEvent& aEvt )
+{
+    aEvt.Skip();
+    if( !m_scrollWin )
+        return;
+
+    int vx = 0, vy = 0, ux = 0, uy = 0;
+    m_scrollWin->GetViewStart( &vx, &vy );
+    m_scrollWin->GetScrollPixelsPerUnit( &ux, &uy );
+    const wxPoint vpt( aEvt.GetX(), aEvt.GetY() + vy * uy );
+
+    int newRow = -1;
+    int newOpt = -1;
+    for( size_t ri = 0; ri < m_rows.size(); ++ri )
+    {
+        const auto& row = m_rows[ri];
+        if( !row.visible || !row.rowRect.Contains( vpt ) )
+            continue;
+        for( int k = 0; k < 3; ++k )
+        {
+            if( !row.optRects[k].IsEmpty() && row.optRects[k].Contains( vpt ) )
+            {
+                newRow = static_cast<int>( ri );
+                newOpt = k;
+                break;
+            }
+        }
+        break;
+    }
+
+    if( newRow != m_hoverRow || newOpt != m_hoverOpt )
+    {
+        m_hoverRow = newRow;
+        m_hoverOpt = newOpt;
+        m_scrollWin->SetCursor( wxCursor( newOpt >= 0 ? wxCURSOR_HAND : wxCURSOR_ARROW ) );
+        m_scrollWin->Refresh( false );
+    }
+}
+
+
+void PANEL_SETUP_SEVERITIES::onScrollLeave( wxMouseEvent& aEvt )
+{
+    aEvt.Skip();
+    if( m_hoverRow != -1 || m_hoverOpt != -1 )
+    {
+        m_hoverRow = -1;
+        m_hoverOpt = -1;
+        if( m_scrollWin )
+        {
+            m_scrollWin->SetCursor( wxCursor( wxCURSOR_ARROW ) );
+            m_scrollWin->Refresh( false );
+        }
+    }
+}
+
+
 void PANEL_SETUP_SEVERITIES::ApplyThemeColors( bool aDark )
 {
     m_isDark = aDark;
 
     const LIXTEEN_UI_PALETTE& pal       = LixteenGetActiveUiPalette();
-    const bool                isDark    = pal.dark;
-    m_isDark                            = isDark;
+    m_isDark                            = pal.dark;
     const wxColour            dlgBg     = pal.chromeBg;
     const wxColour            cardBg    = pal.cardBg;
-    const wxColour            stripeBg  = isDark ? wxColour( 45, 45, 51 ) : pal.subBarBg;
     const wxColour            inputBg   = pal.inputBg;
     const wxColour            capsuleBg = pal.btnCapsuleBg;
     const wxColour            textMain  = pal.textPrimary;
     const wxColour            textMuted = pal.textSecondary;
     const wxColour            accentFg  = pal.accentBlueSoftFg;
-    const wxColour            hairline  = pal.hairline;
 
     SetBackgroundColour( dlgBg );
     SetForegroundColour( textMain );
@@ -401,7 +711,8 @@ void PANEL_SETUP_SEVERITIES::ApplyThemeColors( bool aDark )
     if( m_scrollWin )
     {
         m_scrollWin->SetBackgroundColour( dlgBg );
-        syncMswSevTheme( m_scrollWin, aDark );
+        syncMswSevTheme( m_scrollWin, pal.dark );
+        m_scrollWin->Refresh( false );
     }
 
     if( m_topBar )
@@ -414,13 +725,13 @@ void PANEL_SETUP_SEVERITIES::ApplyThemeColors( bool aDark )
             {
                 ch->SetBackgroundColour( inputBg );
                 ch->SetForegroundColour( textMain );
-                syncMswSevTheme( ch, aDark );
+                syncMswSevTheme( ch, pal.dark );
             }
             else if( dynamic_cast<wxButton*>( ch ) )
             {
                 ch->SetBackgroundColour( capsuleBg );
                 ch->SetForegroundColour( textMain );
-                syncMswSevTheme( ch, aDark );
+                syncMswSevTheme( ch, pal.dark );
             }
             else if( wxStaticText* st = dynamic_cast<wxStaticText*>( ch ) )
             {
@@ -433,60 +744,7 @@ void PANEL_SETUP_SEVERITIES::ApplyThemeColors( bool aDark )
         }
     }
 
-    for( auto& card : m_cards )
-    {
-        if( card.cardPanel )
-        {
-            card.cardPanel->SetBackgroundColour( cardBg );
-            for( wxWindow* ch : card.cardPanel->GetChildren() )
-            {
-                if( ch->GetName() == wxS( "LixteenHairline" ) )
-                    ch->SetBackgroundColour( hairline );
-            }
-        }
-        if( card.headerLabel )
-        {
-            card.headerLabel->SetBackgroundColour( cardBg );
-            card.headerLabel->SetForegroundColour( textMain );
-        }
-        if( card.countLabel )
-        {
-            card.countLabel->SetBackgroundColour( cardBg );
-            card.countLabel->SetForegroundColour( textMuted );
-        }
-    }
-
-    std::vector<int> visPerCard( m_cards.size(), 0 );
-    for( auto& row : m_rows )
-    {
-        if( !row.rowPanel )
-            continue;
-
-        const bool even = row.visible && ( ( visPerCard[row.categoryIdx]++ % 2 ) == 1 );
-        const wxColour rowBg = even ? stripeBg : cardBg;
-        row.rowPanel->SetBackgroundColour( rowBg );
-
-        if( row.label )
-        {
-            row.label->SetBackgroundColour( rowBg );
-            row.label->SetForegroundColour( textMain );
-        }
-
-        auto it = m_buttonMap.find( row.errorCode );
-        if( it != m_buttonMap.end() )
-        {
-            for( int k = 0; k < 3; ++k )
-            {
-                if( it->second[k] )
-                {
-                    it->second[k]->SetBackgroundColour( rowBg );
-                    it->second[k]->SetForegroundColour( textMain );
-                }
-            }
-        }
-    }
-
-    Refresh();
+    Refresh( false );
 }
 
 
@@ -526,50 +784,27 @@ void PANEL_SETUP_SEVERITIES::applyFilterAndRefresh()
     query.Trim( true ).Trim( false );
     const wxString qLower = query.Lower();
 
-    const int catSel = m_categoryChoice ? m_categoryChoice->GetSelection() : 0;
+    const int      catSel      = m_categoryChoice ? m_categoryChoice->GetSelection() : 0;
     const wxString selectedCat = ( catSel > 0 && m_categoryChoice )
                                      ? m_categoryChoice->GetStringSelection()
                                      : wxString();
 
-    std::vector<size_t> cardVisibleCounts( m_cards.size(), 0 );
-    std::vector<size_t> cardTotalCounts( m_cards.size(), 0 );
-
     for( auto& row : m_rows )
     {
-        if( row.categoryIdx < cardTotalCounts.size() )
-            ++cardTotalCounts[row.categoryIdx];
-
         const bool catOk = selectedCat.IsEmpty() || ( row.categoryTitle == selectedCat );
         const bool qOk   = qLower.IsEmpty() || ( row.searchHaystack.Find( qLower ) != wxNOT_FOUND );
         row.visible      = catOk && qOk;
-
-        if( row.rowPanel )
-            row.rowPanel->Show( row.visible );
-
-        if( row.visible && row.categoryIdx < cardVisibleCounts.size() )
-            ++cardVisibleCounts[row.categoryIdx];
     }
 
-    for( size_t i = 0; i < m_cards.size(); ++i )
-    {
-        if( m_cards[i].cardPanel )
-            m_cards[i].cardPanel->Show( cardVisibleCounts[i] > 0 );
-
-        if( m_cards[i].countLabel )
-        {
-            m_cards[i].countLabel->SetLabel(
-                    wxString::Format( _( "%zu / %zu 项" ), cardVisibleCounts[i], cardTotalCounts[i] ) );
-        }
-    }
-
+    m_hoverRow = -1;
+    m_hoverOpt = -1;
+    recomputeVirtualLayout();
     if( m_scrollWin )
     {
-        m_scrollWin->Layout();
-        m_scrollWin->FitInside();
         m_scrollWin->Scroll( 0, 0 );
+        m_scrollWin->Refresh( false );
     }
 
-    ApplyThemeColors( m_isDark );
     updateStatsLabel();
     Layout();
 }
@@ -584,16 +819,12 @@ void PANEL_SETUP_SEVERITIES::updateStatsLabel()
 
     for( const auto& row : m_rows )
     {
-        auto it = m_buttonMap.find( row.errorCode );
-        if( it == m_buttonMap.end() )
-            continue;
-
-        if( it->second[0] && it->second[0]->GetValue() )
-            ++nErr;
-        else if( it->second[1] && it->second[1]->GetValue() )
+        if( row.currentSev == RPT_SEVERITY_WARNING )
             ++nWarn;
-        else if( it->second[2] && it->second[2]->GetValue() )
+        else if( row.currentSev == RPT_SEVERITY_IGNORE )
             ++nIgn;
+        else
+            ++nErr;
     }
 
     m_statsLabel->SetLabel( wxString::Format( _( "错误: %zu  ·  警告: %zu  ·  忽略: %zu" ),
@@ -612,19 +843,15 @@ void PANEL_SETUP_SEVERITIES::ApplySeverityPreset( int aPresetMode )
         return;
     }
 
-    for( const auto& row : m_rows )
+    for( auto& row : m_rows )
     {
-        auto it = m_buttonMap.find( row.errorCode );
-        if( it == m_buttonMap.end() )
-            continue;
-
-        if( m_pinMapSpecialCase && row.errorCode == m_pinMapSpecialCase->GetErrorCode() )
+        if( row.isPinMapRow )
             continue;
 
         if( aPresetMode == 1 ) // 严格量产：全部警告升错误
         {
-            if( it->second[1] && it->second[1]->GetValue() && it->second[0] )
-                it->second[0]->SetValue( true );
+            if( row.currentSev == RPT_SEVERITY_WARNING )
+                row.currentSev = RPT_SEVERITY_ERROR;
         }
         else if( aPresetMode == 2 ) // 布局初期：丝印/文字/外框/悬空线及过孔降警告
         {
@@ -641,12 +868,14 @@ void PANEL_SETUP_SEVERITIES::ApplySeverityPreset( int aPresetMode )
                     || ( h.Find( wxS( "thermal" ) ) != wxNOT_FOUND )
                     || ( h.Find( wxS( "热焊盘" ) ) != wxNOT_FOUND );
 
-            if( isLayoutNonBlocking && it->second[0] && it->second[0]->GetValue() && it->second[1] )
-                it->second[1]->SetValue( true );
+            if( isLayoutNonBlocking && row.currentSev == RPT_SEVERITY_ERROR )
+                row.currentSev = RPT_SEVERITY_WARNING;
         }
     }
 
     updateStatsLabel();
+    if( m_scrollWin )
+        m_scrollWin->Refresh( false );
 }
 
 
@@ -664,112 +893,42 @@ void PANEL_SETUP_SEVERITIES::checkReload()
 
 void PANEL_SETUP_SEVERITIES::ImportSettingsFrom( std::map<int, SEVERITY>& aSettings )
 {
-    for( const RC_ITEM& item : m_items )
+    for( auto& row : m_rows )
     {
-        int errorCode = item.GetErrorCode();
+        auto it = aSettings.find( row.errorCode );
+        if( it == aSettings.end() )
+            continue;
 
-        wxRadioButton* button = nullptr;
-
-        switch( aSettings[ errorCode ] )
-        {
-        case RPT_SEVERITY_ERROR:   button = m_buttonMap[ errorCode ][0]; break;
-        case RPT_SEVERITY_WARNING: button = m_buttonMap[ errorCode ][1]; break;
-        case RPT_SEVERITY_IGNORE:  button = m_buttonMap[ errorCode ][2]; break;
-        default: break;
-        }
-
-        if( button )    // this entry must actually exist
-            button->SetValue( true );
-    }
-
-    if( m_pinMapSpecialCase )
-    {
-        int pinMapCode  = m_pinMapSpecialCase->GetErrorCode();
-        int newSeverity = aSettings[ pinMapCode ];
-
-        if( m_buttonMap[ pinMapCode ][0] )
-            m_buttonMap[ pinMapCode ][0]->SetValue( newSeverity != RPT_SEVERITY_IGNORE );
-        if( m_buttonMap[ pinMapCode ][2] )
-            m_buttonMap[ pinMapCode ][2]->SetValue( newSeverity == RPT_SEVERITY_IGNORE );
+        if( row.isPinMapRow )
+            row.currentSev = ( it->second == RPT_SEVERITY_IGNORE ) ? RPT_SEVERITY_IGNORE : RPT_SEVERITY_ERROR;
+        else if( it->second == RPT_SEVERITY_ERROR || it->second == RPT_SEVERITY_WARNING || it->second == RPT_SEVERITY_IGNORE )
+            row.currentSev = it->second;
     }
 
     updateStatsLabel();
+    if( m_scrollWin )
+        m_scrollWin->Refresh( false );
 }
 
 
 bool PANEL_SETUP_SEVERITIES::TransferDataToWindow()
 {
-    for( const RC_ITEM& item : m_items )
-    {
-        int errorCode = item.GetErrorCode();
-
-        if( !m_buttonMap[ errorCode ][0] )  // this entry does not actually exist
-            continue;
-
-        if( m_pinMapSpecialCase && errorCode == m_pinMapSpecialCase->GetErrorCode() )
-            continue;
-
-        switch( m_severities[ errorCode ] )
-        {
-        case RPT_SEVERITY_ERROR:   m_buttonMap[ errorCode ][0]->SetValue( true ); break;
-        case RPT_SEVERITY_WARNING: m_buttonMap[ errorCode ][1]->SetValue( true ); break;
-        case RPT_SEVERITY_IGNORE:  m_buttonMap[ errorCode ][2]->SetValue( true ); break;
-        default:                                                                  break;
-        }
-    }
-
-    if( m_pinMapSpecialCase )
-    {
-        int pinMapCode = m_pinMapSpecialCase->GetErrorCode();
-        int severity   = m_severities[pinMapCode];
-
-        if( m_buttonMap[ pinMapCode ][0] )
-            m_buttonMap[ pinMapCode ][0]->SetValue( severity != RPT_SEVERITY_IGNORE );
-        if( m_buttonMap[ pinMapCode ][2] )
-            m_buttonMap[ pinMapCode ][2]->SetValue( severity == RPT_SEVERITY_IGNORE );
-    }
-
+    ImportSettingsFrom( m_severities );
     m_lastLoaded = m_severities;
-    updateStatsLabel();
     return true;
 }
 
 
 bool PANEL_SETUP_SEVERITIES::TransferDataFromWindow()
 {
-    for( const RC_ITEM& item : m_items )
+    for( const auto& row : m_rows )
     {
-        int errorCode = item.GetErrorCode();
-
-        if( m_pinMapSpecialCase && m_pinMapSpecialCase->GetErrorCode() == errorCode )
-            continue;
-
-        if( !m_buttonMap[ errorCode ][0] )  // this entry does not actually exist
-            continue;
-
-        SEVERITY severity = RPT_SEVERITY_UNDEFINED;
-
-        if( m_buttonMap[ errorCode ][0]->GetValue() )
-            severity = RPT_SEVERITY_ERROR;
-        else if( m_buttonMap[ errorCode ][1]->GetValue() )
-            severity = RPT_SEVERITY_WARNING;
-        else if( m_buttonMap[ errorCode ][2]->GetValue() )
-            severity = RPT_SEVERITY_IGNORE;
-
-        m_severities[ errorCode ] = severity;
-    }
-
-    if( m_pinMapSpecialCase )
-    {
-        int      pinMapCode = m_pinMapSpecialCase->GetErrorCode();
-        SEVERITY severity   = RPT_SEVERITY_UNDEFINED;
-
-        if( m_buttonMap[ pinMapCode ][0] && m_buttonMap[ pinMapCode ][0]->GetValue() )
-            severity = RPT_SEVERITY_ERROR;
-        else if( m_buttonMap[ pinMapCode ][2] && m_buttonMap[ pinMapCode ][2]->GetValue() )
-            severity = RPT_SEVERITY_IGNORE;
-
-        m_severities[ pinMapCode ] = severity;
+        if( row.isPinMapRow )
+            m_severities[row.errorCode] = ( row.currentSev == RPT_SEVERITY_IGNORE )
+                                              ? RPT_SEVERITY_IGNORE
+                                              : RPT_SEVERITY_ERROR;
+        else
+            m_severities[row.errorCode] = row.currentSev;
     }
 
     m_lastLoaded = m_severities;

@@ -39,6 +39,7 @@ endif()
 add_library(lixteen_core STATIC
     workbench/auto_save_policy.cpp
     workbench/command_registry.cpp
+    workbench/crash_diagnostics.cpp
     workbench/cross_probe_contract.cpp
     workbench/help_center_catalog.cpp
     workbench/hot_doc_cache_policy.cpp
@@ -94,6 +95,7 @@ add_library(lixteen_core STATIC
     sim/thermal_solver.cpp
     sim/rf_fdtd_solver.cpp
     calc/engineering_calculator.cpp
+    fab/smt_rotation_db.cpp
     fab/fab_exporter.cpp
     fab/altium_exporter.cpp
     fab/altium_sch_exporter.cpp
@@ -186,7 +188,7 @@ else()
 endif()
 
 if(WIN32)
-    target_link_libraries(lixteen_core PUBLIC Advapi32 Winhttp Bcrypt Ws2_32 Version)
+    target_link_libraries(lixteen_core PUBLIC Advapi32 Winhttp Bcrypt Ws2_32 Version Dbghelp)
 endif()
 
 if(NOT _lixteen_standalone AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/kicad_wb/lixteen_workbench_host.cpp")
@@ -400,5 +402,5 @@ if(WIN32)
     else()
         target_compile_options(lixteen_launcher PRIVATE -Wall -Wextra -Wpedantic)
     endif()
-    target_link_libraries(lixteen_launcher PRIVATE Shell32 User32 Advapi32 Bcrypt Version)
+    target_link_libraries(lixteen_launcher PRIVATE Shell32 User32 Advapi32 Bcrypt Version Dbghelp)
 endif()

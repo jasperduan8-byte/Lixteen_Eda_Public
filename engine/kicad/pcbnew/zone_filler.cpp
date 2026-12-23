@@ -66,6 +66,7 @@
 #include "project.h"
 #include "project/project_local_settings.h"
 #include "pcb_barcode.h"
+#include "lixteen/pcb_canvas_pro_tools.h"
 
 // Helper classes for connect_nearby_polys
 class RESULTS
@@ -433,6 +434,31 @@ bool ZONE_FILLER::zoneKnockoutMayInteract( const ZONE* aZone, const ZONE* aKnock
 }
 
 
+int ZONE_FILLER::Unfill( const std::vector<ZONE*>& aZones, bool aSkipLocked )
+{
+    int unfilledCount = 0;
+
+    for( ZONE* zone : aZones )
+    {
+        if( !zone || zone->GetIsRuleArea() || !zone->IsFilled() )
+            continue;
+
+        // Preserve locked (`IsLocked()`) and frozen copper zones during bulk/tool unfill
+        // so pressing Ctrl+B followed by B never leaves locked power/ground planes open.
+        if( ( aSkipLocked && zone->IsLocked() ) || LixteenIsZoneFillFrozen( zone ) )
+            continue;
+
+        if( m_commit )
+            m_commit->Modify( zone );
+
+        if( zone->UnFill() )
+            ++unfilledCount;
+    }
+
+    return unfilledCount;
+}
+
+
 /**
  * Fills the given list of zones.
  *
@@ -718,6 +744,10 @@ bool ZONE_FILLER::Fill( const std::vector<ZONE*>& aZones, bool aCheck, wxWindow*
     {
         // Rule areas are not filled
         if( zone->GetIsRuleArea() )
+            continue;
+
+        // Frozen copper zones with an existing valid fill keep their frozen polygons intact
+        if( zone->IsFilled() && LixteenIsZoneFillFrozen( zone ) )
             continue;
 
         // Degenerate zones will cause trouble; skip them

@@ -71,6 +71,8 @@
 #include "../lixteen_pcb_text_runtime.h"
 #include "../lixteen_pcb_draw_preset_runtime.h"
 #include "pcb_canvas_pro_tools.h"
+
+extern bool LixteenStartSequentialPlaceSelected( PCB_EDIT_FRAME* aFrame );
 #include <progress_reporter.h>
 #include <lixteen/agent/agent_core.h>
 #include <drc/drc_engine.h>
@@ -232,7 +234,11 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                         if( brd->GetEnabledLayers().test( lid ) )
                         {
                             setLayerVis( lid, true );
-                            SetActiveLayer( lid, true );
+                            ROUTER_TOOL* rt = ( IsCopperLayer( lid ) && m_toolManager )
+                                                  ? m_toolManager->GetTool<ROUTER_TOOL>()
+                                                  : nullptr;
+                            if( !rt || !rt->IsToolActive() || !rt->RequestLiveLayerSwitch( lid ) )
+                                SetActiveLayer( lid, true );
                         }
                     }
                 }
@@ -806,6 +812,15 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                 if( inProg && routerTool->GetInterface() )
                 {
                     PCB_LAYER_ID pnsBoardLyr = routerTool->GetInterface()->GetBoardLayerFromPNSLayer( pr->GetCurrentLayer() );
+                    if( pr->IsPlacingVia() )
+                    {
+                        if( std::optional<int> pairedPns = pr->Sizes().PairedLayer( pr->GetCurrentLayer() ) )
+                        {
+                            const PCB_LAYER_ID pendingLyr = routerTool->GetInterface()->GetBoardLayerFromPNSLayer( *pairedPns );
+                            if( IsCopperLayer( pendingLyr ) )
+                                pnsBoardLyr = pendingLyr;
+                        }
+                    }
                     if( IsCopperLayer( pnsBoardLyr ) )
                         activeLyr = pnsBoardLyr;
                 }
@@ -1034,6 +1049,10 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                     { "smooth_dragged", rset.SmoothDraggedSegments() },
                     { "show_clearance", pcfg ? ( pcfg->m_Display.m_TrackClearance != DO_NOT_SHOW_CLEARANCE ) : false },
                     { "auto_return_gnd_vias", LixteenGetAutoReturnGndVias() },
+                    { "use_custom_track_width", bds.UseCustomTrackWidth() },
+                    { "use_custom_via_size", bds.UseCustomViaSize() },
+                    { "use_netclass_track", bds.UseNetClassTrack() },
+                    { "use_netclass_via", bds.UseNetClassVia() },
                     { "blind_vias_allowed", ( GetBoard()->GetCopperLayerCount() > 2 ) },
                     { "micro_vias_allowed", ( bds.m_MicroViasMinDrill > 0 ) },
                 };
@@ -2444,20 +2463,57 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                         }
                         if( req.contains( "auto_return_gnd_vias" ) && req["auto_return_gnd_vias"].is_boolean() )
                             LixteenSetAutoReturnGndVias( req["auto_return_gnd_vias"].get<bool>() );
+                        if( req.contains( "use_netclass_track" ) && req["use_netclass_track"].is_boolean()
+                            && req["use_netclass_track"].get<bool>() )
+                        {
+                            bds.UseCustomTrackWidth( false );
+                            bds.m_UseConnectedTrackWidth = false;
+                            bds.SetTrackWidthIndex( 0 );
+                            if( !pr->GetCurrentNets().empty() && rt->GetInterface() )
+                                rt->GetInterface()->ImportSizes( rsz, nullptr, pr->GetCurrentNets()[0], VECTOR2D() );
+                            else
+                                rsz.SetTrackWidth( bds.GetCurrentTrackWidth() );
+                            sizesChanged = true;
+                        }
+                        if( req.contains( "use_netclass_via" ) && req["use_netclass_via"].is_boolean()
+                            && req["use_netclass_via"].get<bool>() )
+                        {
+                            bds.UseCustomViaSize( false );
+                            bds.SetViaSizeIndex( 0 );
+                            if( !pr->GetCurrentNets().empty() && rt->GetInterface() )
+                                rt->GetInterface()->ImportSizes( rsz, nullptr, pr->GetCurrentNets()[0], VECTOR2D() );
+                            else
+                            {
+                                rsz.SetViaDiameter( bds.GetCurrentViaSize() );
+                                rsz.SetViaDrill( bds.GetCurrentViaDrill() );
+                            }
+                            sizesChanged = true;
+                        }
                         if( req.contains( "track_width_mm" ) && req["track_width_mm"].is_number() )
                         {
-                            const int wIU = pcbIUScale.mmToIU( std::max( 0.025, req["track_width_mm"].get<double>() ) );
-                            if( pr->Mode() == PNS::PNS_MODE_ROUTE_DIFF_PAIR )
+                            const double rawMm = req["track_width_mm"].get<double>();
+                            if( rawMm <= 0.0 )
                             {
-                                bds.SetCustomDiffPairWidth( wIU );
-                                bds.UseCustomDiffPairDimensions( true );
-                                rsz.SetDiffPairWidth( wIU );
+                                bds.UseCustomTrackWidth( false );
+                                bds.m_UseConnectedTrackWidth = false;
+                                bds.SetTrackWidthIndex( 0 );
+                                rsz.SetTrackWidth( bds.GetCurrentTrackWidth() );
                             }
                             else
                             {
-                                bds.SetCustomTrackWidth( wIU );
-                                bds.UseCustomTrackViaSize( true );
-                                rsz.SetTrackWidth( wIU );
+                                const int wIU = pcbIUScale.mmToIU( std::max( 0.025, rawMm ) );
+                                if( pr->Mode() == PNS::PNS_MODE_ROUTE_DIFF_PAIR )
+                                {
+                                    bds.SetCustomDiffPairWidth( wIU );
+                                    bds.UseCustomDiffPairDimensions( true );
+                                    rsz.SetDiffPairWidth( wIU );
+                                }
+                                else
+                                {
+                                    bds.SetCustomTrackWidth( wIU );
+                                    bds.UseCustomTrackWidth( true );
+                                    rsz.SetTrackWidth( wIU );
+                                }
                             }
                             sizesChanged = true;
                         }
@@ -2490,7 +2546,7 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                         {
                             const int dIU = pcbIUScale.mmToIU( std::max( 0.1, req["via_diameter_mm"].get<double>() ) );
                             bds.SetCustomViaSize( dIU );
-                            bds.UseCustomTrackViaSize( true );
+                            bds.UseCustomViaSize( true );
                             rsz.SetViaDiameter( dIU );
                             sizesChanged = true;
                         }
@@ -2498,7 +2554,7 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                         {
                             const int hIU = pcbIUScale.mmToIU( std::max( 0.05, req["via_drill_mm"].get<double>() ) );
                             bds.SetCustomViaDrill( hIU );
-                            bds.UseCustomTrackViaSize( true );
+                            bds.UseCustomViaSize( true );
                             rsz.SetViaDrill( hIU );
                             sizesChanged = true;
                         }
@@ -2530,9 +2586,18 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                             const PCB_LAYER_ID lid = static_cast<PCB_LAYER_ID>( req["active_layer_id"].get<int>() );
                             if( IsCopperLayer( lid ) && GetBoard()->GetEnabledLayers().test( lid ) )
                             {
-                                SetActiveLayer( lid );
-                                if( rt->GetInterface() )
-                                    pr->SwitchLayer( rt->GetInterface()->GetPNSLayerFromBoardLayer( lid ) );
+                                LSET visSet = GetBoard()->GetVisibleLayers();
+                                if( !visSet.test( lid ) )
+                                {
+                                    visSet.set( lid, true );
+                                    GetBoard()->SetVisibleLayers( visSet );
+                                }
+                                if( !rt->IsToolActive() || !rt->RequestLiveLayerSwitch( lid ) )
+                                {
+                                    SetActiveLayer( lid, true );
+                                    if( rt->GetInterface() )
+                                        pr->SwitchLayer( rt->GetInterface()->GetPNSLayerFromBoardLayer( lid ) );
+                                }
                             }
                         }
 
@@ -2679,14 +2744,14 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                         {
                             dps.viaDiamMm = std::max( 0.1, req["via_diameter_mm"].get<double>() );
                             bds.SetCustomViaSize( pcbIUScale.mmToIU( dps.viaDiamMm ) );
-                            bds.UseCustomTrackViaSize( true );
+                            bds.UseCustomViaSize( true );
                             viaChanged = true;
                         }
                         if( req.contains( "via_drill_mm" ) && req["via_drill_mm"].is_number() )
                         {
                             dps.viaDrillMm = std::max( 0.05, req["via_drill_mm"].get<double>() );
                             bds.SetCustomViaDrill( pcbIUScale.mmToIU( dps.viaDrillMm ) );
-                            bds.UseCustomTrackViaSize( true );
+                            bds.UseCustomViaSize( true );
                             viaChanged = true;
                         }
                         if( req.contains( "via_type" ) && req["via_type"].is_number_integer() )
@@ -2789,6 +2854,10 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                         if( op == "board_setup" )
                         {
                             reply["ok"] = m_toolManager->RunAction( PCB_ACTIONS::boardSetup );
+                        }
+                        else if( op == "sequential_place_selected" )
+                        {
+                            reply["ok"] = LixteenStartSequentialPlaceSelected( this );
                         }
                         else if( op == "run_drc" )
                         {

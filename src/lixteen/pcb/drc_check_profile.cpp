@@ -138,7 +138,7 @@ const std::vector<DrcCheckItemSpec>& GetDrcCheckItems()
             "sch_parity", "asm", "原理图一致性",
             "比对原理图网表：检查多出/缺少器件与网络差异",
             {"schematic_parity"},
-            false, false, false, true
+            true, false, false, true
         },
         {
             "lib_parity", "asm", "封装库副本一致性",
@@ -207,6 +207,58 @@ size_t CountEnabledDrcItems(const DrcRunProfile& aProfile)
             ++cnt;
     }
     return cnt;
+}
+
+std::vector<std::string> GetUncheckedDrcItemTitles(const DrcRunProfile& aProfile)
+{
+    std::vector<std::string> titles;
+    for (const auto& item : GetDrcCheckItems())
+    {
+        if (!aProfile.IsItemEnabled(item.id))
+            titles.push_back(item.label_zh);
+    }
+    return titles;
+}
+
+std::string FormatDrcCoverageSummary(const DrcRunProfile& aProfile)
+{
+    const auto& items     = GetDrcCheckItems();
+    const size_t total    = items.size();
+    std::vector<std::string> unchecked;
+    unchecked.reserve(total);
+
+    // Prioritize critical schematic parity at the front of the disclosure list when unchecked
+    // so presets like Quick Routing explicitly surface that netlist parity is skipped.
+    for (const auto& item : items)
+    {
+        if (item.is_sch_parity && !aProfile.IsItemEnabled(item.id))
+            unchecked.push_back(item.label_zh);
+    }
+    for (const auto& item : items)
+    {
+        if (!item.is_sch_parity && !aProfile.IsItemEnabled(item.id))
+            unchecked.push_back(item.label_zh);
+    }
+
+    const size_t enabled = (total >= unchecked.size()) ? (total - unchecked.size()) : 0;
+    if (unchecked.empty())
+    {
+        return "已选 " + std::to_string(enabled) + " / " + std::to_string(total) + " 项（全量覆盖）";
+    }
+
+    const size_t previewMax = std::min<size_t>(3, unchecked.size());
+    std::string  listStr;
+    for (size_t i = 0; i < previewMax; ++i)
+    {
+        if (i > 0)
+            listStr += "、";
+        listStr += unchecked[i];
+    }
+    if (unchecked.size() > previewMax)
+    {
+        listStr += " 等 " + std::to_string(unchecked.size()) + " 项";
+    }
+    return "已选 " + std::to_string(enabled) + " / " + std::to_string(total) + " 项 · 未检：" + listStr;
 }
 
 bool IsDrcSchematicParityEnabled(const DrcRunProfile& aProfile)

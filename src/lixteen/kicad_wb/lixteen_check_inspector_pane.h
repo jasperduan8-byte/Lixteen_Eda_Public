@@ -58,6 +58,8 @@ public:
     int  VisibleGroupCount() const;
     void CollapseAllGroups(bool aCollapse);
     bool StepSelection(int aDelta);
+    bool HasClearedSnapshot() const { return !m_clearedSnapshot.empty(); }
+    void RestoreClearedSnapshot();
 
 private:
     struct VisibleRow
@@ -75,11 +77,15 @@ private:
     void rebuildVisibleRows(const std::string& aPreferredItemKey = {});
     void onSeverityDropdown();
     void onAiScopeDropdown();
+    void onClearClicked();
     void onRowActivated(int aRow, bool aNavigate);
     void toggleGroupAtRow(size_t aRow);
     void updateActionStates();
     void updateResponsiveWidthLayout(int aWidthPx, bool aForce = false);
+    std::optional<lixteen::workbench::DiagnosticSource> activeSourceFilter() const;
     const lixteen::workbench::DiagnosticEntry* selectedEntry() const;
+    bool isDrcScopeActive() const;
+    std::string buildCompactDrcCoverageNote() const;
     static std::string itemIdentityKey(const lixteen::workbench::DiagnosticEntry& aEntry);
 
     LIXTEEN_WORKBENCH_HOST* m_host       = nullptr;
@@ -113,10 +119,12 @@ private:
     MacToolbarButton*    m_nextBtn        = nullptr;
     MacToolbarButton*    m_exportBtn      = nullptr;
     MacToolbarButton*    m_clearDrcBtn    = nullptr;
+    MacToolbarButton*    m_undoClearBtn   = nullptr;
     MacToolbarButton*    m_clearBtn       = nullptr;
 
     std::vector<MacToolbarButton*>                     m_buttons;
     std::vector<lixteen::workbench::DiagnosticRuleGroup> m_groups;
+    std::vector<lixteen::workbench::DiagnosticEntry>   m_clearedSnapshot;
     std::vector<VisibleRow>                            m_rows;
     std::unordered_set<std::string>                    m_collapsedKeys;
     int                                                m_displayedViolationCount = 0;

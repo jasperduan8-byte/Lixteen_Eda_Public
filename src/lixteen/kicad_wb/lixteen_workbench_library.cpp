@@ -1,12 +1,21 @@
 // Lixteen EDA Workbench Host — Parts Library, Quick Parts, LCSC, Wizards & Standard Library CRUD domain.
 #include "kicad_wb/lixteen_workbench_host_internal.h"
+#include "kicad_wb/lixteen_lcsc_browser_dialog.h"
 #include "lixteen/pcb/component_dnp_policy.h"
 #include <lixteen/contracts/library_contract.h>
+#include <wx/app.h>
 #include <wx/dcbuffer.h>
 #include <wx/display.h>
+#include <wx/eventfilter.h>
 #include <wx/graphics.h>
+#include <wx/toplevel.h>
+#include <wx/weakref.h>
 
 #include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <set>
+#include <sstream>
 
 using namespace lixteen::wb::host_detail;
 
@@ -30,6 +39,380 @@ WorkspaceScanCooldownState& GetWorkspaceScanCooldownState()
 void InvalidateWorkspaceScanCooldown()
 {
     GetWorkspaceScanCooldownState().lastScanTime = {};
+}
+
+// Project-local wizard parts stay strictly isolated in memory per active project directory
+// so saving to "当前工程局部库" never pollutes the global user SQLite PartsDatabase with ghost rows.
+struct ProjectTransientWizardPartsCache
+{
+    std::filesystem::path                               projectDir;
+    std::map<std::string, lixteen::library::PartRecord> partsById;
+};
+
+ProjectTransientWizardPartsCache& GetProjectTransientWizardPartsCache()
+{
+    static ProjectTransientWizardPartsCache s_cache;
+    return s_cache;
+}
+
+void RememberProjectTransientWizardPart(const std::filesystem::path&      aProjectDir,
+                                        const lixteen::library::PartRecord& aPart)
+{
+    if (aProjectDir.empty() || aPart.part_id.empty()) return;
+    std::error_code ec;
+    const auto canonDir = std::filesystem::weakly_canonical(aProjectDir, ec);
+    auto& cache = GetProjectTransientWizardPartsCache();
+    if (cache.projectDir != canonDir)
+    {
+        cache.projectDir = canonDir;
+        cache.partsById.clear();
+    }
+    cache.partsById[aPart.part_id] = aPart;
+}
+
+const lixteen::library::PartRecord* FindProjectTransientWizardPart(
+    const std::filesystem::path& aProjectDir,
+    const std::string&           aPartId)
+{
+    if (aProjectDir.empty() || aPartId.empty()) return nullptr;
+    std::error_code ec;
+    const auto canonDir = std::filesystem::weakly_canonical(aProjectDir, ec);
+    auto& cache = GetProjectTransientWizardPartsCache();
+    if (cache.projectDir != canonDir)
+    {
+        cache.projectDir = canonDir;
+        cache.partsById.clear();
+        return nullptr;
+    }
+    const auto it = cache.partsById.find(aPartId);
+    return (it != cache.partsById.end()) ? &it->second : nullptr;
+}
+
+struct PendingBrowserPlaceState
+{
+    wxWeakRef<lixteen::wb::LIXTEEN_LCSC_BROWSER_DIALOG> dlg;
+    LIXTEEN_WORKBENCH_HOST*                             host              = nullptr;
+    int                                                 baselineCount     = 0;
+    bool                                                waitingForImport  = false;
+};
+
+PendingBrowserPlaceState& GetPendingBrowserPlaceState()
+{
+    static PendingBrowserPlaceState s_pending;
+    return s_pending;
+}
+
+void HideFloatingPartsStudioForCanvasPlace(LIXTEEN_WORKBENCH_HOST* aHost)
+{
+    if (!aHost) return;
+    wxWindow* topWin = wxTheApp ? wxTheApp->GetTopWindow() : nullptr;
+    (void)topWin;
+    // Close or hide any open Studio / Parts DB dialog so the active canvas receives immediate placement focus
+    for (wxWindow* tl : wxTopLevelWindows)
+    {
+        auto* partsDlg = dynamic_cast<lixteen::wb::LIXTEEN_PARTS_DB_DIALOG*>(tl);
+        if (!partsDlg || !partsDlg->IsShown()) continue;
+        if (partsDlg->IsModal())
+            partsDlg->EndModal(wxID_OK);
+        else
+            partsDlg->Hide();
+    }
+    aHost->NotifyPartsLibraryWindowHidden();
+}
+
+void TriggerImportAndPlaceOnActiveCanvas(LIXTEEN_WORKBENCH_HOST* aHost,
+                                         const std::string&      aPartId,
+                                         const std::string&      aFootprintFpid)
+{
+    if (!aHost) return;
+    aHost->RefreshAllPartsLibraryViews();
+    HideFloatingPartsStudioForCanvasPlace(aHost);
+
+    KIWAY_PLAYER* activePl = aHost->ActivePlayer();
+    const bool    preferPcb = (activePl && activePl->GetFrameType() == FRAME_PCB_EDITOR);
+
+    const lixteen::library::PartRecord* part =
+        !aPartId.empty() ? aHost->GetPartsDatabase().FindPart(aPartId) : nullptr;
+
+    if (preferPcb)
+    {
+        std::string fpid = aFootprintFpid;
+        if (fpid.empty() && part && !part->footprint_id.empty())
+        {
+            const auto* fp = aHost->GetPartsDatabase().FindFootprint(part->footprint_id);
+            fpid           = (fp && !fp->kicad_fpid.empty()) ? fp->kicad_fpid : part->footprint_id;
+        }
+        if (!fpid.empty())
+        {
+            (void)aHost->PlaceGlobalFootprintInPcb(
+                fpid,
+                part ? part->value : std::string(),
+                part ? part->part_id : aPartId,
+                part ? part->lcsc_part : std::string(),
+                part ? part->mpn : std::string(),
+                part ? part->manufacturer : std::string());
+            return;
+        }
+    }
+
+    if (!aPartId.empty())
+    {
+        if (aHost->PlaceDatabasePartInSchematic(aPartId, false))
+            return;
+    }
+
+    if (!aFootprintFpid.empty())
+    {
+        (void)aHost->PlaceGlobalFootprintInPcb(aFootprintFpid);
+    }
+}
+
+lixteen::wb::MacToolbarButton* FindToolbarButtonByLabelRecursive(wxWindow*       aRoot,
+                                                                 const wxString& aLabel)
+{
+    if (!aRoot) return nullptr;
+    if (auto* btn = dynamic_cast<lixteen::wb::MacToolbarButton*>(aRoot))
+    {
+        if (btn->GetLabel() == aLabel)
+            return btn;
+    }
+    for (wxWindow* child : aRoot->GetChildren())
+    {
+        if (auto* found = FindToolbarButtonByLabelRecursive(child, aLabel))
+            return found;
+    }
+    return nullptr;
+}
+
+class LixteenImportAndPlaceDialogFilter final : public wxEventFilter
+{
+public:
+    void BindHost(LIXTEEN_WORKBENCH_HOST* aHost) { m_host = aHost; }
+
+    int FilterEvent(wxEvent& aEvent) override
+    {
+        const wxEventType et = aEvent.GetEventType();
+        if (et != wxEVT_SHOW && et != wxEVT_INIT_DIALOG)
+            return Event_Skip;
+
+        if (!m_host)
+            return Event_Skip;
+
+        wxObject* obj = aEvent.GetEventObject();
+        if (!obj)
+            return Event_Skip;
+
+        if (auto* lcscDlg = dynamic_cast<lixteen::wb::LIXTEEN_LCSC_IMPORT_DIALOG*>(obj))
+        {
+            injectForLcscImportDialog(lcscDlg);
+        }
+        else if (auto* dsDlg = dynamic_cast<lixteen::wb::LIXTEEN_DATASHEET_AI_DIALOG*>(obj))
+        {
+            injectForDatasheetAiDialog(dsDlg);
+        }
+        else if (auto* brDlg = dynamic_cast<lixteen::wb::LIXTEEN_LCSC_BROWSER_DIALOG*>(obj))
+        {
+            injectForLcscBrowserDialog(brDlg);
+        }
+        return Event_Skip;
+    }
+
+private:
+    void injectForLcscImportDialog(lixteen::wb::LIXTEEN_LCSC_IMPORT_DIALOG* aDlg)
+    {
+        if (!aDlg || aDlg->FindWindow(wxS("lx_import_and_place_btn")))
+            return;
+        wxWindow* okBtn = aDlg->FindWindow(wxID_OK);
+        wxSizer*  foot  = okBtn ? okBtn->GetContainingSizer() : nullptr;
+        if (!okBtn || !foot)
+            return;
+
+        auto* placeBtn = new lixteen::wb::MacToolbarButton(
+            aDlg, wxID_ANY, wxString::FromUTF8("导入并立即放置"),
+            lixteen::wb::MacIconId::PlaceComponent, lixteen::wb::MacButtonVariant::PrimaryAccent);
+        placeBtn->SetName(wxS("lx_import_and_place_btn"));
+        placeBtn->SetMinHeightDip(30);
+        placeBtn->SetToolTip(wxString::FromUTF8("一键将当前器件导入统一库，关闭弹窗并立即在当前原理图或 PCB 画布交互放置"));
+        foot->Add(placeBtn, 0, wxLEFT, aDlg->FromDIP(8));
+        placeBtn->ApplyTheme(m_host->IsDarkWorkbenchTheme());
+        ::LixteenApplyUiFontToWindowTree(placeBtn);
+
+        wxWeakRef<lixteen::wb::LIXTEEN_LCSC_IMPORT_DIALOG> weakDlg(aDlg);
+        wxWeakRef<wxWindow>                                weakOk(okBtn);
+        LIXTEEN_WORKBENCH_HOST*                            host = m_host;
+
+        placeBtn->Bind(wxEVT_UPDATE_UI, [weakDlg, weakOk](wxUpdateUIEvent& aUiEvt) {
+            const bool canAct = (weakOk && weakOk->IsEnabled()) ||
+                                (weakDlg && !weakDlg->GetImportedPartId().empty());
+            aUiEvt.Enable(canAct);
+        });
+        placeBtn->Bind(wxEVT_BUTTON, [weakDlg, weakOk, host](wxCommandEvent&) {
+            if (!weakDlg || !host) return;
+            if (weakOk && weakOk->IsEnabled())
+            {
+                wxCommandEvent clickEvt(wxEVT_BUTTON, wxID_OK);
+                clickEvt.SetEventObject(weakOk.get());
+                weakOk->ProcessWindowEvent(clickEvt);
+            }
+            if (!weakDlg) return;
+            const std::string partId = weakDlg->GetImportedPartId();
+            const std::string fpid   = weakDlg->GetImportedFootprintFpid();
+            if (partId.empty() && fpid.empty())
+                return;
+
+            if (weakDlg->IsModal())
+                weakDlg->EndModal(wxID_OK);
+            else
+                weakDlg->Close();
+
+            if (wxTheApp)
+            {
+                wxTheApp->CallAfter([host, partId, fpid]() {
+                    TriggerImportAndPlaceOnActiveCanvas(host, partId, fpid);
+                });
+            }
+        });
+        aDlg->Layout();
+    }
+
+    void injectForDatasheetAiDialog(lixteen::wb::LIXTEEN_DATASHEET_AI_DIALOG* aDlg)
+    {
+        if (!aDlg || aDlg->FindWindow(wxS("lx_import_and_place_btn")))
+            return;
+        wxWindow* okBtn = aDlg->FindWindow(wxID_OK);
+        wxSizer*  foot  = okBtn ? okBtn->GetContainingSizer() : nullptr;
+        if (!okBtn || !foot)
+            return;
+
+        auto* placeBtn = new lixteen::wb::MacToolbarButton(
+            aDlg, wxID_ANY, wxString::FromUTF8("导入并立即放置"),
+            lixteen::wb::MacIconId::PlaceComponent, lixteen::wb::MacButtonVariant::PrimaryAccent);
+        placeBtn->SetName(wxS("lx_import_and_place_btn"));
+        placeBtn->SetMinHeightDip(30);
+        placeBtn->SetToolTip(wxString::FromUTF8("一键生成符号、IPC-7351 封装与 3D 模型入库，关闭弹窗并立即在画布交互放置"));
+        foot->Add(placeBtn, 0, wxLEFT, aDlg->FromDIP(8));
+        placeBtn->ApplyTheme(m_host->IsDarkWorkbenchTheme());
+        ::LixteenApplyUiFontToWindowTree(placeBtn);
+
+        wxWeakRef<lixteen::wb::LIXTEEN_DATASHEET_AI_DIALOG> weakDlg(aDlg);
+        wxWeakRef<wxWindow>                                 weakOk(okBtn);
+        LIXTEEN_WORKBENCH_HOST*                             host = m_host;
+
+        placeBtn->Bind(wxEVT_UPDATE_UI, [weakOk](wxUpdateUIEvent& aUiEvt) {
+            aUiEvt.Enable(weakOk && weakOk->IsEnabled());
+        });
+        placeBtn->Bind(wxEVT_BUTTON, [weakDlg, weakOk, host](wxCommandEvent&) {
+            if (!weakDlg || !weakOk || !host || !weakOk->IsEnabled()) return;
+            wxCommandEvent clickEvt(wxEVT_BUTTON, wxID_OK);
+            clickEvt.SetEventObject(weakOk.get());
+            weakOk->ProcessWindowEvent(clickEvt);
+
+            if (!weakDlg) return;
+            const std::string partId = weakDlg->GetSavedPartId();
+            const std::string fpid   = weakDlg->GetSavedFootprintFpid();
+            if (partId.empty() && fpid.empty())
+                return;
+
+            if (weakDlg->IsModal())
+                weakDlg->EndModal(wxID_OK);
+
+            if (wxTheApp)
+            {
+                wxTheApp->CallAfter([host, partId, fpid]() {
+                    TriggerImportAndPlaceOnActiveCanvas(host, partId, fpid);
+                });
+            }
+        });
+        aDlg->Layout();
+    }
+
+    void injectForLcscBrowserDialog(lixteen::wb::LIXTEEN_LCSC_BROWSER_DIALOG* aDlg)
+    {
+        if (!aDlg || aDlg->FindWindow(wxS("lx_import_and_place_btn")))
+            return;
+        auto* impBtn = FindToolbarButtonByLabelRecursive(aDlg, wxString::FromUTF8("一键导入库"));
+        if (!impBtn)
+            impBtn = FindToolbarButtonByLabelRecursive(aDlg, wxString::FromUTF8("已入库 · 重新导入"));
+        wxSizer* actRow = impBtn ? impBtn->GetContainingSizer() : nullptr;
+        wxWindow* card  = impBtn ? impBtn->GetParent() : nullptr;
+        if (!impBtn || !actRow || !card)
+            return;
+
+        auto* placeBtn = new lixteen::wb::MacToolbarButton(
+            card, wxID_ANY, wxString::FromUTF8("导入并立即放置"),
+            lixteen::wb::MacIconId::PlaceComponent, lixteen::wb::MacButtonVariant::PrimaryAccent);
+        placeBtn->SetName(wxS("lx_import_and_place_btn"));
+        placeBtn->SetMinHeightDip(26);
+        placeBtn->SetToolTip(wxString::FromUTF8("一键拉取并导入当前识别到的立创器件，自动关闭窗口并在原理图或 PCB 画布交互放置"));
+        actRow->Add(placeBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxTOP | wxBOTTOM, aDlg->FromDIP(6));
+        placeBtn->ApplyTheme(m_host->IsDarkWorkbenchTheme());
+        ::LixteenApplyUiFontToWindowTree(placeBtn);
+
+        wxWeakRef<lixteen::wb::LIXTEEN_LCSC_BROWSER_DIALOG> weakDlg(aDlg);
+        wxWeakRef<lixteen::wb::MacToolbarButton>            weakImp(impBtn);
+        LIXTEEN_WORKBENCH_HOST*                             host = m_host;
+
+        placeBtn->Bind(wxEVT_UPDATE_UI, [weakDlg, weakImp](wxUpdateUIEvent& aUiEvt) {
+            const bool canAct = (weakImp && weakImp->IsEnabled()) ||
+                                (weakDlg && !weakDlg->GetLastImportedPartId().empty());
+            aUiEvt.Enable(canAct);
+        });
+        placeBtn->Bind(wxEVT_BUTTON, [weakDlg, weakImp, host](wxCommandEvent&) {
+            if (!weakDlg || !host) return;
+            if (weakImp && weakImp->IsEnabled())
+            {
+                auto& pend            = GetPendingBrowserPlaceState();
+                pend.dlg              = weakDlg;
+                pend.host             = host;
+                pend.baselineCount    = weakDlg->GetImportedCount();
+                pend.waitingForImport = true;
+
+                wxCommandEvent clickEvt(wxEVT_BUTTON, weakImp->GetId());
+                clickEvt.SetEventObject(weakImp.get());
+                weakImp->ProcessWindowEvent(clickEvt);
+                return;
+            }
+            const std::string lastPid = weakDlg->GetLastImportedPartId();
+            if (!lastPid.empty())
+            {
+                weakDlg->Close();
+                if (wxTheApp)
+                {
+                    wxTheApp->CallAfter([host, lastPid]() {
+                        TriggerImportAndPlaceOnActiveCanvas(host, lastPid, {});
+                    });
+                }
+            }
+        });
+        card->Layout();
+        aDlg->Layout();
+    }
+
+    LIXTEEN_WORKBENCH_HOST* m_host = nullptr;
+};
+
+void EnsureImportAndPlaceDialogFilterInstalled(LIXTEEN_WORKBENCH_HOST* aHost, wxWindow* aLifecycleOwner)
+{
+    if (!aHost) return;
+    static LixteenImportAndPlaceDialogFilter s_filter;
+    static bool                              s_installed = false;
+    s_filter.BindHost(aHost);
+    if (!s_installed)
+    {
+        wxEvtHandler::AddFilter(&s_filter);
+        s_installed = true;
+        if (aLifecycleOwner)
+        {
+            aLifecycleOwner->Bind(wxEVT_DESTROY, [aLifecycleOwner](wxWindowDestroyEvent& aEvt) {
+                if (aEvt.GetWindow() == aLifecycleOwner && s_installed)
+                {
+                    wxEvtHandler::RemoveFilter(&s_filter);
+                    s_installed = false;
+                }
+                aEvt.Skip();
+            });
+        }
+    }
 }
 
 }  // namespace
@@ -672,6 +1055,7 @@ void LIXTEEN_WORKBENCH_HOST::DetachPartsLibraryWindow(const std::string& aInitia
                                                       const std::string& aCategory,
                                                       const std::string& aQuery)
 {
+    EnsureImportAndPlaceDialogFilterInstalled(this, m_managerFrame);
     RefreshPartsDatabaseWorkspaceScan();
 
     // Remember last dock side (default Right = false) while keeping Properties sidebar intact in place
@@ -783,6 +1167,7 @@ void LIXTEEN_WORKBENCH_HOST::DetachPartsLibraryWindow(const std::string& aInitia
 
 void LIXTEEN_WORKBENCH_HOST::RefreshAllPartsLibraryViews()
 {
+    EnsureImportAndPlaceDialogFilterInstalled(this, m_managerFrame);
     for (auto& [plKey, dockHost] : m_propLibDockHosts)
     {
         (void)plKey;
@@ -791,6 +1176,30 @@ void LIXTEEN_WORKBENCH_HOST::RefreshAllPartsLibraryViews()
     if (m_partsStudioDlg)
     {
         m_partsStudioDlg->RefreshDatabaseViews();
+    }
+
+    auto& pend = GetPendingBrowserPlaceState();
+    if (pend.waitingForImport && pend.host == this)
+    {
+        if (!pend.dlg)
+        {
+            pend.waitingForImport = false;
+        }
+        else if (pend.dlg->GetImportedCount() > pend.baselineCount &&
+                 !pend.dlg->GetLastImportedPartId().empty())
+        {
+            const std::string partId = pend.dlg->GetLastImportedPartId();
+            auto              dlgRef = pend.dlg;
+            pend.waitingForImport    = false;
+            dlgRef->Close();
+            if (wxTheApp)
+            {
+                LIXTEEN_WORKBENCH_HOST* host = this;
+                wxTheApp->CallAfter([host, partId]() {
+                    TriggerImportAndPlaceOnActiveCanvas(host, partId, {});
+                });
+            }
+        }
     }
 }
 
@@ -857,12 +1266,14 @@ void LIXTEEN_WORKBENCH_HOST::SyncAndBroadcastLibraryMutation(const std::string& 
         if (!aLibNick.empty())
         {
             const wxString wxNick = wxString::FromUTF8(aLibNick);
-            mgr.ReloadLibraryEntry(ttype, wxNick, LIBRARY_TABLE_SCOPE::GLOBAL);
+            mgr.ReloadLibraryEntry(ttype, wxNick, LIBRARY_TABLE_SCOPE::BOTH);
             (void)mgr.LoadLibraryEntry(ttype, wxNick);
         }
         else
         {
             mgr.LoadGlobalTables({ttype});
+            if (m_managerFrame && m_managerFrame->IsProjectActive())
+                mgr.LoadProjectTables({ttype});
         }
     }
 
@@ -879,6 +1290,8 @@ void LIXTEEN_WORKBENCH_HOST::SyncAndBroadcastLibraryMutation(const std::string& 
             if (m_managerFrame->Kiway().Player(ft, false))
             {
                 std::string payload = aLibNick;
+                if (aIsSymbolLib && ft == FRAME_SCH && payload.empty())
+                    payload = "*";
                 m_managerFrame->Kiway().ExpressMail(ft, MAIL_RELOAD_LIB, payload, m_managerFrame);
             }
         }
@@ -1378,28 +1791,507 @@ bool LIXTEEN_WORKBENCH_HOST::SaveAndSyncGlobalSymbolToDisk(
 
     const std::string targetFullId = targetLibNick + ":" + symName;
     const auto*       existingSym  = GetPartsDatabase().FindSymbol(targetFullId);
-    const bool        existingMatchesId =
-        existingSym && (existingSym->symbol_id == targetFullId);
 
-    // Check if the symbol already exists on disk in targetLibNick.kicad_sym
-    bool symBlockOnDisk = false;
+    // Non-destructively update existing .kicad_sym on disk whenever present (in user library or source library),
+    // preserving 100% of existing vector graphics & pins 1..M while syncing properties and appending pins (M+1)..N!
+    auto escapeSymSexpr = [](std::string_view raw) -> std::string
+    {
+        std::string out;
+        out.reserve(raw.size() + 8);
+        for (char ch : raw)
+        {
+            if (ch == '\\' || ch == '"')
+                out.push_back('\\');
+            if (ch == '\r')
+                continue;
+            if (ch == '\n')
+            {
+                out.push_back(' ');
+                continue;
+            }
+            out.push_back(ch);
+        }
+        return out;
+    };
+
+    auto findTopLevelSymbolSpan = [&](const std::string& fileText,
+                                      const std::string& targetName,
+                                      std::size_t&       outStart,
+                                      std::size_t&       outEnd) -> bool
+    {
+        const std::string needle = "(symbol \"" + escapeSymSexpr(targetName) + "\"";
+        std::size_t       pos    = 0;
+        while (pos < fileText.size())
+        {
+            const std::size_t hit = fileText.find(needle, pos);
+            if (hit == std::string::npos)
+                return false;
+            const std::size_t afterNeedle = hit + needle.size();
+            if (afterNeedle < fileText.size() &&
+                fileText[afterNeedle] != ' ' && fileText[afterNeedle] != '\t' &&
+                fileText[afterNeedle] != '\r' && fileText[afterNeedle] != '\n' &&
+                fileText[afterNeedle] != ')')
+            {
+                pos = afterNeedle;
+                continue;
+            }
+
+            // Confirm paren depth == 1 prior to `(symbol `
+            int  depth = 0;
+            bool inStr = false;
+            for (std::size_t i = 0; i < hit; ++i)
+            {
+                const char c = fileText[i];
+                if (inStr)
+                {
+                    if (c == '\\' && i + 1 < hit) ++i;
+                    else if (c == '"') inStr = false;
+                }
+                else
+                {
+                    if (c == '"') inStr = true;
+                    else if (c == '(') ++depth;
+                    else if (c == ')') --depth;
+                }
+            }
+            if (depth != 1)
+            {
+                pos = afterNeedle;
+                continue;
+            }
+
+            int         bDepth = 0;
+            bool        bInStr = false;
+            std::size_t endIdx = hit;
+            for (; endIdx < fileText.size(); ++endIdx)
+            {
+                const char c = fileText[endIdx];
+                if (bInStr)
+                {
+                    if (c == '\\' && endIdx + 1 < fileText.size()) ++endIdx;
+                    else if (c == '"') bInStr = false;
+                }
+                else
+                {
+                    if (c == '"') bInStr = true;
+                    else if (c == '(') ++bDepth;
+                    else if (c == ')')
+                    {
+                        --bDepth;
+                        if (bDepth == 0)
+                        {
+                            outStart = hit;
+                            outEnd   = endIdx + 1;
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+        return false;
+    };
+
+    auto writeTextAtomic = [](const std::filesystem::path& dstPath, const std::string& text) -> bool
+    {
+        if (dstPath.empty() || text.empty())
+            return false;
+        std::error_code fsEc;
+        if (dstPath.has_parent_path())
+            std::filesystem::create_directories(dstPath.parent_path(), fsEc);
+        std::filesystem::path tmpPath = dstPath;
+        tmpPath += L".tmp";
+        {
+            std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+            if (!ofs.is_open())
+                return false;
+            ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
+            ofs.flush();
+            if (!ofs.good())
+            {
+                ofs.close();
+                std::filesystem::remove(tmpPath, fsEc);
+                return false;
+            }
+        }
+        std::filesystem::rename(tmpPath, dstPath, fsEc);
+        if (fsEc)
+        {
+            fsEc.clear();
+            if (std::filesystem::copy_file(tmpPath, dstPath,
+                                           std::filesystem::copy_options::overwrite_existing, fsEc) && !fsEc)
+            {
+                std::filesystem::remove(tmpPath, fsEc);
+                return true;
+            }
+            std::filesystem::remove(tmpPath, fsEc);
+            return false;
+        }
+        return true;
+    };
+
+    std::string targetLibContent;
+    std::size_t symStartInTarget = 0;
+    std::size_t symEndInTarget   = 0;
+    bool        symInTargetLib   = false;
+
     if (std::filesystem::is_regular_file(symLibPath, ec))
     {
         std::ifstream ifs(symLibPath, std::ios::binary);
         if (ifs.is_open())
         {
-            const std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-            symBlockOnDisk = (content.find("(symbol \"" + symName + "\"") != std::string::npos);
+            targetLibContent.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+            symInTargetLib = findTopLevelSymbolSpan(targetLibContent, symName, symStartInTarget, symEndInTarget);
         }
     }
 
-    // Preserve hand-crafted / EasyEDA vector drawing when only editing metadata (display_name, description, default FP)
-    const bool preserveExistingGraphics =
-        symBlockOnDisk && existingMatchesId &&
-        existingSym->pin_count == rec.pin_count &&
-        (rec.archetype.empty() || existingSym->archetype == rec.archetype);
+    std::string existingSymBlock;
+    if (symInTargetLib)
+    {
+        existingSymBlock = targetLibContent.substr(symStartInTarget, symEndInTarget - symStartInTarget);
+    }
+    else if (existingSym && !existingSym->disk_sym_lib_path.empty() &&
+             std::filesystem::is_regular_file(existingSym->disk_sym_lib_path, ec))
+    {
+        std::ifstream srcIfs(existingSym->disk_sym_lib_path, std::ios::binary);
+        if (srcIfs.is_open())
+        {
+            const std::string srcText((std::istreambuf_iterator<char>(srcIfs)), std::istreambuf_iterator<char>());
+            std::size_t s0 = 0, s1 = 0;
+            if (findTopLevelSymbolSpan(srcText, symName, s0, s1))
+                existingSymBlock = srcText.substr(s0, s1 - s0);
+        }
+    }
 
-    if (!preserveExistingGraphics)
+    if (!existingSymBlock.empty())
+    {
+        // 1) Update top-level (property "<Key>" "<Val>" ...) inside existingSymBlock in-place (preserving at/effects/hide)
+        auto upsertSymbolProperty = [&](std::string& symBlk, const std::string& key,
+                                        const std::string& newVal, bool onlyIfNonEmpty)
+        {
+            if (onlyIfNonEmpty && newVal.empty())
+                return;
+
+            const std::string propNeedle = "(property \"" + escapeSymSexpr(key) + "\"";
+            std::size_t       searchPos  = 0;
+            while (searchPos < symBlk.size())
+            {
+                const std::size_t hit = symBlk.find(propNeedle, searchPos);
+                if (hit == std::string::npos)
+                    break;
+
+                // Ensure property is a direct child of the outer `(symbol ...)` (depth == 1 inside symBlk)
+                int  d     = 0;
+                bool inStr = false;
+                for (std::size_t i = 0; i < hit; ++i)
+                {
+                    const char c = symBlk[i];
+                    if (inStr)
+                    {
+                        if (c == '\\' && i + 1 < hit) ++i;
+                        else if (c == '"') inStr = false;
+                    }
+                    else
+                    {
+                        if (c == '"') inStr = true;
+                        else if (c == '(') ++d;
+                        else if (c == ')') --d;
+                    }
+                }
+                if (d != 1)
+                {
+                    searchPos = hit + propNeedle.size();
+                    continue;
+                }
+
+                // Locate the value string literal immediately following `"<Key>"`
+                const std::size_t valQuoteStart = symBlk.find('"', hit + propNeedle.size());
+                if (valQuoteStart == std::string::npos)
+                    return;
+                std::size_t valQuoteEnd = valQuoteStart + 1;
+                while (valQuoteEnd < symBlk.size())
+                {
+                    if (symBlk[valQuoteEnd] == '\\' && valQuoteEnd + 1 < symBlk.size())
+                    {
+                        valQuoteEnd += 2;
+                        continue;
+                    }
+                    if (symBlk[valQuoteEnd] == '"')
+                        break;
+                    ++valQuoteEnd;
+                }
+                if (valQuoteEnd < symBlk.size() && symBlk[valQuoteEnd] == '"')
+                {
+                    symBlk.replace(valQuoteStart + 1, valQuoteEnd - valQuoteStart - 1, escapeSymSexpr(newVal));
+                }
+                return;
+            }
+
+            // Property didn't exist yet -> insert before the first nested `(symbol "` sub-unit or closing `)`
+            std::size_t insertAt = symBlk.find("\n\t\t(symbol \"");
+            if (insertAt == std::string::npos)
+                insertAt = symBlk.rfind(')');
+            if (insertAt != std::string::npos)
+            {
+                const std::string propLine =
+                    "\n\t\t(property \"" + escapeSymSexpr(key) + "\" \"" + escapeSymSexpr(newVal) +
+                    "\" (at 0 0 0) (hide yes) (effects (font (size 1.27 1.27))))";
+                symBlk.insert(insertAt, propLine);
+            }
+        };
+
+        upsertSymbolProperty(existingSymBlock, "Reference", rec.reference_prefix, true);
+        upsertSymbolProperty(existingSymBlock, "Value", symName, true);
+        upsertSymbolProperty(existingSymBlock, "Footprint", rec.default_footprint_id, false);
+        upsertSymbolProperty(existingSymBlock, "Description", rec.description, false);
+        upsertSymbolProperty(existingSymBlock, "Datasheet", "", true);
+        if (!rec.keywords.empty())
+            upsertSymbolProperty(existingSymBlock, "ki_keywords", rec.keywords, true);
+
+        // 2) Count existing `(pin ` definitions (`M`), collect existing pin numbers & geometry bounds
+        int                    existingPinCount = 0;
+        std::set<std::string>  usedPinNumbers;
+        std::set<std::string>  usedPinNames;
+        double                 minPinY  = 0.0;
+        double                 leftTipX = -7.62;
+        double                 pinLenMm = 2.54;
+        bool                   sawAnyPin = false;
+
+        for (std::size_t pPos = 0; pPos < existingSymBlock.size();)
+        {
+            const std::size_t hit = existingSymBlock.find("(pin ", pPos);
+            if (hit == std::string::npos)
+                break;
+
+            // Ensure `(pin ` is an actual token (not `(pin_names` or `(pin_numbers`)
+            int         pDepth = 0;
+            bool        pInStr = false;
+            std::size_t pEnd   = hit;
+            for (; pEnd < existingSymBlock.size(); ++pEnd)
+            {
+                const char c = existingSymBlock[pEnd];
+                if (pInStr)
+                {
+                    if (c == '\\' && pEnd + 1 < existingSymBlock.size()) ++pEnd;
+                    else if (c == '"') pInStr = false;
+                }
+                else
+                {
+                    if (c == '"') pInStr = true;
+                    else if (c == '(') ++pDepth;
+                    else if (c == ')')
+                    {
+                        --pDepth;
+                        if (pDepth == 0)
+                        {
+                            ++pEnd;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (pEnd <= hit)
+                break;
+
+            const std::string pinSub = existingSymBlock.substr(hit, pEnd - hit);
+            ++existingPinCount;
+
+            if (const std::size_t atPos = pinSub.find("(at "); atPos != std::string::npos)
+            {
+                double px = 0.0, py = 0.0;
+                int    pa = 0;
+                if (std::sscanf(pinSub.c_str() + atPos, "(at %lf %lf %d", &px, &py, &pa) >= 2)
+                {
+                    if (!sawAnyPin || py < minPinY)
+                        minPinY = py;
+                    if (pa == 0 && px < -1.27)
+                        leftTipX = px;
+                    sawAnyPin = true;
+                }
+            }
+            if (const std::size_t lenPos = pinSub.find("(length "); lenPos != std::string::npos)
+            {
+                double pl = 0.0;
+                if (std::sscanf(pinSub.c_str() + lenPos, "(length %lf", &pl) == 1 && pl > 0.5)
+                    pinLenMm = pl;
+            }
+            auto extractSubQuoted = [](const std::string& s, const char* tag) -> std::string
+            {
+                const std::size_t t = s.find(tag);
+                if (t == std::string::npos)
+                    return {};
+                const std::size_t q1 = s.find('"', t + std::strlen(tag));
+                if (q1 == std::string::npos)
+                    return {};
+                std::string val;
+                for (std::size_t i = q1 + 1; i < s.size(); ++i)
+                {
+                    if (s[i] == '\\' && i + 1 < s.size()) { val.push_back(s[++i]); continue; }
+                    if (s[i] == '"') break;
+                    val.push_back(s[i]);
+                }
+                return val;
+            };
+            const std::string pNum  = extractSubQuoted(pinSub, "(number");
+            const std::string pName = extractSubQuoted(pinSub, "(name");
+            if (!pNum.empty()) usedPinNumbers.insert(pNum);
+            if (!pName.empty()) usedPinNames.insert(pName);
+
+            pPos = pEnd;
+        }
+
+        // 3) If pin count increased from M to N (N > M), preserve all 1..M pins untouched and append (M+1)..N!
+        if (rec.pin_count > existingPinCount && existingPinCount > 0)
+        {
+            const int toAdd = std::min(rec.pin_count - existingPinCount, 256);
+            const bool singleExposedPad =
+                (toAdd == 1 && existingPinCount >= 4 && usedPinNames.count("EP") == 0 &&
+                 (rec.default_footprint_id.find("EP") != std::string::npos ||
+                  rec.default_footprint_id.find("QFN") != std::string::npos ||
+                  rec.default_footprint_id.find("DFN") != std::string::npos ||
+                  rec.description.find("EP") != std::string::npos));
+
+            double nextY = sawAnyPin
+                           ? (std::floor((minPinY - 2.54) / 2.54 + 1e-6) * 2.54)
+                           : -2.54;
+            int nextNumCandidate = existingPinCount + 1;
+
+            std::ostringstream pinAppendSs;
+            for (int k = 0; k < toAdd; ++k)
+            {
+                while (usedPinNumbers.count(std::to_string(nextNumCandidate)) > 0)
+                    ++nextNumCandidate;
+                const std::string numStr = std::to_string(nextNumCandidate++);
+                usedPinNumbers.insert(numStr);
+
+                const std::string nameStr = (k == 0 && singleExposedPad) ? "EP" : ("PIN" + numStr);
+                const std::string elecStr = (k == 0 && singleExposedPad) ? "power_in" : "passive";
+                const double      curY    = nextY - static_cast<double>(k) * 2.54;
+
+                pinAppendSs
+                    << "\n\t\t\t(pin " << elecStr << " line (at "
+                    << lixteen::agent::FormatCoordMm(leftTipX) << " "
+                    << lixteen::agent::FormatCoordMm(curY) << " 0) (length "
+                    << lixteen::agent::FormatCoordMm(pinLenMm) << ")\n"
+                    << "\t\t\t\t(name \"" << escapeSymSexpr(nameStr)
+                    << "\" (effects (font (size 1.05 1.05))))\n"
+                    << "\t\t\t\t(number \"" << escapeSymSexpr(numStr)
+                    << "\" (effects (font (size 0.86 0.86))))\n"
+                    << "\t\t\t)";
+            }
+
+            // Locate the closing `)` of the last pin sub-symbol `(symbol "<symName>_<U>_1" ...)`
+            std::size_t insertPinPos = std::string::npos;
+            for (std::size_t subPos = 0; subPos < existingSymBlock.size();)
+            {
+                const std::size_t hit = existingSymBlock.find("(symbol \"", subPos + 1);
+                if (hit == std::string::npos)
+                    break;
+                // Must be depth == 1 child sub-symbol
+                int  d     = 0;
+                bool inStr = false;
+                for (std::size_t i = 0; i < hit; ++i)
+                {
+                    const char c = existingSymBlock[i];
+                    if (inStr)
+                    {
+                        if (c == '\\' && i + 1 < hit) ++i;
+                        else if (c == '"') inStr = false;
+                    }
+                    else
+                    {
+                        if (c == '"') inStr = true;
+                        else if (c == '(') ++d;
+                        else if (c == ')') --d;
+                    }
+                }
+                if (d != 1)
+                {
+                    subPos = hit + 9;
+                    continue;
+                }
+                int         sd     = 0;
+                bool        sInStr = false;
+                std::size_t sEnd   = hit;
+                for (; sEnd < existingSymBlock.size(); ++sEnd)
+                {
+                    const char c = existingSymBlock[sEnd];
+                    if (sInStr)
+                    {
+                        if (c == '\\' && sEnd + 1 < existingSymBlock.size()) ++sEnd;
+                        else if (c == '"') sInStr = false;
+                    }
+                    else
+                    {
+                        if (c == '"') sInStr = true;
+                        else if (c == '(') ++sd;
+                        else if (c == ')')
+                        {
+                            --sd;
+                            if (sd == 0)
+                                break;
+                        }
+                    }
+                }
+                if (sEnd < existingSymBlock.size())
+                {
+                    const std::string subHdr = existingSymBlock.substr(hit, std::min<std::size_t>(96, sEnd - hit));
+                    if (subHdr.find("_0_1\"") == std::string::npos && subHdr.find("_0_0\"") == std::string::npos)
+                        insertPinPos = sEnd;
+                }
+                subPos = (sEnd < existingSymBlock.size()) ? (sEnd + 1) : existingSymBlock.size();
+            }
+
+            if (insertPinPos != std::string::npos)
+            {
+                existingSymBlock.insert(insertPinPos, pinAppendSs.str() + "\n\t\t");
+            }
+            else if (const std::size_t outerClose = existingSymBlock.rfind(')'); outerClose != std::string::npos)
+            {
+                const std::string unitBlk =
+                    "\n\t\t(symbol \"" + escapeSymSexpr(symName) + "_1_1\"" +
+                    pinAppendSs.str() + "\n\t\t)\n\t";
+                existingSymBlock.insert(outerClose, unitBlk);
+            }
+        }
+        else if (existingPinCount > 0)
+        {
+            // Never shrink/wipe existing pins on disk; keep SQLite pin_count consistent with preserved pins
+            rec.pin_count = existingPinCount;
+        }
+
+        std::string updatedLibText;
+        if (symInTargetLib)
+        {
+            updatedLibText = targetLibContent;
+            updatedLibText.replace(symStartInTarget, symEndInTarget - symStartInTarget, existingSymBlock);
+        }
+        else if (!targetLibContent.empty() && targetLibContent.find("(kicad_symbol_lib") != std::string::npos)
+        {
+            updatedLibText = targetLibContent;
+            const std::size_t lastParen = updatedLibText.rfind(')');
+            if (lastParen != std::string::npos)
+                updatedLibText.insert(lastParen, "\t" + existingSymBlock + "\n");
+            else
+                updatedLibText += "\n" + existingSymBlock + "\n)\n";
+        }
+        else
+        {
+            updatedLibText =
+                "(kicad_symbol_lib\n"
+                "\t(version 20231120)\n"
+                "\t(generator \"lixteen_eda\")\n"
+                "\t(generator_version \"2.0\")\n\t" +
+                existingSymBlock + "\n)\n";
+        }
+
+        if (!writeTextAtomic(symLibPath, updatedLibText))
+        {
+            if (aOutErr) *aOutErr = "无法原子写入符号库文件: " + symLibPath.string();
+            return false;
+        }
+    }
+    else
     {
         lixteen::agent::SynthSymbolSpec sp;
         if (!lixteen::agent::TryBuildBuiltinSymbolSpec(symName, sp))
@@ -1814,6 +2706,7 @@ bool LIXTEEN_WORKBENCH_HOST::ApplyActiveInspectorPropJson(KIWAY_PLAYER*         
 
 void LIXTEEN_WORKBENCH_HOST::OpenLcscImportDialog(const std::string& aInitialQuery)
 {
+    EnsureImportAndPlaceDialogFilterInstalled(this, m_managerFrame);
     RefreshPartsDatabaseWorkspaceScan();
     lixteen::wb::LIXTEEN_LCSC_IMPORT_DIALOG dlg(m_managerFrame, this, aInitialQuery);
     if (dlg.ShowModal() == wxID_OK)
@@ -1845,6 +2738,7 @@ void LIXTEEN_WORKBENCH_HOST::OpenProjectLibraryIngestDialog(const std::filesyste
 
 void LIXTEEN_WORKBENCH_HOST::OpenDatasheetAiDialog(const std::string& aInitialSource)
 {
+    EnsureImportAndPlaceDialogFilterInstalled(this, m_managerFrame);
     RefreshPartsDatabaseWorkspaceScan();
     lixteen::wb::LIXTEEN_DATASHEET_AI_DIALOG dlg(m_managerFrame, this, aInitialSource);
     if (dlg.ShowModal() == wxID_OK)
@@ -2302,31 +3196,36 @@ bool LIXTEEN_WORKBENCH_HOST::GenerateAndRegisterIpc7351Footprint(
         }
     }
 
-    // Persist into local SQLite PartsDatabase with real disk_mod_path & model_3d_path
-    lixteen::library::FootprintRecord fpRec;
-    fpRec.footprint_id      = written.footprint_name;
-    fpRec.standard_code     = written.footprint_name;
-    fpRec.display_name      = written.footprint_name;
-    fpRec.package_family    = written.computed.package_family;
-    fpRec.mount_type        = written.computed.mount_type;
-    fpRec.pin_count         = written.computed.signal_pad_count;
-    fpRec.pitch_mm          = aParams.pitch_mm;
-    fpRec.body_w_mm         = written.computed.body_w_mm;
-    fpRec.body_h_mm         = written.computed.body_h_mm;
-    fpRec.body_z_mm         = written.computed.body_z_mm;
-    fpRec.ipc_density       = written.computed.ipc_density_code;
-    fpRec.density_tier      = lixteen::library::ExtractFootprintDensityTier(written.footprint_name);
-    fpRec.base_footprint_id = lixteen::library::StripFootprintDensitySuffix(written.footprint_name);
-    fpRec.silk_width_mm     = 0.10;
-    fpRec.keywords          = written.footprint_name + " IPC-7351 " + fpRec.package_family + " 3D STEP";
-    fpRec.description       = aParams.description.empty()
-                                  ? ("IPC-7351 " + fpRec.ipc_density + " 封装")
-                                  : aParams.description;
-    fpRec.kicad_fpid        = written.kicad_fpid;
-    fpRec.source_kind       = "user";
-    fpRec.disk_mod_path     = written.mod_path;
-    fpRec.model_3d_path     = written.step_path;
-    (void)GetPartsDatabase().UpsertCustomFootprint(fpRec, nullptr);
+    // Only persist into global SQLite PartsDatabase when writing to GLOBAL library!
+    // Project-local footprints ("当前工程局部库") must NEVER pollute global SQLite with ghost rows.
+    if (!useProj)
+    {
+        lixteen::library::FootprintRecord fpRec;
+        fpRec.footprint_id      = written.footprint_name;
+        fpRec.standard_code     = written.footprint_name;
+        fpRec.display_name      = written.footprint_name;
+        fpRec.package_family    = written.computed.package_family;
+        fpRec.mount_type        = written.computed.mount_type;
+        fpRec.pin_count         = written.computed.signal_pad_count;
+        fpRec.pitch_mm          = aParams.pitch_mm;
+        fpRec.body_w_mm         = written.computed.body_w_mm;
+        fpRec.body_h_mm         = written.computed.body_h_mm;
+        fpRec.body_z_mm         = written.computed.body_z_mm;
+        fpRec.ipc_density       = written.computed.ipc_density_code;
+        fpRec.density_tier      = lixteen::library::ExtractFootprintDensityTier(written.footprint_name);
+        fpRec.base_footprint_id = lixteen::library::StripFootprintDensitySuffix(written.footprint_name);
+        fpRec.silk_width_mm     = 0.10;
+        fpRec.keywords          = written.footprint_name + " IPC-7351 " + fpRec.package_family + " 3D STEP";
+        fpRec.description       = aParams.description.empty()
+                                      ? ("IPC-7351 " + fpRec.ipc_density + " 封装")
+                                      : aParams.description;
+        fpRec.kicad_fpid        = written.kicad_fpid;
+        fpRec.source_kind       = "user";
+        fpRec.disk_mod_path     = written.mod_path;
+        fpRec.model_3d_path     = written.step_path;
+        (void)GetPartsDatabase().UpsertCustomFootprint(fpRec, nullptr);
+    }
+    SyncAndBroadcastLibraryMutation(nick, false, false);
     InvalidateWorkspaceScanCooldown();
     RefreshAllPartsLibraryViews();
 
@@ -2446,7 +3345,26 @@ bool LIXTEEN_WORKBENCH_HOST::GenerateAndRegisterTabularSymbol(
     aOutSymLibId   = nick + ":" + resolvedSymName;
     aOutSymLibPath = symLibPath;
 
-    // Also register symbol in global symbols table so Symbol Library & Part Library stay 100% synced!
+    lixteen::library::PartRecord pr;
+    pr.part_id        = useProj ? ("@PROJ:" + aOutSymLibId) : ("WIZ_" + resolvedSymName);
+    pr.category       = aSpec.category.empty() ? "power_ic" : aSpec.category;
+    pr.symbol_lib_id  = aOutSymLibId;
+    pr.value          = aSpec.default_value.empty() ? resolvedSymName : aSpec.default_value;
+    pr.footprint_id   = aSpec.footprint_fpid;
+    pr.package_code   = lixteen::library::NormalizePackageToken(aSpec.footprint_fpid);
+    pr.mpn            = aSpec.mpn.empty() ? pr.value : aSpec.mpn;
+    pr.manufacturer   = aSpec.manufacturer;
+    pr.lcsc_part      = aSpec.lcsc_part;
+    pr.jlcpcb_class   = "Extended";
+    pr.specs          = aSpec.specs.empty() ? aSpec.description : aSpec.specs;
+    pr.datasheet_url  = aSpec.datasheet_url;
+    pr.title          = pr.value + (pr.package_code.empty() ? "" : (" (" + pr.package_code + ")"));
+    pr.keywords       = pr.value + " " + pr.mpn + " " + pr.lcsc_part + " " + pr.package_code + " " + resolvedSymName;
+    pr.is_user_custom = true;
+    pr.sync_source    = useProj ? "project_local" : "wizard";
+
+    // Strictly isolate project-local library builds from global user SQLite PartsDatabase!
+    if (!useProj)
     {
         int maxU = 1;
         for (const auto& pin : aSpec.pins) maxU = std::max(maxU, std::max(1, pin.unit));
@@ -2466,27 +3384,14 @@ bool LIXTEEN_WORKBENCH_HOST::GenerateAndRegisterTabularSymbol(
         symRec.source_kind          = "user";
         symRec.disk_sym_lib_path    = symLibPath;
         (void)GetPartsDatabase().UpsertGlobalSymbol(symRec, nullptr);
+        (void)GetPartsDatabase().UpsertCustomPart(pr, nullptr);
+    }
+    else
+    {
+        RememberProjectTransientWizardPart(tableDir, pr);
     }
 
-    // Persist complete BOM-ready PartRecord into SQLite PartsDatabase immediately
-    lixteen::library::PartRecord pr;
-    pr.part_id       = "WIZ_" + resolvedSymName;
-    pr.category      = aSpec.category.empty() ? "power_ic" : aSpec.category;
-    pr.symbol_lib_id = aOutSymLibId;
-    pr.value         = aSpec.default_value.empty() ? resolvedSymName : aSpec.default_value;
-    pr.footprint_id  = aSpec.footprint_fpid;
-    pr.package_code  = lixteen::library::NormalizePackageToken(aSpec.footprint_fpid);
-    pr.mpn           = aSpec.mpn.empty() ? pr.value : aSpec.mpn;
-    pr.manufacturer  = aSpec.manufacturer;
-    pr.lcsc_part     = aSpec.lcsc_part;
-    pr.jlcpcb_class  = "Extended";
-    pr.specs         = aSpec.specs.empty() ? aSpec.description : aSpec.specs;
-    pr.datasheet_url = aSpec.datasheet_url;
-    pr.title         = pr.value + (pr.package_code.empty() ? "" : (" (" + pr.package_code + ")"));
-    pr.keywords      = pr.value + " " + pr.mpn + " " + pr.lcsc_part + " " + pr.package_code + " " + resolvedSymName;
-    pr.is_user_custom = true;
-    pr.sync_source    = "wizard";
-    (void)GetPartsDatabase().UpsertCustomPart(pr, nullptr);
+    SyncAndBroadcastLibraryMutation(nick, true, false);
     InvalidateWorkspaceScanCooldown();
     RefreshAllPartsLibraryViews();
     aOutPartId = pr.part_id;
@@ -2597,7 +3502,12 @@ bool LIXTEEN_WORKBENCH_HOST::PlaceDatabasePartInSchematic(const std::string& aPa
         return false;
     }
 
+    const std::filesystem::path activeProjDir(m_managerFrame->Prj().GetProjectPath().wc_str());
     const auto* part = GetPartsDatabase().FindPart(aPartId);
+    if (!part)
+    {
+        part = FindProjectTransientWizardPart(activeProjDir, aPartId);
+    }
     if (!part)
     {
         return false;
@@ -2632,16 +3542,30 @@ bool LIXTEEN_WORKBENCH_HOST::PlaceDatabasePartInSchematic(const std::string& aPa
     std::vector<std::string> resolvedIds;
     std::vector<std::string> resolvedFps;
     std::string              provErr;
-    if (!autoProvisionSymbolsAndFootprints(reqSyms, reqFps, resolvedIds, resolvedFps, provErr) ||
-        resolvedIds.empty())
+    const bool               provisionedOk =
+        autoProvisionSymbolsAndFootprints(reqSyms, reqFps, resolvedIds, resolvedFps, provErr) &&
+        !resolvedIds.empty();
+    if (!provisionedOk)
     {
-        if (!aBatchNonInteractive)
+        // Project-local wizard symbol already exists in <activeProjDir>/<nick>.kicad_sym
+        const std::size_t col = symId.find(':');
+        std::error_code   ec;
+        if (col != std::string::npos &&
+            std::filesystem::exists(activeProjDir / (symId.substr(0, col) + ".kicad_sym"), ec))
         {
-            LixteenShowMessageBox(wxString::FromUTF8("从数据库建库失败：" + provErr),
-                         wxString::FromUTF8("Lixteen EDA"),
-                         wxOK | wxICON_WARNING, m_managerFrame);
+            resolvedIds.push_back(symId);
+            if (!reqFps.empty()) resolvedFps.push_back(reqFps.front());
         }
-        return false;
+        else
+        {
+            if (!aBatchNonInteractive)
+            {
+                LixteenShowMessageBox(wxString::FromUTF8("从数据库建库失败：" + provErr),
+                             wxString::FromUTF8("Lixteen EDA"),
+                             wxOK | wxICON_WARNING, m_managerFrame);
+            }
+            return false;
+        }
     }
 
     std::string finalFp = resolvedFps.empty() ? std::string() : resolvedFps.front();

@@ -25,12 +25,16 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <limits>
+#include <sstream>
 #include <wx/wupdlock.h>
 #include <pgm_base.h>
 #include <eda_draw_frame.h>
 #include <lixteen_theme_bridge.h>
 #include <lixteen_impedance_bridge.h>
+#include <lixteen/pcb/drc_rule_studio.h>
+#include <lixteen/pcb/rigid_flex_model.h>
 #include <bitmaps.h>
 #include <netclass.h>
 #include <gal/painter.h>
@@ -659,14 +663,28 @@ void PANEL_SETUP_NETCLASSES::loadNetclasses()
     netclassToGridRow( row, m_netSettings->GetDefaultNetclass().get() );
 
     m_assignmentGrid->ClearRows();
-    m_assignmentGrid->AppendRows( m_netSettings->GetNetclassPatternAssignments().size() );
-
-    row = 0;
-
+    std::vector<std::pair<std::string, std::string>> rawLoadedAssigns;
+    rawLoadedAssigns.reserve( m_netSettings->GetNetclassPatternAssignments().size() );
     for( const auto& [matcher, netclassName] : m_netSettings->GetNetclassPatternAssignments() )
     {
-        m_assignmentGrid->SetCellValue( row, 0, matcher->GetPattern() );
-        m_assignmentGrid->SetCellValue( row, 1, netclassName );
+        rawLoadedAssigns.emplace_back( matcher->GetPattern().ToStdString(), netclassName.ToStdString() );
+    }
+
+    std::set<std::string> knownExactNets;
+    for( const wxString& n : m_netNames )
+    {
+        if( !n.IsEmpty() )
+            knownExactNets.insert( n.ToStdString() );
+    }
+    const auto orderedLoadedAssigns = lixteen::pcb::OrderExactBeforeWildcardNetAssignments(
+            rawLoadedAssigns, &knownExactNets );
+
+    m_assignmentGrid->AppendRows( static_cast<int>( orderedLoadedAssigns.size() ) );
+    row = 0;
+    for( const auto& [patternUtf8, netclassUtf8] : orderedLoadedAssigns )
+    {
+        m_assignmentGrid->SetCellValue( row, 0, wxString::FromUTF8( patternUtf8 ) );
+        m_assignmentGrid->SetCellValue( row, 1, wxString::FromUTF8( netclassUtf8 ) );
         row++;
     }
 
@@ -883,16 +901,35 @@ bool PANEL_SETUP_NETCLASSES::TransferDataFromWindow()
     m_netSettings->ClearNetclassPatternAssignments();
     m_netSettings->ClearAllCaches();
 
+    // Sort/emit exact single-net assignments BEFORE wildcard/regex assignments so manual overrides
+    // (e.g. USB_VBUS -> Power) are never swallowed by earlier wildcard rules (e.g. USB* -> HighSpeed)!
+    m_assignmentGrid->CommitPendingChanges( true );
+    std::vector<std::pair<std::string, std::string>> rawAssigns;
+    rawAssigns.reserve( static_cast<size_t>( m_assignmentGrid->GetNumberRows() ) );
     for( int row = 0; row < m_assignmentGrid->GetNumberRows(); ++row )
     {
-        wxString pattern = m_assignmentGrid->GetCellValue( row, 0 );
-        wxString netclass = m_assignmentGrid->GetCellValue( row, 1 );
+        rawAssigns.emplace_back( m_assignmentGrid->GetCellValue( row, 0 ).ToStdString(),
+                                 m_assignmentGrid->GetCellValue( row, 1 ).ToStdString() );
+    }
 
-        m_netSettings->SetNetclassPatternAssignment( pattern, netclass );
+    std::set<std::string> knownExactNets;
+    for( const wxString& n : m_netNames )
+    {
+        if( !n.IsEmpty() )
+            knownExactNets.insert( n.ToStdString() );
+    }
+    const auto orderedAssigns = lixteen::pcb::OrderExactBeforeWildcardNetAssignments(
+            rawAssigns, &knownExactNets );
+
+    for( const auto& [patternUtf8, netclassUtf8] : orderedAssigns )
+    {
+        m_netSettings->SetNetclassPatternAssignment( wxString::FromUTF8( patternUtf8 ),
+                                                     wxString::FromUTF8( netclassUtf8 ) );
     }
 
     if( !m_skipImpedanceDiskIo && m_frame && !m_frame->Prj().IsNullProject() )
     {
+        const std::filesystem::path prjPath( m_frame->Prj().GetProjectFullName().ToStdWstring() );
         const std::filesystem::path cfgPath = LixteenResolveProjectImpedanceJsonPath(
                 m_frame->Prj().GetProjectFullName() );
         lixteen::pcb::ProjectImpedanceConfig diskCfg;
@@ -914,6 +951,43 @@ bool PANEL_SETUP_NETCLASSES::TransferDataFromWindow()
         }
         diskCfg.rules = std::move( mergedRules );
         lixteen::pcb::SaveProjectImpedanceConfig( cfgPath, diskCfg );
+
+        // Emit per-copper-layer controlled impedance rules (outer microstrip vs inner stripline) into .kicad_dru
+        if( !m_isEEschema && !prjPath.empty() )
+        {
+            std::filesystem::path druPath = prjPath;
+            druPath.replace_extension( ".kicad_dru" );
+
+            std::string     existingDru;
+            std::error_code ec;
+            if( std::filesystem::exists( druPath, ec ) )
+            {
+                std::ifstream ifs( druPath, std::ios::binary );
+                if( ifs.is_open() )
+                {
+                    std::ostringstream ss;
+                    ss << ifs.rdbuf();
+                    existingDru = ss.str();
+                }
+            }
+
+            const lixteen::pcb::StackupSnapshot snap     = getEffectiveStackupSnapshot();
+            const std::string                   impBlock = lixteen::pcb::BuildPerLayerImpedanceDruBlock( snap, diskCfg );
+            const bool hadExistingImpBlock =
+                    existingDru.find( lixteen::pcb::kImpedanceLayerBeginMarker ) != std::string::npos;
+
+            if( !impBlock.empty() || hadExistingImpBlock )
+            {
+                const std::string mergedDru = lixteen::pcb::UpsertManagedDruBlock(
+                        existingDru,
+                        lixteen::pcb::kImpedanceLayerBeginMarker,
+                        lixteen::pcb::kImpedanceLayerEndMarker,
+                        impBlock );
+                std::ofstream ofs( druPath, std::ios::binary | std::ios::trunc );
+                if( ofs.is_open() )
+                    ofs.write( mergedDru.data(), static_cast<std::streamsize>( mergedDru.size() ) );
+            }
+        }
     }
 
     return true;
@@ -3106,20 +3180,51 @@ void PANEL_SETUP_NETCLASSES::onAllNetsCellChanged( wxGridEvent& aEvent )
     if( netName.IsEmpty() || newNc.IsEmpty() )
         return;
 
-    // Update existing exact-net rule in m_assignmentGrid or append a new one
-    int existingRow = wxNOT_FOUND;
+    // Update existing exact-net rule in m_assignmentGrid or insert BEFORE the first wildcard/regex rule
+    // so earlier wildcard rules (e.g. USB*) never swallow manual single-net overrides (e.g. USB_VBUS)!
+    std::set<std::string> knownExactNets;
+    for( const wxString& n : m_netNames )
+    {
+        if( !n.IsEmpty() )
+            knownExactNets.insert( n.ToStdString() );
+    }
+
+    int existingRow      = wxNOT_FOUND;
+    int firstWildcardRow = wxNOT_FOUND;
     for( int r = 0; r < m_assignmentGrid->GetNumberRows(); ++r )
     {
-        if( m_assignmentGrid->GetCellValue( r, 0 ) == netName )
+        const wxString rPat = m_assignmentGrid->GetCellValue( r, 0 ).Trim( true ).Trim( false );
+        if( rPat == netName )
         {
             existingRow = r;
             break;
+        }
+        if( firstWildcardRow == wxNOT_FOUND
+            && lixteen::pcb::IsWildcardOrRegexNetPattern( rPat.ToStdString(), &knownExactNets ) )
+        {
+            firstWildcardRow = r;
         }
     }
 
     if( existingRow != wxNOT_FOUND )
     {
-        m_assignmentGrid->SetCellValue( existingRow, 1, newNc );
+        if( firstWildcardRow != wxNOT_FOUND && existingRow > firstWildcardRow )
+        {
+            m_assignmentGrid->DeleteRows( existingRow, 1 );
+            m_assignmentGrid->InsertRows( firstWildcardRow, 1 );
+            m_assignmentGrid->SetCellValue( firstWildcardRow, 0, netName );
+            m_assignmentGrid->SetCellValue( firstWildcardRow, 1, newNc );
+        }
+        else
+        {
+            m_assignmentGrid->SetCellValue( existingRow, 1, newNc );
+        }
+    }
+    else if( firstWildcardRow != wxNOT_FOUND )
+    {
+        m_assignmentGrid->InsertRows( firstWildcardRow, 1 );
+        m_assignmentGrid->SetCellValue( firstWildcardRow, 0, netName );
+        m_assignmentGrid->SetCellValue( firstWildcardRow, 1, newNc );
     }
     else
     {

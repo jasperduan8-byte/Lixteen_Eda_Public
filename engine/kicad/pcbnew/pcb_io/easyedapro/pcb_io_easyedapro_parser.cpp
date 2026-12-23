@@ -1372,13 +1372,29 @@ void PCB_IO_EASYEDAPRO_PARSER::ParseBoard(
                     zoneFillPoly.AddOutline( contour );
 
                 zoneFillPoly.RebuildHolesFromContours();
+
+                SHAPE_POLY_SET zoneOutlinePoly = zoneFillPoly;
                 zoneFillPoly.Fracture();
 
                 std::unique_ptr<ZONE> zone = std::make_unique<ZONE>( aBoard );
 
                 zone->SetNet( getNet( aBoard, netname ) );
                 zone->SetLayer( klayer );
-                zone->Outline()->Append( SHAPE_RECT( zoneFillPoly.BBox() ).Outline() );
+
+                bool hasValidOutline = false;
+
+                for( const SHAPE_POLY_SET::POLYGON& poly : zoneOutlinePoly.CPolygons() )
+                {
+                    if( !poly.empty() && poly[0].PointCount() >= 3 )
+                    {
+                        zone->Outline()->AddPolygon( poly );
+                        hasValidOutline = true;
+                    }
+                }
+
+                if( !hasValidOutline )
+                    zone->Outline()->Append( SHAPE_RECT( zoneFillPoly.BBox() ).Outline() );
+
                 zone->SetFilledPolysList( klayer, zoneFillPoly );
                 zone->SetAssignedPriority( 500 );
                 zone->SetIsFilled( true );

@@ -405,6 +405,88 @@ void PCB_EDIT_FRAME::lixteenHandlePcbDocsExportMail( std::string& payload, bool&
                 }
             }
 
+            // Detect V-CUT score lines / callouts on user/comment scoring layers and export V-CUT Gerber into ZIP
+            bool                     hasVcutGerber = false;
+            std::vector<PCB_LAYER_ID> vcutLayers;
+            auto addVcutLayerUnique = [&]( PCB_LAYER_ID aLay )
+            {
+                if( aLay == UNDEFINED_LAYER || layersToPlot[aLay] )
+                    return;
+                if( std::find( vcutLayers.begin(), vcutLayers.end(), aLay ) == vcutLayers.end() )
+                    vcutLayers.push_back( aLay );
+            };
+            auto containsVcutKeyword = []( const wxString& aTxt ) -> bool
+            {
+                const wxString up = aTxt.Upper();
+                return up.Contains( wxS( "V-CUT" ) ) || up.Contains( wxS( "VCUT" ) )
+                       || up.Contains( wxS( "V_CUT" ) ) || up.Contains( wxS( "VSCORE" ) )
+                       || up.Contains( wxS( "V-SCORE" ) );
+            };
+
+            const PCB_LAYER_ID kCandidateScoringLayers[] = {
+                Cmts_User, Eco1_User, Eco2_User, User_1, User_2
+            };
+            for( PCB_LAYER_ID candLay : kCandidateScoringLayers )
+            {
+                if( containsVcutKeyword( board->GetLayerName( candLay ) ) )
+                {
+                    for( const BOARD_ITEM* dr : board->Drawings() )
+                    {
+                        if( dr && dr->GetLayer() == candLay )
+                        {
+                            addVcutLayerUnique( candLay );
+                            break;
+                        }
+                    }
+                }
+            }
+            for( const BOARD_ITEM* dr : board->Drawings() )
+            {
+                if( !dr )
+                    continue;
+                const PCB_LAYER_ID lay = dr->GetLayer();
+                if( lay != Cmts_User && lay != Eco1_User && lay != Eco2_User
+                    && lay != User_1 && lay != User_2 && lay != Dwgs_User )
+                {
+                    continue;
+                }
+                if( const auto* txt = dynamic_cast<const EDA_TEXT*>( dr ) )
+                {
+                    if( containsVcutKeyword( txt->GetShownText( false ) )
+                        || containsVcutKeyword( txt->GetText() ) )
+                    {
+                        addVcutLayerUnique( lay );
+                    }
+                }
+            }
+
+            for( std::size_t vi = 0; vi < vcutLayers.size(); ++vi )
+            {
+                const PCB_LAYER_ID vLay  = vcutLayers[vi];
+                wxFileName         vFn( boardFileName );
+                const wxString     vSuffix = ( vcutLayers.size() == 1 )
+                                                 ? wxString( wxT( "VCUT" ) )
+                                                 : ( wxString( wxT( "VCUT_" ) ) + board->GetLayerName( vLay ) );
+                BuildPlotFileName( &vFn, outDirWx, vSuffix, FILEEXT::GerberFileExtension );
+
+                LSEQ     vSeq     = { vLay };
+                PLOTTER* vPlotter = StartPlotBoard( board, &plotOpts, vLay, board->GetLayerName( vLay ),
+                                                    vFn.GetFullPath(), wxEmptyString, wxEmptyString );
+                if( vPlotter )
+                {
+                    PlotBoardLayers( board, vPlotter, vSeq, plotOpts );
+                    vPlotter->EndPlot();
+                    delete vPlotter;
+                    if( vFn.FileExists() )
+                    {
+                        gerberFiles.push_back( toUtf8( vFn.GetFullPath() ) );
+                        wxString vFullName = vFn.GetFullName();
+                        jobfileWriter.AddGbrFile( vLay, vFullName );
+                        hasVcutGerber = true;
+                    }
+                }
+            }
+
             if( createJob )
             {
                 wxFileName jobFn( boardFileName );
@@ -448,6 +530,7 @@ void PCB_EDIT_FRAME::lixteenHandlePcbDocsExportMail( std::string& payload, bool&
             reply["ok"]              = !gerberFiles.empty();
             reply["gerber_files"]    = gerberFiles;
             reply["drill_files"]     = drillFiles;
+            reply["has_vcut_gerber"] = hasVcutGerber;
             reply["components"]      = components;
             reply["copper_layers"]   = board->GetCopperLayerCount();
             reply["board_width_mm"]  = pcbIUScale.IUTomm( bBox.GetWidth() );

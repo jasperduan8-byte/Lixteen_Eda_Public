@@ -3395,7 +3395,10 @@ void KICAD_MANAGER_FRAME::OnLixteenMenuCommand( wxCommandEvent& aEvent )
         m_lixteenHost->RunEditorAction( FRAME_SCH, "eeschema.EditorControl.assignFootprints", true );
         break;
     case ID_LIXTEEN_PARTS_DB_CENTER:
-        m_lixteenHost->OpenPartsDatabaseDialog( "footprints" );
+        m_lixteenHost->OpenPartsDatabaseDialog(
+                m_lixteenHost->ActiveDocumentKind() == lixteen::workbench::DocumentKind::Pcb
+                        ? "footprints"
+                        : "parts" );
         break;
     case ID_LIXTEEN_SCH_PARAM_MANAGER:
         m_lixteenHost->OpenPartsDatabaseDialog( "params" );

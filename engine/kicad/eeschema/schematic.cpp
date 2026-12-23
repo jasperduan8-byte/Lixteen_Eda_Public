@@ -20,6 +20,9 @@
 #include <advanced_config.h>
 #include <algorithm>
 #include <atomic>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
 #include <common.h>
 #include <inspectable_impl.h>
 #include <set>
@@ -71,6 +74,59 @@
 namespace
 {
 std::atomic<int> s_liveSchematicCount{ 0 };
+
+struct OwnedProjectSettings
+{
+    ERC_SETTINGS*       erc = nullptr;
+    SCHEMATIC_SETTINGS* sch = nullptr;
+};
+
+std::mutex                                                  s_projectSettingsMutex;
+std::unordered_map<const SCHEMATIC*, OwnedProjectSettings>  s_ownedProjectSettings;
+std::unordered_map<const PROJECT*, std::vector<SCHEMATIC*>> s_projectSchematics;
+
+void UntrackSchematicFromProject( SCHEMATIC* aSch, const PROJECT* aPrj, OwnedProjectSettings* aOutOwned,
+                                  SCHEMATIC** aOutRemainingOwner )
+{
+    std::lock_guard<std::mutex> lk( s_projectSettingsMutex );
+    OwnedProjectSettings        owned;
+    if( auto it = s_ownedProjectSettings.find( aSch ); it != s_ownedProjectSettings.end() )
+    {
+        owned = it->second;
+        s_ownedProjectSettings.erase( it );
+    }
+
+    SCHEMATIC* remaining = nullptr;
+    if( aPrj )
+    {
+        if( auto pit = s_projectSchematics.find( aPrj ); pit != s_projectSchematics.end() )
+        {
+            auto& vec = pit->second;
+            vec.erase( std::remove( vec.begin(), vec.end(), aSch ), vec.end() );
+            if( !vec.empty() )
+            {
+                remaining = vec.front();
+                if( owned.erc || owned.sch )
+                {
+                    auto& remOwned = s_ownedProjectSettings[remaining];
+                    if( !remOwned.erc && owned.erc )
+                        remOwned.erc = owned.erc;
+                    if( !remOwned.sch && owned.sch )
+                        remOwned.sch = owned.sch;
+                }
+            }
+            else
+            {
+                s_projectSchematics.erase( pit );
+            }
+        }
+    }
+
+    if( aOutOwned )
+        *aOutOwned = owned;
+    if( aOutRemainingOwner )
+        *aOutRemainingOwner = remaining;
+}
 
 bool IsProjectStillLoadedInSettingsManager( const PROJECT* aProject )
 {
@@ -185,6 +241,8 @@ SCHEMATIC::~SCHEMATIC()
 {
     if( m_project )
         SetProject( nullptr );
+    else
+        UntrackSchematicFromProject( this, nullptr, nullptr, nullptr );
 
     CONNECTION_GRAPH* oldGraph = m_connectionGraph;
     m_connectionGraph = nullptr;
@@ -240,32 +298,78 @@ PROJECT& SCHEMATIC::Project() const
 
 void SCHEMATIC::SetProject( PROJECT* aPrj )
 {
-    if( m_project && IsProjectStillLoadedInSettingsManager( m_project ) )
+    if( m_project == aPrj )
+        return;
+
+    if( m_project )
     {
-        PROJECT_FILE& project = m_project->GetProjectFile();
+        OwnedProjectSettings owned;
+        SCHEMATIC*           remainingSch = nullptr;
+        UntrackSchematicFromProject( this, m_project, &owned, &remainingSch );
 
-        // d'tor will save settings to file
-        delete project.m_ErcSettings;
-        project.m_ErcSettings = nullptr;
+        // Only destroy and clear PROJECT_FILE's m_ErcSettings / m_SchematicSettings if:
+        //  1) No other live SCHEMATIC is still attached to m_project, AND
+        //  2) Those pointers actually match the exact instances owned by THIS SCHEMATIC
+        //     (prevents temporary/standby SCHEMATIC teardown from nulling out the active schematic's settings!).
+        if( !remainingSch && IsProjectStillLoadedInSettingsManager( m_project ) )
+        {
+            PROJECT_FILE& project = m_project->GetProjectFile();
 
-        // d'tor will save settings to file
-        delete project.m_SchematicSettings;
-        project.m_SchematicSettings = nullptr;
+            if( owned.erc && project.m_ErcSettings == owned.erc )
+            {
+                // d'tor will save settings to file
+                delete project.m_ErcSettings;
+                project.m_ErcSettings = nullptr;
+            }
+
+            if( owned.sch && project.m_SchematicSettings == owned.sch )
+            {
+                // d'tor will save settings to file
+                delete project.m_SchematicSettings;
+                project.m_SchematicSettings = nullptr;
+            }
+        }
     }
 
     m_project = aPrj;
 
     if( m_project && IsProjectStillLoadedInSettingsManager( m_project ) )
     {
-        PROJECT_FILE& project = m_project->GetProjectFile();
-        project.m_ErcSettings = new ERC_SETTINGS( &project, "erc" );
-        project.m_SchematicSettings = new SCHEMATIC_SETTINGS( &project, "schematic" );
+        PROJECT_FILE&        project = m_project->GetProjectFile();
+        OwnedProjectSettings created;
 
-        project.m_SchematicSettings->LoadFromFile();
-        project.m_SchematicSettings->m_NgspiceSettings->LoadFromFile();
-        project.m_ErcSettings->LoadFromFile();
+        if( !project.m_ErcSettings )
+        {
+            project.m_ErcSettings = new ERC_SETTINGS( &project, "erc" );
+            project.m_ErcSettings->LoadFromFile();
+            created.erc = project.m_ErcSettings;
+        }
+
+        if( !project.m_SchematicSettings )
+        {
+            project.m_SchematicSettings = new SCHEMATIC_SETTINGS( &project, "schematic" );
+            project.m_SchematicSettings->LoadFromFile();
+            project.m_SchematicSettings->m_NgspiceSettings->LoadFromFile();
+            created.sch = project.m_SchematicSettings;
+        }
+
+        {
+            std::lock_guard<std::mutex> lk( s_projectSettingsMutex );
+            auto& vec = s_projectSchematics[m_project];
+            if( std::find( vec.begin(), vec.end(), this ) == vec.end() )
+                vec.push_back( this );
+            s_ownedProjectSettings[this] = created;
+        }
 
         loadBusAliasesFromProject();
+    }
+    else if( m_project )
+    {
+        std::lock_guard<std::mutex> lk( s_projectSettingsMutex );
+        auto& vec = s_projectSchematics[m_project];
+        if( std::find( vec.begin(), vec.end(), this ) == vec.end() )
+            vec.push_back( this );
+        s_ownedProjectSettings[this] = {};
     }
 }
 

@@ -2162,13 +2162,15 @@ bool PCB_EDIT_FRAME::LixteenRestoreParkedDocument(
         std::unique_ptr<LIXTEEN_PARKED_DOC_BUNDLE> aBundle,
         const wxString&                            aTargetViewFile )
 {
-    wxUnusedVar( aTargetViewFile );
     auto* pcbBundle = dynamic_cast<LIXTEEN_PARKED_PCB_BUNDLE*>( aBundle.get() );
     if( !pcbBundle || !pcbBundle->board || m_isClosing || IsBeingDeleted() )
         return false;
 
     const wxString fullFileName = pcbBundle->boardFilePath;
     if( fullFileName.IsEmpty() )
+        return false;
+
+    if( !aTargetViewFile.IsEmpty() && !wxFileName( fullFileName ).SameAs( wxFileName( aTargetViewFile ) ) )
         return false;
 
     std::unique_ptr<LOCKFILE> lock = std::make_unique<LOCKFILE>( fullFileName );
@@ -2179,6 +2181,8 @@ bool PCB_EDIT_FRAME::LixteenRestoreParkedDocument(
     }
     if( !lock->Valid() && Prj().IsLockOverrideGranted() )
         lock->OverrideLock();
+    if( !lock->Valid() )
+        return false;
 
     if( GetInfoBar() )
         GetInfoBar()->Dismiss();

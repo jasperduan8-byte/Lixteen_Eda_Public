@@ -45,9 +45,19 @@
 #include <board.h>
 #include <board_design_settings.h>
 #include <drc/drc_engine.h>
+#include <footprint.h>
+#include <pad.h>
 #include <pcb_track.h>
 #include <pcb_shape.h>
 #include <pcb_group.h>
+#include <project.h>
+#include <lixteen_impedance_bridge.h>
+
+#include <cmath>
+#include <limits>
+#include <map>
+#include <queue>
+#include <unordered_set>
 
 #include <tool/edit_points.h>
 #include <tool/tool_manager.h>
@@ -2039,6 +2049,711 @@ void PCB_TUNING_PATTERN::ShowPropertiesDialog( PCB_BASE_EDIT_FRAME* aEditFrame )
 }
 
 
+namespace
+{
+
+static std::string WxToUtf8Tuning( const wxString& aStr )
+{
+    const wxScopedCharBuffer u = aStr.ToUTF8();
+    return ( u && u.length() > 0 ) ? std::string( u.data(), u.length() ) : std::string();
+}
+
+static bool LoadBoardXSignalGroupsWithFallback( BOARD* aBoard, PCB_BASE_EDIT_FRAME* aFrame,
+                                                std::vector<lixteen::pcb::XSignalGroupSpec>& aOutGroups )
+{
+    aOutGroups.clear();
+    if( aBoard && !aBoard->GetFileName().IsEmpty() )
+    {
+        const std::filesystem::path bp( aBoard->GetFileName().ToStdWstring() );
+        const std::filesystem::path xsPath = lixteen::pcb::XSignalsPathForBoardOrProject( bp );
+        std::error_code ec;
+        if( !xsPath.empty() && std::filesystem::exists( xsPath, ec ) )
+            return lixteen::pcb::LoadXSignalGroupsJson( xsPath, aOutGroups );
+    }
+
+    if( aFrame && !aFrame->Prj().IsNullProject() && !aFrame->Prj().GetProjectFullName().IsEmpty() )
+    {
+        const std::filesystem::path pp( aFrame->Prj().GetProjectFullName().ToStdWstring() );
+        const std::filesystem::path legacyPath = lixteen::pcb::XSignalsPathForBoardOrProject( pp );
+        std::error_code ec;
+        if( !legacyPath.empty() && std::filesystem::exists( legacyPath, ec ) )
+            return lixteen::pcb::LoadXSignalGroupsJson( legacyPath, aOutGroups );
+    }
+
+    return false;
+}
+
+static std::map<PCB_LAYER_ID, double> BuildBoardLayerZMapMm( BOARD* aBoard )
+{
+    std::map<PCB_LAYER_ID, double> layerZMm;
+    if( !aBoard )
+        return layerZMm;
+
+    lixteen::pcb::StackupSnapshot snap;
+    if( !LixteenGetLiveDialogStackup( snap ) || snap.copper_layers.empty() )
+        snap = PANEL_SETUP_BOARD_STACKUP::BuildSnapshotFromBoard( aBoard );
+
+    const int  nCu     = std::max( 2, aBoard->GetCopperLayerCount() );
+    const auto cuStack = LSET::AllCuMask( nCu ).CuStack();
+
+    if( snap.copper_layers.size() >= cuStack.size() )
+    {
+        double zAccum = 0.0;
+        for( size_t i = 0; i < cuStack.size(); ++i )
+        {
+            layerZMm[cuStack[i]] = zAccum;
+            if( i < snap.copper_layers.size() )
+                zAccum += snap.copper_layers[i].thickness_mm;
+            if( i < snap.dielectrics.size() )
+                zAccum += snap.dielectrics[i].thickness_mm;
+        }
+        return layerZMm;
+    }
+
+    const BOARD_STACKUP& stackup = aBoard->GetDesignSettings().GetStackupDescriptor();
+    double               zMm     = 0.0;
+    for( const BOARD_STACKUP_ITEM* item : stackup.GetList() )
+    {
+        if( !item )
+            continue;
+        const PCB_LAYER_ID lid = item->GetBrdLayerId();
+        if( IsCopperLayer( lid ) )
+            layerZMm[lid] = zMm;
+        zMm += pcbIUScale.IUTomm( item->GetThickness() );
+    }
+
+    if( layerZMm.size() < cuStack.size() )
+    {
+        const double boardThickMm = std::max(
+                0.4, pcbIUScale.IUTomm( aBoard->GetDesignSettings().GetBoardThickness() ) );
+        const double step = ( cuStack.size() > 1 )
+                            ? ( boardThickMm / static_cast<double>( cuStack.size() - 1 ) )
+                            : boardThickMm;
+        for( size_t i = 0; i < cuStack.size(); ++i )
+            layerZMm[cuStack[i]] = step * static_cast<double>( i );
+    }
+
+    return layerZMm;
+}
+
+static bool IsTuningPowerOrGroundNet( const wxString& aNetName )
+{
+    wxString u = aNetName.Upper().Trim( true ).Trim( false );
+    if( u.IsEmpty() || u.StartsWith( wxS( "UNCONNECTED-" ) ) )
+        return true;
+    const int slash = u.Find( wxS( '/' ), true );
+    if( slash != wxNOT_FOUND )
+        u = u.Mid( slash + 1 );
+    if( u == wxS( "GND" ) || u == wxS( "AGND" ) || u == wxS( "DGND" ) || u == wxS( "PGND" )
+        || u == wxS( "VSS" ) || u == wxS( "VCC" ) || u == wxS( "VDD" ) || u == wxS( "VBUS" )
+        || u == wxS( "VBAT" ) || u == wxS( "5V" ) || u == wxS( "3V3" ) || u == wxS( "3.3V" )
+        || u == wxS( "1V8" ) || u == wxS( "1V2" ) || u == wxS( "1V5" ) || u == wxS( "0V9" )
+        || u == wxS( "2V5" ) || u == wxS( "12V" ) || u == wxS( "24V" ) )
+        return true;
+    if( u.StartsWith( wxS( "GND" ) ) || u.StartsWith( wxS( "VSS" ) )
+        || u.StartsWith( wxS( "VCC" ) ) || u.StartsWith( wxS( "VDD" ) )
+        || u.StartsWith( wxS( "+3V" ) ) || u.StartsWith( wxS( "+5V" ) )
+        || u.StartsWith( wxS( "+1V" ) ) || u.StartsWith( wxS( "+12V" ) ) )
+        return true;
+    return false;
+}
+
+static bool IsTuningTwoPinSeriesPassive( const FOOTPRINT* aFp )
+{
+    if( !aFp || aFp->Pads().size() != 2 )
+        return false;
+    const wxString ref = aFp->GetReferenceAsString().Upper();
+    if( ref.IsEmpty() )
+        return false;
+    const bool passivePrefix = ref.StartsWith( wxS( "R" ) ) || ref.StartsWith( wxS( "C" ) )
+                            || ref.StartsWith( wxS( "L" ) ) || ref.StartsWith( wxS( "FB" ) )
+                            || ref.StartsWith( wxS( "B" ) ) || ref.StartsWith( wxS( "F" ) );
+    if( !passivePrefix )
+        return false;
+    const PAD* p0 = aFp->Pads()[0];
+    const PAD* p1 = aFp->Pads()[1];
+    if( !p0 || !p1 || p0->GetNetCode() <= 0 || p1->GetNetCode() <= 0 || p0->GetNetCode() == p1->GetNetCode() )
+        return false;
+    if( IsTuningPowerOrGroundNet( p0->GetNetname() ) || IsTuningPowerOrGroundNet( p1->GetNetname() ) )
+        return false;
+    return true;
+}
+
+static const PAD* FindTuningPad( const BOARD* aBoard, const wxString& aRef, const wxString& aPadNum )
+{
+    if( !aBoard || aRef.IsEmpty() || aPadNum.IsEmpty() )
+        return nullptr;
+    for( const FOOTPRINT* fp : aBoard->Footprints() )
+    {
+        if( fp && fp->GetReferenceAsString().IsSameAs( aRef, false ) )
+        {
+            for( const PAD* p : fp->Pads() )
+            {
+                if( p && p->GetNumber().IsSameAs( aPadNum, false ) )
+                    return p;
+            }
+        }
+    }
+    return nullptr;
+}
+
+struct TuningHop3Way
+{
+    double copperMm = 0.0;
+    double viaZMm   = 0.0;
+    bool   routed   = false;
+};
+
+static TuningHop3Way MeasureHopBetweenPads3Way( const BOARD* aBoard,
+                                                const std::map<PCB_LAYER_ID, double>& aLayerZMm,
+                                                int aNetCode, const PAD* aPadA, const PAD* aPadB,
+                                                bool aIncludeViaZ )
+{
+    TuningHop3Way out;
+    if( !aBoard || aNetCode <= 0 || !aPadA || !aPadB )
+        return out;
+
+    auto layerZ = [&]( PCB_LAYER_ID aLid ) -> double
+    {
+        auto it = aLayerZMm.find( aLid );
+        return ( it != aLayerZMm.end() ) ? it->second : 0.0;
+    };
+
+    struct Node
+    {
+        VECTOR2I     pos;
+        PCB_LAYER_ID layer;
+    };
+    struct Edge
+    {
+        int    to;
+        double lenMm;
+        double viaZMm;
+    };
+
+    std::vector<Node>              nodes;
+    std::vector<std::vector<Edge>> adj;
+
+    auto addNode = [&]( const VECTOR2I& pos, PCB_LAYER_ID lid ) -> int
+    {
+        constexpr double kMergeIu = 60000.0; // 0.06 mm, identical to Setup Table & DRC
+        for( size_t i = 0; i < nodes.size(); ++i )
+        {
+            if( nodes[i].layer == lid )
+            {
+                const double dx = static_cast<double>( nodes[i].pos.x - pos.x );
+                const double dy = static_cast<double>( nodes[i].pos.y - pos.y );
+                if( dx * dx + dy * dy <= kMergeIu * kMergeIu )
+                    return static_cast<int>( i );
+            }
+        }
+        const int idx = static_cast<int>( nodes.size() );
+        nodes.push_back( Node{ pos, lid } );
+        adj.emplace_back();
+        return idx;
+    };
+
+    auto addEdge = [&]( int u, int v, double lenMm, double viaZMm )
+    {
+        if( u == v )
+            return;
+        adj[u].push_back( Edge{ v, lenMm, viaZMm } );
+        adj[v].push_back( Edge{ u, lenMm, viaZMm } );
+    };
+
+    std::vector<const PCB_VIA*> netVias;
+    for( const PCB_TRACK* tr : aBoard->Tracks() )
+    {
+        if( !tr || tr->GetNetCode() != aNetCode )
+            continue;
+        if( tr->Type() == PCB_VIA_T )
+        {
+            netVias.push_back( static_cast<const PCB_VIA*>( tr ) );
+        }
+        else
+        {
+            const PCB_LAYER_ID lid = tr->GetLayer();
+            const int          u   = addNode( tr->GetStart(), lid );
+            const int          v   = addNode( tr->GetEnd(), lid );
+            addEdge( u, v, pcbIUScale.IUTomm( tr->GetLength() ), 0.0 );
+        }
+    }
+
+    for( const PCB_VIA* via : netVias )
+    {
+        const VECTOR2I vp   = via->GetPosition();
+        const double   hitR = std::max( static_cast<double>( via->GetWidth() ) * 0.65, 120000.0 );
+        const double   r2   = hitR * hitR;
+        std::vector<int> touching;
+        for( size_t i = 0; i < nodes.size(); ++i )
+        {
+            if( !via->IsOnLayer( nodes[i].layer ) )
+                continue;
+            const double dx = static_cast<double>( nodes[i].pos.x - vp.x );
+            const double dy = static_cast<double>( nodes[i].pos.y - vp.y );
+            if( dx * dx + dy * dy <= r2 )
+                touching.push_back( static_cast<int>( i ) );
+        }
+        for( size_t a = 0; a < touching.size(); ++a )
+        {
+            for( size_t b = a + 1; b < touching.size(); ++b )
+            {
+                const int u = touching[a];
+                const int v = touching[b];
+                if( nodes[u].layer == nodes[v].layer )
+                {
+                    addEdge( u, v, 0.0, 0.0 );
+                }
+                else
+                {
+                    const double zSpan = std::abs( layerZ( nodes[u].layer ) - layerZ( nodes[v].layer ) );
+                    const double zMm   = aIncludeViaZ ? std::max( 0.05, zSpan ) : 0.0;
+                    addEdge( u, v, 0.0, zMm );
+                }
+            }
+        }
+    }
+
+    const int srcId = static_cast<int>( nodes.size() );
+    nodes.push_back( Node{ aPadA->GetPosition(), UNDEFINED_LAYER } );
+    adj.emplace_back();
+    const int dstId = static_cast<int>( nodes.size() );
+    nodes.push_back( Node{ aPadB->GetPosition(), UNDEFINED_LAYER } );
+    adj.emplace_back();
+
+    auto connectPad = [&]( int padNodeIdx, const PAD* pad )
+    {
+        const VECTOR2I pp   = pad->GetPosition();
+        const VECTOR2I psz  = pad->GetSize( pad->IsOnLayer( F_Cu ) ? F_Cu : B_Cu );
+        const double   padR = std::max( static_cast<double>( std::max( psz.x, psz.y ) ) * 0.75, 250000.0 );
+        const double   r2   = padR * padR;
+        const LSET     pset = pad->GetLayerSet();
+        for( int i = 0; i < srcId; ++i )
+        {
+            if( !pset[nodes[i].layer] )
+                continue;
+            const double dx = static_cast<double>( nodes[i].pos.x - pp.x );
+            const double dy = static_cast<double>( nodes[i].pos.y - pp.y );
+            if( dx * dx + dy * dy <= r2 )
+                addEdge( padNodeIdx, i, pcbIUScale.IUTomm( std::hypot( dx, dy ) ), 0.0 );
+        }
+    };
+
+    connectPad( srcId, aPadA );
+    connectPad( dstId, aPadB );
+
+    const int           N = static_cast<int>( nodes.size() );
+    std::vector<double> dist( N, std::numeric_limits<double>::infinity() );
+    std::vector<double> bestViaZ( N, 0.0 );
+    using PQItem = std::pair<double, int>;
+    std::priority_queue<PQItem, std::vector<PQItem>, std::greater<PQItem>> pq;
+    dist[srcId] = 0.0;
+    pq.push( { 0.0, srcId } );
+
+    while( !pq.empty() )
+    {
+        const auto [d, u] = pq.top();
+        pq.pop();
+        if( d > dist[u] + 1e-9 )
+            continue;
+        if( u == dstId )
+            break;
+        for( const Edge& e : adj[u] )
+        {
+            const double nd = d + e.lenMm + e.viaZMm;
+            if( nd < dist[e.to] - 1e-9 )
+            {
+                dist[e.to]     = nd;
+                bestViaZ[e.to] = bestViaZ[u] + e.viaZMm;
+                pq.push( { nd, e.to } );
+            }
+        }
+    }
+
+    if( std::isfinite( dist[dstId] ) )
+    {
+        out.copperMm = std::max( 0.0, dist[dstId] - bestViaZ[dstId] );
+        out.viaZMm   = bestViaZ[dstId];
+        out.routed   = true;
+    }
+    return out;
+}
+
+static void MeasureNetCopperAndViaZRawMm( const BOARD* aBoard,
+                                          const std::map<PCB_LAYER_ID, double>& aLayerZMm,
+                                          int aNetCode, double& aOutCopperMm, double& aOutViaZMm )
+{
+    aOutCopperMm = 0.0;
+    aOutViaZMm   = 0.0;
+    if( !aBoard || aNetCode <= 0 )
+        return;
+
+    auto layerZ = [&]( PCB_LAYER_ID aLid ) -> double
+    {
+        auto it = aLayerZMm.find( aLid );
+        return ( it != aLayerZMm.end() ) ? it->second : 0.0;
+    };
+
+    for( const PCB_TRACK* tr : aBoard->Tracks() )
+    {
+        if( !tr || tr->GetNetCode() != aNetCode )
+            continue;
+        if( tr->Type() == PCB_VIA_T )
+        {
+            const auto*  via  = static_cast<const PCB_VIA*>( tr );
+            PCB_LAYER_ID topL = F_Cu;
+            PCB_LAYER_ID botL = B_Cu;
+            via->LayerPair( &topL, &botL );
+
+            // Prefer actual connected track layers touching this via so through-vias connecting F.Cu <-> In1.Cu
+            // measure the real signal Z-transition rather than full board thickness!
+            const VECTOR2I vp   = via->GetPosition();
+            const double   hitR = std::max( static_cast<double>( via->GetWidth() ) * 0.65, 120000.0 );
+            const double   r2   = hitR * hitR;
+            double         minZ = std::numeric_limits<double>::infinity();
+            double         maxZ = -std::numeric_limits<double>::infinity();
+            int            hitLayers = 0;
+            for( const PCB_TRACK* seg : aBoard->Tracks() )
+            {
+                if( !seg || seg->Type() == PCB_VIA_T || seg->GetNetCode() != aNetCode )
+                    continue;
+                if( !via->IsOnLayer( seg->GetLayer() ) )
+                    continue;
+                const VECTOR2I s = seg->GetStart();
+                const VECTOR2I e = seg->GetEnd();
+                const double ds2 = static_cast<double>( s.x - vp.x ) * ( s.x - vp.x )
+                                 + static_cast<double>( s.y - vp.y ) * ( s.y - vp.y );
+                const double de2 = static_cast<double>( e.x - vp.x ) * ( e.x - vp.x )
+                                 + static_cast<double>( e.y - vp.y ) * ( e.y - vp.y );
+                if( ds2 <= r2 || de2 <= r2 )
+                {
+                    const double z = layerZ( seg->GetLayer() );
+                    minZ = std::min( minZ, z );
+                    maxZ = std::max( maxZ, z );
+                    ++hitLayers;
+                }
+            }
+            const double zSpan = ( hitLayers >= 2 && maxZ > minZ )
+                                 ? ( maxZ - minZ )
+                                 : std::abs( layerZ( topL ) - layerZ( botL ) );
+            aOutViaZMm += std::max( 0.05, zSpan );
+        }
+        else
+        {
+            aOutCopperMm += pcbIUScale.IUTomm( tr->GetLength() );
+        }
+    }
+}
+
+// Measure full 3-way net length (Track + Via Z + Series 2-pin passive body & chained net when unambiguous 2-pad hop)
+static double MeasureStandaloneNet3WayMm( const BOARD* aBoard,
+                                          const std::map<PCB_LAYER_ID, double>& aLayerZMm,
+                                          int aStartNetCode,
+                                          double* aOutViaZOnStartNetMm = nullptr,
+                                          double* aOutPassiveAndChainedMm = nullptr )
+{
+    if( aOutViaZOnStartNetMm )
+        *aOutViaZOnStartNetMm = 0.0;
+    if( aOutPassiveAndChainedMm )
+        *aOutPassiveAndChainedMm = 0.0;
+    if( !aBoard || aStartNetCode <= 0 )
+        return 0.0;
+
+    double startCuMm   = 0.0;
+    double startViaZMm = 0.0;
+    MeasureNetCopperAndViaZRawMm( aBoard, aLayerZMm, aStartNetCode, startCuMm, startViaZMm );
+    if( aOutViaZOnStartNetMm )
+        *aOutViaZOnStartNetMm = startViaZMm;
+
+    // Detect unambiguous 2-pin series passive attached to a 2-pad point-to-point signal net
+    std::unordered_map<int, int> netPadCounts;
+    for( const FOOTPRINT* fp : aBoard->Footprints() )
+    {
+        if( !fp )
+            continue;
+        for( const PAD* p : fp->Pads() )
+        {
+            if( p && p->GetNetCode() > 0 )
+                netPadCounts[p->GetNetCode()]++;
+        }
+    }
+
+    double passiveAndChainedMm = 0.0;
+    if( netPadCounts[aStartNetCode] == 2 )
+    {
+        std::unordered_set<int> visitedNets = { aStartNetCode };
+        int curNet = aStartNetCode;
+        for( int hop = 0; hop < 2; ++hop )
+        {
+            const FOOTPRINT* matchedPassive = nullptr;
+            const PAD*       entryPad       = nullptr;
+            const PAD*       exitPad        = nullptr;
+            for( const FOOTPRINT* fp : aBoard->Footprints() )
+            {
+                if( !IsTuningTwoPinSeriesPassive( fp ) )
+                    continue;
+                const PAD* p0 = fp->Pads()[0];
+                const PAD* p1 = fp->Pads()[1];
+                if( p0->GetNetCode() == curNet && visitedNets.count( p1->GetNetCode() ) == 0
+                    && netPadCounts[p1->GetNetCode()] == 2 )
+                {
+                    matchedPassive = fp;
+                    entryPad       = p0;
+                    exitPad        = p1;
+                    break;
+                }
+                if( p1->GetNetCode() == curNet && visitedNets.count( p0->GetNetCode() ) == 0
+                    && netPadCounts[p0->GetNetCode()] == 2 )
+                {
+                    matchedPassive = fp;
+                    entryPad       = p1;
+                    exitPad        = p0;
+                    break;
+                }
+            }
+            if( !matchedPassive || !entryPad || !exitPad )
+                break;
+
+            const VECTOR2I bodyD  = exitPad->GetPosition() - entryPad->GetPosition();
+            const double   bodyMm = pcbIUScale.IUTomm(
+                    std::hypot( static_cast<double>( bodyD.x ), static_cast<double>( bodyD.y ) ) );
+            double nextCuMm   = 0.0;
+            double nextViaZMm = 0.0;
+            MeasureNetCopperAndViaZRawMm( aBoard, aLayerZMm, exitPad->GetNetCode(), nextCuMm, nextViaZMm );
+            passiveAndChainedMm += bodyMm + nextCuMm + nextViaZMm;
+            visitedNets.insert( exitPad->GetNetCode() );
+            curNet = exitPad->GetNetCode();
+        }
+    }
+
+    if( aOutPassiveAndChainedMm )
+        *aOutPassiveAndChainedMm = passiveAndChainedMm;
+
+    return startCuMm + startViaZMm + passiveAndChainedMm;
+}
+
+struct XSignalMember3WayBreakdown
+{
+    double                                  totalMm = 0.0;
+    bool                                    routed  = false;
+    std::unordered_map<std::string, double> hopCopperMm;
+    std::unordered_map<std::string, double> hopViaZMm;
+    double                                  passiveBodyMm = 0.0;
+};
+
+static XSignalMember3WayBreakdown MeasureXSignalMember3Way(
+        const BOARD* aBoard, const std::map<PCB_LAYER_ID, double>& aLayerZMm,
+        const lixteen::pcb::XSignalGroupSpec& aGroup, const lixteen::pcb::XSignalMemberSpec& aMember )
+{
+    XSignalMember3WayBreakdown res;
+    if( !aBoard )
+        return res;
+
+    const PAD* curPad = FindTuningPad( aBoard, wxString::FromUTF8( aMember.src_ref ),
+                                       wxString::FromUTF8( aMember.src_pad ) );
+    const PAD* dstPad = FindTuningPad( aBoard, wxString::FromUTF8( aMember.dst_ref ),
+                                       wxString::FromUTF8( aMember.dst_pad ) );
+
+    if( curPad && dstPad )
+    {
+        bool   allRouted = true;
+        double sumCu     = 0.0;
+        double sumViaZ   = 0.0;
+        double sumBody   = 0.0;
+
+        for( const std::string& passRefUtf8 : aMember.series_passives )
+        {
+            const wxString   passRef = wxString::FromUTF8( passRefUtf8 );
+            const FOOTPRINT* pFp     = nullptr;
+            for( const FOOTPRINT* fp : aBoard->Footprints() )
+            {
+                if( fp && fp->GetReferenceAsString().IsSameAs( passRef, false ) )
+                {
+                    pFp = fp;
+                    break;
+                }
+            }
+            if( !pFp || pFp->Pads().size() != 2 )
+            {
+                allRouted = false;
+                break;
+            }
+            const PAD* p0       = pFp->Pads()[0];
+            const PAD* p1       = pFp->Pads()[1];
+            const PAD* entryPad = ( p0->GetNetCode() == curPad->GetNetCode() ) ? p0 : p1;
+            const PAD* exitPad  = ( entryPad == p0 ) ? p1 : p0;
+
+            const TuningHop3Way hop = MeasureHopBetweenPads3Way(
+                    aBoard, aLayerZMm, curPad->GetNetCode(), curPad, entryPad, aGroup.include_via_z );
+            const std::string hopNet = WxToUtf8Tuning( curPad->GetNetname() );
+            res.hopCopperMm[hopNet] += hop.copperMm;
+            res.hopViaZMm[hopNet]   += hop.viaZMm;
+            sumCu   += hop.copperMm;
+            sumViaZ += hop.viaZMm;
+            if( !hop.routed )
+                allRouted = false;
+
+            if( aGroup.bridge_passive )
+            {
+                const VECTOR2I bodyD = exitPad->GetPosition() - entryPad->GetPosition();
+                sumBody += pcbIUScale.IUTomm(
+                        std::hypot( static_cast<double>( bodyD.x ), static_cast<double>( bodyD.y ) ) );
+            }
+            curPad = exitPad;
+        }
+
+        const TuningHop3Way lastHop = MeasureHopBetweenPads3Way(
+                aBoard, aLayerZMm, curPad->GetNetCode(), curPad, dstPad, aGroup.include_via_z );
+        const std::string lastNet = WxToUtf8Tuning( curPad->GetNetname() );
+        res.hopCopperMm[lastNet] += lastHop.copperMm;
+        res.hopViaZMm[lastNet]   += lastHop.viaZMm;
+        sumCu   += lastHop.copperMm;
+        sumViaZ += lastHop.viaZMm;
+        if( !lastHop.routed )
+            allRouted = false;
+
+        if( allRouted && ( sumCu + sumViaZ + sumBody ) > 1e-6 )
+        {
+            res.passiveBodyMm = sumBody;
+            res.totalMm       = sumCu + sumViaZ + sumBody;
+            res.routed        = true;
+            return res;
+        }
+    }
+
+    // Fallback when pads are partially unrouted or net-only member spec: sum per-net copper + via Z + passive bodies
+    double total = 0.0;
+    for( const std::string& netUtf8 : aMember.net_chain )
+    {
+        NETINFO_ITEM* ni = aBoard->FindNet( wxString::FromUTF8( netUtf8 ) );
+        if( !ni || ni->GetNetCode() <= 0 )
+            continue;
+        double cuMm   = 0.0;
+        double viaZMm = 0.0;
+        MeasureNetCopperAndViaZRawMm( aBoard, aLayerZMm, ni->GetNetCode(), cuMm, viaZMm );
+        const double effViaZ = aGroup.include_via_z ? viaZMm : 0.0;
+        res.hopCopperMm[netUtf8] += cuMm;
+        res.hopViaZMm[netUtf8]   += effViaZ;
+        total += cuMm + effViaZ;
+    }
+    if( aGroup.bridge_passive )
+    {
+        for( const std::string& passRefUtf8 : aMember.series_passives )
+        {
+            const wxString passRef = wxString::FromUTF8( passRefUtf8 );
+            for( const FOOTPRINT* fp : aBoard->Footprints() )
+            {
+                if( fp && fp->GetReferenceAsString().IsSameAs( passRef, false ) && fp->Pads().size() == 2 )
+                {
+                    const VECTOR2I bodyD = fp->Pads()[1]->GetPosition() - fp->Pads()[0]->GetPosition();
+                    const double bodyMm  = pcbIUScale.IUTomm(
+                            std::hypot( static_cast<double>( bodyD.x ), static_cast<double>( bodyD.y ) ) );
+                    res.passiveBodyMm += bodyMm;
+                    total += bodyMm;
+                    break;
+                }
+            }
+        }
+    }
+    res.totalMm = total;
+    res.routed  = ( total > 1e-6 );
+    return res;
+}
+
+struct LiveTuning3WayAdjustment
+{
+    bool   hasXSignalGroup   = false;
+    double refTotalMm        = 0.0;
+    double toleranceMm       = 0.50;
+    double extraOverPlacerMm = 0.0; // Added to placer->TuningLengthResult() so HUD == Setup Table == DRC!
+};
+
+static LiveTuning3WayAdjustment ResolveLive3WayAdjustmentForNet(
+        BOARD* aBoard, const std::map<PCB_LAYER_ID, double>& aLayerZMm,
+        const std::vector<lixteen::pcb::XSignalGroupSpec>& aGroups,
+        const NETINFO_ITEM* aNet )
+{
+    LiveTuning3WayAdjustment adj;
+    if( !aBoard || !aNet || aNet->GetNetCode() <= 0 )
+        return adj;
+
+    const std::string netUtf8             = WxToUtf8Tuning( aNet->GetNetname() );
+    const bool        placerCountsViaZ    = aBoard->GetDesignSettings().m_UseHeightForLengthCalcs;
+
+    for( const auto& g : aGroups )
+    {
+        int matchedIdx = -1;
+        for( size_t mi = 0; mi < g.members.size(); ++mi )
+        {
+            for( const std::string& n : g.members[mi].net_chain )
+            {
+                if( n == netUtf8 )
+                {
+                    matchedIdx = static_cast<int>( mi );
+                    break;
+                }
+            }
+            if( matchedIdx >= 0 )
+                break;
+        }
+        if( matchedIdx < 0 )
+            continue;
+
+        std::vector<XSignalMember3WayBreakdown> measured( g.members.size() );
+        for( size_t mi = 0; mi < g.members.size(); ++mi )
+            measured[mi] = MeasureXSignalMember3Way( aBoard, aLayerZMm, g, g.members[mi] );
+
+        int refIdx = g.ref_index;
+        if( refIdx < 0 || static_cast<size_t>( refIdx ) >= g.members.size() )
+        {
+            double maxLen = -1.0;
+            for( size_t mi = 0; mi < g.members.size(); ++mi )
+            {
+                if( measured[mi].routed && measured[mi].totalMm > maxLen )
+                {
+                    maxLen = measured[mi].totalMm;
+                    refIdx = static_cast<int>( mi );
+                }
+            }
+            if( refIdx < 0 && !g.members.empty() )
+                refIdx = 0;
+        }
+
+        const double refTotalMm = ( refIdx >= 0 && static_cast<size_t>( refIdx ) < measured.size() )
+                                  ? measured[static_cast<size_t>( refIdx )].totalMm
+                                  : 0.0;
+        const auto&  myBreak    = measured[static_cast<size_t>( matchedIdx )];
+
+        // Compute what PNS::MEANDER_PLACER natively measures on `netUtf8` before meandering,
+        // so `placerLive + extraOverPlacerMm` equals the exact 3-way xSignal member total!
+        double rawNetCuMm   = 0.0;
+        double rawNetViaZMm = 0.0;
+        MeasureNetCopperAndViaZRawMm( aBoard, aLayerZMm, aNet->GetNetCode(), rawNetCuMm, rawNetViaZMm );
+        const double hopCuIt = ( myBreak.hopCopperMm.count( netUtf8 ) > 0 )
+                               ? myBreak.hopCopperMm.at( netUtf8 )
+                               : rawNetCuMm;
+        const double placerBaseMm = ( rawNetCuMm > 1e-6 ? rawNetCuMm : hopCuIt )
+                                  + ( placerCountsViaZ ? rawNetViaZMm : 0.0 );
+
+        adj.hasXSignalGroup   = ( refTotalMm > 0.01 );
+        adj.refTotalMm        = refTotalMm;
+        adj.toleranceMm       = std::max( 0.01, g.tolerance_mm );
+        adj.extraOverPlacerMm = myBreak.totalMm - placerBaseMm;
+        return adj;
+    }
+
+    // Even without an explicit xSignal group, include Via-Z barrel (when placer didn't) + series 2-pin passive body!
+    double startViaZMm         = 0.0;
+    double passiveAndChainedMm = 0.0;
+    (void)MeasureStandaloneNet3WayMm( aBoard, aLayerZMm, aNet->GetNetCode(),
+                                      &startViaZMm, &passiveAndChainedMm );
+    adj.extraOverPlacerMm = ( placerCountsViaZ ? 0.0 : startViaZMm ) + passiveAndChainedMm;
+    return adj;
+}
+
+} // namespace
+
+
 std::vector<EDA_ITEM*> PCB_TUNING_PATTERN::GetPreviewItems( GENERATOR_TOOL* aTool,
                                                             PCB_BASE_EDIT_FRAME* aFrame,
                                                             bool aStatusItemsOnly )
@@ -2114,13 +2829,17 @@ std::vector<EDA_ITEM*> PCB_TUNING_PATTERN::GetPreviewItems( GENERATOR_TOOL* aToo
 
         statusItem->SetPosition( aFrame->GetToolManager()->GetMousePosition() );
 
-        // M9.2 Populate real stackup mil / ps + intra-pair skew floating HUD data
+        // M9.2 + P0-6 Populate real 3-way (Track + Via Z + Series Passive Body) stackup mil / ps + intra-pair skew floating HUD data
         if( BOARD* brd = aFrame->GetBoard() )
         {
             const lixteen::pcb::StackupSnapshot snap = PANEL_SETUP_BOARD_STACKUP::BuildSnapshotFromBoard( brd );
+            const std::map<PCB_LAYER_ID, double> layerZMm = BuildBoardLayerZMapMm( brd );
+            std::vector<lixteen::pcb::XSignalGroupSpec> liveXSignalGroups;
+            LoadBoardXSignalGroupsWithFallback( brd, aFrame, liveXSignalGroups );
+
             const PCB_LAYER_ID pcbLayer = aTool->Router()->GetInterface()->GetBoardLayerFromPNSLayer( placer->CurrentLayer() );
             const wxString layerWx = brd->GetLayerName( pcbLayer );
-            const std::string layerUtf8 = layerWx.ToUTF8().data() ? std::string( layerWx.ToUTF8().data() ) : std::string( "F.Cu" );
+            const std::string layerUtf8 = WxToUtf8Tuning( layerWx ).empty() ? std::string( "F.Cu" ) : WxToUtf8Tuning( layerWx );
             const int cuIdx = lixteen::pcb::ResolveCopperLayerIndexByName( snap, layerUtf8 );
 
             lixteen::pcb::ImpedanceGeometryParams gp;
@@ -2140,14 +2859,16 @@ std::vector<EDA_ITEM*> PCB_TUNING_PATTERN::GetPreviewItems( GENERATOR_TOOL* aToo
                                                         : lixteen::cad::TuningHudMode::SingleLength );
 
             const auto nets = placer->CurrentNets();
+            NETINFO_ITEM* primaryNetItem = nullptr;
             if( !nets.empty() )
             {
-                if( NETINFO_ITEM* n0 = static_cast<NETINFO_ITEM*>( nets[0] ) )
-                    hudIn.net_label = std::string( n0->GetShortNetname().ToUTF8().data() );
+                primaryNetItem = static_cast<NETINFO_ITEM*>( nets[0] );
+                if( primaryNetItem )
+                    hudIn.net_label = WxToUtf8Tuning( primaryNetItem->GetShortNetname() );
                 if( nets.size() >= 2 )
                 {
                     if( NETINFO_ITEM* n1 = static_cast<NETINFO_ITEM*>( nets[1] ) )
-                        hudIn.net_label += " / " + std::string( n1->GetShortNetname().ToUTF8().data() );
+                        hudIn.net_label += " / " + WxToUtf8Tuning( n1->GetShortNetname() );
                 }
             }
 
@@ -2164,17 +2885,45 @@ std::vector<EDA_ITEM*> PCB_TUNING_PATTERN::GetPreviewItems( GENERATOR_TOOL* aToo
             }
             else
             {
-                hudIn.current_len_mm = pcbIUScale.IUTomm( placer->TuningLengthResult() );
-                if( m_settings.m_targetLength.Opt() != PNS::MEANDER_SETTINGS::LENGTH_UNCONSTRAINED )
+                const LiveTuning3WayAdjustment adj3Way =
+                        ( !m_settings.m_overrideCustomRules && primaryNetItem )
+                        ? ResolveLive3WayAdjustmentForNet( brd, layerZMm, liveXSignalGroups, primaryNetItem )
+                        : LiveTuning3WayAdjustment{};
+
+                hudIn.current_len_mm = std::max(
+                        0.0, pcbIUScale.IUTomm( placer->TuningLengthResult() ) + adj3Way.extraOverPlacerMm );
+
+                if( adj3Way.hasXSignalGroup && !m_settings.m_isTimeDomain )
                 {
                     hudIn.has_target_range = true;
-                    hudIn.target_min_mm    = pcbIUScale.IUTomm( m_settings.m_targetLength.Min() );
-                    hudIn.target_max_mm    = pcbIUScale.IUTomm( m_settings.m_targetLength.Max() );
+                    hudIn.target_min_mm    = std::max( 0.0, adj3Way.refTotalMm - adj3Way.toleranceMm );
+                    hudIn.target_max_mm    = adj3Way.refTotalMm + adj3Way.toleranceMm;
+                    statusItem->SetMinMax( static_cast<double>( pcbIUScale.mmToIU( hudIn.target_min_mm ) ),
+                                           static_cast<double>( pcbIUScale.mmToIU( hudIn.target_max_mm ) ) );
+                    statusItem->SetCurrent( static_cast<double>( pcbIUScale.mmToIU( hudIn.current_len_mm ) ),
+                                            _( "current length" ) );
                 }
+                else
+                {
+                    if( m_settings.m_targetLength.Opt() != PNS::MEANDER_SETTINGS::LENGTH_UNCONSTRAINED )
+                    {
+                        hudIn.has_target_range = true;
+                        hudIn.target_min_mm    = pcbIUScale.IUTomm( m_settings.m_targetLength.Min() )
+                                               + adj3Way.extraOverPlacerMm;
+                        hudIn.target_max_mm    = pcbIUScale.IUTomm( m_settings.m_targetLength.Max() )
+                                               + adj3Way.extraOverPlacerMm;
+                    }
+                    if( !m_settings.m_isTimeDomain && std::abs( adj3Way.extraOverPlacerMm ) > 1e-6 )
+                    {
+                        statusItem->SetCurrent( static_cast<double>( pcbIUScale.mmToIU( hudIn.current_len_mm ) ),
+                                                _( "current length" ) );
+                    }
+                }
+
                 if( auto* dpPlacer = dynamic_cast<PNS::DP_MEANDER_PLACER*>( placer ) )
                 {
-                    // Measure full-board net lengths for P & N so intra-pair skew reflects all layers,
-                    // not only the single coupled segment being meandered.
+                    // Measure full-board 3-way net lengths (Track + Via Z + Series Passive Body) for P & N
+                    // so intra-pair skew reflects all layers, vias, and AC-coupling series passives.
                     const auto dpNets = dpPlacer->CurrentNets();
                     if( dpNets.size() >= 2 && brd )
                     {
@@ -2182,16 +2931,10 @@ std::vector<EDA_ITEM*> PCB_TUNING_PATTERN::GetPreviewItems( GENERATOR_TOOL* aToo
                         auto* niN = static_cast<NETINFO_ITEM*>( dpNets[1] );
                         if( niP && niN )
                         {
-                            double lenP = 0.0, lenN = 0.0;
-                            const int cP = niP->GetNetCode(), cN = niN->GetNetCode();
-                            for( const PCB_TRACK* tr : brd->Tracks() )
-                            {
-                                if( !tr || tr->Type() == PCB_VIA_T ) continue;
-                                if( tr->GetNetCode() == cP )      lenP += pcbIUScale.IUTomm( tr->GetLength() );
-                                else if( tr->GetNetCode() == cN ) lenN += pcbIUScale.IUTomm( tr->GetLength() );
-                            }
-                            hudIn.has_skew = true;
-                            hudIn.skew_mm  = lenP - lenN;
+                            const double lenP = MeasureStandaloneNet3WayMm( brd, layerZMm, niP->GetNetCode() );
+                            const double lenN = MeasureStandaloneNet3WayMm( brd, layerZMm, niN->GetNetCode() );
+                            hudIn.has_skew    = true;
+                            hudIn.skew_mm     = lenP - lenN;
                         }
                     }
                     else
@@ -2458,29 +3201,18 @@ int DRAWING_TOOL::PlaceTuningPattern( const TOOL_EVENT& aEvent )
     m_preview.Clear();
     m_view->Add( &m_preview );
 
-    // Load Lixteen xSignals / Match Groups sidecar once per tuning session so 7/8/9 auto-resolve
-    // group targets & reference nets without forcing manual Ctrl+L entry!
+    // Load Lixteen xSignals / Match Groups sidecar (.kicad_pcb stem with .kicad_pro legacy fallback)
+    // once per tuning session so 7/8/9 auto-resolve 3-way (Track + Via Z + Series Passive Body) targets!
     std::vector<lixteen::pcb::XSignalGroupSpec> xsignalGroups;
-    std::unordered_map<std::string, double>     boardNetLengthsMm;
+    std::map<PCB_LAYER_ID, double>              boardLayerZMm;
     auto refreshBoardNetLengths = [&]()
     {
-        boardNetLengthsMm.clear();
-        if( !board ) return;
-        for( const PCB_TRACK* tr : board->Tracks() )
-        {
-            if( !tr || tr->Type() == PCB_VIA_T ) continue;
-            const wxString wn = tr->GetNetname();
-            if( wn.IsEmpty() ) continue;
-            const wxScopedCharBuffer u = wn.ToUTF8();
-            if( u && u.length() > 0 )
-                boardNetLengthsMm[std::string( u.data(), u.length() )] += pcbIUScale.IUTomm( tr->GetLength() );
-        }
+        boardLayerZMm = BuildBoardLayerZMapMm( board );
     };
     if( board )
     {
         refreshBoardNetLengths();
-        const std::filesystem::path bp( board->GetFileName().ToStdWstring() );
-        lixteen::pcb::LoadXSignalGroupsJson( lixteen::pcb::XSignalsPathForBoardOrProject( bp ), xsignalGroups );
+        LoadBoardXSignalGroupsWithFallback( board, m_frame, xsignalGroups );
     }
 
     auto applyCommonSettings =
@@ -2497,20 +3229,22 @@ int DRAWING_TOOL::PlaceTuningPattern( const TOOL_EVENT& aEvent )
                 if( meanderSettings.m_targetSkew.IsNull() )
                     aPattern->GetSettings().m_targetSkew = origTargetSkew;
 
-                // Auto-resolve xSignals Match Group target when custom override is off and mode is length tuning.
+                // Auto-resolve 3-way xSignals Match Group target (subtracting Via-Z & Series Passive Body
+                // not natively tracked by PNS::MEANDER_PLACER so HUD Δ = 0.00 mm == Setup Table == DRC!).
                 if( mode != DIFF_PAIR_SKEW && !meanderSettings.m_overrideCustomRules &&
                     !xsignalGroups.empty() && aRefItem && aRefItem->GetNet() )
                 {
-                    const wxString wn = aRefItem->GetNetname();
-                    const wxScopedCharBuffer u = wn.ToUTF8();
-                    const std::string netUtf8 = ( u && u.length() > 0 ) ? std::string( u.data(), u.length() ) : std::string();
-                    const auto tgt = lixteen::pcb::ResolveXSignalTargetForNet( xsignalGroups, netUtf8, boardNetLengthsMm );
-                    if( tgt.found && tgt.target_opt_mm > 0.1 )
+                    const LiveTuning3WayAdjustment adj = ResolveLive3WayAdjustmentForNet(
+                            board, boardLayerZMm, xsignalGroups, aRefItem->GetNet() );
+                    if( adj.hasXSignalGroup && adj.refTotalMm > 0.1 )
                     {
+                        const double placerOptMm = std::max( 0.2, adj.refTotalMm - adj.extraOverPlacerMm );
+                        const double placerMinMm = std::max( 0.0, placerOptMm - adj.toleranceMm );
+                        const double placerMaxMm = placerOptMm + adj.toleranceMm;
                         aPattern->GetSettings().m_isTimeDomain = false;
-                        aPattern->GetSettings().m_targetLength.SetMin( pcbIUScale.mmToIU( tgt.target_min_mm ) );
-                        aPattern->GetSettings().m_targetLength.SetOpt( pcbIUScale.mmToIU( tgt.target_opt_mm ) );
-                        aPattern->GetSettings().m_targetLength.SetMax( pcbIUScale.mmToIU( tgt.target_max_mm ) );
+                        aPattern->GetSettings().m_targetLength.SetMin( pcbIUScale.mmToIU( placerMinMm ) );
+                        aPattern->GetSettings().m_targetLength.SetOpt( pcbIUScale.mmToIU( placerOptMm ) );
+                        aPattern->GetSettings().m_targetLength.SetMax( pcbIUScale.mmToIU( placerMaxMm ) );
                     }
                 }
             };
@@ -2811,19 +3545,16 @@ int DRAWING_TOOL::PlaceTuningPattern( const TOOL_EVENT& aEvent )
             if( m_pickerItem && m_pickerItem->GetNet() )
             {
                 refreshBoardNetLengths();
-                const wxString wn = m_pickerItem->GetNetname();
-                const wxScopedCharBuffer u = wn.ToUTF8();
-                const std::string key = ( u && u.length() > 0 ) ? std::string( u.data(), u.length() ) : std::string();
-                const auto it = boardNetLengthsMm.find( key );
-                if( it != boardNetLengthsMm.end() && it->second > 0.05 )
+                const wxString wn    = m_pickerItem->GetNetname();
+                const double   refMm = MeasureStandaloneNet3WayMm( board, boardLayerZMm, m_pickerItem->GetNetCode() );
+                if( refMm > 0.05 )
                 {
-                    const double refMm = it->second;
                     meanderSettings.m_isTimeDomain        = false;
                     meanderSettings.m_overrideCustomRules = true;
                     meanderSettings.SetTargetLength( pcbIUScale.mmToIU( refMm ) );
                     updateHoverStatus();
                     m_frame->ShowInfoBarMsg( wxString::Format(
-                            _( "已吸取参考网络 [%s] 长度：%.2f mm 作为当前等长目标" ), wn, refMm ) );
+                            _( "已吸取参考网络 [%s] 全链路长度：%.2f mm 作为当前等长目标" ), wn, refMm ) );
                 }
             }
         }

@@ -115,6 +115,8 @@ public:
 
     static void     SetPreferredDefaultFontName( const wxString& aFontName );
     static wxString GetPreferredDefaultFontName();
+    static void     SetPreferredPcbSilkFontName( const wxString& aFontName );
+    static wxString GetPreferredPcbSilkFontName();
     static void     SetCjkFallbackFontName( const wxString& aFontName );
     static wxString GetCjkFallbackFontName();
     static void     SetShowFootprintBadge( bool aShow );

@@ -219,8 +219,86 @@ bool IsCharConfusionMatch(std::string_view a, std::string_view b)
     return diffs == 1;
 }
 
+inline bool IsPowerControlOrSenseNetName(std::string_view net_name)
+{
+    if (net_name.empty())
+        return false;
+
+    // Strip leading hierarchy path to inspect the local net label (e.g. "/PMIC/CAM_PWR_EN" -> "CAM_PWR_EN")
+    if (const std::size_t slash = net_name.rfind('/'); slash != std::string_view::npos && slash + 1 < net_name.size())
+        net_name.remove_prefix(slash + 1);
+
+    std::string up;
+    up.reserve(net_name.size());
+    for (char c : net_name)
+        up.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+
+    // Split on common EDA net delimiters: '_', '-', '.', ' ', '~', '#'
+    std::vector<std::string> tokens;
+    std::string              cur;
+    for (char c : up)
+    {
+        if (c == '_' || c == '-' || c == '.' || c == ' ' || c == '~' || c == '#')
+        {
+            if (!cur.empty())
+            {
+                tokens.push_back(std::move(cur));
+                cur.clear();
+            }
+        }
+        else
+        {
+            cur.push_back(c);
+        }
+    }
+    if (!cur.empty())
+        tokens.push_back(std::move(cur));
+
+    static constexpr std::string_view kControlTokens[] = {
+        "EN",     "ENA",    "ENABLE", "DIS",   "DISABLE", "SHDN",  "ON",     "OFF",
+        "GOOD",   "PG",     "PGOOD",  "PWRGD", "PWRGOOD", "OK",    "POK",    "DET",
+        "DETECT", "FLT",    "FAULT",  "RST",   "NRST",    "RESET", "KEY",    "BTN",
+        "SW",     "CTRL",   "CNTL",   "SEL",   "IRQ",     "INT",   "NINT",   "STAT",
+        "STATUS", "LED",    "SENSE",  "ISENSE","VSENSE",  "SNS",   "FB",     "VFB",
+        "IFB",    "COMP",   "PWM",    "ALERT", "SDA",     "SCL",   "TX",     "RX",
+    };
+
+    if (tokens.size() >= 2)
+    {
+        for (const auto& tok : tokens)
+        {
+            for (std::string_view ctl : kControlTokens)
+            {
+                if (tok == ctl)
+                    return true;
+            }
+        }
+    }
+
+    // Also catch concatenated control suffixes without underscore (e.g. PWREN, PWRGOOD, VDDPG, VBATSENSE)
+    static constexpr std::string_view kConcatSuffixes[] = {
+        "PWREN",   "VDDEN",   "VCCEN",   "VBUSEN",  "PWRON",   "PWROFF",
+        "PWRGOOD", "PGOOD",   "PWRGD",   "PWROK",   "VDDPG",   "VCCPG",
+        "PWRDET",  "VBUSDET", "VBATDET", "PWRFLT",  "PWRFAULT","PWRRST",
+        "PWRKEY",  "PWRBTN",  "PWRSW",   "PWRCTRL", "PWRSEL",  "PWRIRQ",
+        "PWRINT",  "PWRSTAT", "PWRLED",  "SENSE",   "VFB",
+    };
+    for (std::string_view sfx : kConcatSuffixes)
+    {
+        if (up.size() >= sfx.size() &&
+            std::string_view(up).substr(up.size() - sfx.size()) == sfx)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 inline bool LooksLikePowerNetName(std::string_view net_name)
 {
+    if (IsPowerControlOrSenseNetName(net_name))
+        return false;
     return lixteen::util::IsPowerRailNetName(net_name) ||
            lixteen::util::LooksLikePowerOrGroundNetName(net_name);
 }
@@ -1400,6 +1478,125 @@ std::string HandleQueryPcbLayoutAndDfm(const DesignEvidenceSnapshot& snap, const
         });
     }
 
+    enum class FootprintBoardSide
+    {
+        Unknown = 0,
+        Top     = 1,
+        Bottom  = 2
+    };
+
+    auto resolveFootprintSide = [](const PcbFootprintEvidence& f) -> FootprintBoardSide
+    {
+        if (!f.layer_name.empty())
+        {
+            std::string low;
+            low.reserve(f.layer_name.size());
+            for (char c : f.layer_name)
+                low.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+
+            if (low == "f.cu" || low.rfind("f.", 0) == 0 || low == "top" || low.rfind("top", 0) == 0 ||
+                low.rfind("front", 0) == 0)
+            {
+                return FootprintBoardSide::Top;
+            }
+            if (low == "b.cu" || low.rfind("b.", 0) == 0 || low == "bottom" || low.rfind("bot", 0) == 0 ||
+                low.rfind("back", 0) == 0)
+            {
+                return FootprintBoardSide::Bottom;
+            }
+        }
+        // Fallback to KiCad PCB_LAYER_ID (`F_Cu == 0`, `B_Cu == 2`, legacy `B_Cu == 31`)
+        if (f.layer_id == 0)
+            return FootprintBoardSide::Top;
+        if (f.layer_id == 2 || f.layer_id == 31)
+            return FootprintBoardSide::Bottom;
+        return FootprintBoardSide::Unknown;
+    };
+
+    auto isExcludedNonCollidingFootprint = [](const PcbFootprintEvidence& f) -> bool
+    {
+        auto startsWithAlphaPrefix = [](std::string_view ref, std::string_view pfx) -> bool
+        {
+            if (ref.size() < pfx.size())
+                return false;
+            for (std::size_t k = 0; k < pfx.size(); ++k)
+            {
+                if (std::toupper(static_cast<unsigned char>(ref[k])) !=
+                    std::toupper(static_cast<unsigned char>(pfx[k])))
+                {
+                    return false;
+                }
+            }
+            return ref.size() == pfx.size() ||
+                   std::isdigit(static_cast<unsigned char>(ref[pfx.size()])) ||
+                   ref[pfx.size()] == '_' || ref[pfx.size()] == '*';
+        };
+
+        if (startsWithAlphaPrefix(f.ref_des, "TP") || startsWithAlphaPrefix(f.ref_des, "FID") ||
+            startsWithAlphaPrefix(f.ref_des, "JP") || startsWithAlphaPrefix(f.ref_des, "SJ") ||
+            startsWithAlphaPrefix(f.ref_des, "NT") || startsWithAlphaPrefix(f.ref_des, "LOGO") ||
+            startsWithAlphaPrefix(f.ref_des, "G"))
+        {
+            return true;
+        }
+        if (ContainsAsciiICase(f.fpid, "testpoint") || ContainsAsciiICase(f.fpid, "test_point") ||
+            ContainsAsciiICase(f.fpid, "fiducial") || ContainsAsciiICase(f.fpid, "solderjumper") ||
+            ContainsAsciiICase(f.fpid, "solder_jumper") || ContainsAsciiICase(f.fpid, "nettie") ||
+            ContainsAsciiICase(f.fpid, "net-tie") || ContainsAsciiICase(f.fpid, "net_tie") ||
+            ContainsAsciiICase(f.fpid, "logo") || ContainsAsciiICase(f.fpid, "graphic") ||
+            ContainsAsciiICase(f.fpid, "mousebite") ||
+            ContainsAsciiICase(f.value, "fiducial") || ContainsAsciiICase(f.value, "testpoint") ||
+            ContainsAsciiICase(f.value, "logo"))
+        {
+            return true;
+        }
+        return false;
+    };
+
+    struct FootprintCheckBox
+    {
+        double min_x         = 0.0;
+        double min_y         = 0.0;
+        double max_x         = 0.0;
+        double max_y         = 0.0;
+        bool   has_pad_crtyd = false;
+    };
+
+    auto computeFootprintCheckBox = [](const PcbFootprintEvidence& f) -> FootprintCheckBox
+    {
+        const double halfW = 0.5 * f.bbox_width_mm;
+        const double halfH = 0.5 * f.bbox_height_mm;
+        FootprintCheckBox box{f.x_mm - halfW, f.y_mm - halfH, f.x_mm + halfW, f.y_mm + halfH, false};
+
+        // When pad coordinates/sizes are available, build a Courtyard-style copper envelope (IPC +0.15 mm)
+        // clamped inside the outer bbox so wide silkscreen Ref/Value labels don't trigger false collisions!
+        if (!f.pads.empty())
+        {
+            double pMinX = 1e9, pMinY = 1e9, pMaxX = -1e9, pMaxY = -1e9;
+            int    validPads = 0;
+            for (const auto& pd : f.pads)
+            {
+                const double sx = (pd.size_x_mm > 0.02) ? (0.5 * pd.size_x_mm) : 0.20;
+                const double sy = (pd.size_y_mm > 0.02) ? (0.5 * pd.size_y_mm) : 0.20;
+                pMinX = (std::min)(pMinX, pd.x_mm - sx);
+                pMaxX = (std::max)(pMaxX, pd.x_mm + sx);
+                pMinY = (std::min)(pMinY, pd.y_mm - sy);
+                pMaxY = (std::max)(pMaxY, pd.y_mm + sy);
+                ++validPads;
+            }
+            if (validPads > 0 && pMaxX >= pMinX && pMaxY >= pMinY)
+            {
+                constexpr double kCrtydMarginMm = 0.15;
+                box.min_x         = (std::max)(box.min_x, pMinX - kCrtydMarginMm);
+                box.max_x         = (std::min)(box.max_x, pMaxX + kCrtydMarginMm);
+                box.min_y         = (std::max)(box.min_y, pMinY - kCrtydMarginMm);
+                box.max_y         = (std::min)(box.max_y, pMaxY + kCrtydMarginMm);
+                box.has_pad_crtyd = (box.max_x > box.min_x && box.max_y > box.min_y);
+            }
+        }
+        return box;
+    };
+
     const bool has_board_box = (snap.board_width_mm > 0.5 && snap.board_height_mm > 0.5);
     for (std::size_t i = 0; i < snap.pcb_footprints.size(); ++i)
     {
@@ -1408,15 +1605,20 @@ std::string HandleQueryPcbLayoutAndDfm(const DesignEvidenceSnapshot& snap, const
         {
             continue;
         }
-        const double half_wi = 0.5 * fp.bbox_width_mm;
-        const double half_hi = 0.5 * fp.bbox_height_mm;
+        const FootprintCheckBox box_i   = computeFootprintCheckBox(fp);
+        const double            half_wi = 0.5 * fp.bbox_width_mm;
+        const double            half_hi = 0.5 * fp.bbox_height_mm;
         if (has_board_box)
         {
             constexpr double kOobTolMm = 0.35;
-            if ((fp.x_mm - half_wi) < (snap.board_min_x_mm - kOobTolMm) ||
-                (fp.x_mm + half_wi) > (snap.board_max_x_mm + kOobTolMm) ||
-                (fp.y_mm - half_hi) < (snap.board_min_y_mm - kOobTolMm) ||
-                (fp.y_mm + half_hi) > (snap.board_max_y_mm + kOobTolMm))
+            const double chkMinX = box_i.has_pad_crtyd ? box_i.min_x : (fp.x_mm - half_wi);
+            const double chkMaxX = box_i.has_pad_crtyd ? box_i.max_x : (fp.x_mm + half_wi);
+            const double chkMinY = box_i.has_pad_crtyd ? box_i.min_y : (fp.y_mm - half_hi);
+            const double chkMaxY = box_i.has_pad_crtyd ? box_i.max_y : (fp.y_mm + half_hi);
+            if (chkMinX < (snap.board_min_x_mm - kOobTolMm) ||
+                chkMaxX > (snap.board_max_x_mm + kOobTolMm) ||
+                chkMinY < (snap.board_min_y_mm - kOobTolMm) ||
+                chkMaxY > (snap.board_max_y_mm + kOobTolMm))
             {
                 footprint_overlaps_oob.push_back({
                     {"kind", "out_of_board_bounds"},
@@ -1430,6 +1632,14 @@ std::string HandleQueryPcbLayoutAndDfm(const DesignEvidenceSnapshot& snap, const
                 });
             }
         }
+
+        if (isExcludedNonCollidingFootprint(fp))
+            continue;
+
+        const FootprintBoardSide side_i = resolveFootprintSide(fp);
+        if (side_i == FootprintBoardSide::Unknown)
+            continue;
+
         for (std::size_t j = i + 1; j < snap.pcb_footprints.size(); ++j)
         {
             const auto& fq = snap.pcb_footprints[j];
@@ -1437,21 +1647,45 @@ std::string HandleQueryPcbLayoutAndDfm(const DesignEvidenceSnapshot& snap, const
             {
                 continue;
             }
-            if (!fp.layer_name.empty() && !fq.layer_name.empty() && fp.layer_name != fq.layer_name)
+            if (isExcludedNonCollidingFootprint(fq))
+                continue;
+
+            // Strict same-side board filter: NEVER report overlap between opposite sides (`F.Cu` vs `B.Cu`)!
+            const FootprintBoardSide side_j = resolveFootprintSide(fq);
+            if (side_j == FootprintBoardSide::Unknown || side_i != side_j)
             {
                 continue;
             }
+
+            const FootprintCheckBox box_j = computeFootprintCheckBox(fq);
+            const bool              bothCrtyd = (box_i.has_pad_crtyd && box_j.has_pad_crtyd);
+            const double minXi = bothCrtyd ? box_i.min_x : (fp.x_mm - half_wi);
+            const double maxXi = bothCrtyd ? box_i.max_x : (fp.x_mm + half_wi);
+            const double minYi = bothCrtyd ? box_i.min_y : (fp.y_mm - half_hi);
+            const double maxYi = bothCrtyd ? box_i.max_y : (fp.y_mm + half_hi);
+
             const double half_wj = 0.5 * fq.bbox_width_mm;
             const double half_hj = 0.5 * fq.bbox_height_mm;
-            const double ox      = (std::min)(fp.x_mm + half_wi, fq.x_mm + half_wj) - (std::max)(fp.x_mm - half_wi, fq.x_mm - half_wj);
-            const double oy      = (std::min)(fp.y_mm + half_hi, fq.y_mm + half_hj) - (std::max)(fp.y_mm - half_hi, fq.y_mm - half_hj);
-            if (ox > 0.35 && oy > 0.35)
+            const double minXj   = bothCrtyd ? box_j.min_x : (fq.x_mm - half_wj);
+            const double maxXj   = bothCrtyd ? box_j.max_x : (fq.x_mm + half_wj);
+            const double minYj   = bothCrtyd ? box_j.min_y : (fq.y_mm - half_hj);
+            const double maxYj   = bothCrtyd ? box_j.max_y : (fq.y_mm + half_hj);
+
+            const double ox = (std::min)(maxXi, maxXj) - (std::max)(minXi, minXj);
+            const double oy = (std::min)(maxYi, maxYj) - (std::max)(minYi, minYj);
+            const double minTol = bothCrtyd ? 0.10 : 0.35;
+            if (ox > minTol && oy > minTol)
             {
+                const std::string resolvedLayer =
+                    !fp.layer_name.empty() ? fp.layer_name
+                                           : (side_i == FootprintBoardSide::Top ? "F.Cu" : "B.Cu");
                 footprint_overlaps_oob.push_back({
-                    {"kind", "footprint_bbox_overlap"},
+                    {"kind", bothCrtyd ? "footprint_courtyard_overlap" : "footprint_bbox_overlap"},
+                    {"check_basis", bothCrtyd ? "courtyard_pad_envelope" : "heuristic_bbox"},
+                    {"confidence", bothCrtyd ? "high" : "low"},
                     {"ref_a", fp.ref_des},
                     {"ref_b", fq.ref_des},
-                    {"layer", fp.layer_name},
+                    {"layer", resolvedLayer},
                     {"overlap_x_mm", Round3(ox)},
                     {"overlap_y_mm", Round3(oy)},
                     {"footprint_uuid", fp.uuid},

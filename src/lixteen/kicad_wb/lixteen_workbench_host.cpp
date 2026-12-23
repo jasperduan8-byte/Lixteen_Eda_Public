@@ -7,6 +7,7 @@
 #include "kicad_wb/lixteen_quick_grid_dialog.h"
 #include "kicad_wb/lixteen_settings_center_dialog.h"
 #include "kicad_wb/lixteen_webview_shared.h"
+#include "lixteen/workbench/crash_diagnostics.h"
 #include <lixteen_load_status_bridge.h>
 #include <lixteen_vector_icons.h>
 #include <dialog_shim.h>
@@ -575,8 +576,53 @@ LIXTEEN_WORKBENCH_HOST::LIXTEEN_WORKBENCH_HOST(KICAD_MANAGER_FRAME* aManagerFram
         m_notebook(aNotebook)
 {
     g_activeHostForLibraryBridge = this;
+    {
+        const int dpiPercent =
+            m_managerFrame ? wxRound(m_managerFrame->GetDPIScaleFactor() * 100.0) : 100;
+        lixteen::workbench::CrashDiagnosticsConfig diagCfg;
+        diagCfg.app_version      = std::string(lixteen::kVersion);
+        diagCfg.dpi_percent      = dpiPercent > 0 ? dpiPercent : 100;
+        diagCfg.max_ring_entries = 64;
+        lixteen::workbench::InitializeCrashDiagnostics(diagCfg);
+        lixteen::workbench::RecordDiagnosticBreadcrumb("lifecycle", "workbench_host_initialized");
+    }
     lixteen::wb::BindDefaultDynamicCommandSlots();
     registerBuiltinWorkbenchCommands();
+    {
+        lixteen::contracts::CommandSpec diagCmd;
+        diagCmd.id          = "workbench.export_diagnostics";
+        diagCmd.label       = "导出运行诊断包...";
+        diagCmd.tooltip     = "导出已脱敏的本地运行环境摘要、最近操作轨迹与崩溃转储目录";
+        diagCmd.menu_group  = "Help";
+        diagCmd.doc_mask    = lixteen::contracts::kDocAll;
+        diagCmd.execute     = [this](const lixteen::contracts::CommandExecutionContext&) -> bool
+        {
+            lixteen::workbench::RecordDiagnosticBreadcrumb(
+                "command", "workbench.export_diagnostics");
+            const std::filesystem::path diagDir =
+                lixteen::workbench::GetCrashDiagnosticsDirectory();
+            const std::filesystem::path summaryPath =
+                lixteen::workbench::ExportDiagnosticReportSummary(diagDir);
+            if (!isAutoTestModeActive() && !summaryPath.parent_path().empty())
+            {
+                (void)wxLaunchDefaultApplication(PathToWx(summaryPath.parent_path()));
+            }
+            std::string msg =
+                "已生成并导出本地脱敏运行诊断摘要（已自动剔除 API Key、Bearer Token 等敏感凭据）：\n\n" +
+                PathToUtf8(summaryPath) +
+                "\n\n如需反馈崩溃或异常问题，可将该目录中的 lixteen_diagnostics_summary.json 及最新 .dmp 文件一并附上。";
+            lixteen::wb::ShowSequoiaNotice(
+                m_managerFrame, "运行诊断包已导出", msg, lixteen::wb::SequoiaDialogIcon::Info);
+            return true;
+        };
+        m_builtinCommandRegs.push_back(CommandRegistry().RegisterScoped(std::move(diagCmd)));
+    }
+    m_crashDiagCmdSub = m_eventBus.Subscribe<lixteen::contracts::CommandExecutedEvent>(
+        [](const lixteen::contracts::CommandExecutedEvent& aEvt)
+        {
+            lixteen::workbench::RecordDiagnosticBreadcrumb(
+                "command", aEvt.command_id + (aEvt.succeeded ? " [ok]" : " [fail]"));
+        });
     m_globalKeyFilter = std::make_unique<WorkbenchGlobalKeyFilter>(this);
     wxEvtHandler::AddFilter(m_globalKeyFilter.get());
     const auto reviewPromptRoot =
@@ -2995,6 +3041,22 @@ bool LIXTEEN_WORKBENCH_HOST::openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusT
             {
                 desiredView = active->last_active_sch_file;
             }
+            else
+            {
+                const wxString rootSch = m_managerFrame->SchFileName();
+                if (!rootSch.IsEmpty())
+                {
+                    desiredView = std::filesystem::path(rootSch.wc_str());
+                }
+            }
+        }
+        else if (aFrameType == FRAME_PCB_EDITOR)
+        {
+            const wxString rootPcb = m_managerFrame->PcbFileName();
+            if (!rootPcb.IsEmpty())
+            {
+                desiredView = std::filesystem::path(rootPcb.wc_str());
+            }
         }
         if (TryRestoreHotProjectDocument(aFrameType, activeProjPath, desiredView, aFocusTab))
         {
@@ -3203,6 +3265,7 @@ bool LIXTEEN_WORKBENCH_HOST::RunActiveEditorAction(const std::string& aActionNam
         return false;
     }
 
+    lixteen::workbench::RecordDiagnosticBreadcrumb("editor_action", aActionName);
     const bool ran = DispatchToolbarActionWithoutCursorPrime(player->GetToolManager(), aActionName);
     SyncAllPlayerTitles();
 
@@ -3258,6 +3321,7 @@ bool LIXTEEN_WORKBENCH_HOST::RunEditorAction(FRAME_T aTargetFrame,
         return RunActiveEditorAction(aActionName);
     }
 
+    lixteen::workbench::RecordDiagnosticBreadcrumb("editor_action", aActionName);
     const bool ran = DispatchToolbarActionWithoutCursorPrime(target->GetToolManager(), aActionName);
     SyncAllPlayerTitles();
 

@@ -77,6 +77,16 @@ struct BOARD_STACKUP_ROW_UI_ITEM
     wxControl*      m_LossTgCtrl;       // control shown in column 9
 
     COLOR4D         m_UserColor;        // User-specified color (if any)
+    int             m_ColorSelectionIdx = 0;
+    wxRect          m_RowRect;
+    wxRect          m_TypeCellRect;
+    wxRect          m_MatTextRect;
+    wxRect          m_MatBtnRect;
+    wxRect          m_ThickCellRect;
+    wxRect          m_LockCellRect;
+    wxRect          m_ColorCellRect;
+    wxRect          m_EpsCellRect;
+    wxRect          m_LossCellRect;
 
     BOARD_STACKUP_ROW_UI_ITEM( BOARD_STACKUP_ITEM* aItem, int aSubItem, int aRow ) :
         m_Item( aItem ),
@@ -249,6 +259,29 @@ private:
      */
     void disconnectEvents();
 
+    enum class VirtualEditCol
+    {
+        None = 0,
+        Material,
+        Thickness,
+        EpsilonR,
+        LossTangent
+    };
+
+    void     recomputeVirtualGridLayout();
+    void     onGridPaint( wxPaintEvent& aEvt );
+    void     onGridLeftDown( wxMouseEvent& aEvt );
+    void     onGridMotion( wxMouseEvent& aEvt );
+    void     onGridLeave( wxMouseEvent& aEvt );
+    void     beginInlineEdit( int aRow, VirtualEditCol aCol );
+    bool     commitInlineEditor( bool aApply = true );
+    void     openMaterialPickerForRow( int aRow );
+    void     openColorMenuForRow( int aRow, const wxPoint& aClientPos );
+    void     openDielectricTypeMenuForRow( int aRow, const wxPoint& aClientPos );
+    wxString formatRowLayerName( const BOARD_STACKUP_ROW_UI_ITEM& aRow ) const;
+    wxString formatRowTypeLabel( const BOARD_STACKUP_ROW_UI_ITEM& aRow ) const;
+    wxString formatRowColorLabel( int aRow ) const;
+
 private:
     BOARD_STACKUP       m_stackup;
     PANEL_SETUP_LAYERS* m_panelLayers;      // The associated PANEL_SETUP_LAYERS, to know enabled
@@ -279,6 +312,12 @@ private:
 
     std::vector<wxControl*> m_controlItemsList;     // List of ctrls (wxChoice, wxTextCtrl, etc.)
                                                     //   with added event handlers
+    wxTextCtrl*             m_inlineEditor     = nullptr;
+    int                     m_editRow          = -1;
+    VirtualEditCol          m_editCol          = VirtualEditCol::None;
+    bool                    m_committingInline = false;
+    int                     m_hoverGridRow     = -1;
+    int                     m_hoverGridZone    = 0;
 
     void buildJlcpcbGuidedCard();
     void refreshJlcpcbDropdownsForSelection( bool aSelectDefaultForLayers );

@@ -257,28 +257,45 @@ std::string FormatCoordMm(double mm)
 
 std::string NormalizePinElectricalType(std::string_view raw)
 {
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.front()))) raw.remove_prefix(1);
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.back()))) raw.remove_suffix(1);
     const std::string low = ToLowerAscii(raw);
-    if (low == "input" || low == "in") return "input";
-    if (low == "output" || low == "out") return "output";
-    if (low == "bidirectional" || low == "bidir" || low == "io") return "bidirectional";
-    if (low == "tri_state" || low == "tristate") return "tri_state";
-    if (low == "passive") return "passive";
-    if (low == "free") return "free";
-    if (low == "unspecified") return "unspecified";
-    if (low == "power_in" || low == "power" || low == "pwr_in" || low == "gnd") return "power_in";
-    if (low == "power_out" || low == "pwr_out" || low == "vout") return "power_out";
-    if (low == "open_collector" || low == "oc") return "open_collector";
-    if (low == "open_emitter" || low == "oe") return "open_emitter";
-    if (low == "no_connect" || low == "nc") return "no_connect";
+    if (low == "input" || low == "in" || low == "i") return "input";
+    if (low == "output" || low == "out" || low == "o") return "output";
+    if (low == "bidirectional" || low == "bidir" || low == "bi" || low == "io" || low == "i/o" || low == "inout")
+        return "bidirectional";
+    if (low == "tri_state" || low == "tri-state" || low == "tristate" || low == "tri" || low == "3state")
+        return "tri_state";
+    if (low == "passive" || low == "pas") return "passive";
+    if (low == "free" || low == "nic") return "free";
+    if (low == "unspecified" || low == "unspec") return "unspecified";
+    if (low == "power_in" || low == "power-in" || low == "power_input" || low == "power" ||
+        low == "pwr_in" || low == "pwr" || low == "gnd" || low == "vcc" || low == "vdd" || low == "vss")
+        return "power_in";
+    if (low == "power_out" || low == "power-out" || low == "power_output" || low == "pwr_out" ||
+        low == "pwro" || low == "vout")
+        return "power_out";
+    if (low == "open_collector" || low == "open-collector" || low == "oc" ||
+        low == "open_drain" || low == "open-drain" || low == "od")
+        return "open_collector";
+    if (low == "open_emitter" || low == "open-emitter" || low == "oe" ||
+        low == "open_source" || low == "open-source")
+        return "open_emitter";
+    if (low == "no_connect" || low == "no-connect" || low == "noconnect" || low == "nc" ||
+        low == "unconnected" || low == "not_connected")
+        return "no_connect";
     return "passive";
 }
 
 std::string NormalizePinSide(std::string_view raw)
 {
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.front()))) raw.remove_prefix(1);
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.back()))) raw.remove_suffix(1);
     const std::string low = ToLowerAscii(raw);
     if (low == "right" || low == "r" || low == "east") return "right";
-    if (low == "top" || low == "t" || low == "up" || low == "north") return "top";
-    if (low == "bottom" || low == "b" || low == "down" || low == "south") return "bottom";
+    if (low == "top" || low == "t" || low == "up" || low == "u" || low == "north") return "top";
+    if (low == "bottom" || low == "bot" || low == "b" || low == "down" || low == "d" || low == "south")
+        return "bottom";
     return "left";
 }
 
@@ -2275,56 +2292,58 @@ std::string SynthesizeKiCadSymbolEntry(
             return slots;
         };
 
+        bool unit1HasTopPins = false;
         for (int u = 1; u <= maxUnit; ++u)
         {
-            std::vector<SynthPinSpec> left_pins, right_pins, top_fold, bottom_fold;
+            std::vector<SynthPinSpec> left_pins, right_pins, top_pins, bottom_pins;
             for (const auto& p : spec.pins)
             {
                 const int pu = p.unit >= 1 ? p.unit : 1;
                 if (pu != u) continue;
                 const std::string side = NormalizePinSide(p.side);
                 if (side == "right") right_pins.push_back(p);
-                else if (side == "top") top_fold.push_back(p);
-                else if (side == "bottom") bottom_fold.push_back(p);
+                else if (side == "top") top_pins.push_back(p);
+                else if (side == "bottom") bottom_pins.push_back(p);
                 else left_pins.push_back(p);
             }
-            // Fold any legacy top/bottom pins onto Left (top power first, bottom GND last) -> ZERO ugly 4-sided pins!
-            if (!top_fold.empty() || !bottom_fold.empty())
-            {
-                std::vector<SynthPinSpec> mergedLeft;
-                mergedLeft.reserve(top_fold.size() + left_pins.size() + bottom_fold.size());
-                mergedLeft.insert(mergedLeft.end(), top_fold.begin(), top_fold.end());
-                mergedLeft.insert(mergedLeft.end(), left_pins.begin(), left_pins.end());
-                mergedLeft.insert(mergedLeft.end(), bottom_fold.begin(), bottom_fold.end());
-                left_pins = std::move(mergedLeft);
-            }
+            if (u == 1 && !top_pins.empty()) unit1HasTopPins = true;
 
             const std::vector<int> leftSlots  = computeRowSlots(left_pins);
             const std::vector<int> rightSlots = computeRowSlots(right_pins);
             const int leftTotalSlots  = leftSlots.empty() ? 0 : (leftSlots.back() + 1);
             const int rightTotalSlots = rightSlots.empty() ? 0 : (rightSlots.back() + 1);
             const int maxSlots        = std::max({leftTotalSlots, rightTotalSlots, 2});
+            const std::size_t maxCols = std::max(top_pins.size(), bottom_pins.size());
 
             const std::string uTitle =
                 (static_cast<std::size_t>(u - 1) < spec.unit_names.size() && !spec.unit_names[static_cast<std::size_t>(u - 1)].empty())
                     ? spec.unit_names[static_cast<std::size_t>(u - 1)]
                     : ("Unit " + std::string(1, static_cast<char>('A' + ((u - 1) % 26))));
 
-            std::size_t maxL = 0, maxR = 0;
-            for (const auto& p : left_pins) maxL = std::max(maxL, p.name.size());
-            for (const auto& p : right_pins) maxR = std::max(maxR, p.name.size());
+            std::size_t maxL = 0, maxR = 0, maxT = 0, maxB = 0;
+            for (const auto& p : left_pins) if (p.name != "~") maxL = std::max(maxL, p.name.size());
+            for (const auto& p : right_pins) if (p.name != "~") maxR = std::max(maxR, p.name.size());
+            for (const auto& p : top_pins) if (p.name != "~") maxT = std::max(maxT, p.name.size());
+            for (const auto& p : bottom_pins) if (p.name != "~") maxB = std::max(maxB, p.name.size());
 
-            // Dedicated 3.81mm top header band + 2.54mm clearance below divider -> ZERO text overlap ever!
+            // Dedicated 3.81mm top header band + clearance below divider (expanded if explicit top/bottom pins exist)
             constexpr double kHeaderBandMm = 3.81;
-            constexpr double kTopPinGapMm  = 2.54;
-            constexpr double kBotMarginMm  = 2.54;
+            const double topPinGapMm = top_pins.empty()
+                                           ? 2.54
+                                           : SnapToGrid50MilMm(static_cast<double>(maxT) * 0.78 + 3.81);
+            const double botMarginMm = bottom_pins.empty()
+                                           ? 2.54
+                                           : SnapToGrid50MilMm(static_cast<double>(maxB) * 0.78 + 3.81);
             const double pinSpanMm = static_cast<double>(std::max(1, maxSlots - 1)) * kSchGrid100MilMm;
-            const double totalH    = kHeaderBandMm + kTopPinGapMm + pinSpanMm + kBotMarginMm;
+            const double totalH    = kHeaderBandMm + topPinGapMm + pinSpanMm + botMarginMm;
             const double half_h    = std::ceil((totalH * 0.5) / kSchGrid100MilMm) * kSchGrid100MilMm;
 
             const double lr_w    = SnapToGrid50MilMm(static_cast<double>(maxL + maxR) * 0.62 + 5.08);
             const double title_w = SnapToGrid50MilMm(static_cast<double>(uTitle.size()) * 0.44 + 2.54);
-            const double half_w  = std::ceil(std::max({10.16, lr_w, title_w}) / kSchGrid100MilMm) * kSchGrid100MilMm;
+            const double tb_w    = maxCols > 0
+                                       ? SnapToGrid50MilMm(static_cast<double>(maxCols - 1) * kSchGrid100MilMm * 0.5 + 2.54)
+                                       : 5.08;
+            const double half_w  = std::ceil(std::max({10.16, lr_w, title_w, tb_w}) / kSchGrid100MilMm) * kSchGrid100MilMm;
 
             if (u == 1)
             {
@@ -2353,7 +2372,7 @@ std::string SynthesizeKiCadSymbolEntry(
 
             const double pin_len = 2.0 * kSchGrid100MilMm;
             // First pin row snapped cleanly onto 100-mil grid strictly below header divider
-            const double firstPinY = std::floor((headerLineY - kTopPinGapMm) / kSchGrid100MilMm) * kSchGrid100MilMm;
+            const double firstPinY = std::floor((headerLineY - topPinGapMm) / kSchGrid100MilMm) * kSchGrid100MilMm;
 
             for (std::size_t i = 0; i < left_pins.size(); ++i)
             {
@@ -2373,12 +2392,47 @@ std::string SynthesizeKiCadSymbolEntry(
                 EmitPinLine(uLines, et, x_tip, y_lib, 180, pin_len, p.name, p.number);
                 if (out_pins && u == 1) out_pins->push_back(MakePinInfo(p, x_tip, -y_lib, 180, 1, 0));
             }
+            if (!top_pins.empty())
+            {
+                const double startOff = (static_cast<double>(top_pins.size()) - 1.0) * 0.5 * kSchGrid100MilMm;
+                for (std::size_t i = 0; i < top_pins.size(); ++i)
+                {
+                    const auto& p = top_pins[i];
+                    const std::string et = NormalizePinElectricalType(p.electrical_type);
+                    const double x_lib = SnapToGrid50MilMm(-(startOff - static_cast<double>(i) * kSchGrid100MilMm));
+                    const double y_tip = half_h + pin_len;
+                    EmitPinLine(uLines, et, x_lib, y_tip, 270, pin_len, p.name, p.number);
+                    if (out_pins && u == 1) out_pins->push_back(MakePinInfo(p, x_lib, -y_tip, 270, 0, -1));
+                }
+            }
+            if (!bottom_pins.empty())
+            {
+                const double startOff = (static_cast<double>(bottom_pins.size()) - 1.0) * 0.5 * kSchGrid100MilMm;
+                for (std::size_t i = 0; i < bottom_pins.size(); ++i)
+                {
+                    const auto& p = bottom_pins[i];
+                    const std::string et = NormalizePinElectricalType(p.electrical_type);
+                    const double x_lib = SnapToGrid50MilMm(-(startOff - static_cast<double>(i) * kSchGrid100MilMm));
+                    const double y_tip = -(half_h + pin_len);
+                    EmitPinLine(uLines, et, x_lib, y_tip, 90, pin_len, p.name, p.number);
+                    if (out_pins && u == 1) out_pins->push_back(MakePinInfo(p, x_lib, -y_tip, 90, 0, 1));
+                }
+            }
         }
-        // Clean Reference & Value stacked above top-left exterior (ZERO top pins -> ZERO collision!)
-        ref_x     = -firstHalfW;
-        ref_y_lib = firstHalfH + 3.81;
-        val_x     = -firstHalfW;
-        val_y_lib = firstHalfH + 1.27;
+        if (unit1HasTopPins)
+        {
+            ref_x     = firstHalfW + 1.524;
+            ref_y_lib = firstHalfH + 0.35;
+            val_x     = firstHalfW + 1.524;
+            val_y_lib = firstHalfH - 2.19;
+        }
+        else
+        {
+            ref_x     = -firstHalfW;
+            ref_y_lib = firstHalfH + 3.81;
+            val_x     = -firstHalfW;
+            val_y_lib = firstHalfH + 1.27;
+        }
     }
     else
     {
@@ -2392,18 +2446,6 @@ std::string SynthesizeKiCadSymbolEntry(
             else if (side == "top") top_pins.push_back(p);
             else if (side == "bottom") bottom_pins.push_back(p);
             else left_pins.push_back(p);
-        }
-        // Auto-fold cluttered 4-sided large single-unit ICs (> 2 top or > 2 bottom pins) into clean 2-sided Left/Right!
-        if (top_pins.size() > 2 || bottom_pins.size() > 2)
-        {
-            std::vector<SynthPinSpec> mergedLeft;
-            mergedLeft.reserve(top_pins.size() + left_pins.size() + bottom_pins.size());
-            mergedLeft.insert(mergedLeft.end(), top_pins.begin(), top_pins.end());
-            mergedLeft.insert(mergedLeft.end(), left_pins.begin(), left_pins.end());
-            mergedLeft.insert(mergedLeft.end(), bottom_pins.begin(), bottom_pins.end());
-            left_pins = std::move(mergedLeft);
-            top_pins.clear();
-            bottom_pins.clear();
         }
         if (left_pins.empty() && right_pins.empty() && top_pins.empty() && bottom_pins.empty())
         {
@@ -2436,11 +2478,12 @@ std::string SynthesizeKiCadSymbolEntry(
             if (p.name != "~") max_bottom_chars = std::max(max_bottom_chars, p.name.size());
         }
 
+        const bool has_tb_pins = (!top_pins.empty() || !bottom_pins.empty());
         const double v_span_mm = static_cast<double>(max_rows - 1) * kSchGrid100MilMm;
         double half_h_mm = SnapToGrid50MilMm(
             std::max(v_span_mm * 0.5 + kSchGrid100MilMm,
-                     (!bottom_pins.empty() || !top_pins.empty()) ? 3.81 : 2.54));
-        if (!top_pins.empty() && !bottom_pins.empty())
+                     has_tb_pins ? 3.81 : 2.54));
+        if (has_tb_pins)
         {
             const std::size_t max_tb_chars = std::max(max_top_chars, max_bottom_chars);
             const double tb_clear_h = v_span_mm * 0.5 +
@@ -2450,8 +2493,8 @@ std::string SynthesizeKiCadSymbolEntry(
 
         const double base_lr_half_w =
             (!left_pins.empty() && !right_pins.empty()) ? (max_rows <= 2 ? 6.35 : 7.62) : 5.08;
-        const double lr_char_scale = (!top_pins.empty() && !bottom_pins.empty()) ? 0.56 : 0.48;
-        const double lr_pad_mm     = (!top_pins.empty() && !bottom_pins.empty()) ? 3.0 : 2.2;
+        const double lr_char_scale = has_tb_pins ? 0.56 : 0.48;
+        const double lr_pad_mm     = has_tb_pins ? 3.0 : 2.2;
         const double text_lr_half_w =
             SnapToGrid50MilMm(static_cast<double>(max_left_chars + max_right_chars) * lr_char_scale + lr_pad_mm);
         const double lr_req_half_w = std::max(base_lr_half_w, text_lr_half_w);
@@ -2460,7 +2503,7 @@ std::string SynthesizeKiCadSymbolEntry(
                 ? SnapToGrid50MilMm(static_cast<double>(max_cols - 1) * kSchGrid100MilMm * 0.5 + kSchGrid100MilMm)
                 : 5.08;
         double half_w_mm = std::max(lr_req_half_w, tb_req_half_w);
-        if (!top_pins.empty() && !bottom_pins.empty())
+        if (has_tb_pins)
         {
             half_w_mm = std::ceil(half_w_mm / kSchGrid100MilMm) * kSchGrid100MilMm;
         }

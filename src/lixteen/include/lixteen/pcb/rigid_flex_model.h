@@ -12,9 +12,13 @@
 
 #include <array>
 #include <filesystem>
+#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
+
+#include "lixteen/pcb/stackup_impedance.h"
 
 namespace lixteen::pcb
 {
@@ -155,9 +159,13 @@ enum class FlexDrcSeverity : int
 
 struct FlexDrcIssue
 {
-    FlexDrcSeverity severity = FlexDrcSeverity::Pass;
+    FlexDrcSeverity severity     = FlexDrcSeverity::Pass;
     std::string     code;
     std::string     message_zh;
+    std::string     item_uuid;
+    double          focus_x_mm   = 0.0;
+    double          focus_y_mm   = 0.0;
+    bool            has_location = false;
 };
 
 struct FlexBoardObstacleMm
@@ -167,6 +175,7 @@ struct FlexBoardObstacleMm
     double      y0_mm = 0.0;
     double      x1_mm = 0.0;
     double      y1_mm = 0.0;
+    std::string item_uuid;
 };
 
 struct FlexLayerPolygonHint
@@ -296,12 +305,36 @@ LIXTEEN_PCB_API std::vector<FlexDrcIssue> EvaluateRigidFlexDrc(
     double                                  aBoardMinYmm,
     double                                  aBoardMaxXmm,
     double                                  aBoardMaxYmm,
-    const std::vector<FlexBoardObstacleMm>& aObstacles = {});
+    const std::vector<FlexBoardObstacleMm>& aObstacles         = {},
+    std::size_t                             aMaxObstacleIssues = 3);
 
 LIXTEEN_PCB_API std::filesystem::path RigidFlexConfigPathForBoard(const std::filesystem::path& aBoardPath);
 LIXTEEN_PCB_API std::string           SerializeRigidFlexConfigJson(const RigidFlexConfig& aCfg);
 LIXTEEN_PCB_API bool                  DeserializeRigidFlexConfigJson(std::string_view aJson, RigidFlexConfig& aOutCfg);
 LIXTEEN_PCB_API bool                  LoadRigidFlexConfig(const std::filesystem::path& aBoardPath, RigidFlexConfig& aOutCfg);
 LIXTEEN_PCB_API bool                  SaveRigidFlexConfig(const std::filesystem::path& aBoardPath, const RigidFlexConfig& aCfg);
+
+// Netclass exact-before-wildcard assignment ordering & multi-layer controlled impedance .kicad_dru block helpers
+inline constexpr const char* kImpedanceLayerBeginMarker = "# >>> LIXTEEN_IMPEDANCE_LAYER_RULES_BEGIN";
+inline constexpr const char* kImpedanceLayerEndMarker   = "# <<< LIXTEEN_IMPEDANCE_LAYER_RULES_END";
+
+LIXTEEN_PCB_API bool IsWildcardOrRegexNetPattern(
+    std::string_view             aPattern,
+    const std::set<std::string>* aKnownExactNets = nullptr);
+
+LIXTEEN_PCB_API std::vector<std::pair<std::string, std::string>> OrderExactBeforeWildcardNetAssignments(
+    const std::vector<std::pair<std::string, std::string>>& aAssignments,
+    const std::set<std::string>*                            aKnownExactNets = nullptr);
+
+LIXTEEN_PCB_API std::string BuildPerLayerImpedanceDruBlock(
+    const StackupSnapshot&        aStackup,
+    const ProjectImpedanceConfig& aConfig);
+
+LIXTEEN_PCB_API bool CompareReferenceDesignatorNatural(
+    std::string_view aLhs,
+    std::string_view aRhs) noexcept;
+
+LIXTEEN_PCB_API std::string FormatRigidFlexMainDrcCode(std::string_view aIssueCode);
+LIXTEEN_PCB_API std::string FormatRigidFlexMainDrcTitleZh(std::string_view aIssueCode);
 
 } // namespace lixteen::pcb

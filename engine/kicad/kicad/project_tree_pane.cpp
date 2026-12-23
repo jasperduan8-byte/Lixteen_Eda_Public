@@ -23,6 +23,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  */
 
+#include <chrono>
 #include <stack>
 #include <git/git_backend.h>
 
@@ -3452,11 +3453,16 @@ void PROJECT_TREE_PANE::PrepareForProjectSwitch()
     if( m_TreeProject && m_TreeProject->GetGitRepo() )
         m_TreeProject->GitCommon()->SetCancelled( true );
 
+    // Bound main-thread wait so a slow/hung background git fetch/status never freezes project switch;
+    // releaseGitRepo() safely transfers any still-running repo/GitCommon handle to OrphanRegistry().
+    const auto gitWaitDeadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds( 350 );
+
     if( m_gitSyncTask.valid() )
-        m_gitSyncTask.wait();
+        (void) m_gitSyncTask.wait_until( gitWaitDeadline );
 
     if( m_gitStatusIconTask.valid() )
-        m_gitStatusIconTask.wait();
+        (void) m_gitStatusIconTask.wait_until( gitWaitDeadline );
 
     releaseGitRepo();
 }
@@ -4405,7 +4411,7 @@ void PROJECT_TREE_PANE::updateGitStatusIconMap( const wxString& aProjectFullName
     wxLogTrace( traceGit, wxS( "updateGitStatusIconMap: Updated git status icons" ) );
 
     // Update UI if icons changed
-    if( ( updated || !m_gitIconsInitialized ) && !m_switchingProject.load() )
+    if( ( updated || !m_gitIconsInitialized ) && !m_switchingProject.load() && !gitCommon->IsCancelled() )
     {
         wxWeakRef<PROJECT_TREE_PANE> selfRef( this );
         CallAfter(

@@ -137,8 +137,10 @@ BOARD_DESIGN_SETTINGS::BOARD_DESIGN_SETTINGS( JSON_SETTINGS* aParent, const std:
     m_DimensionArrowLength     = pcbIUScale.MilsToIU( DEFAULT_DIMENSION_ARROW_LENGTH );
     m_DimensionExtensionOffset = pcbIUScale.mmToIU( DEFAULT_DIMENSION_EXTENSION_OFFSET );
 
-    m_useCustomTrackVia = false;
-    m_customTrackWidth  = pcbIUScale.mmToIU( DEFAULT_CUSTOMTRACKWIDTH );
+    m_useCustomTrackVia   = false;
+    m_useCustomTrackWidth = false;
+    m_useCustomViaSize    = false;
+    m_customTrackWidth    = pcbIUScale.mmToIU( DEFAULT_CUSTOMTRACKWIDTH );
     m_customViaSize.m_Diameter = pcbIUScale.mmToIU( DEFAULT_VIASMINSIZE );
     m_customViaSize.m_Drill = pcbIUScale.mmToIU( DEFAULT_MINTHROUGHDRILL );
 
@@ -252,6 +254,17 @@ BOARD_DESIGN_SETTINGS::BOARD_DESIGN_SETTINGS( JSON_SETTINGS* aParent, const std:
     m_viaSizeIndex = 0;
     m_trackWidthIndex = 0;
     m_diffPairIndex = 0;
+
+    // Built-in practical default track width presets (0.15, 0.20, 0.30, 0.50, 1.00 mm).
+    // Slot 0 is always the sentinel 0 meaning "use netclass default".
+    m_TrackWidthList = {
+        0,
+        pcbIUScale.mmToIU( 0.15 ),
+        pcbIUScale.mmToIU( 0.20 ),
+        pcbIUScale.mmToIU( 0.30 ),
+        pcbIUScale.mmToIU( 0.50 ),
+        pcbIUScale.mmToIU( 1.00 ),
+    };
 
     // Built-in JLCPCB manufacturable standard via presets (drill-diameter: 8-12, 10-16, 12-20 mil).
     // Slot 0 is always the sentinel {0, 0} meaning "use netclass default".
@@ -440,6 +453,15 @@ BOARD_DESIGN_SETTINGS::BOARD_DESIGN_SETTINGS( JSON_SETTINGS* aParent, const std:
                         continue;
 
                     m_TrackWidthList.emplace_back( pcbIUScale.mmToIU( entry.get<double>() ) );
+                }
+
+                if( m_TrackWidthList.empty() || m_TrackWidthList.front() != 0 )
+                    m_TrackWidthList.insert( m_TrackWidthList.begin(), 0 );
+
+                if( m_TrackWidthList.size() <= 1 )
+                {
+                    for( double wMm : { 0.15, 0.20, 0.30, 0.50, 1.00 } )
+                        m_TrackWidthList.emplace_back( pcbIUScale.mmToIU( wMm ) );
                 }
             },
             {} ) );
@@ -1183,6 +1205,8 @@ void BOARD_DESIGN_SETTINGS::initFromOther( const BOARD_DESIGN_SETTINGS& aOther )
     m_viaSizeIndex        = aOther.m_viaSizeIndex;
     m_diffPairIndex       = aOther.m_diffPairIndex;
     m_useCustomTrackVia   = aOther.m_useCustomTrackVia;
+    m_useCustomTrackWidth = aOther.m_useCustomTrackWidth;
+    m_useCustomViaSize    = aOther.m_useCustomViaSize;
     m_customTrackWidth    = aOther.m_customTrackWidth;
     m_customViaSize       = aOther.m_customViaSize;
     m_useCustomDiffPair   = aOther.m_useCustomDiffPair;
@@ -1286,7 +1310,8 @@ bool BOARD_DESIGN_SETTINGS::operator==( const BOARD_DESIGN_SETTINGS& aOther ) co
     if( m_trackWidthIndex          != aOther.m_trackWidthIndex ) return false;
     if( m_viaSizeIndex             != aOther.m_viaSizeIndex ) return false;
     if( m_diffPairIndex            != aOther.m_diffPairIndex ) return false;
-    if( m_useCustomTrackVia        != aOther.m_useCustomTrackVia ) return false;
+    if( m_useCustomTrackWidth      != aOther.m_useCustomTrackWidth ) return false;
+    if( m_useCustomViaSize         != aOther.m_useCustomViaSize ) return false;
     if( m_customTrackWidth         != aOther.m_customTrackWidth ) return false;
     if( m_customViaSize            != aOther.m_customViaSize ) return false;
     if( m_useCustomDiffPair        != aOther.m_useCustomDiffPair ) return false;
@@ -1495,14 +1520,17 @@ int BOARD_DESIGN_SETTINGS::GetSmallestClearanceValue() const
 
 void BOARD_DESIGN_SETTINGS::SetViaSizeIndex( int aIndex )
 {
-    m_viaSizeIndex = std::min( aIndex, (int) m_ViasDimensionsList.size() - 1 );
-    m_useCustomTrackVia = false;
+    m_viaSizeIndex      = m_ViasDimensionsList.empty()
+                              ? 0
+                              : std::min( aIndex, (int) m_ViasDimensionsList.size() - 1 );
+    m_useCustomViaSize  = false;
+    m_useCustomTrackVia = m_useCustomTrackWidth;
 }
 
 
 int BOARD_DESIGN_SETTINGS::GetCurrentViaSize() const
 {
-    if( m_useCustomTrackVia )
+    if( m_useCustomViaSize )
         return m_customViaSize.m_Diameter;
     else if( m_viaSizeIndex <= 0 || m_viaSizeIndex >= (int) m_ViasDimensionsList.size() )
         return m_NetSettings->GetDefaultNetclass()->GetViaDiameter();
@@ -1515,7 +1543,7 @@ int BOARD_DESIGN_SETTINGS::GetCurrentViaDrill() const
 {
     int drill;
 
-    if( m_useCustomTrackVia )
+    if( m_useCustomViaSize )
         drill = m_customViaSize.m_Drill;
     else if( m_viaSizeIndex <= 0 || m_viaSizeIndex >= (int) m_ViasDimensionsList.size() )
         drill = m_NetSettings->GetDefaultNetclass()->GetViaDrill();
@@ -1528,14 +1556,17 @@ int BOARD_DESIGN_SETTINGS::GetCurrentViaDrill() const
 
 void BOARD_DESIGN_SETTINGS::SetTrackWidthIndex( int aIndex )
 {
-    m_trackWidthIndex = std::min( aIndex, (int) m_TrackWidthList.size() - 1 );
-    m_useCustomTrackVia = false;
+    m_trackWidthIndex     = m_TrackWidthList.empty()
+                                ? 0
+                                : std::min( aIndex, (int) m_TrackWidthList.size() - 1 );
+    m_useCustomTrackWidth = false;
+    m_useCustomTrackVia   = m_useCustomViaSize;
 }
 
 
 int BOARD_DESIGN_SETTINGS::GetCurrentTrackWidth() const
 {
-    if( m_useCustomTrackVia )
+    if( m_useCustomTrackWidth )
         return m_customTrackWidth;
     else if( m_trackWidthIndex <= 0 || m_trackWidthIndex >= (int) m_TrackWidthList.size() )
         return m_NetSettings->GetDefaultNetclass()->GetTrackWidth();

@@ -537,6 +537,47 @@ public:
     /// Compares a live schematic component against the local library to detect drift / stale-copy conflicts.
     SchematicSyncEvaluation EvaluateSchematicSyncStatus(const SchematicComponentSyncInput& input) const;
 
+    /// Reconciles hidden LCSC / MPN / Manufacturer / Specs fields whenever a component's Value or Footprint
+    /// is modified across any schematic editing path (inline edit, inspector, footprint picker, E24 step, format brush).
+    enum class SkuReconcileAction
+    {
+        KeepExisting,
+        AutoUpdatedSku,
+        ClearStaleSku,
+    };
+
+    struct SkuReconcileInput
+    {
+        std::string ref_prefix;
+        std::string new_value;
+        std::string new_footprint;
+        std::string current_lcsc;
+        std::string current_mpn;
+        std::string current_voltage;
+        std::string current_tolerance;
+    };
+
+    struct SkuReconcileResult
+    {
+        SkuReconcileAction action = SkuReconcileAction::KeepExisting;
+        std::string        lcsc;
+        std::string        mpn;
+        std::string        manufacturer;
+        std::string        specs;
+        std::string        part_id;
+        std::string        package_code;
+        std::string        cleared_stale_lcsc;
+        std::string        cleared_stale_mpn;
+        std::string        reason;
+    };
+
+    SkuReconcileResult ReconcileComponentSkuOnParamChange(const SkuReconcileInput& aInput) const;
+
+    /// Registers or retrieves the active process-lifetime PartsDatabase (falling back to a thread-safe
+    /// in-memory builtin-seeded PartsDatabase when called from eeschema tools or standalone unit tests).
+    static void                 SetGlobalActiveInstance(const PartsDatabase* aDb) noexcept;
+    static const PartsDatabase& ActiveOrBuiltinInstance();
+
     /// Synchronizes schematic component edits (value, footprint, LCSC, MPN, manufacturer, specs, datasheet)
     /// back into the local SQLite parts library with automatic revision increment and timestamping.
     bool WritebackFromSchematicComponent(const SchematicComponentSyncInput& input,
@@ -612,6 +653,7 @@ private:
                                                                std::string_view current_part_id,
                                                                std::string_view current_specs) const;
     SchematicSyncEvaluation evaluateSchematicSyncStatusLocked(const SchematicComponentSyncInput& input) const;
+    SkuReconcileResult      reconcileComponentSkuOnParamChangeLocked(const SkuReconcileInput& aInput) const;
     bool upsertCustomFootprintLocked(const FootprintRecord& rec, std::string* out_err);
     bool upsertCustomPartLocked(const PartRecord& rec, std::string* out_err);
 

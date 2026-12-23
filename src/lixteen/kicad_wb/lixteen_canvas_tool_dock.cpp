@@ -53,6 +53,7 @@ void LIXTEEN_CANVAS_TOOL_DOCK::ApplyTheme(bool aDark)
 
 void LIXTEEN_CANVAS_TOOL_DOCK::SyncState()
 {
+    buildToolsForFrame(m_frameType);
     Refresh();
 }
 
@@ -90,6 +91,23 @@ void LIXTEEN_CANVAS_TOOL_DOCK::buildToolsForFrame(FRAME_T aFrameType)
         return item;
     };
 
+    auto actKey = [this](const char* aActionName, const char* aFallback) -> std::string
+    {
+        return m_host ? m_host->GetEffectiveKicadActionShortcut(aActionName, aFallback)
+                      : std::string(aFallback);
+    };
+    auto wbKey = [this](const char* aWbId, const char* aFallback) -> std::string
+    {
+        if (!m_host)
+            return std::string(aFallback);
+        const std::string k = m_host->GetEffectiveShortcut(aWbId);
+        return k.empty() ? std::string(aFallback) : k;
+    };
+    auto withKey = [](const char* aBase, const std::string& aKey) -> std::string
+    {
+        return aKey.empty() ? std::string(aBase) : (std::string(aBase) + " (" + aKey + ")");
+    };
+
     if (aFrameType == FRAME_SCH)
     {
         m_tools.push_back({
@@ -99,17 +117,17 @@ void LIXTEEN_CANVAS_TOOL_DOCK::buildToolsForFrame(FRAME_T aFrameType)
         });
         m_tools.push_back({
             "sch.symbol", MacIconId::PlaceComponent,
-            wxString::FromUTF8("从库放置器件符号 (A)"),
+            wxString::FromUTF8(withKey("从库放置器件符号", actKey("eeschema.InteractiveDrawing.placeSymbol", "A"))),
             "eeschema.InteractiveDrawing.placeSymbol", {}, false, true, false, {}, {}
         });
         m_tools.push_back({
             "sch.power", MacIconId::PowerPort,
-            wxString::FromUTF8("放置电源 / GND 符号 (P)"),
+            wxString::FromUTF8(withKey("放置电源 / GND 符号", actKey("eeschema.InteractiveDrawing.placePowerSymbol", "P"))),
             "eeschema.InteractiveDrawing.placePowerSymbol", {}, false, true, false, {}, {}
         });
         m_tools.push_back({
             "sch.wire", MacIconId::DrawWire,
-            wxString::FromUTF8("绘制电气连线 (W)"),
+            wxString::FromUTF8(withKey("绘制电气连线", actKey("eeschema.InteractiveDrawingLineWireBus.drawWires", "W"))),
             "eeschema.InteractiveDrawingLineWireBus.drawWires", {}, false, true, false, {}, {}
         });
         m_tools.push_back({
@@ -117,9 +135,12 @@ void LIXTEEN_CANVAS_TOOL_DOCK::buildToolsForFrame(FRAME_T aFrameType)
             wxString::FromUTF8("总线、分支入口与电气结点 ▾"),
             "eeschema.InteractiveDrawingLineWireBus.drawBuses", {}, false, true, true, {},
             {
-                makeHostItem("绘制总线 (B)", "eeschema.InteractiveDrawingLineWireBus.drawBuses"),
-                makeHostItem("放置总线分支入口 (Z)", "eeschema.InteractiveDrawing.placeBusWireEntry"),
-                makeHostItem("放置电气连接结点 (J)", "eeschema.InteractiveDrawing.placeJunction"),
+                makeHostItem(withKey("绘制总线", actKey("eeschema.InteractiveDrawingLineWireBus.drawBuses", "B")),
+                             "eeschema.InteractiveDrawingLineWireBus.drawBuses"),
+                makeHostItem(withKey("放置总线分支入口", actKey("eeschema.InteractiveDrawing.placeBusWireEntry", "U")),
+                             "eeschema.InteractiveDrawing.placeBusWireEntry"),
+                makeHostItem(withKey("放置电气连接结点", actKey("eeschema.InteractiveDrawing.placeJunction", "J")),
+                             "eeschema.InteractiveDrawing.placeJunction"),
             }
         });
         m_tools.push_back({
@@ -127,16 +148,19 @@ void LIXTEEN_CANVAS_TOOL_DOCK::buildToolsForFrame(FRAME_T aFrameType)
             wxString::FromUTF8("网络标号（默认全局直连） / 差分对符号 ▾"),
             "eeschema.InteractiveDrawing.placeLabel", {}, false, true, true, {},
             {
-                makeHostItem("网络标号 · 全局直连 (N / L)", "eeschema.InteractiveDrawing.placeLabel"),
+                makeHostItem(withKey("网络标号 · 全局直连", actKey("eeschema.InteractiveDrawing.placeLabel", "N")),
+                             "eeschema.InteractiveDrawing.placeLabel"),
                 makeHostItem("差分对符号（点两条线）", "eeschema.InteractiveDrawing.placeDiffPairDirective"),
-                makeHostItem("全局边框标签 (Ctrl+L)", "eeschema.InteractiveDrawing.placeGlobalLabel"),
-                makeHostItem("层次端口标签 (H)", "eeschema.InteractiveDrawing.placeHierarchicalLabel"),
+                makeHostItem(withKey("全局边框标签", actKey("eeschema.InteractiveDrawing.placeGlobalLabel", "Ctrl+L")),
+                             "eeschema.InteractiveDrawing.placeGlobalLabel"),
+                makeHostItem(withKey("层次端口标签", actKey("eeschema.InteractiveDrawing.placeHierarchicalLabel", "H")),
+                             "eeschema.InteractiveDrawing.placeHierarchicalLabel"),
                 makeHostItem("网络类指令标签", "eeschema.InteractiveDrawing.placeClassLabel"),
             }
         });
         m_tools.push_back({
             "sch.noconnect", MacIconId::NoConnect,
-            wxString::FromUTF8("放置未连接标志 NC (Q)"),
+            wxString::FromUTF8(withKey("放置未连接标志 NC", actKey("eeschema.InteractiveDrawing.placeNoConnect", "Q"))),
             "eeschema.InteractiveDrawing.placeNoConnect", {}, false, true, false, {}, {}
         });
         m_tools.push_back({
@@ -180,14 +204,14 @@ void LIXTEEN_CANVAS_TOOL_DOCK::buildToolsForFrame(FRAME_T aFrameType)
         });
         m_tools.push_back({
             "sch.measure", MacIconId::MeasureRuler,
-            wxString::FromUTF8("2D 测量工具 (Ctrl+Shift+M)"),
+            wxString::FromUTF8(withKey("2D 测量工具", actKey("common.Interactive.measureTool", "Ctrl+Shift+M"))),
             "common.Interactive.measureTool", {}, false, true, false, {}, {}
         });
 
         // Bottom utility & inspector cluster
         m_tools.push_back({
             "sch.find", MacIconId::SearchSpotlight,
-            wxString::FromUTF8("快捷查找器件、网络、引脚与图纸 (Ctrl+F)"),
+            wxString::FromUTF8(withKey("快捷查找器件、网络、引脚与图纸", wbKey("lixteen.quick_find", "Ctrl+F"))),
             "",
             [this]()
             {
@@ -338,14 +362,14 @@ void LIXTEEN_CANVAS_TOOL_DOCK::buildToolsForFrame(FRAME_T aFrameType)
 
     m_tools.push_back({
         "pcb.measure", MacIconId::MeasureRuler,
-        wxString::FromUTF8("2D 测量工具 (Ctrl+Shift+M)"),
+        wxString::FromUTF8(withKey("2D 测量工具", actKey("common.Interactive.measureTool", "Ctrl+Shift+M"))),
         "common.Interactive.measureTool", {}, false, true, false, {}, {}
     });
 
     // Bottom utility & inspector cluster
     m_tools.push_back({
         "pcb.find", MacIconId::SearchSpotlight,
-        wxString::FromUTF8("快捷查找封装、焊盘与网络 (Ctrl+F)"),
+        wxString::FromUTF8(withKey("快捷查找封装、焊盘与网络", wbKey("lixteen.quick_find", "Ctrl+F"))),
         "",
         [this]()
         {

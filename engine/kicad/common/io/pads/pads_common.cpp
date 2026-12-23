@@ -26,9 +26,17 @@
 #include <exception>
 
 
+#include <cstddef>
+#include <string>
 #include <wx/dir.h>
 #include <wx/filename.h>
+#include <wx/fontenc.h>
 #include <wx/log.h>
+#include <wx/strconv.h>
+
+#ifdef _WIN32
+#include <wx/msw/wrapwin.h>
+#endif
 
 namespace PADS_COMMON
 {
@@ -286,15 +294,116 @@ double ParseDouble( const std::string& aStr, double aDefault, const std::string&
 }
 
 
+namespace
+{
+
+bool IsStrictPadsUtf8( const char* aData, std::size_t aLen, bool& aOutPureAscii ) noexcept
+{
+    aOutPureAscii   = true;
+    std::size_t idx = 0;
+
+    while( idx < aLen )
+    {
+        const unsigned char c0 = static_cast<unsigned char>( aData[idx] );
+        if( c0 < 0x80 )
+        {
+            ++idx;
+            continue;
+        }
+
+        aOutPureAscii = false;
+
+        if( c0 >= 0xC2 && c0 <= 0xDF )
+        {
+            if( idx + 1 >= aLen || ( static_cast<unsigned char>( aData[idx + 1] ) & 0xC0 ) != 0x80 )
+                return false;
+            idx += 2;
+        }
+        else if( c0 >= 0xE0 && c0 <= 0xEF )
+        {
+            if( idx + 2 >= aLen )
+                return false;
+            const unsigned char c1 = static_cast<unsigned char>( aData[idx + 1] );
+            const unsigned char c2 = static_cast<unsigned char>( aData[idx + 2] );
+            if( ( c1 & 0xC0 ) != 0x80 || ( c2 & 0xC0 ) != 0x80 )
+                return false;
+            if( ( c0 == 0xE0 && c1 < 0xA0 ) || ( c0 == 0xED && c1 >= 0xA0 ) )
+                return false;
+            idx += 3;
+        }
+        else if( c0 >= 0xF0 && c0 <= 0xF4 )
+        {
+            if( idx + 3 >= aLen )
+                return false;
+            const unsigned char c1 = static_cast<unsigned char>( aData[idx + 1] );
+            const unsigned char c2 = static_cast<unsigned char>( aData[idx + 2] );
+            const unsigned char c3 = static_cast<unsigned char>( aData[idx + 3] );
+            if( ( c1 & 0xC0 ) != 0x80 || ( c2 & 0xC0 ) != 0x80 || ( c3 & 0xC0 ) != 0x80 )
+                return false;
+            if( ( c0 == 0xF0 && c1 < 0x90 ) || ( c0 == 0xF4 && c1 > 0x8F ) )
+                return false;
+            idx += 4;
+        }
+        else
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool IsIsolatedPadsLatin1UnitByte( const char* aData, std::size_t aLen ) noexcept
+{
+    for( std::size_t i = 0; i < aLen; ++i )
+    {
+        const unsigned char b = static_cast<unsigned char>( aData[i] );
+        if( b < 0x80 )
+            continue;
+
+        if( ( i + 1 < aLen && static_cast<unsigned char>( aData[i + 1] ) >= 0x80 )
+            || ( i > 0 && static_cast<unsigned char>( aData[i - 1] ) >= 0x80 ) )
+        {
+            return false;
+        }
+
+        if( b == 0xB5 && i + 1 < aLen )
+        {
+            const char u = aData[i + 1];
+            if( u == 'F' || u == 'f' || u == 'H' || u == 'A' || u == 'V' || u == 'W'
+                || u == 's' || u == 'S' || u == 'm' || u == 'M' || u == 'C' || u == 'g' || u == 'L' )
+            {
+                continue;
+            }
+        }
+
+        if( b == 0xB0 )
+        {
+            if( i + 1 >= aLen )
+                continue;
+            const char u = aData[i + 1];
+            if( u == 'C' || u == 'F' || u == 'K' || u == ' ' || ( u >= '0' && u <= '9' ) )
+                continue;
+        }
+
+        return false;
+    }
+
+    return true;
+}
+
+} // namespace
+
+
 wxString ConvertInvertedNetName( const std::string& aNetName )
 {
     if( aNetName.empty() )
         return wxString();
 
     if( aNetName[0] == '/' )
-        return wxT( "~{" ) + wxString::FromUTF8( aNetName.substr( 1 ) ) + wxT( "}" );
+        return wxT( "~{" ) + ConvertText( aNetName.substr( 1 ) ) + wxT( "}" );
 
-    return wxString::FromUTF8( aNetName );
+    return ConvertText( aNetName );
 }
 
 
@@ -303,19 +412,45 @@ wxString ConvertText( const std::string& aText )
     if( aText.empty() )
         return wxString();
 
-    // PADS ASCII uses an 8-bit codepage, and a UTF-8 conversion drops the whole
-    // string on the first high byte. Length-aware to keep embedded NULs.
-    wxString result = wxString::FromUTF8( aText.data(), aText.size() );
+    bool       pureAscii = true;
+    const bool validUtf8 = IsStrictPadsUtf8( aText.data(), aText.size(), pureAscii );
+    if( pureAscii || validUtf8 )
+        return wxString::FromUTF8( aText.data(), aText.size() );
 
-    if( result.IsEmpty() )
+    if( !IsIsolatedPadsLatin1UnitByte( aText.data(), aText.size() ) )
     {
-        wxCSConv cp1252( wxFONTENCODING_CP1252 );
-        result = wxString( aText.data(), cp1252, aText.size() );
-
-        // Latin-1 maps every byte one-to-one when CP1252 has no mapping.
-        if( result.IsEmpty() )
-            result = wxString( aText.data(), wxConvISO8859_1, aText.size() );
+#ifdef _WIN32
+        for( const UINT cp : { 54936U /* GB18030 */, 936U /* CP936 / GBK */ } )
+        {
+            const int wlen = ::MultiByteToWideChar(
+                    cp, MB_ERR_INVALID_CHARS, aText.data(), static_cast<int>( aText.size() ), nullptr, 0 );
+            if( wlen > 0 )
+            {
+                std::wstring ws( static_cast<std::size_t>( wlen ), L'\0' );
+                if( ::MultiByteToWideChar( cp, MB_ERR_INVALID_CHARS, aText.data(),
+                                           static_cast<int>( aText.size() ), ws.data(), wlen ) == wlen )
+                {
+                    return wxString( ws.data(), ws.size() );
+                }
+            }
+        }
+#else
+        static wxCSConv convCp936( wxFONTENCODING_CP936 );
+        if( convCp936.IsOk() )
+        {
+            wxString gbDecoded( aText.data(), convCp936, aText.size() );
+            if( !gbDecoded.IsEmpty() )
+                return gbDecoded;
+        }
+#endif
     }
+
+    wxCSConv cp1252( wxFONTENCODING_CP1252 );
+    wxString result( aText.data(), cp1252, aText.size() );
+
+    // Latin-1 maps every byte one-to-one when CP1252 has no mapping.
+    if( result.IsEmpty() )
+        result = wxString( aText.data(), wxConvISO8859_1, aText.size() );
 
     return result;
 }

@@ -1099,4 +1099,22 @@ BoardAutoFitResult ComputeBoardAutoFitPage(
     return res;
 }
 
+int HealCorruptedSchematicTextSizeIu( int aSizeIu, int aDefaultIu )
+{
+    if( aSizeIu > 300000 )
+    {
+        int v = aSizeIu;
+        while( v > 300000 )
+        {
+            v = static_cast<int>( std::lround( static_cast<double>( v ) / 254.0 ) );
+        }
+        if( v <= 3600 )
+        {
+            v = aDefaultIu;
+        }
+        return v;
+    }
+    return aSizeIu;
+}
+
 }  // namespace lixteen::sch

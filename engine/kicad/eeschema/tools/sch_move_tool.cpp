@@ -944,7 +944,9 @@ bool SCH_MOVE_TOOL::doMoveSelection( const TOOL_EVENT& aEvent, SCH_COMMIT* aComm
             {
                 const bool canSnapOnGrab = getView()->GetGAL()->GetGridSnapping()
                                            && !gridSnapDisabled && !evt->Modifier( MD_SHIFT );
-                initializeMoveOperation( aEvent, selection, aCommit, internalPoints, snapLayer,
+                const TOOL_EVENT& initEvt =
+                        evt->IsAction( &SCH_ACTIONS::restartMove ) ? *evt : aEvent;
+                initializeMoveOperation( initEvt, selection, aCommit, internalPoints, snapLayer,
                                          canSnapOnGrab );
                 prevPos = m_cursor;
                 refreshTraits();
@@ -1170,6 +1172,46 @@ bool SCH_MOVE_TOOL::doMoveSelection( const TOOL_EVENT& aEvent, SCH_COMMIT* aComm
             }
 
             m_toolMgr->PostEvent( EVENTS::SelectedItemsMoved );
+        }
+        //------------------------------------------------------------------------
+        // Live Tab toggle between Free Move (disconnect wires) and Orthogonal Drag (keep wires attached)
+        //
+        else if( ( m_mode == MOVE || m_mode == DRAG )
+                 && ( evt->IsAction( &SCH_ACTIONS::nextNetItem )
+                      || ( evt->IsKeyPressed() && evt->KeyCode() == WXK_TAB ) ) )
+        {
+            EDA_ITEM* frontItem = selection.Front();
+            if( frontItem && !frontItem->IsNew() )
+            {
+                m_mode = ( m_mode == MOVE ) ? DRAG : MOVE;
+
+                if( m_moveInProgress )
+                {
+                    clearNewDragLines();
+                    for( const HIDDEN_JUNCTION& hidden : m_hiddenJunctions )
+                        m_view->Hide( hidden.m_junction, false );
+                    m_hiddenJunctions.clear();
+
+                    aCommit->Revert();
+                    m_selectionTool->RemoveItemsFromSel( &m_dragAdditions, QUIET_MODE );
+                    m_dragAdditions.clear();
+                    m_lineConnectionCache.clear();
+                    m_labelBranchDragLines.clear();
+                    m_changedDragLines.clear();
+
+                    m_anchorPos      = m_cursor - m_moveOffset;
+                    m_moveInProgress = false;
+                    controls->SetAutoPan( false );
+                }
+
+                m_frame->SetStatusText(
+                        m_mode == DRAG
+                                ? wxString::FromUTF8( "已切换为：带线正交拖动 (Drag) · 保持导线跟随 · 按 Tab 切回自由断开移动" )
+                                : wxString::FromUTF8( "已切换为：自由移动 (Move) · 断开相连导线独立移动 · 按 Tab 切回带线正交拖动" ) );
+
+                m_toolMgr->PostAction( SCH_ACTIONS::restartMove );
+                continue;
+            }
         }
 
         //------------------------------------------------------------------------
@@ -1660,17 +1702,26 @@ void SCH_MOVE_TOOL::initializeMoveOperation( const TOOL_EVENT& aEvent, SCH_SELEC
         VECTOR2I delta = m_cursor - ( *m_anchorPos );
         bool     isPasted = false;
 
-        // Drag items to the current cursor position
-        for( EDA_ITEM* item : aSelection )
+        if( m_mode == DRAG && !placingNewItems )
         {
-            // Don't double move pins, fields, etc.
-            if( item->GetParent() && item->GetParent()->IsSelected() )
-                continue;
+            int xBendCount = 1;
+            int yBendCount = 1;
+            performItemMove( aSelection, delta, aCommit, xBendCount, yBendCount, grid );
+        }
+        else
+        {
+            // Drag items to the current cursor position
+            for( EDA_ITEM* item : aSelection )
+            {
+                // Don't double move pins, fields, etc.
+                if( item->GetParent() && item->GetParent()->IsSelected() )
+                    continue;
 
-            moveItem( item, delta );
-            updateItem( item, false );
+                moveItem( item, delta );
+                updateItem( item, false );
 
-            isPasted |= ( item->GetFlags() & IS_PASTED ) != 0;
+                isPasted |= ( item->GetFlags() & IS_PASTED ) != 0;
+            }
         }
 
         // The first time pasted items are moved we need to store the position of the cursor

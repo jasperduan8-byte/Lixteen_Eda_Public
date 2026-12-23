@@ -1318,15 +1318,17 @@ std::string SynthesizeKiCadFootprintMod(
         const int    per_side = perim_n / 4;
         const double pitch    = raw_spec.pitch_mm > 0.1 ? raw_spec.pitch_mm : 0.50;
         const double span     = static_cast<double>(per_side - 1) * pitch;
-        const double body     = raw_spec.body_width_mm > 0.5 ? raw_spec.body_width_mm
+        const double body_w   = raw_spec.body_width_mm > 0.5 ? raw_spec.body_width_mm
                                                              : std::max(3.0, span + 1.5);
-        const double edge     = body * 0.5;
+        const double body_h   = raw_spec.body_height_mm > 0.5 ? raw_spec.body_height_mm : body_w;
+        const double edge_x   = body_w * 0.5;
+        const double edge_y   = body_h * 0.5;
         const double pad_len  = raw_spec.pad_width_mm > 0.1 ? raw_spec.pad_width_mm : 0.80;
         const double pad_wid  = raw_spec.pad_height_mm > 0.1 ? raw_spec.pad_height_mm : (pitch <= 0.45 ? 0.22 : 0.28);
-        fab_w   = body;
-        fab_h   = body;
-        crtyd_w = body + 1.4;
-        crtyd_h = body + 1.4;
+        fab_w   = body_w;
+        fab_h   = body_h;
+        crtyd_w = body_w + 1.4;
+        crtyd_h = body_h + 1.4;
 
         // JEDEC strict numerical CCW pad numbering 1..perim_n (left->bottom->right->top)
         for (int i = 0; i < perim_n; ++i)
@@ -1335,19 +1337,20 @@ std::string SynthesizeKiCadFootprintMod(
             const int s = i / per_side;
             const int k = i % per_side;
             const double off = -span * 0.5 + static_cast<double>(k) * pitch;
-            if (s == 0) pads.push_back({pnum, "smd", "roundrect", -edge, off, pad_len, pad_wid, 0.0});
-            else if (s == 1) pads.push_back({pnum, "smd", "roundrect", off, edge, pad_wid, pad_len, 0.0});
-            else if (s == 2) pads.push_back({pnum, "smd", "roundrect", edge, -off, pad_len, pad_wid, 0.0});
-            else pads.push_back({pnum, "smd", "roundrect", -off, -edge, pad_wid, pad_len, 0.0});
+            if (s == 0) pads.push_back({pnum, "smd", "roundrect", -edge_x, off, pad_len, pad_wid, 0.0});
+            else if (s == 1) pads.push_back({pnum, "smd", "roundrect", off, edge_y, pad_wid, pad_len, 0.0});
+            else if (s == 2) pads.push_back({pnum, "smd", "roundrect", edge_x, -off, pad_len, pad_wid, 0.0});
+            else pads.push_back({pnum, "smd", "roundrect", -off, -edge_y, pad_wid, pad_len, 0.0});
         }
 
         if (has_ep)
         {
-            const double max_ep = std::max(0.8, body - 1.35);
-            const double ep_w   = raw_spec.exposed_pad_w_mm > 0.1 ? std::min(raw_spec.exposed_pad_w_mm, max_ep)
-                                                                  : std::min(body * 0.58, max_ep);
-            const double ep_h   = raw_spec.exposed_pad_h_mm > 0.1 ? std::min(raw_spec.exposed_pad_h_mm, max_ep)
-                                                                  : ep_w;
+            const double max_ep_w = std::max(0.8, body_w - 1.35);
+            const double max_ep_h = std::max(0.8, body_h - 1.35);
+            const double ep_w     = raw_spec.exposed_pad_w_mm > 0.1 ? std::min(raw_spec.exposed_pad_w_mm, max_ep_w)
+                                                                    : std::min(body_w * 0.58, max_ep_w);
+            const double ep_h     = raw_spec.exposed_pad_h_mm > 0.1 ? std::min(raw_spec.exposed_pad_h_mm, max_ep_h)
+                                                                    : std::min(ep_w, max_ep_h);
             pads.push_back({ep_num, "smd", "rect", 0.0, 0.0, ep_w, ep_h, 0.0});
 
             if (raw_spec.thermal_via_rows > 0 && raw_spec.thermal_via_cols > 0)

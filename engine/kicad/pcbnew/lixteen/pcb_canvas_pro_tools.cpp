@@ -7,15 +7,19 @@
 #include <footprint.h>
 #include <gal/graphics_abstraction_layer.h>
 #include <geometry/shape_poly_set.h>
+#include <lixteen/fab/smt_rotation_db.h>
 #include <lixteen/pcb/copper_edit_ops.h>
 #include <lixteen/pcb/panelization_engine.h>
+#include <lixteen/pcb/rigid_flex_model.h>
 #include <lixteen/pcb/via_stitching_ops.h>
 #include <lixteen_theme_bridge.h>
 #include <pad.h>
 #include <pcb_base_edit_frame.h>
 #include <pcb_draw_panel_gal.h>
 #include <pcb_edit_frame.h>
+#include <pcb_group.h>
 #include <pcb_io/pcb_io_mgr.h>
+#include <wx/app.h>
 #include <pcb_shape.h>
 #include <pcb_text.h>
 #include <pcb_track.h>
@@ -204,11 +208,60 @@ bool checkBoardPointClearForVia( BOARD* aBoard, const VECTOR2I& aPos, int aViaDi
     for( const ZONE* z : aBoard->Zones() )
     {
         if( !z || !z->GetIsRuleArea() ) continue;
-        if( z->GetDoNotAllowVias() && z->Outline() && z->Outline()->Contains( aPos, 0 ) )
+        if( z->GetDoNotAllowVias() && z->Outline() && z->Outline()->Contains( aPos, -1, 0 ) )
             return false;
     }
 
+    // 5. Skip placing stitching/shielding vias inside foreign-net inner copper zones
+    const LSET innerCuMask = LSET::InternalCuMask();
+    for( const ZONE* z : aBoard->Zones() )
+    {
+        if( !z || z->GetIsRuleArea() || z->IsTeardropArea() )
+            continue;
+        const int zNet = z->GetNetCode();
+        if( zNet <= 0 || zNet == aTargetNetCode )
+            continue;
+        const LSET zInner = z->GetLayerSet() & innerCuMask;
+        if( !zInner.any() )
+            continue;
+
+        const int zClearance = std::max( aClearanceIU, z->GetLocalClearance().value_or( 0 ) );
+        const int zMinDist   = halfVia + zClearance;
+        BOX2I     zBox       = z->GetBoundingBox();
+        zBox.Inflate( zMinDist );
+        if( !zBox.Contains( aPos ) )
+            continue;
+
+        if( z->IsFilled() )
+        {
+            for( PCB_LAYER_ID lid : zInner.CuStack() )
+            {
+                if( z->HasFilledPolysForLayer( lid ) && z->HitTestFilledArea( lid, aPos, zMinDist ) )
+                    return false;
+            }
+        }
+        else if( z->Outline() && z->Outline()->Contains( aPos, -1, zMinDist ) )
+        {
+            return false;
+        }
+    }
+
     return true;
+}
+
+wxString buildStitchingViaGroupName( const wxString& aRawNetName )
+{
+    wxString clean;
+    for( wxUniChar ch : aRawNetName )
+    {
+        if( ch == '/' || ch == '\\' || ch == ' ' || ch == '\t' )
+            clean.Append( '_' );
+        else
+            clean.Append( ch );
+    }
+    if( clean.IsEmpty() )
+        clean = wxS( "Net" );
+    return wxString::Format( wxS( "LX_StitchingVias_%s" ), clean );
 }
 
 void addNphtHoleFootprint( BOARD* aBoard, const VECTOR2I& aPos, int aDrillIU, const wxString& aRef )
@@ -1080,6 +1133,10 @@ int BOARD_EDITOR_CONTROL::LixteenViaStitching( const TOOL_EVENT& )
     }
 
     BOARD_COMMIT commit( this );
+    PCB_GROUP*   viaGroup = new PCB_GROUP( brd );
+    const wxString groupName = buildStitchingViaGroupName( chNet->GetStringSelection() );
+    viaGroup->SetName( groupName );
+    commit.Add( viaGroup );
     for( const auto& p : planned )
     {
         PCB_VIA* via = new PCB_VIA( brd );
@@ -1091,13 +1148,15 @@ int BOARD_EDITOR_CONTROL::LixteenViaStitching( const TOOL_EVENT& )
         via->SetNetCode( netCode );
         via->SetIsFree( true );
         commit.Add( via );
+        viaGroup->AddItem( via );
     }
     commit.Push( _( "区域缝合过孔阵列" ) );
     if( m_frame->GetCanvas() )
         m_frame->GetCanvas()->Refresh();
 
-    m_frame->ShowInfoBarMsg( wxString::Format( _( "已自动避让 DRC 生成 %zu 枚缝合过孔（支持 Ctrl+Z 一键撤销）。" ),
-                                               planned.size() ) );
+    m_frame->ShowInfoBarMsg( wxString::Format(
+            _( "已自动避让 DRC 与异网内层铜皮生成 %zu 枚缝合过孔，并归组为 %s（支持整组移动/删除与 Ctrl+Z 撤销）。" ),
+            planned.size(), groupName ) );
     return 0;
 }
 
@@ -1247,6 +1306,10 @@ int BOARD_EDITOR_CONTROL::LixteenViaShielding( const TOOL_EVENT& )
     }
 
     BOARD_COMMIT commit( this );
+    PCB_GROUP*   viaGroup = new PCB_GROUP( brd );
+    const wxString groupName = buildStitchingViaGroupName( chNet->GetStringSelection() );
+    viaGroup->SetName( groupName );
+    commit.Add( viaGroup );
     for( const auto& p : planned )
     {
         PCB_VIA* via = new PCB_VIA( brd );
@@ -1258,12 +1321,15 @@ int BOARD_EDITOR_CONTROL::LixteenViaShielding( const TOOL_EVENT& )
         via->SetNetCode( netCode );
         via->SetIsFree( true );
         commit.Add( via );
+        viaGroup->AddItem( via );
     }
     commit.Push( _( "屏蔽地孔阵列 (Via Fence)" ) );
     if( m_frame->GetCanvas() )
         m_frame->GetCanvas()->Refresh();
 
-    m_frame->ShowInfoBarMsg( wxString::Format( _( "已生成 %zu 枚屏蔽地孔（支持 Ctrl+Z 撤销）。" ), planned.size() ) );
+    m_frame->ShowInfoBarMsg( wxString::Format(
+            _( "已生成 %zu 枚屏蔽地孔并归组为 %s（支持整组选择/删除与 Ctrl+Z 撤销）。" ),
+            planned.size(), groupName ) );
     return 0;
 }
 
@@ -1614,9 +1680,13 @@ int BOARD_EDITOR_CONTROL::LixteenPackSelectionRect( const TOOL_EVENT& )
         return 0;
     }
 
-    // Sort by reference designator naturally for tidy layout
+    // Sort by reference designator naturally for tidy layout (e.g. C1, C2, C10, R1, U1)
     std::sort( fps.begin(), fps.end(), []( const FOOTPRINT* a, const FOOTPRINT* b ) {
-        return a->GetReference() < b->GetReference();
+        const wxScopedCharBuffer ua = a->GetReference().ToUTF8();
+        const wxScopedCharBuffer ub = b->GetReference().ToUTF8();
+        const std::string_view   sa( ua.data() ? ua.data() : "", ua.length() );
+        const std::string_view   sb( ub.data() ? ub.data() : "", ub.length() );
+        return lixteen::pcb::CompareReferenceDesignatorNatural( sa, sb );
     } );
 
     VECTOR2I anchor( 0, 0 );
@@ -1678,6 +1748,7 @@ int BOARD_EDITOR_CONTROL::LixteenAlignQuickBar( const TOOL_EVENT& )
     pop.AppendSeparator();
     pop.Append( 9, _( "原地各自旋转 90° (Alt+R)" ) );
     pop.Append( 10, _( "一键矩形聚拢排布选中器件" ) );
+    pop.Append( 11, _( "按位号逐个连续摆放选中器件 (Sequential Place, Esc 退出)" ) );
 
     int chosen = wxID_NONE;
     pop.Bind( wxEVT_MENU, [&]( wxCommandEvent& ce ) { chosen = ce.GetId(); } );
@@ -1695,6 +1766,13 @@ int BOARD_EDITOR_CONTROL::LixteenAlignQuickBar( const TOOL_EVENT& )
     case 8:  m_toolMgr->RunAction( "pcbnew.AlignAndDistribute.distributeVerticallyCenters" ); break;
     case 9:  m_toolMgr->RunAction( PCB_ACTIONS::lixteenRotateIndividually ); break;
     case 10: m_toolMgr->RunAction( PCB_ACTIONS::lixteenPackSelectionRect ); break;
+    case 11:
+        if( PCB_EDIT_FRAME* pcbFrame = dynamic_cast<PCB_EDIT_FRAME*>( m_frame ) )
+        {
+            extern bool LixteenStartSequentialPlaceSelected( PCB_EDIT_FRAME* aFrame );
+            pcbFrame->CallAfter( [pcbFrame]() { LixteenStartSequentialPlaceSelected( pcbFrame ); } );
+        }
+        break;
     default: break;
     }
     return 0;
@@ -1959,14 +2037,52 @@ int BOARD_EDITOR_CONTROL::LixteenPanelizeBoard( const TOOL_EVENT& )
         item->Move( targetTopLeft - srcOrigin );
     };
 
-    for( const auto& inst : plan.instances )
+    const bool                                          hasMouseBiteTabs = !plan.mouse_bite_tabs.empty();
+    const bool                                          multiInstance    = plan.instances.size() > 1;
+    std::vector<lixteen::fab::PanelOutlineSegmentMm>    subBoardEdgeSegs;
+    int                                                 edgeStrokeIu     = pcbIUScale.mmToIU( 0.15 );
+
+    for( std::size_t instIdx = 0; instIdx < plan.instances.size(); ++instIdx )
     {
+        const auto& inst = plan.instances[instIdx];
         for( const FOOTPRINT* fp : brd->Footprints() )
         {
             if( !fp ) continue;
             FOOTPRINT* cl = static_cast<FOOTPRINT*>( fp->Clone() );
             cl->ResetUuidDirect();
             transformItem( cl, inst );
+
+            // Assign unique panel reference designators (R1_B1..R1_BN) to eliminate BOM/CPL collisions
+            // while preserving the compact original "R1" silkscreen text on the physical board!
+            if( multiInstance )
+            {
+                const wxString origRef = cl->GetReference();
+                if( !origRef.IsEmpty() && !origRef.StartsWith( wxS( "#" ) ) )
+                {
+                    PCB_FIELD& refFld = cl->Reference();
+                    if( refFld.IsVisible()
+                        && ( refFld.GetLayer() == F_SilkS || refFld.GetLayer() == B_SilkS ) )
+                    {
+                        PCB_TEXT* silkRef = new PCB_TEXT( panelBrd.get() );
+                        silkRef->SetText( origRef );
+                        silkRef->SetLayer( refFld.GetLayer() );
+                        silkRef->SetPosition( refFld.GetPosition() );
+                        silkRef->SetTextSize( refFld.GetTextSize() );
+                        silkRef->SetTextThickness( refFld.GetTextThickness() );
+                        silkRef->SetTextAngle( refFld.GetTextAngle() );
+                        silkRef->SetHorizJustify( refFld.GetHorizJustify() );
+                        silkRef->SetVertJustify( refFld.GetVertJustify() );
+                        silkRef->SetMirrored( refFld.IsMirrored() );
+                        silkRef->SetBold( refFld.IsBold() );
+                        silkRef->SetItalic( refFld.IsItalic() );
+                        silkRef->SetFont( refFld.GetFont() );
+                        panelBrd->Add( silkRef );
+                        refFld.SetVisible( false );
+                    }
+                    cl->SetReference( origRef + wxString::Format( wxS( "_B%zu" ), instIdx + 1 ) );
+                }
+            }
+
             panelBrd->Add( cl );
         }
         for( const PCB_TRACK* tr : brd->Tracks() )
@@ -1991,8 +2107,108 @@ int BOARD_EDITOR_CONTROL::LixteenPanelizeBoard( const TOOL_EVENT& )
             BOARD_ITEM* cl = static_cast<BOARD_ITEM*>( dr->Clone() );
             cl->ResetUuidDirect();
             transformItem( cl, inst );
+
+            if( hasMouseBiteTabs && cl->GetLayer() == Edge_Cuts && cl->Type() == PCB_SHAPE_T )
+            {
+                auto* sh = static_cast<PCB_SHAPE*>( cl );
+                if( sh->GetWidth() > 0 )
+                    edgeStrokeIu = sh->GetWidth();
+
+                const SHAPE_T st = sh->GetShape();
+                if( st == SHAPE_T::SEGMENT )
+                {
+                    const VECTOR2I p0 = sh->GetStart();
+                    const VECTOR2I p1 = sh->GetEnd();
+                    subBoardEdgeSegs.push_back( {
+                        pcbIUScale.IUTomm( p0.x ), pcbIUScale.IUTomm( p0.y ),
+                        pcbIUScale.IUTomm( p1.x ), pcbIUScale.IUTomm( p1.y )
+                    } );
+                    delete cl;
+                    continue;
+                }
+                else if( st == SHAPE_T::RECTANGLE )
+                {
+                    const std::vector<VECTOR2I> corners = sh->GetRectCorners();
+                    if( corners.size() == 4 )
+                    {
+                        for( std::size_t k = 0; k < 4; ++k )
+                        {
+                            const VECTOR2I p0 = corners[k];
+                            const VECTOR2I p1 = corners[( k + 1 ) % 4];
+                            subBoardEdgeSegs.push_back( {
+                                pcbIUScale.IUTomm( p0.x ), pcbIUScale.IUTomm( p0.y ),
+                                pcbIUScale.IUTomm( p1.x ), pcbIUScale.IUTomm( p1.y )
+                            } );
+                        }
+                        delete cl;
+                        continue;
+                    }
+                }
+                else if( st == SHAPE_T::POLY )
+                {
+                    SHAPE_POLY_SET flat = sh->GetPolyShape();
+                    flat.ClearArcs();
+                    if( flat.OutlineCount() > 0 )
+                    {
+                        for( int oi = 0; oi < flat.OutlineCount(); ++oi )
+                        {
+                            const SHAPE_LINE_CHAIN& ch = flat.COutline( oi );
+                            const int nPts = ch.PointCount();
+                            const int nSeg = ch.IsClosed() ? nPts : std::max( 0, nPts - 1 );
+                            for( int si = 0; si < nSeg; ++si )
+                            {
+                                const VECTOR2I p0 = ch.CPoint( si );
+                                const VECTOR2I p1 = ch.CPoint( ( si + 1 ) % nPts );
+                                subBoardEdgeSegs.push_back( {
+                                    pcbIUScale.IUTomm( p0.x ), pcbIUScale.IUTomm( p0.y ),
+                                    pcbIUScale.IUTomm( p1.x ), pcbIUScale.IUTomm( p1.y )
+                                } );
+                            }
+                        }
+                        delete cl;
+                        continue;
+                    }
+                }
+            }
+
             panelBrd->Add( cl );
         }
+    }
+
+    // Split sub-board Edge.Cuts segments across Mouse-Bite breakaway tab openings and emit bridge side-walls
+    if( hasMouseBiteTabs && !subBoardEdgeSegs.empty() )
+    {
+        const double oxMm = pcbIUScale.IUTomm( panelOrigin.x );
+        const double oyMm = pcbIUScale.IUTomm( panelOrigin.y );
+        std::vector<lixteen::fab::PanelMouseBiteBridgeMm> bridges;
+        bridges.reserve( plan.mouse_bite_tabs.size() );
+        for( const auto& tab : plan.mouse_bite_tabs )
+        {
+            lixteen::fab::PanelMouseBiteBridgeMm br;
+            br.center_x_mm       = oxMm + tab.center_x_mm;
+            br.center_y_mm       = oyMm + tab.center_y_mm;
+            br.tab_width_mm      = tab.width_mm;
+            br.bridge_length_mm  = tab.length_mm;
+            br.horizontal_bridge = tab.horizontal_bridge;
+            bridges.push_back( br );
+        }
+
+        const auto splitRes = lixteen::fab::SplitPanelOutlineForMouseBiteTabs( subBoardEdgeSegs, bridges, 0.15 );
+        auto addEdgeSeg = [&]( const lixteen::fab::PanelOutlineSegmentMm& s )
+        {
+            PCB_SHAPE* seg = new PCB_SHAPE( panelBrd.get() );
+            seg->SetShape( SHAPE_T::SEGMENT );
+            seg->SetLayer( Edge_Cuts );
+            seg->SetFilled( false );
+            seg->SetStroke( STROKE_PARAMS( edgeStrokeIu, LINE_STYLE::SOLID ) );
+            seg->SetStart( VECTOR2I( pcbIUScale.mmToIU( s.x1 ), pcbIUScale.mmToIU( s.y1 ) ) );
+            seg->SetEnd( VECTOR2I( pcbIUScale.mmToIU( s.x2 ), pcbIUScale.mmToIU( s.y2 ) ) );
+            panelBrd->Add( seg );
+        };
+        for( const auto& s : splitRes.trimmed_board_segments )
+            addEdgeSeg( s );
+        for( const auto& s : splitRes.bridge_sidewall_segments )
+            addEdgeSeg( s );
     }
 
     // Outer panel frame on Edge_Cuts when rails exist
@@ -2009,7 +2225,13 @@ int BOARD_EDITOR_CONTROL::LixteenPanelizeBoard( const TOOL_EVENT& )
         panelBrd->Add( outer );
     }
 
-    // V-Cut lines on Cmts_User with "V-CUT" callout text
+    // V-Cut lines on Cmts_User with "V-CUT" callout text (ensure Cmts_User is enabled for Gerber export)
+    if( !plan.vcut_lines.empty() )
+    {
+        LSET en = panelBrd->GetEnabledLayers();
+        en.set( Cmts_User );
+        panelBrd->SetEnabledLayers( en );
+    }
     for( const auto& vc : plan.vcut_lines )
     {
         PCB_SHAPE* ln = new PCB_SHAPE( panelBrd.get() );
@@ -2063,6 +2285,16 @@ int BOARD_EDITOR_CONTROL::LixteenPanelizeBoard( const TOOL_EVENT& )
                               wxString::Format( "FID%d", fidIdx++ ) );
     }
 
+    // Refill all copper zones on panelBrd so rotated instances & stamp-hole NPTH clearances are clean!
+    panelBrd->BuildConnectivity();
+    if( !panelBrd->Zones().empty() )
+    {
+        std::vector<ZONE*> allPanelZones( panelBrd->Zones().begin(), panelBrd->Zones().end() );
+        ZONE_FILLER        panelFiller( panelBrd.get(), nullptr );
+        panelFiller.Fill( allPanelZones, false, nullptr );
+        panelBrd->BuildConnectivity();
+    }
+
     wxFileName outFn( brd->GetFileName() );
     if( !outFn.IsOk() || outFn.GetName().IsEmpty() )
         outFn = wxFileName( wxGetCwd(), wxS( "untitled_panel.kicad_pcb" ) );
@@ -2082,4 +2314,447 @@ int BOARD_EDITOR_CONTROL::LixteenPanelizeBoard( const TOOL_EVENT& )
     }
 
     return 0;
+}
+
+// ============================================================================
+// 13. Split-Screen / Cross-Probed Sequential Component Placement
+// ============================================================================
+namespace
+{
+
+class LixteenSequentialPlacer final : public wxEvtHandler
+{
+public:
+    struct ItemState
+    {
+        FOOTPRINT*   fp          = nullptr;
+        VECTOR2I     origPos     = { 0, 0 };
+        EDA_ANGLE    origOrient  = ANGLE_0;
+        PCB_LAYER_ID origLayer   = F_Cu;
+        VECTOR2I     placedPos   = { 0, 0 };
+        EDA_ANGLE    placedOrient = ANGLE_0;
+        PCB_LAYER_ID placedLayer = F_Cu;
+        bool         wasPlaced   = false;
+    };
+
+    static LixteenSequentialPlacer*& ActiveInstance()
+    {
+        static LixteenSequentialPlacer* s_active = nullptr;
+        return s_active;
+    }
+
+    LixteenSequentialPlacer( PCB_EDIT_FRAME* aFrame, std::vector<FOOTPRINT*> aFootprints )
+        : m_frame( aFrame ),
+          m_canvas( aFrame ? aFrame->GetCanvas() : nullptr )
+    {
+        m_items.reserve( aFootprints.size() );
+        for( FOOTPRINT* fp : aFootprints )
+        {
+            if( !fp )
+                continue;
+            ItemState st;
+            st.fp         = fp;
+            st.origPos    = fp->GetPosition();
+            st.origOrient = fp->GetOrientation();
+            st.origLayer  = ( fp->GetLayer() == B_Cu ) ? B_Cu : F_Cu;
+            m_items.push_back( st );
+        }
+    }
+
+    bool Start()
+    {
+        if( !m_frame || !m_canvas || m_items.empty() )
+            return false;
+
+        m_active = true;
+        ActiveInstance() = this;
+
+        m_canvas->Bind( wxEVT_MOTION, &LixteenSequentialPlacer::onMouseMotion, this );
+        m_canvas->Bind( wxEVT_LEFT_DOWN, &LixteenSequentialPlacer::onLeftDown, this );
+        m_canvas->Bind( wxEVT_LEFT_UP, &LixteenSequentialPlacer::onLeftUp, this );
+        m_canvas->Bind( wxEVT_RIGHT_DOWN, &LixteenSequentialPlacer::onRightDown, this );
+        m_canvas->Bind( wxEVT_DESTROY, &LixteenSequentialPlacer::onCanvasDestroy, this );
+        m_frame->Bind( wxEVT_CHAR_HOOK, &LixteenSequentialPlacer::onCharHook, this );
+
+        m_canvas->SetFocus();
+        snapCurrentToCursor();
+        showCurrentPrompt();
+        return true;
+    }
+
+    void CancelAndCleanup( bool aSilent = false )
+    {
+        finishSession( /* aCancelled */ true, aSilent );
+    }
+
+private:
+    VECTOR2I currentCursorWorldPos() const
+    {
+        if( m_canvas && m_canvas->GetViewControls() )
+        {
+            const VECTOR2D cp = m_canvas->GetViewControls()->GetCursorPosition();
+            return VECTOR2I( KiROUND( cp.x ), KiROUND( cp.y ) );
+        }
+        return m_items[m_index].fp->GetPosition();
+    }
+
+    void refreshFootprintOnCanvas( FOOTPRINT* aFp )
+    {
+        if( !m_canvas || !aFp )
+            return;
+        if( KIGFX::VIEW* view = m_canvas->GetView() )
+            view->Update( aFp );
+        m_canvas->RedrawRatsnest();
+        m_canvas->Refresh();
+    }
+
+    void restoreFootprintToInitial( const ItemState& aSt )
+    {
+        if( !aSt.fp )
+            return;
+        const PCB_LAYER_ID curLayer = ( aSt.fp->GetLayer() == B_Cu ) ? B_Cu : F_Cu;
+        if( curLayer != aSt.origLayer )
+            aSt.fp->SetLayerAndFlip( aSt.origLayer );
+        aSt.fp->SetOrientation( aSt.origOrient );
+        aSt.fp->SetPosition( aSt.origPos );
+    }
+
+    void snapCurrentToCursor()
+    {
+        if( !m_active || m_index >= m_items.size() )
+            return;
+        FOOTPRINT* fp = m_items[m_index].fp;
+        if( !fp )
+            return;
+        fp->SetPosition( currentCursorWorldPos() );
+        refreshFootprintOnCanvas( fp );
+    }
+
+    void showCurrentPrompt()
+    {
+        if( !m_frame || !m_active || m_index >= m_items.size() )
+            return;
+        FOOTPRINT* fp = m_items[m_index].fp;
+        if( !fp )
+            return;
+        m_frame->ShowInfoBarMsg( wxString::Format(
+                _( "连续摆放 [%zu/%zu]：%s (%s) — 左键放置 | R 旋转90° | F 翻面 | Space 跳过 | Esc 结束" ),
+                m_index + 1, m_items.size(), fp->GetReference(), fp->GetValue() ) );
+    }
+
+    void onMouseMotion( wxMouseEvent& aEvt )
+    {
+        aEvt.Skip();
+        if( !m_active || m_index >= m_items.size() )
+            return;
+
+        // Let VIEW_CONTROLS update snapped cursor coordinates first, or compute directly
+        wxWindow* win = m_canvas;
+        if( win )
+        {
+            FOOTPRINT* fp = m_items[m_index].fp;
+            if( fp )
+            {
+                fp->SetPosition( currentCursorWorldPos() );
+                if( KIGFX::VIEW* view = m_canvas->GetView() )
+                    view->Update( fp );
+                m_canvas->RedrawRatsnest();
+                m_canvas->Refresh();
+            }
+        }
+    }
+
+    void onLeftDown( wxMouseEvent& aEvt )
+    {
+        if( !m_active || m_index >= m_items.size() )
+        {
+            aEvt.Skip();
+            return;
+        }
+
+        ItemState& st = m_items[m_index];
+        if( st.fp )
+        {
+            st.fp->SetPosition( currentCursorWorldPos() );
+            st.placedPos    = st.fp->GetPosition();
+            st.placedOrient = st.fp->GetOrientation();
+            st.placedLayer  = ( st.fp->GetLayer() == B_Cu ) ? B_Cu : F_Cu;
+            st.wasPlaced    = true;
+            if( KIGFX::VIEW* view = m_canvas->GetView() )
+                view->Update( st.fp );
+        }
+
+        ++m_index;
+        m_consumeNextLeftUp = true;
+
+        if( m_index >= m_items.size() )
+        {
+            finishSession( /* aCancelled */ false, /* aSilent */ false );
+            return;
+        }
+
+        snapCurrentToCursor();
+        showCurrentPrompt();
+    }
+
+    void onLeftUp( wxMouseEvent& aEvt )
+    {
+        if( m_consumeNextLeftUp )
+        {
+            m_consumeNextLeftUp = false;
+            return;
+        }
+        aEvt.Skip();
+    }
+
+    void onRightDown( wxMouseEvent& aEvt )
+    {
+        if( !m_active )
+        {
+            aEvt.Skip();
+            return;
+        }
+        finishSession( /* aCancelled */ true, /* aSilent */ false );
+    }
+
+    void onCharHook( wxKeyEvent& aEvt )
+    {
+        if( !m_active || m_index >= m_items.size() )
+        {
+            aEvt.Skip();
+            return;
+        }
+
+        const int key = aEvt.GetKeyCode();
+        if( key == WXK_ESCAPE )
+        {
+            finishSession( /* aCancelled */ true, /* aSilent */ false );
+            return;
+        }
+
+        if( aEvt.ControlDown() || aEvt.AltDown() )
+        {
+            aEvt.Skip();
+            return;
+        }
+
+        ItemState& st = m_items[m_index];
+        if( !st.fp )
+        {
+            aEvt.Skip();
+            return;
+        }
+
+        if( key == 'R' || key == 'r' )
+        {
+            st.fp->Rotate( st.fp->GetPosition(), EDA_ANGLE( -90.0, DEGREES_T ) );
+            refreshFootprintOnCanvas( st.fp );
+            return;
+        }
+        if( key == 'F' || key == 'f' )
+        {
+            const PCB_LAYER_ID nextSide = ( st.fp->GetLayer() == B_Cu ) ? F_Cu : B_Cu;
+            st.fp->SetLayerAndFlip( nextSide );
+            refreshFootprintOnCanvas( st.fp );
+            return;
+        }
+        if( key == WXK_SPACE )
+        {
+            restoreFootprintToInitial( st );
+            if( KIGFX::VIEW* view = m_canvas->GetView() )
+                view->Update( st.fp );
+            ++m_index;
+            if( m_index >= m_items.size() )
+            {
+                finishSession( /* aCancelled */ false, /* aSilent */ false );
+                return;
+            }
+            snapCurrentToCursor();
+            showCurrentPrompt();
+            return;
+        }
+
+        aEvt.Skip();
+    }
+
+    void onCanvasDestroy( wxWindowDestroyEvent& aEvt )
+    {
+        aEvt.Skip();
+        if( aEvt.GetEventObject() == m_canvas )
+        {
+            m_active = false;
+            if( ActiveInstance() == this )
+                ActiveInstance() = nullptr;
+            m_canvas = nullptr;
+            m_frame  = nullptr;
+            scheduleSelfDelete();
+        }
+    }
+
+    void unbindHandlers()
+    {
+        if( m_canvas )
+        {
+            m_canvas->Unbind( wxEVT_MOTION, &LixteenSequentialPlacer::onMouseMotion, this );
+            m_canvas->Unbind( wxEVT_LEFT_DOWN, &LixteenSequentialPlacer::onLeftDown, this );
+            m_canvas->Unbind( wxEVT_LEFT_UP, &LixteenSequentialPlacer::onLeftUp, this );
+            m_canvas->Unbind( wxEVT_RIGHT_DOWN, &LixteenSequentialPlacer::onRightDown, this );
+            m_canvas->Unbind( wxEVT_DESTROY, &LixteenSequentialPlacer::onCanvasDestroy, this );
+        }
+        if( m_frame )
+        {
+            m_frame->Unbind( wxEVT_CHAR_HOOK, &LixteenSequentialPlacer::onCharHook, this );
+        }
+    }
+
+    void scheduleSelfDelete()
+    {
+        if( m_deleteScheduled )
+            return;
+        m_deleteScheduled = true;
+        if( wxTheApp )
+        {
+            wxTheApp->CallAfter( [this]() { delete this; } );
+        }
+    }
+
+    void finishSession( bool aCancelled, bool aSilent )
+    {
+        if( !m_active )
+            return;
+        m_active = false;
+        if( ActiveInstance() == this )
+            ActiveInstance() = nullptr;
+
+        unbindHandlers();
+
+        // Restore all footprints to their pre-session snapshot first so BOARD_COMMIT captures
+        // exact original undo states for placed footprints and unplaced ones revert cleanly.
+        std::size_t placedCount = 0;
+        for( const ItemState& st : m_items )
+        {
+            restoreFootprintToInitial( st );
+            if( st.wasPlaced )
+                ++placedCount;
+        }
+
+        if( m_frame && m_frame->GetBoard() && placedCount > 0 )
+        {
+            BOARD_COMMIT commit( m_frame );
+            for( const ItemState& st : m_items )
+            {
+                if( !st.wasPlaced || !st.fp )
+                    continue;
+                commit.Modify( st.fp );
+                if( ( ( st.fp->GetLayer() == B_Cu ) ? B_Cu : F_Cu ) != st.placedLayer )
+                    st.fp->SetLayerAndFlip( st.placedLayer );
+                st.fp->SetOrientation( st.placedOrient );
+                st.fp->SetPosition( st.placedPos );
+            }
+            commit.Push( _( "按位号逐个连续摆放器件" ) );
+        }
+
+        if( m_canvas )
+        {
+            if( KIGFX::VIEW* view = m_canvas->GetView() )
+            {
+                for( const ItemState& st : m_items )
+                {
+                    if( st.fp )
+                        view->Update( st.fp );
+                }
+            }
+            m_canvas->RedrawRatsnest();
+            m_canvas->Refresh();
+        }
+
+        if( m_frame && !aSilent )
+        {
+            if( placedCount > 0 )
+            {
+                m_frame->ShowInfoBarMsg( wxString::Format(
+                        aCancelled
+                            ? _( "已退出连续摆放：成功放置 %zu / %zu 个器件（支持 Ctrl+Z 撤销）。" )
+                            : _( "已完成全部 %zu 个器件按位号连续摆放（支持 Ctrl+Z 撤销）。" ),
+                        placedCount, m_items.size() ) );
+            }
+            else
+            {
+                m_frame->ShowInfoBarMsg( _( "已取消连续摆放，器件保持原位。" ) );
+            }
+        }
+
+        scheduleSelfDelete();
+    }
+
+    PCB_EDIT_FRAME*        m_frame             = nullptr;
+    PCB_DRAW_PANEL_GAL*    m_canvas            = nullptr;
+    std::vector<ItemState> m_items;
+    std::size_t            m_index             = 0;
+    bool                   m_active            = false;
+    bool                   m_consumeNextLeftUp = false;
+    bool                   m_deleteScheduled   = false;
+};
+
+} // namespace
+
+bool LixteenStartSequentialPlaceSelected( PCB_EDIT_FRAME* aFrame )
+{
+    if( !aFrame || !aFrame->GetBoard() || !aFrame->GetCanvas() )
+        return false;
+
+    if( LixteenSequentialPlacer* prev = LixteenSequentialPlacer::ActiveInstance() )
+        prev->CancelAndCleanup( /* aSilent */ true );
+
+    TOOL_MANAGER*       tm      = aFrame->GetToolManager();
+    PCB_SELECTION_TOOL* selTool = tm ? tm->GetTool<PCB_SELECTION_TOOL>() : nullptr;
+    if( !selTool )
+        return false;
+
+    std::vector<FOOTPRINT*> fps;
+    int                     lockedSkipped = 0;
+    for( EDA_ITEM* it : selTool->GetSelection() )
+    {
+        if( !it || it->Type() != PCB_FOOTPRINT_T )
+            continue;
+        FOOTPRINT* fp = static_cast<FOOTPRINT*>( it );
+        if( fp->IsLocked() )
+        {
+            ++lockedSkipped;
+            continue;
+        }
+        fps.push_back( fp );
+    }
+
+    if( fps.empty() )
+    {
+        if( lockedSkipped > 0 )
+        {
+            aFrame->ShowInfoBarWarning( _( "当前选中的器件均处于锁定状态，请解锁后再执行连续摆放。" ) );
+        }
+        else
+        {
+            aFrame->ShowInfoBarWarning(
+                    _( "请先在原理图（分屏交叉探针）或 PCB 中选中需要摆放的器件，再启动逐个连续摆放。" ) );
+        }
+        return false;
+    }
+
+    std::sort( fps.begin(), fps.end(), []( const FOOTPRINT* a, const FOOTPRINT* b ) {
+        const wxScopedCharBuffer ua = a->GetReference().ToUTF8();
+        const wxScopedCharBuffer ub = b->GetReference().ToUTF8();
+        const std::string_view   sa( ua.data() ? ua.data() : "", ua.length() );
+        const std::string_view   sb( ub.data() ? ub.data() : "", ub.length() );
+        return lixteen::pcb::CompareReferenceDesignatorNatural( sa, sb );
+    } );
+
+    tm->RunAction( ACTIONS::selectionClear );
+
+    auto* placer = new LixteenSequentialPlacer( aFrame, std::move( fps ) );
+    if( !placer->Start() )
+    {
+        delete placer;
+        return false;
+    }
+    return true;
 }

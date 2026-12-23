@@ -42,6 +42,7 @@ using namespace std::placeholders;
 #include <pad.h>
 #include <pcb_track.h>
 #include <spread_footprints.h>
+#include <connectivity/connectivity_data.h>
 #include <ratsnest/ratsnest_data.h>
 #include <pcb_io/pcb_io_mgr.h>
 #include "board_netlist_updater.h"
@@ -169,11 +170,21 @@ void PCB_EDIT_FRAME::OnNetlistChanged( BOARD_NETLIST_UPDATER& aUpdater, bool* aR
 
         SpreadFootprints( &newFootprints, spreadOrigin, true );
 
+        const bool showGlobalRatsnest = GetPcbNewSettings()->m_Display.m_ShowGlobalRatsnest;
         for( FOOTPRINT* fp : newFootprints )
         {
             if( fp )
             {
+                // Clear FP_JUST_ADDED from both attributes & EDA_ITEM flags because we auto-placed/spread
+                // footprints immediately (*aRunDragCommand = false) rather than starting an interactive drag!
+                fp->SetAttributes( fp->GetAttributes() & ~FP_JUST_ADDED );
+                fp->ClearFlags( FP_JUST_ADDED );
                 fp->ClearSelected();
+                for( PAD* pad : fp->Pads() )
+                {
+                    if( pad )
+                        pad->SetLocalRatsnestVisible( showGlobalRatsnest );
+                }
                 if( GetCanvas() && GetCanvas()->GetView() )
                     GetCanvas()->GetView()->Update( fp, KIGFX::GEOMETRY | KIGFX::REPAINT );
             }
@@ -186,6 +197,18 @@ void PCB_EDIT_FRAME::OnNetlistChanged( BOARD_NETLIST_UPDATER& aUpdater, bool* aR
     if( aRunDragCommand )
         *aRunDragCommand = false;
 
+    // Also clear any leftover FP_JUST_ADDED on board footprints when no drag command will run,
+    // then rebuild CONNECTIVITY_DATA before Compile_Ratsnest so airwires render immediately on F8!
+    for( FOOTPRINT* fp : board->Footprints() )
+    {
+        if( fp && ( ( fp->GetAttributes() & FP_JUST_ADDED ) || fp->HasFlag( FP_JUST_ADDED ) ) )
+        {
+            fp->SetAttributes( fp->GetAttributes() & ~FP_JUST_ADDED );
+            fp->ClearFlags( FP_JUST_ADDED );
+        }
+    }
+
+    board->BuildConnectivity();
     Compile_Ratsnest( true );
 
     UpdateVariantSelectionCtrl();

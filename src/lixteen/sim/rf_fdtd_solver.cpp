@@ -266,11 +266,27 @@ RfAntennaResult RunRfAntennaFdtd(const SimBoardSnapshot& boardIn, const RfAntenn
         auto wxToIx = [&](double x) -> int { return std::clamp(padXY + static_cast<int>(std::round((x - domMinX) / dMm)), 2, nx - 3); };
         auto wyToIy = [&](double y) -> int { return std::clamp(padXY + static_cast<int>(std::round((y - domMinY) / dMm)), 2, ny - 3); };
 
-        // Rasterize ground zones on zGnd
+        // Rasterize ground zones on zGnd using real polygon + keepout hole geometry (`ContainsPointMm`)
         for (const auto& gz : board.zones)
         {
             if (!gz.is_filled || !NetMatch(gz.net_name, req.ground_net)) continue;
-            markPecPlate(wxToIx(gz.min_x_mm), wyToIy(gz.min_y_mm), wxToIx(gz.max_x_mm), wyToIy(gz.max_y_mm), zGnd);
+            const int x0 = std::clamp(wxToIx(gz.min_x_mm), 2, nx - 3);
+            const int x1 = std::clamp(wxToIx(gz.max_x_mm), 2, nx - 3);
+            const int y0 = std::clamp(wyToIy(gz.min_y_mm), 2, ny - 3);
+            const int y1 = std::clamp(wyToIy(gz.max_y_mm), 2, ny - 3);
+            for (int y = y0; y <= y1; ++y)
+            {
+                const double wy = domMinY + static_cast<double>(y - padXY) * dMm;
+                for (int x = x0; x <= x1; ++x)
+                {
+                    const double wx = domMinX + static_cast<double>(x - padXY) * dMm;
+                    if (gz.ContainsPointMm(wx, wy, 0.45 * dMm))
+                    {
+                        pecEx[idx3(x, y, zGnd)] = 1;
+                        pecEy[idx3(x, y, zGnd)] = 1;
+                    }
+                }
+            }
         }
         // Rasterize antenna tracks on zTop
         for (const auto* tr : antTracks)
@@ -844,8 +860,16 @@ RfAntennaResult RunRfAntennaFdtd(const SimBoardSnapshot& boardIn, const RfAntenn
         if (ofs) ofs << res.openems_csx_xml;
     }
 
-    res.pcb_overlay.domain      = "rf";
-    res.pcb_overlay.title       = "RF 3D FDTD 电场云图 (" + req.antenna_net + ")";
+    res.pcb_overlay.domain                 = "rf";
+    res.pcb_overlay.uses_template_geometry = !useBoardTracks;
+    res.pcb_overlay.geometry_source_label  =
+        useBoardTracks
+            ? ("实板铜箔提取 (" + req.antenna_net + " · " + std::to_string(antTracks.size()) + " 段走线)")
+            : "[模板参考几何 · 未检出实板馈线，结果仅供选型参考]";
+    res.pcb_overlay.title =
+        useBoardTracks
+            ? ("RF 3D FDTD 电场云图 (" + req.antenna_net + " · 实板走线)")
+            : ("RF 3D FDTD 电场云图 (" + req.antenna_net + ") [模板参考几何 · 未检出实板馈线，结果仅供选型参考]");
     res.pcb_overlay.opacity     = 0.54;
     res.pcb_overlay.has_heatmap = true;
     res.pcb_overlay.heatmap     = res.efield_heatmap_vm;

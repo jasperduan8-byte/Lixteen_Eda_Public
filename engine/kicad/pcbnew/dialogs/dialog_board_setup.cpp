@@ -1456,7 +1456,47 @@ bool DIALOG_BOARD_SETUP::TransferDataFromWindow()
                 m_layers->SyncCopperLayers( newCu );
         }
     }
-    return PAGED_DIALOG::TransferDataFromWindow();
+
+    if( !PAGED_DIALOG::TransferDataFromWindow() )
+        return false;
+
+    // Unconditionally synchronize netclasses & reload DRC_ENGINE from .kicad_dru on Accept
+    // even when PANEL_SETUP_RULES was never visited (e.g. rules written by PANEL_SETUP_CLASS_CLEARANCE
+    // or PANEL_SETUP_TUNING_PROFILES), so live PNS shove routing enforces new clearances immediately!
+    if( m_frame && m_frame->GetBoard() )
+    {
+        BOARD*                 board = m_frame->GetBoard();
+        BOARD_DESIGN_SETTINGS& bds   = board->GetDesignSettings();
+
+        if( !m_frame->Prj().IsNullProject() )
+        {
+            if( std::shared_ptr<NET_SETTINGS> ns = m_frame->Prj().GetProjectFile().NetSettings() )
+                ns->ClearAllCaches();
+        }
+
+        board->SynchronizeNetsAndNetClasses( false );
+
+        if( bds.m_DRCEngine && !m_frame->Prj().IsNullProject() )
+        {
+            const wxString druPath = m_frame->GetDesignRulesPath();
+            if( !druPath.IsEmpty() )
+            {
+                bds.m_DRCEngine->SetBoard( board );
+                bds.m_DRCEngine->SetDesignSettings( &bds );
+                try
+                {
+                    bds.m_DRCEngine->InitEngine( wxFileName( druPath ) );
+                }
+                catch( const PARSE_ERROR& )
+                {
+                }
+                bds.m_DRCEngine->ClearClearanceCache();
+                bds.m_DRCEngine->InitializeClearanceCache();
+            }
+        }
+    }
+
+    return true;
 }
 
 
@@ -2020,7 +2060,9 @@ void DIALOG_BOARD_SETUP::NotifySidebarItemClicked( size_t aTreebookIdx )
     {
         if( wxWindow* page = m_treebook->GetPage( static_cast<size_t>( cur ) ) )
         {
-            if( !page->Validate() || !page->TransferDataFromWindow() )
+            // Only validate on tab switch — NEVER call TransferDataFromWindow() before OK,
+            // otherwise switching tabs commits in-progress edits to disk/board and breaks Cancel!
+            if( !page->Validate() )
                 return;
         }
     }
@@ -2412,8 +2454,18 @@ bool DIALOG_BOARD_SETUP::SaveRulePresetToJson( const wxString& aPath, const wxSt
 
     if( !m_frame->Prj().IsNullProject() )
     {
-        const std::filesystem::path xsPath = lixteen::pcb::XSignalsPathForBoardOrProject(
-                std::filesystem::path( m_frame->Prj().GetProjectFullName().wc_str() ) );
+        std::filesystem::path xsPath;
+        if( m_frame->GetBoard() && !m_frame->GetBoard()->GetFileName().IsEmpty() )
+        {
+            xsPath = lixteen::pcb::XSignalsPathForBoardOrProject(
+                    std::filesystem::path( m_frame->GetBoard()->GetFileName().wc_str() ) );
+        }
+        std::error_code ec;
+        if( xsPath.empty() || !std::filesystem::exists( xsPath, ec ) )
+        {
+            xsPath = lixteen::pcb::XSignalsPathForBoardOrProject(
+                    std::filesystem::path( m_frame->Prj().GetProjectFullName().wc_str() ) );
+        }
         std::ifstream xifs( xsPath, std::ios::binary );
         if( xifs.is_open() )
         {
@@ -2683,11 +2735,40 @@ bool DIALOG_BOARD_SETUP::LoadRulePresetFromJson( const wxString& aPath )
     {
         try
         {
+            const wxString anchorPath = ( m_frame->GetBoard() && !m_frame->GetBoard()->GetFileName().IsEmpty() )
+                                        ? m_frame->GetBoard()->GetFileName()
+                                        : m_frame->Prj().GetProjectFullName();
             const std::filesystem::path xsPath = lixteen::pcb::XSignalsPathForBoardOrProject(
-                    std::filesystem::path( m_frame->Prj().GetProjectFullName().wc_str() ) );
-            std::ofstream xofs( xsPath, std::ios::binary | std::ios::trunc );
+                    std::filesystem::path( anchorPath.wc_str() ) );
+            const std::string payload =
+                    root["xsignal_groups"].dump( 2, ' ', false, nlohmann::json::error_handler_t::replace ) + "\n";
+            std::filesystem::path tmpPath = xsPath;
+            tmpPath += L".tmp";
+            std::ofstream xofs( tmpPath, std::ios::binary | std::ios::trunc );
             if( xofs.is_open() )
-                xofs << root["xsignal_groups"].dump( 2 ) << "\n";
+            {
+                xofs.write( payload.data(), static_cast<std::streamsize>( payload.size() ) );
+                xofs.flush();
+                if( xofs.good() )
+                {
+                    xofs.close();
+                    std::error_code ec;
+                    std::filesystem::rename( tmpPath, xsPath, ec );
+                    if( ec )
+                    {
+                        ec.clear();
+                        std::filesystem::copy_file( tmpPath, xsPath,
+                                                    std::filesystem::copy_options::overwrite_existing, ec );
+                        std::filesystem::remove( tmpPath, ec );
+                    }
+                }
+                else
+                {
+                    xofs.close();
+                    std::error_code ec;
+                    std::filesystem::remove( tmpPath, ec );
+                }
+            }
         }
         catch( ... )
         {

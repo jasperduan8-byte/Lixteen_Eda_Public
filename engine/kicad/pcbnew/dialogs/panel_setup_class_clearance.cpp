@@ -85,15 +85,54 @@ static std::string ReadFileUtf8( const wxString& aPath )
     return ss.str();
 }
 
+static std::string WxToUtf8ClassName( const wxString& aStr )
+{
+    const wxScopedCharBuffer u = aStr.ToUTF8();
+    return ( u && u.length() > 0 ) ? std::string( u.data(), u.length() ) : std::string();
+}
+
 static bool WriteFileUtf8( const wxString& aPath, const std::string& aContent )
 {
-    if( aPath.IsEmpty() )
+    if( aPath.IsEmpty() || aContent.empty() )
         return false;
-    std::ofstream ofs( std::filesystem::path( aPath.ToStdWstring() ), std::ios::binary | std::ios::trunc );
-    if( !ofs.is_open() )
+
+    const std::filesystem::path targetPath( aPath.ToStdWstring() );
+    std::error_code             ec;
+    if( targetPath.has_parent_path() )
+        std::filesystem::create_directories( targetPath.parent_path(), ec );
+
+    std::filesystem::path tmpPath = targetPath;
+    tmpPath += L".tmp";
+
+    {
+        std::ofstream ofs( tmpPath, std::ios::binary | std::ios::trunc );
+        if( !ofs.is_open() )
+            return false;
+        ofs.write( aContent.data(), static_cast<std::streamsize>( aContent.size() ) );
+        ofs.flush();
+        if( !ofs.good() )
+        {
+            ofs.close();
+            std::filesystem::remove( tmpPath, ec );
+            return false;
+        }
+    }
+
+    std::filesystem::rename( tmpPath, targetPath, ec );
+    if( ec )
+    {
+        ec.clear();
+        if( std::filesystem::copy_file( tmpPath, targetPath,
+                                        std::filesystem::copy_options::overwrite_existing, ec ) && !ec )
+        {
+            std::filesystem::remove( tmpPath, ec );
+            return true;
+        }
+        std::filesystem::remove( tmpPath, ec );
         return false;
-    ofs << aContent;
-    return ofs.good();
+    }
+
+    return true;
 }
 
 } // namespace
@@ -478,7 +517,8 @@ void PANEL_SETUP_CLASS_CLEARANCE::buildUi()
     m_cbCreepOuterOnly->Bind( wxEVT_CHECKBOX, [this]( wxCommandEvent& )
     {
         m_cfg.creepage_outer_only = m_cbCreepOuterOnly->GetValue();
-        SyncMatrixToCustomDru();
+        if( auto* dlg = PAGED_DIALOG::GetDialog( this ) )
+            dlg->SetModified();
     } );
     m_btnAddHvClass->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
     {
@@ -507,7 +547,7 @@ void PANEL_SETUP_CLASS_CLEARANCE::RefreshClassesFromBoard()
             for( const auto& [ncName, ncPtr] : netSettings->GetNetclasses() )
             {
                 if( ncPtr && !ncName.IsEmpty() )
-                    names.push_back( ncName.ToStdString() );
+                    names.push_back( WxToUtf8ClassName( ncName ) );
             }
         }
     }
@@ -690,19 +730,12 @@ bool PANEL_SETUP_CLASS_CLEARANCE::AddQuickNetClass( const wxString& aClassName )
     if( clean.IsEmpty() )
         return false;
 
-    // Register into project NET_SETTINGS too so Net Classes page & assignment dropdowns see it immediately
-    if( m_frame && !m_frame->Prj().IsNullProject() )
-    {
-        auto ns = m_frame->Prj().GetProjectFile().NetSettings();
-        if( ns && !ns->HasNetclass( clean ) )
-        {
-            auto nc = std::make_shared<NETCLASS>( clean, false );
-            ns->SetNetclass( clean, nc );
-        }
-    }
-
+    // Hold newly added class names in memory during dialog editing so clicking Cancel cleanly discards
+    // both the matrix cells and quick-created netclasses; commit to NET_SETTINGS in TransferDataFromWindow().
     std::vector<std::string> names = m_cfg.class_names;
-    const std::string        stdN  = clean.ToStdString();
+    const std::string        stdN  = WxToUtf8ClassName( clean );
+    if( stdN.empty() )
+        return false;
     if( std::find( names.begin(), names.end(), stdN ) == names.end() )
         names.push_back( stdN );
 
@@ -736,7 +769,6 @@ bool PANEL_SETUP_CLASS_CLEARANCE::ApplyVoltagePresetByIndex( int aClassIdx, int 
         m_matrixGrid->SetGridCursor( m_selectedRow, m_selectedCol );
     }
     updateDiagramAndSummary( m_selectedRow, m_selectedCol );
-    SyncMatrixToCustomDru();
     if( auto* dlg = PAGED_DIALOG::GetDialog( this ) )
         dlg->SetModified();
     return true;
@@ -802,7 +834,6 @@ void PANEL_SETUP_CLASS_CLEARANCE::onGridCellChanged( wxGridEvent& aEvent )
     m_selectedRow = r;
     m_selectedCol = c;
     rebuildGridFromConfig();
-    SyncMatrixToCustomDru();
     if( auto* dlg = PAGED_DIALOG::GetDialog( this ) )
         dlg->SetModified();
 }
@@ -839,8 +870,32 @@ bool PANEL_SETUP_CLASS_CLEARANCE::TransferDataToWindow()
 
 bool PANEL_SETUP_CLASS_CLEARANCE::TransferDataFromWindow()
 {
+    if( m_matrixGrid && m_matrixGrid->IsCellEditControlEnabled() )
+    {
+        m_matrixGrid->SaveEditControlValue();
+        m_matrixGrid->HideCellEditControl();
+    }
+
     if( m_cbCreepOuterOnly )
         m_cfg.creepage_outer_only = m_cbCreepOuterOnly->GetValue();
+
+    // Commit any quick-created netclasses (e.g. HV_220V) into project NET_SETTINGS on dialog Accept
+    if( m_frame && !m_frame->Prj().IsNullProject() )
+    {
+        if( auto ns = m_frame->Prj().GetProjectFile().NetSettings() )
+        {
+            for( const std::string& cnameUtf8 : m_cfg.class_names )
+            {
+                const wxString cname = wxString::FromUTF8( cnameUtf8 );
+                if( !cname.IsEmpty() && !cname.IsSameAs( NETCLASS::Default, false ) && !ns->HasNetclass( cname ) )
+                {
+                    auto nc = std::make_shared<NETCLASS>( cname, false );
+                    ns->SetNetclass( cname, nc );
+                }
+            }
+            ns->ClearAllCaches();
+        }
+    }
 
     SyncMatrixToCustomDru();
     return true;

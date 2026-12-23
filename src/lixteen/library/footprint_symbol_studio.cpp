@@ -126,29 +126,35 @@ std::string NormalizeElectricalType(std::string_view aRaw)
     {
         return "bidirectional";
     }
-    if (low == "tri" || low == "tristate" || low == "tri_state")
+    if (low == "tri" || low == "tristate" || low == "tri_state" || low == "tri-state")
     {
         return "tri_state";
     }
-    if (low == "pwr_in" || low == "power_in" || low == "power" || low == "pwr" || low == "gnd" || low == "vcc" || low == "vdd")
+    if (low == "pwr_in" || low == "power_in" || low == "power-in" || low == "power_input" ||
+        low == "power" || low == "pwr" || low == "gnd" || low == "vcc" || low == "vdd")
     {
         return "power_in";
     }
-    if (low == "pwr_out" || low == "power_out" || low == "pwro")
+    if (low == "pwr_out" || low == "power_out" || low == "power-out" || low == "power_output" || low == "pwro")
     {
         return "power_out";
     }
-    if (low == "oc" || low == "open_collector" || low == "od" || low == "open_drain")
+    if (low == "oc" || low == "open_collector" || low == "open-collector" ||
+        low == "od" || low == "open_drain" || low == "open-drain")
     {
         return "open_collector";
     }
-    if (low == "oe" || low == "open_emitter")
+    if (low == "oe" || low == "open_emitter" || low == "open-emitter")
     {
         return "open_emitter";
     }
-    if (low == "nc" || low == "no_connect" || low == "unconnected")
+    if (low == "nc" || low == "no_connect" || low == "no-connect" || low == "unconnected" || low == "not_connected")
     {
         return "no_connect";
+    }
+    if (low == "unspecified" || low == "unspec")
+    {
+        return "unspecified";
     }
     if (low == "free")
     {

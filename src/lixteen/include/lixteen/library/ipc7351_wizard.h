@@ -3,6 +3,7 @@
 #include "lixteen/agent/sch_synthesis.h"
 
 #include <filesystem>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -116,6 +117,12 @@ struct IpcFootprintParams
     IrregularPadStyle irregular_style = IrregularPadStyle::CastellatedModule;
     double            slot_length_mm  = 1.80;
     double            slot_width_mm   = 0.80;
+
+    // Rectangular QFP/QFN perimeter pin counts & depopulated BGA ball cutouts (Batch 2 Slice 2C)
+    int         pins_horizontal    = 0;    ///< Top & bottom edge pin count each (nx); 0 = square pin_count / 4
+    int         pins_vertical      = 0;    ///< Left & right edge pin count each (ny); 0 = square pin_count / 4
+    double      lead_span_y_nom_mm = 0.0;  ///< Optional Y-axis tip-to-tip span for rectangular QFP; 0 = auto
+    std::string excluded_balls;            ///< Comma-separated BGA ball names or cutout ranges (e.g. "B2,B3,C2,C3" or "B2:C3")
 };
 
 struct IpcComputedPad
@@ -178,6 +185,9 @@ IpcFootprintParams MakeDefaultIpcFootprintParams(IpcPackageArchetype archetype);
 
 /// Returns JEDEC JEP95 BGA row label (0->A, 1->B, ..., skipping I, O, Q, S, X, Z).
 std::string FormatJedecBgaRowLabel(int row_index);
+
+/// Parses comma/semicolon/whitespace-separated BGA ball exclusions or rectangular cutout ranges (e.g. "B2,B3,C2,C3" or "B2:C3").
+std::set<std::string> ParseExcludedBgaBallsSpec(std::string_view spec, int max_rows = 32, int max_cols = 32);
 
 /// Computes exact IPC-7351A/B/C pad geometry, fillets, courtyard, and mask-dam diagnostics.
 IpcFootprintResult ComputeIpc7351Footprint(const IpcFootprintParams& params);

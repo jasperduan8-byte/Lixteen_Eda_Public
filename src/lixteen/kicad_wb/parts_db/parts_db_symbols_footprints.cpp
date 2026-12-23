@@ -1,4 +1,5 @@
 #include "kicad_wb/parts_db/parts_db_internal.h"
+#include "lixteen/library/ipc7351_wizard.h"
 
 namespace lixteen::wb
 {
@@ -14,7 +15,27 @@ void LIXTEEN_PARTS_DB_DIALOG::rebuildGlobalSymbolList()
     q.search_query    = m_symQuery;
     q.category        = m_symCategory;
     q.multi_unit_only = m_symMultiUnitOnly;
-    m_filteredSymbols = m_host->GetPartsDatabase().QuerySymbols(q);
+    auto rawSyms = m_host->GetPartsDatabase().QuerySymbols(q);
+    m_filteredSymbols.clear();
+    m_filteredSymbols.reserve(rawSyms.size());
+    std::error_code ec;
+    const auto      canonUserRoot = std::filesystem::weakly_canonical(m_host->GetUserLibraryRoot(), ec);
+    for (auto& s : rawSyms)
+    {
+        const std::string nickLow = LowerAscii(s.lib_nick.empty() ? ExtractLibNick(s.symbol_id) : s.lib_nick);
+        if (s.source_kind != "builtin" && nickLow.size() > 6 &&
+            nickLow.compare(nickLow.size() - 6, 6, "_agent") == 0)
+        {
+            continue;
+        }
+        if (s.source_kind != "builtin" && !s.disk_sym_lib_path.empty() && !std::filesystem::exists(s.disk_sym_lib_path, ec))
+        {
+            const auto canonSym = std::filesystem::weakly_canonical(s.disk_sym_lib_path, ec);
+            if (PathToUtf8(canonSym).find(PathToUtf8(canonUserRoot)) == std::string::npos)
+                continue;
+        }
+        m_filteredSymbols.push_back(std::move(s));
+    }
 
     if (m_symListBox)
     {
@@ -606,7 +627,19 @@ void LIXTEEN_PARTS_DB_DIALOG::rebuildFootprintList()
     q.sort_mode      = m_fpSortMode;
     q.global_only    = (m_mode == Mode::Studio);
     q.comp_filter    = m_fpCompFilter;
-    m_filteredFootprints = m_host->GetPartsDatabase().QueryFootprints(q);
+    auto rawFps = m_host->GetPartsDatabase().QueryFootprints(q);
+    m_filteredFootprints.clear();
+    m_filteredFootprints.reserve(rawFps.size());
+    for (auto& f : rawFps)
+    {
+        const std::string nickLow = LowerAscii(ExtractLibNick(f.kicad_fpid));
+        if (f.source_kind != "builtin" && nickLow.size() > 6 &&
+            nickLow.compare(nickLow.size() - 6, 6, "_agent") == 0)
+        {
+            continue;
+        }
+        m_filteredFootprints.push_back(std::move(f));
+    }
 
     if (m_fpListBox)
     {
@@ -775,14 +808,49 @@ void LIXTEEN_PARTS_DB_DIALOG::applySelectedFootprintOrPick()
         setStatusMessage(Wx("封装已就绪: " + resolvedFpid));
         return;
     }
+    auto& db = m_host->GetPartsDatabase();
+    library::PartsDatabase::SetGlobalActiveInstance(&db);
+
     nlohmann::json updates = nlohmann::json::array();
     for (const auto& c : listArr)
     {
         if (c.is_object() && c.value("is_selected", false))
         {
-            updates.push_back({{"uuid", c.value("uuid", "")},
-                               {"ref", c.value("ref", "")},
-                               {"footprint", resolvedFpid}});
+            nlohmann::json item = {
+                {"uuid", c.value("uuid", "")},
+                {"ref", c.value("ref", "")},
+                {"footprint", resolvedFpid},
+            };
+
+            library::PartsDatabase::SkuReconcileInput recIn;
+            recIn.ref_prefix    = c.value("ref", std::string());
+            if (recIn.ref_prefix.empty())
+                recIn.ref_prefix = c.value("lib_id", std::string());
+            recIn.new_value     = c.value("value", std::string());
+            recIn.new_footprint = resolvedFpid;
+            recIn.current_lcsc  = c.value("lcsc_part", std::string());
+            recIn.current_mpn   = c.value("mpn", std::string());
+
+            const auto rec = db.ReconcileComponentSkuOnParamChange(recIn);
+            if (rec.action == library::PartsDatabase::SkuReconcileAction::AutoUpdatedSku)
+            {
+                item["lcsc_part"]    = rec.lcsc;
+                item["mpn"]          = rec.mpn;
+                item["manufacturer"] = rec.manufacturer;
+                item["specs"]        = rec.specs;
+                item["part_id"]      = rec.part_id;
+                item["package_code"] = rec.package_code;
+            }
+            else if (rec.action == library::PartsDatabase::SkuReconcileAction::ClearStaleSku)
+            {
+                item["lcsc_part"]    = "";
+                item["mpn"]          = "";
+                item["manufacturer"] = "";
+                item["specs"]        = "";
+                item["part_id"]      = "";
+                item["package_code"] = "";
+            }
+            updates.push_back(std::move(item));
         }
     }
     if (updates.empty())
@@ -806,6 +874,11 @@ void LIXTEEN_PARTS_DB_DIALOG::placeSelectedFootprintInPcb()
     if (m_host->PlaceGlobalFootprintInPcb(fpid))
     {
         setStatusMessage(Wx("已在 PCB 发起交互放置封装: " + fpid));
+        if (m_mode == Mode::Studio && IsShown())
+        {
+            Hide();
+            m_host->NotifyPartsLibraryWindowHidden();
+        }
     }
     else
     {
@@ -1001,8 +1074,46 @@ void LIXTEEN_PARTS_DB_DIALOG::saveCustomFootprintFromCard()
     {
         rec.mount_type = (rec.package_family == "connector") ? "THT" : "SMD";
     }
-    long pins      = existing ? existing->pin_count : 8;
-    m_newFpPinsCtrl->GetValue().ToLong(&pins);
+    const std::string rawPinsSpec = TrimAscii(SafeUtf8(m_newFpPinsCtrl->GetValue()));
+    int               rectNx      = 0;
+    int               rectNy      = 0;
+    int               bgaRows     = 0;
+    int               bgaCols     = 0;
+    std::string       exclBalls;
+    {
+        std::string       mainTok  = rawPinsSpec;
+        const std::size_t minusPos = rawPinsSpec.find('-');
+        if (minusPos != std::string::npos && minusPos > 0)
+        {
+            mainTok   = TrimAscii(rawPinsSpec.substr(0, minusPos));
+            exclBalls = TrimAscii(rawPinsSpec.substr(minusPos + 1));
+        }
+        const std::string lowMain = LowerAscii(mainTok);
+        const std::size_t xPos    = lowMain.find('x');
+        if (xPos != std::string::npos)
+        {
+            const int         a       = std::atoi(lowMain.substr(0, xPos).c_str());
+            const int         b       = std::atoi(lowMain.substr(xPos + 1).c_str());
+            const std::string lowCode = LowerAscii(rec.footprint_id + " " + rec.package_family);
+            if (lowCode.find("bga") != std::string::npos && a >= 2 && b >= 2)
+            {
+                bgaCols = a;
+                bgaRows = b;
+            }
+            else if (a >= 1 && b >= 1)
+            {
+                rectNx = a;
+                rectNy = b;
+            }
+        }
+    }
+    long pins = existing ? existing->pin_count : 8;
+    if (rectNx > 0 && rectNy > 0)
+        pins = 2L * (rectNx + rectNy);
+    else if (bgaRows >= 2 && bgaCols >= 2)
+        pins = static_cast<long>(bgaRows * bgaCols);
+    else
+        m_newFpPinsCtrl->GetValue().ToLong(&pins);
     rec.pin_count = std::clamp(static_cast<int>(pins), 1, 1024);
     double pitch  = existing ? existing->pitch_mm : 1.27;
     m_newFpPitchCtrl->GetValue().ToDouble(&pitch);
@@ -1040,6 +1151,48 @@ void LIXTEEN_PARTS_DB_DIALOG::saveCustomFootprintFromCard()
         rec.description = "用户编辑封装";
     }
     rec.source_kind = "user";
+
+    if ((rectNx > 0 && rectNy > 0) || !exclBalls.empty() || (bgaRows >= 2 && bgaCols >= 2))
+    {
+        const std::string            lowCode = LowerAscii(rec.footprint_id + " " + rec.package_family);
+        library::IpcPackageArchetype arch    = library::IpcPackageArchetype::QFN_DFN;
+        if (lowCode.find("bga") != std::string::npos || !exclBalls.empty() || (bgaRows >= 2 && bgaCols >= 2))
+            arch = library::IpcPackageArchetype::BGA;
+        else if (lowCode.find("qfp") != std::string::npos)
+            arch = library::IpcPackageArchetype::QFP_LQFP;
+
+        library::IpcFootprintParams ipcP = library::MakeDefaultIpcFootprintParams(arch);
+        ipcP.custom_name                 = StripLibPrefix(rec.footprint_id);
+        ipcP.description                 = rec.description;
+        ipcP.pin_count                   = rec.pin_count;
+        ipcP.pins_horizontal             = rectNx;
+        ipcP.pins_vertical               = rectNy;
+        ipcP.pitch_mm                    = rec.pitch_mm;
+        ipcP.body_w_mm                   = rec.body_w_mm;
+        ipcP.body_h_mm                   = rec.body_h_mm;
+        if (arch == library::IpcPackageArchetype::QFN_DFN)
+            ipcP.lead_span_nom_mm = rec.body_w_mm;
+        else if (arch == library::IpcPackageArchetype::BGA)
+        {
+            if (bgaRows >= 2) ipcP.bga_rows = bgaRows;
+            if (bgaCols >= 2) ipcP.bga_cols = bgaCols;
+            ipcP.excluded_balls = exclBalls;
+        }
+        std::string           outFpid, outName, genErr;
+        std::filesystem::path outMod, outStep;
+        if (m_host->GenerateAndRegisterIpc7351Footprint(ipcP, false, outFpid, outName, outMod, outStep, &genErr))
+        {
+            m_selectedFpId = outName;
+            m_editingExistingFpId.clear();
+            if (m_fpNewCard) m_fpNewCard->Hide();
+            if (m_globalFpPanel) m_globalFpPanel->Layout();
+            rebuildFootprintDynamicFacets();
+            rebuildFootprintList();
+            updateActiveTabLayout();
+            setStatusMessage(Wx("已按 IPC-7351 生成封装: " + outFpid));
+            return;
+        }
+    }
 
     std::string err;
     if (m_host->SaveAndSyncGlobalFootprintToDisk(rec, &err))

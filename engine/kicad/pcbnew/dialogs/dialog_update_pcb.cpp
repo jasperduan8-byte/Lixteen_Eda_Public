@@ -24,6 +24,16 @@
 #include <pcb_edit_frame.h>
 #include <pcbnew_settings.h>
 #include <dialog_update_pcb.h>
+#include <board.h>
+#include <board_design_settings.h>
+#include <drc/drc_engine.h>
+#include <footprint.h>
+#include <netclass.h>
+#include <pad.h>
+#include <pcb_field.h>
+#include <project.h>
+#include <project/net_settings.h>
+#include <project/project_file.h>
 #include <ratsnest/ratsnest_data.h>
 #include "widgets/wx_html_report_panel.h"
 #include <netlist_reader/pcb_netlist.h>
@@ -53,13 +63,239 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
 #include <memory>
+#include <set>
 #include <unordered_map>
 
 namespace
 {
 
 constexpr const char* kDiffAndImpedanceEcoId = "lixteen:diff_and_impedance";
+
+struct EcoDialogSessionAux
+{
+    std::unordered_set<std::string> autoNoOpFieldIds;
+    std::unordered_set<std::string> seenLowPriorityMetadataIds;
+};
+
+static std::unordered_map<const DIALOG_UPDATE_PCB*, EcoDialogSessionAux> s_ecoDialogAux;
+
+static bool IsBulkFieldMetadataEcoId( const std::string& aId )
+{
+    return aId.rfind( "upd_fields:", 0 ) == 0;
+}
+
+static wxString NormalizeEcoFieldText( const wxString& aRaw )
+{
+    wxString s = aRaw;
+    s.Trim( true ).Trim( false );
+    if( s == wxS( "~" ) )
+        return wxEmptyString;
+    return s;
+}
+
+// Detect idempotent empty/whitespace/tilde-equivalent custom property & description field updates
+// so repeated F8 presses do NOT re-report a false dirty "更新自定义属性与描述字段" diff loop!
+static bool IsNoOpFieldMetadataEcoItem( BOARD* aBoard, NETLIST* aNetlist, bool aLookupByTimestamp,
+                                        bool aRemoveExtraFields, const LIXTEEN_ECO_CHANGE_ITEM& aItem )
+{
+    if( !aBoard || !aNetlist || !IsBulkFieldMetadataEcoId( aItem.id ) || aItem.ref.IsEmpty() )
+        return false;
+
+    COMPONENT* comp = aNetlist->GetComponentByReference( aItem.ref );
+    if( !comp )
+        return false;
+
+    FOOTPRINT* fp = nullptr;
+    if( aLookupByTimestamp && !comp->GetKIIDs().empty() )
+    {
+        KIID_PATH path = comp->GetPath();
+        path.push_back( comp->GetKIIDs().front() );
+        fp = aBoard->FindFootprintByPath( path );
+    }
+    if( !fp )
+        fp = aBoard->FindFootprintByReference( aItem.ref );
+    if( !fp )
+        return false;
+
+    std::map<wxString, wxString> fpFields;
+    for( PCB_FIELD* field : fp->GetFields() )
+    {
+        if( !field || field->IsReference() || field->IsValue() || field->IsComponentClass() )
+            continue;
+        fpFields[field->GetName()] = NormalizeEcoFieldText( field->GetText() );
+    }
+
+    auto compFields = comp->GetFields();
+    compFields.erase( GetCanonicalFieldName( FIELD_T::REFERENCE ) );
+    compFields.erase( GetCanonicalFieldName( FIELD_T::VALUE ) );
+    compFields.erase( GetCanonicalFieldName( FIELD_T::FOOTPRINT ) );
+    compFields.erase( wxT( "Component Class" ) );
+
+    for( const auto& [name, val] : compFields )
+    {
+        const wxString normComp = NormalizeEcoFieldText( val );
+        const auto     itFp     = fpFields.find( name );
+        const wxString normFp   = ( itFp != fpFields.end() ) ? itFp->second : wxString();
+        if( normComp != normFp )
+            return false;
+    }
+
+    if( aRemoveExtraFields )
+    {
+        for( PCB_FIELD* field : fp->GetFields() )
+        {
+            if( !field || field->IsMandatory() || field->IsReference() || field->IsValue() || field->IsComponentClass() )
+                continue;
+            if( compFields.count( field->GetName() ) == 0 && !NormalizeEcoFieldText( field->GetText() ).IsEmpty() )
+                return false;
+        }
+    }
+
+    return true;
+}
+
+struct DiffAndImpedanceVerifyReport
+{
+    DIALOG_UPDATE_PCB::EcoValidateState state = DIALOG_UPDATE_PCB::EcoValidateState::Passed;
+    wxString                            detail;
+    int                                 diffPairCount      = 0;
+    int                                 constrainedPairs   = 0;
+    int                                 unconstrainedPairs = 0;
+};
+
+static DiffAndImpedanceVerifyReport EvaluateDiffAndImpedanceEcoState(
+        BOARD* aBoard, PROJECT& aPrj, const NETLIST* aNetlist )
+{
+    DiffAndImpedanceVerifyReport rep;
+    if( !aBoard || aPrj.IsNullProject() )
+    {
+        rep.state  = DIALOG_UPDATE_PCB::EcoValidateState::Failed;
+        rep.detail = wxString::FromUTF8( "审查不通过：当前未关联有效工程文件（.kicad_pro），无法写入网络类与差分阻抗规则" );
+        return rep;
+    }
+
+    const int copperLayers = aBoard->GetCopperLayerCount();
+    if( copperLayers < 2 )
+    {
+        rep.state  = DIALOG_UPDATE_PCB::EcoValidateState::Failed;
+        rep.detail = wxString::FromUTF8( "审查不通过：当前板卡有效铜层数不足 2 层，无法计算层叠特征阻抗" );
+        return rep;
+    }
+
+    std::set<wxString> allNets;
+    for( NETINFO_ITEM* ni : aBoard->GetNetInfo() )
+    {
+        if( ni && ni->GetNetCode() > 0 && !ni->GetNetname().IsEmpty() )
+            allNets.insert( ni->GetNetname() );
+    }
+    if( aNetlist )
+    {
+        for( unsigned ci = 0; ci < aNetlist->GetCount(); ++ci )
+        {
+            const COMPONENT* comp = const_cast<NETLIST*>( aNetlist )->GetComponent( ci );
+            if( !comp )
+                continue;
+            for( unsigned ni = 0; ni < comp->GetNetCount(); ++ni )
+            {
+                const COMPONENT_NET& cn = comp->GetNet( ni );
+                if( !cn.GetNetName().IsEmpty() )
+                    allNets.insert( cn.GetNetName() );
+            }
+        }
+    }
+
+    std::shared_ptr<NET_SETTINGS> ns = aPrj.GetProjectFile().NetSettings();
+    if( !ns )
+        ns = aBoard->GetDesignSettings().m_NetSettings;
+
+    const BOARD_DESIGN_SETTINGS& bds = aBoard->GetDesignSettings();
+    bool hasBoardPresetDp = false;
+    for( size_t i = 1; i < bds.m_DiffPairDimensionsList.size(); ++i )
+    {
+        if( bds.m_DiffPairDimensionsList[i].m_Width > 0 && bds.m_DiffPairDimensionsList[i].m_Gap > 0 )
+        {
+            hasBoardPresetDp = true;
+            break;
+        }
+    }
+
+    std::set<wxString> visitedPosNets;
+    wxString           firstMissingPair;
+
+    auto checkPositiveDiffNet = [&]( const wxString& posNet, const wxString& negNet )
+    {
+        if( posNet.IsEmpty() || negNet.IsEmpty() || !visitedPosNets.insert( posNet ).second )
+            return;
+        ++rep.diffPairCount;
+
+        bool hasValidDpRule = false;
+        if( ns )
+        {
+            std::shared_ptr<NETCLASS> nc = ns->GetEffectiveNetClass( posNet );
+            if( nc && nc->GetDiffPairWidth() > 0 && nc->GetDiffPairGap() > 0 )
+                hasValidDpRule = true;
+        }
+        if( !hasValidDpRule && hasBoardPresetDp )
+            hasValidDpRule = true;
+
+        if( hasValidDpRule )
+        {
+            ++rep.constrainedPairs;
+        }
+        else
+        {
+            ++rep.unconstrainedPairs;
+            if( firstMissingPair.IsEmpty() )
+                firstMissingPair = posNet + wxS( " / " ) + negNet;
+        }
+    };
+
+    for( const wxString& netName : allNets )
+    {
+        wxString complementNet;
+        wxString baseDpName;
+        const int pol = DRC_ENGINE::MatchDpSuffix( netName, complementNet, baseDpName );
+        if( pol == 1 && allNets.count( complementNet ) > 0 )
+            checkPositiveDiffNet( netName, complementNet );
+    }
+
+    if( rep.diffPairCount == 0 )
+    {
+        rep.state = DIALOG_UPDATE_PCB::EcoValidateState::Passed;
+        rep.detail = wxString::Format(
+                wxString::FromUTF8( "预检通过：当前设计未检出差分对网络，将按 %d 层板叠构同步已启用的单端阻抗规则" ),
+                copperLayers );
+    }
+    else if( rep.unconstrainedPairs > 0 )
+    {
+        rep.state = DIALOG_UPDATE_PCB::EcoValidateState::Warning;
+        rep.detail = wxString::Format(
+                wxString::FromUTF8( "检出 %d 对差分网络，其中 %d 对（如 %s）尚未显式配置 Netclass 差分线宽/线距，请核对阻抗约束" ),
+                rep.diffPairCount, rep.unconstrainedPairs, firstMissingPair );
+    }
+    else
+    {
+        rep.state = DIALOG_UPDATE_PCB::EcoValidateState::Passed;
+        rep.detail = wxString::Format(
+                wxString::FromUTF8( "预检通过：已核验 %d 对差分网络的 Netclass 线宽/线距约束及 %d 层板叠构参数" ),
+                rep.diffPairCount, copperLayers );
+    }
+
+    return rep;
+}
+
+static void SizeEcoToolbarButton( wxButton* aBtn, int aMinDipW, int aHeightDip = 28 )
+{
+    if( !aBtn )
+        return;
+    const int    tw = aBtn->GetTextExtent( aBtn->GetLabel() ).x;
+    const wxSize sz( std::max( aBtn->FromDIP( aMinDipW ), tw + aBtn->FromDIP( 26 ) ),
+                     aBtn->FromDIP( aHeightDip ) );
+    aBtn->SetMinSize( sz );
+    aBtn->SetSize( sz );
+}
 
 struct EcoColumns
 {
@@ -1039,6 +1275,8 @@ DIALOG_UPDATE_PCB::DIALOG_UPDATE_PCB( PCB_EDIT_FRAME* aParent, NETLIST* aNetlist
 
 DIALOG_UPDATE_PCB::~DIALOG_UPDATE_PCB()
 {
+    s_ecoDialogAux.erase( this );
+
     // Scheme C1: never leave unexpected drag/selection state after ECO sync.
     if( m_runDragCommand )
     {
@@ -1113,7 +1351,8 @@ void DIALOG_UPDATE_PCB::buildSequoiaLayout()
     m_cbSyncDiffAndImp->Bind( wxEVT_CHECKBOX, &DIALOG_UPDATE_PCB::OnOptionChanged, this );
 
     m_advancedToggleBtn = new wxButton( m_optionsCard, wxID_ANY, wxString::FromUTF8( "高级选项 ▾" ),
-                                        wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT );
+                                        wxDefaultPosition, wxDefaultSize );
+    SizeEcoToolbarButton( m_advancedToggleBtn, 102 );
     m_advancedToggleBtn->Bind( wxEVT_BUTTON, &DIALOG_UPDATE_PCB::onToggleAdvancedClick, this );
 
     primaryOptRow->Add( m_cbUpdateFootprints, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 14 ) );
@@ -1179,13 +1418,17 @@ void DIALOG_UPDATE_PCB::buildSequoiaLayout()
     auto* filterRow = new wxBoxSizer( wxHORIZONTAL );
 
     m_selectAllBtn = new wxButton( m_filterBarPanel, wxID_ANY, wxString::FromUTF8( "全选" ),
-                                   wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT );
+                                   wxDefaultPosition, wxDefaultSize );
     m_selectNoneBtn = new wxButton( m_filterBarPanel, wxID_ANY, wxString::FromUTF8( "全不选" ),
-                                    wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT );
+                                    wxDefaultPosition, wxDefaultSize );
     m_skipFailedBtn = new wxButton( m_filterBarPanel, wxID_ANY, wxString::FromUTF8( "跳过所有红点项" ),
-                                    wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT );
+                                    wxDefaultPosition, wxDefaultSize );
     m_toggleLogBtn = new wxButton( m_filterBarPanel, wxID_ANY, wxString::FromUTF8( "详细日志 ▾" ),
-                                   wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT );
+                                   wxDefaultPosition, wxDefaultSize );
+    SizeEcoToolbarButton( m_selectAllBtn, 68 );
+    SizeEcoToolbarButton( m_selectNoneBtn, 80 );
+    SizeEcoToolbarButton( m_skipFailedBtn, 118 );
+    SizeEcoToolbarButton( m_toggleLogBtn, 102 );
     m_skipFailedBtn->Enable( false );
 
     m_searchCtrl = new wxTextCtrl( m_filterBarPanel, wxID_ANY, wxEmptyString,
@@ -1209,7 +1452,7 @@ void DIALOG_UPDATE_PCB::buildSequoiaLayout()
     rootSizer->Add( m_filterBarPanel, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP( 10 ) );
 
     // 4. Main Interactive ECO Review Table Card
-    m_tableCard = new wxPanel( this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_SIMPLE );
+    m_tableCard = new wxPanel( this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE );
     auto* tableSizer = new wxBoxSizer( wxVERTICAL );
     m_ecoList     = new EcoListCtrl( m_tableCard, this );
     m_tableHeader = new EcoHeaderBar( m_tableCard, m_ecoList );
@@ -1226,7 +1469,8 @@ void DIALOG_UPDATE_PCB::buildSequoiaLayout()
                                       wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END );
     m_detailLabel->SetFont( LixteenMakeUiFont( wxFONTWEIGHT_NORMAL, -0.8 ) );
     m_uncheckSelectedBtn = new wxButton( m_detailPanel, wxID_ANY, wxString::FromUTF8( "取消勾选此项" ),
-                                         wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT );
+                                         wxDefaultPosition, wxDefaultSize );
+    SizeEcoToolbarButton( m_uncheckSelectedBtn, 106, 26 );
     m_uncheckSelectedBtn->Bind( wxEVT_BUTTON, &DIALOG_UPDATE_PCB::onUncheckSelectedClick, this );
     m_uncheckSelectedBtn->Hide();
 
@@ -1350,8 +1594,25 @@ void DIALOG_UPDATE_PCB::discoverEcoChanges()
     const auto& rawItems = updater.GetEcoItems();
     m_entries.reserve( rawItems.size() + 1 );
 
+    EcoDialogSessionAux& aux = s_ecoDialogAux[this];
+    aux.autoNoOpFieldIds.clear();
+    const bool lookupByTs   = !m_cbRelinkFootprints->GetValue();
+    const bool removeExtras = m_cbRemoveExtraFields->GetValue();
+
     for( const LIXTEEN_ECO_CHANGE_ITEM& item : rawItems )
     {
+        // Suppress idempotent empty-description / whitespace-identical custom field diffs so repeated F8 is clean!
+        if( IsNoOpFieldMetadataEcoItem( m_frame->GetBoard(), m_netlist, lookupByTs, removeExtras, item ) )
+        {
+            aux.autoNoOpFieldIds.insert( item.id );
+            continue;
+        }
+
+        // Default low-priority bulk custom-property/description metadata updates ("upd_fields:") to unchecked
+        // on initial discovery so engineers explicitly opt in before overwriting 300+ PCB metadata fields!
+        if( IsBulkFieldMetadataEcoId( item.id ) && aux.seenLowPriorityMetadataIds.insert( item.id ).second )
+            m_userExcludedIds.insert( item.id );
+
         EcoEntry entry;
         entry.item          = item;
         entry.checked       = ( m_userExcludedIds.count( item.id ) == 0 );
@@ -1361,15 +1622,20 @@ void DIALOG_UPDATE_PCB::discoverEcoChanges()
         m_entries.push_back( std::move( entry ) );
     }
 
-    if( m_cbSyncDiffAndImp && m_cbSyncDiffAndImp->GetValue() )
+    // Only append the auxiliary diff-pair / impedance rule entry when structural/net changes exist or
+    // actual diff-pair nets are present on the schematic/board (avoiding perpetual dirty loop on empty/clean sync).
+    const auto dpPreview = EvaluateDiffAndImpedanceEcoState( m_frame->GetBoard(), m_frame->Prj(), m_netlist );
+    if( m_cbSyncDiffAndImp && m_cbSyncDiffAndImp->GetValue() &&
+        ( !m_entries.empty() || dpPreview.diffPairCount > 0 ) )
     {
         EcoEntry ruleEntry;
         ruleEntry.item.id       = kDiffAndImpedanceEcoId;
         ruleEntry.item.category = LIXTEEN_ECO_CATEGORY::RULES_AND_DIFFPAIRS;
         ruleEntry.item.ref      = wxString::FromUTF8( "规则/阻抗" );
         ruleEntry.item.summary  = wxString::FromUTF8( "同步原理图差分对约束与叠构自动阻抗线宽规则" );
-        ruleEntry.item.detail   = wxString::FromUTF8( "将原理图差分对标志与工程层叠自动阻抗线宽规则同步到 PCB。" );
-        ruleEntry.item.passed   = true;
+        ruleEntry.item.detail   = dpPreview.detail;
+        ruleEntry.item.passed   = ( dpPreview.state != EcoValidateState::Failed );
+        ruleEntry.item.warning  = ( dpPreview.state == EcoValidateState::Warning );
         ruleEntry.checked       = ( m_userExcludedIds.count( kDiffAndImpedanceEcoId ) == 0 );
         ruleEntry.validateState = EcoValidateState::Pending;
         ruleEntry.executeState  = EcoExecuteState::NotRun;
@@ -1397,7 +1663,7 @@ void DIALOG_UPDATE_PCB::runValidation()
     m_messagePanel->Clear();
     REPORTER& reporter = m_messagePanel->Reporter();
 
-    std::unordered_set<std::string> excludedIds;
+    std::unordered_set<std::string> excludedIds = s_ecoDialogAux[this].autoNoOpFieldIds;
     for( const EcoEntry& entry : m_entries )
     {
         if( !entry.checked )
@@ -1442,8 +1708,11 @@ void DIALOG_UPDATE_PCB::runValidation()
 
         if( entry.item.id == kDiffAndImpedanceEcoId )
         {
-            entry.validateState = EcoValidateState::Passed;
-            entry.runtimeDetail = wxString::FromUTF8( "审查通过：工程差分对与层叠自动阻抗同步就绪" );
+            const auto dpRep    = EvaluateDiffAndImpedanceEcoState( m_frame->GetBoard(), m_frame->Prj(), m_netlist );
+            entry.validateState = dpRep.state;
+            entry.runtimeDetail = dpRep.detail;
+            if( entry.validateState == EcoValidateState::Failed && firstFailIdx < 0 )
+                firstFailIdx = static_cast<int>( i );
             continue;
         }
 
@@ -1512,7 +1781,7 @@ void DIALOG_UPDATE_PCB::runSyncExecution()
     m_messagePanel->SetLabel( wxString::FromUTF8( "已同步到 PCB 的详细日志" ) );
     REPORTER& reporter = m_messagePanel->Reporter();
 
-    std::unordered_set<std::string> excludedIds;
+    std::unordered_set<std::string> excludedIds = s_ecoDialogAux[this].autoNoOpFieldIds;
     bool syncDiffAndImpChecked = false;
     for( const EcoEntry& entry : m_entries )
     {
@@ -1548,16 +1817,65 @@ void DIALOG_UPDATE_PCB::runSyncExecution()
 
     m_frame->OnNetlistChanged( updater, &m_runDragCommand );
 
+    bool     diffImpExecOk     = false;
+    bool     diffImpExecWarn   = false;
+    wxString diffImpExecDetail;
+
     if( syncDiffAndImpChecked && m_cbSyncDiffAndImp && m_cbSyncDiffAndImp->GetValue() )
     {
-        std::vector<std::string> dpLogs;
-        if( LixteenSyncSchematicDiffPairsToBoard( m_frame->GetBoard(), m_frame->Prj(), &dpLogs ) > 0 )
+        if( !m_frame->GetBoard() || m_frame->Prj().IsNullProject() )
         {
-            for( const std::string& line : dpLogs )
-                reporter.Report( wxString::FromUTF8( line ), RPT_SEVERITY_ACTION );
-            m_messagePanel->Flush( true );
+            diffImpExecOk     = false;
+            diffImpExecDetail = wxString::FromUTF8( "同步失败：未关联有效工程文件（.kicad_pro），无法写入差分对与阻抗规则" );
         }
-        LixteenApplyProjectAutoImpedanceRules( m_frame->GetBoard(), m_frame->Prj(), false, nullptr );
+        else
+        {
+            try
+            {
+                std::vector<std::string> dpLogs;
+                const int dpSynced = LixteenSyncSchematicDiffPairsToBoard(
+                        m_frame->GetBoard(), m_frame->Prj(), &dpLogs );
+                if( dpSynced > 0 )
+                {
+                    for( const std::string& line : dpLogs )
+                        reporter.Report( wxString::FromUTF8( line ), RPT_SEVERITY_ACTION );
+                    m_messagePanel->Flush( true );
+                }
+
+                std::vector<std::string> impLogs;
+                const int impApplied = LixteenApplyProjectAutoImpedanceRules(
+                        m_frame->GetBoard(), m_frame->Prj(), false, &impLogs );
+
+                if( dpSynced < 0 || impApplied < 0 )
+                {
+                    diffImpExecOk     = false;
+                    diffImpExecDetail = wxString::FromUTF8( "同步失败：差分对或叠构自动阻抗规则写入异常" );
+                }
+                else
+                {
+                    const auto postRep = EvaluateDiffAndImpedanceEcoState(
+                            m_frame->GetBoard(), m_frame->Prj(), m_netlist );
+                    diffImpExecOk   = ( postRep.state != EcoValidateState::Failed );
+                    diffImpExecWarn = ( postRep.state == EcoValidateState::Warning );
+                    if( diffImpExecWarn )
+                    {
+                        diffImpExecDetail = postRep.detail;
+                    }
+                    else
+                    {
+                        diffImpExecDetail = wxString::Format(
+                                wxString::FromUTF8( "已同步 %d 对差分约束与 %d 条叠构自动阻抗规则" ),
+                                std::max( dpSynced, postRep.constrainedPairs ),
+                                std::max( 0, impApplied ) );
+                    }
+                }
+            }
+            catch( ... )
+            {
+                diffImpExecOk     = false;
+                diffImpExecDetail = wxString::FromUTF8( "同步失败：执行差分对与阻抗规则更新时发生异常" );
+            }
+        }
     }
 
     if( m_cbApplyDesignBlockLayouts->GetValue() )
@@ -1596,9 +1914,22 @@ void DIALOG_UPDATE_PCB::runSyncExecution()
 
         if( entry.item.id == kDiffAndImpedanceEcoId )
         {
-            entry.validateState = EcoValidateState::Passed;
-            entry.executeState  = EcoExecuteState::Synced;
-            entry.runtimeDetail = wxString::FromUTF8( "已同步差分对约束与层叠自动阻抗线宽规则" );
+            if( !diffImpExecOk )
+            {
+                entry.validateState = EcoValidateState::Failed;
+                entry.executeState  = EcoExecuteState::Failed;
+            }
+            else if( diffImpExecWarn )
+            {
+                entry.validateState = EcoValidateState::Warning;
+                entry.executeState  = EcoExecuteState::Synced;
+            }
+            else
+            {
+                entry.validateState = EcoValidateState::Passed;
+                entry.executeState  = EcoExecuteState::Synced;
+            }
+            entry.runtimeDetail = diffImpExecDetail;
             continue;
         }
 
@@ -1805,7 +2136,7 @@ void DIALOG_UPDATE_PCB::refreshSummaryAndFooter()
         else
         {
             status = wxString::Format(
-                    wxString::FromUTF8( "审查全部通过（%d 项绿点）· 可安全点击「执行同步」写入 PCB" ),
+                    wxString::FromUTF8( "审查完成（%d 项通过）· 预检无拓扑冲突 · 请核对已勾选项后执行同步" ),
                     st.checked );
         }
         m_footerStatusText->SetLabel( status );

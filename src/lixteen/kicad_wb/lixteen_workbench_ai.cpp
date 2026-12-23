@@ -1,4 +1,5 @@
 #include "kicad_wb/lixteen_workbench_host_internal.h"
+#include "kicad_wb/lixteen_sequoia_confirm.h"
 #include "lixteen/agent/agent_interaction.h"
 
 using namespace lixteen::wb::host_detail;
@@ -1490,7 +1491,7 @@ lixteen::agent::AgentToolResult LIXTEEN_WORKBENCH_HOST::dispatchAgentToolThreadS
         });
 
     std::unique_lock<std::mutex> lk(st->mtx);
-    const auto                   deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
+    auto                         deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
     while (!st->done)
     {
         if (!aliveCheck->load())
@@ -1498,9 +1499,19 @@ lixteen::agent::AgentToolResult LIXTEEN_WORKBENCH_HOST::dispatchAgentToolThreadS
             st->cancelled = true;
             return {false, R"({"ok":false,"error":"workbench interrupted"})", "已中断"};
         }
+        if (m_agentBatchConfirmModalOpen.load(std::memory_order_relaxed))
+        {
+            // Pause watchdog timeout while the user reviews a [确认] mode Sequoia batch prompt.
+            deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
+        }
         const auto step = std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(100));
         if (st->cv.wait_until(lk, step) == std::cv_status::timeout)
         {
+            if (m_agentBatchConfirmModalOpen.load(std::memory_order_relaxed))
+            {
+                deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
+                continue;
+            }
             if (std::chrono::steady_clock::now() >= deadline)
             {
                 // Mark cancelled before returning so a late CallAfter execution cannot double-mutate the design.
@@ -1556,6 +1567,109 @@ bool LIXTEEN_WORKBENCH_HOST::undoPcbStep(int aSteps, lixteen::agent::EditorMutat
     SyncAllPlayerTitles();
     InvalidateDesignEvidenceCache();
     return parsed && reply.ok;
+}
+
+bool LIXTEEN_WORKBENCH_HOST::confirmAgentBatchIfConfirmMode(const AgentBatchLedger& aBatch)
+{
+    if (aBatch.sch_commits <= 0 && aBatch.pcb_commits <= 0)
+    {
+        return true;
+    }
+
+    const auto cfg = LoadAiEndpointConfig();
+    if (cfg.autonomous_mode || isAutoTestModeActive() || !m_managerFrame)
+    {
+        // [连续] mode (default true): 100% uninterrupted zero-prompt auto-drawing!
+        return true;
+    }
+
+    struct ScopedModalFlag
+    {
+        std::atomic<bool>& flag;
+        explicit ScopedModalFlag(std::atomic<bool>& f) : flag(f)
+        {
+            flag.store(true, std::memory_order_relaxed);
+        }
+        ~ScopedModalFlag()
+        {
+            flag.store(false, std::memory_order_relaxed);
+        }
+    } modalGuard(m_agentBatchConfirmModalOpen);
+
+    const int affectedObjects =
+        std::max(aBatch.mutated_items_estimate, aBatch.sch_commits + aBatch.pcb_commits);
+    std::string toolsLine;
+    for (std::size_t i = 0; i < aBatch.tool_names.size(); ++i)
+    {
+        if (i > 0)
+        {
+            toolsLine += "、";
+        }
+        toolsLine += aBatch.tool_names[i];
+    }
+    if (toolsLine.empty())
+    {
+        toolsLine = (aBatch.pcb_commits > 0 && aBatch.sch_commits == 0) ? "PCB 修改操作"
+                                                                        : "原理图 / PCB 修改操作";
+    }
+
+    std::string msg = "当前处于「确认」模式，AI 已完成一批原子图纸修改并等待您确认：\n\n";
+    msg += "• 事务批次：" + (aBatch.label.empty() ? std::string("Agent 批量修改") : aBatch.label) + "\n";
+    msg += "• 变更统计：共涉及约 " + std::to_string(affectedObjects) +
+           " 项图元/对象（原理图提交 " + std::to_string(aBatch.sch_commits) +
+           " 步，PCB 提交 " + std::to_string(aBatch.pcb_commits) + " 步）\n";
+    msg += "• 执行工具：" + toolsLine + "\n\n";
+    msg += "点击「应用本批修改」保留变更（后续仍支持 Ctrl+Z 整批撤销）；点击「撤销并放弃」将立即完整回滚本批更改。";
+
+    lixteen::wb::SequoiaActionDialogSpec spec;
+    spec.title             = "确认应用 AI 批量图纸修改";
+    spec.message           = std::move(msg);
+    spec.icon              = lixteen::wb::SequoiaDialogIcon::Info;
+    spec.primary_label     = "应用本批修改";
+    spec.cancel_label      = "撤销并放弃";
+    spec.checkbox_label    = "切换回「连续」模式（后续自动绘图不再逐批询问）";
+    spec.checkbox_initial  = false;
+    spec.default_to_cancel = false;
+
+    const auto res = lixteen::wb::ShowSequoiaActionDialog(m_managerFrame, spec);
+    if (res.action == lixteen::wb::SequoiaDialogAction::Primary)
+    {
+        if (res.checkbox_checked)
+        {
+            auto next            = LoadAiEndpointConfig();
+            next.autonomous_mode = true;
+            SaveAiEndpointConfig(next);
+            if (m_agentPane)
+            {
+                m_agentPane->AppendSystemLine("已切换回「连续」执行模式。");
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+void LIXTEEN_WORKBENCH_HOST::rollbackRejectedAgentBatch(const AgentBatchLedger& aBatch)
+{
+    if (aBatch.sch_commits > 0)
+    {
+        (void)undoSchStep(aBatch.sch_commits);
+    }
+    if (aBatch.pcb_commits > 0)
+    {
+        (void)undoPcbStep(aBatch.pcb_commits);
+    }
+    RunLiveChecks(aBatch.sch_commits > 0, aBatch.pcb_commits > 0, !IsAgentPaneShown());
+    SyncAllPlayerTitles();
+    if (m_agentPane)
+    {
+        m_agentPane->AppendSystemLine(
+            "已在「确认」模式下拒绝并完整回滚事务 [" +
+            (aBatch.label.empty() ? std::string("Agent 批量修改") : aBatch.label) +
+            "]（回滚原理图 " + std::to_string(aBatch.sch_commits) +
+            " 步，PCB " + std::to_string(aBatch.pcb_commits) + " 步）。");
+        m_agentPane->RefreshPaneState();
+    }
 }
 
 bool LIXTEEN_WORKBENCH_HOST::UndoLastAgentBatch()
@@ -2208,12 +2322,19 @@ void LIXTEEN_WORKBENCH_HOST::SendAgentChatPrompt(
 
                     if (m_activeAgentBatch.has_value())
                     {
-                        if (m_activeAgentBatch->sch_commits > 0 ||
-                            m_activeAgentBatch->pcb_commits > 0)
-                        {
-                            m_completedAgentBatches.push_back(*m_activeAgentBatch);
-                        }
+                        AgentBatchLedger trailing = std::move(*m_activeAgentBatch);
                         m_activeAgentBatch.reset();
+                        if (trailing.sch_commits > 0 || trailing.pcb_commits > 0)
+                        {
+                            if (confirmAgentBatchIfConfirmMode(trailing))
+                            {
+                                m_completedAgentBatches.push_back(std::move(trailing));
+                            }
+                            else
+                            {
+                                rollbackRejectedAgentBatch(trailing);
+                            }
+                        }
                     }
 
                     if (turnRes.ok)

@@ -30,10 +30,179 @@
 #include <ki_exception.h>
 #include <math/util.h>
 #include <numeric>
+#include <cstddef>
 #include <sstream>
+#include <string>
 #include <utf.h>
+#include <wx/fontenc.h>
 #include <wx/log.h>
+#include <wx/strconv.h>
 #include <wx/translation.h>
+
+#ifdef _WIN32
+#include <wx/msw/wrapwin.h>
+#endif
+
+namespace
+{
+
+bool IsStrictUtf8Sequence( const char* aData, std::size_t aLen, bool& aOutPureAscii ) noexcept
+{
+    aOutPureAscii   = true;
+    std::size_t idx = 0;
+
+    while( idx < aLen )
+    {
+        const unsigned char c0 = static_cast<unsigned char>( aData[idx] );
+
+        if( c0 < 0x80 )
+        {
+            ++idx;
+            continue;
+        }
+
+        aOutPureAscii = false;
+
+        if( c0 >= 0xC2 && c0 <= 0xDF )
+        {
+            if( idx + 1 >= aLen )
+                return false;
+
+            const unsigned char c1 = static_cast<unsigned char>( aData[idx + 1] );
+            if( ( c1 & 0xC0 ) != 0x80 )
+                return false;
+
+            idx += 2;
+        }
+        else if( c0 >= 0xE0 && c0 <= 0xEF )
+        {
+            if( idx + 2 >= aLen )
+                return false;
+
+            const unsigned char c1 = static_cast<unsigned char>( aData[idx + 1] );
+            const unsigned char c2 = static_cast<unsigned char>( aData[idx + 2] );
+            if( ( c1 & 0xC0 ) != 0x80 || ( c2 & 0xC0 ) != 0x80 )
+                return false;
+            if( c0 == 0xE0 && c1 < 0xA0 )
+                return false; // Overlong 3-byte
+            if( c0 == 0xED && c1 >= 0xA0 )
+                return false; // UTF-16 surrogates U+D800..U+DFFF
+
+            idx += 3;
+        }
+        else if( c0 >= 0xF0 && c0 <= 0xF4 )
+        {
+            if( idx + 3 >= aLen )
+                return false;
+
+            const unsigned char c1 = static_cast<unsigned char>( aData[idx + 1] );
+            const unsigned char c2 = static_cast<unsigned char>( aData[idx + 2] );
+            const unsigned char c3 = static_cast<unsigned char>( aData[idx + 3] );
+            if( ( c1 & 0xC0 ) != 0x80 || ( c2 & 0xC0 ) != 0x80 || ( c3 & 0xC0 ) != 0x80 )
+                return false;
+            if( c0 == 0xF0 && c1 < 0x90 )
+                return false; // Overlong 4-byte
+            if( c0 == 0xF4 && c1 > 0x8F )
+                return false; // > U+10FFFF
+
+            idx += 4;
+        }
+        else
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool IsIsolatedLatin1UnitOrAltiumMarker( const char* aData, std::size_t aLen ) noexcept
+{
+    for( std::size_t i = 0; i < aLen; ++i )
+    {
+        const unsigned char b = static_cast<unsigned char>( aData[i] );
+        if( b < 0x80 )
+            continue;
+
+        // Adjacent high bytes indicate multi-byte CJK (GB2312/GBK/GB18030), never isolated Latin-1 unit symbols
+        if( ( i + 1 < aLen && static_cast<unsigned char>( aData[i + 1] ) >= 0x80 )
+            || ( i > 0 && static_cast<unsigned char>( aData[i - 1] ) >= 0x80 ) )
+        {
+            return false;
+        }
+
+        if( b == 0xFF )
+            continue; // Altium radial dimension space marker ('ÿ')
+
+        if( b == 0xB5 && i + 1 < aLen )
+        {
+            const char u = aData[i + 1];
+            if( u == 'F' || u == 'f' || u == 'H' || u == 'A' || u == 'V' || u == 'W'
+                || u == 's' || u == 'S' || u == 'm' || u == 'M' || u == 'C' || u == 'g' || u == 'L' )
+            {
+                continue; // e.g. "10µF", "4.7µH", "100µA"
+            }
+        }
+
+        if( b == 0xB0 )
+        {
+            if( i + 1 >= aLen )
+                continue; // e.g. "90°"
+            const char u = aData[i + 1];
+            if( u == 'C' || u == 'F' || u == 'K' || u == ' ' || ( u >= '0' && u <= '9' ) )
+                continue; // e.g. "85°C"
+        }
+
+        return false;
+    }
+
+    return true;
+}
+
+wxString DecodeAltiumSmartString( const std::string& aRaw, const wxCSConv& aIsoFallback )
+{
+    if( aRaw.empty() )
+        return wxEmptyString;
+
+    bool       pureAscii = true;
+    const bool validUtf8 = IsStrictUtf8Sequence( aRaw.data(), aRaw.size(), pureAscii );
+
+    if( pureAscii || validUtf8 )
+        return wxString::FromUTF8( aRaw.data(), aRaw.size() );
+
+    if( IsIsolatedLatin1UnitOrAltiumMarker( aRaw.data(), aRaw.size() ) )
+        return wxString( aRaw.data(), aIsoFallback, aRaw.size() );
+
+#ifdef _WIN32
+    for( const UINT cp : { 54936U /* GB18030 */, 936U /* CP936 / GBK */ } )
+    {
+        const int wlen = ::MultiByteToWideChar(
+                cp, MB_ERR_INVALID_CHARS, aRaw.data(), static_cast<int>( aRaw.size() ), nullptr, 0 );
+        if( wlen > 0 )
+        {
+            std::wstring ws( static_cast<std::size_t>( wlen ), L'\0' );
+            if( ::MultiByteToWideChar( cp, MB_ERR_INVALID_CHARS, aRaw.data(),
+                                       static_cast<int>( aRaw.size() ), ws.data(), wlen ) == wlen )
+            {
+                return wxString( ws.data(), ws.size() );
+            }
+        }
+    }
+#else
+    static wxCSConv convCp936( wxFONTENCODING_CP936 );
+    if( convCp936.IsOk() )
+    {
+        wxString gbDecoded( aRaw.data(), convCp936, aRaw.size() );
+        if( !gbDecoded.IsEmpty() )
+            return gbDecoded;
+    }
+#endif
+
+    // Final lossless 1-to-1 fallback: zero bytes dropped
+    return wxString( aRaw.data(), aIsoFallback, aRaw.size() );
+}
+
+} // namespace
 
 
 // Helper for debug logging
@@ -423,20 +592,26 @@ std::map<wxString, wxString> ALTIUM_BINARY_PARSER::ReadProperties(
         std::string keyS = str.substr( key_start, token_equal - key_start );
         std::string valueS = str.substr( token_equal + 1, token_end - token_equal - 1 );
 
-        // convert the strings to wxStrings, since we use them everywhere
-        // value can have non-ASCII characters, so we convert them from LATIN1/ISO8859-1
-        wxString key( keyS.c_str(), convISO8859_1 );
+        // Decode legacy Altium strings via strict UTF-8 validation + GB18030/CP936 auto-fallback
+        // (fixing domestic AD09-AD18 Chinese net labels, notes & parameters lacking %UTF8% prefix),
+        // with final lossless ISO-8859-1 fallback so zero bytes are ever dropped.
+        wxString key = DecodeAltiumSmartString( keyS, convISO8859_1 );
 
         // Altium stores keys either in Upper, or in CamelCase. Lets unify it.
         wxString canonicalKey = key.Trim( false ).Trim( true ).MakeUpper();
 
-        // If the key starts with '%UTF8%' we have to parse the value using UTF8
         wxString value;
 
         if( canonicalKey.StartsWith( "%UTF8%" ) )
-            value = wxString( valueS.c_str(), wxConvUTF8 );
+        {
+            value = wxString::FromUTF8( valueS.data(), valueS.size() );
+            if( value.IsEmpty() && !valueS.empty() )
+                value = DecodeAltiumSmartString( valueS, convISO8859_1 );
+        }
         else
-            value = wxString( valueS.c_str(), convISO8859_1 );
+        {
+            value = DecodeAltiumSmartString( valueS, convISO8859_1 );
+        }
 
         if( canonicalKey != wxS( "PATTERN" ) && canonicalKey != wxS( "SOURCEFOOTPRINTLIBRARY" ) )
         {

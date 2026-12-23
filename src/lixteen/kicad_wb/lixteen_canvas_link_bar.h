@@ -76,6 +76,8 @@ public:
 
     int  ToolButtonCount() const;
     bool HasQuickPartsShown() const;
+    std::string GetActiveQuickPassivePackage() const;
+    void        SetActiveQuickPassivePackage(const std::string& aPackageCode);
 
 private:
     enum class ActionId
@@ -92,13 +94,17 @@ private:
         SheetNext,
         ClearHighlight,
         ShuttleCounterpart,
-        // Quick part category dropdowns (Schematic)
+        // Quick part category dropdowns & quick passive package size selector (Schematic)
         QuickBasic,
         QuickMos,
         QuickIc,
         QuickPower,
         QuickConnector,
         QuickCollapsed,
+        QuickPlaceR,
+        QuickPlaceC,
+        QuickPassivePkg,
+        QuickPassivePkgMenu,
         // Core Schematic authoring & analysis tools (AD Active Bar style)
         SchFilter,
         SchMove,
@@ -247,6 +253,8 @@ private:
     void invokeAction(ActionId aAction, const wxRect& aRect);
     void showQuickCategoryPopup(const std::string& aCategoryId, const wxRect& aRect);
     void showCollapsedQuickPartsPopup(const wxRect& aRect);
+    void showQuickPassivePkgPopup(const wxRect& aRect);
+    void placeQuickPassiveByKind(const std::string& aKind);
     void showSchMovePopup(const wxRect& aRect);
     void showSchSelectPopup(const wxRect& aRect);
     void showSchAlignPopup(const wxRect& aRect);
@@ -293,7 +301,9 @@ private:
     ActionId                     m_paintCacheHover        = ActionId::None;
     ActionId                     m_paintCachePress        = ActionId::None;
     bool                         m_paintCacheFilterActive = false;
+    int                          m_paintCachePassivePkgIdx = -1;
     std::string                  m_paintCacheShuttleSc;
+    std::string                  m_paintCacheDragSc;
     ToolbarLiveState             m_liveState;
     ToolbarLiveState             m_paintCacheLiveState;
     bool                         m_paintCacheValid        = false;
@@ -301,6 +311,7 @@ private:
     std::vector<OverflowToolItem> m_paintCacheOverflow;
 
     // Sticky active-tool memory for AD Active Bar schematic tiles
+    int                          m_quickPassivePkgIdx = 1;  // 0="0402", 1="0603", 2="0805"
     int                          m_schMoveMode      = 0;  // 0=Drag, 1=Move
     int                          m_schSelectMode    = 0;  // 0=Rect, 1=Lasso
     int                          m_schWireMode      = 0;  // 0=Wire, 1=Bus, 2=BusEntry, 3=NetLabel

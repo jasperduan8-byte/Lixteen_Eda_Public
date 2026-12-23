@@ -136,64 +136,70 @@ std::vector<AiEndpointConfig> DefaultEndpointPresets()
 {
     return {
         {
-            .provider        = AiProviderKind::GoogleGemini,
-            .base_url        = "https://generativelanguage.googleapis.com/v1beta/openai",
-            .model           = "gemini-4-carbon",
-            .custom_prompt   = "",
-            .reasoning_effort = "high",
-            .autonomous_mode = true,
-            .timeout_seconds = 180,
-            .max_tool_rounds = 0,
+            .provider            = AiProviderKind::GoogleGemini,
+            .base_url            = "https://generativelanguage.googleapis.com/v1beta/openai",
+            .model               = "gemini-4-carbon",
+            .custom_prompt       = "",
+            .reasoning_effort    = "high",
+            .autonomous_mode     = true,
+            .timeout_seconds     = 180,
+            .max_tool_rounds     = 0,
+            .enable_external_mcp = false,
         },
         {
-            .provider        = AiProviderKind::AntigravityDesktop,
-            .base_url        = "antigravity://desktop",
-            .model           = "auto",
-            .custom_prompt   = "",
-            .reasoning_effort = "high",
-            .autonomous_mode = true,
-            .timeout_seconds = 300,
-            .max_tool_rounds = 0,
+            .provider            = AiProviderKind::AntigravityDesktop,
+            .base_url            = "antigravity://desktop",
+            .model               = "auto",
+            .custom_prompt       = "",
+            .reasoning_effort    = "high",
+            .autonomous_mode     = true,
+            .timeout_seconds     = 300,
+            .max_tool_rounds     = 0,
+            .enable_external_mcp = true,
         },
         {
-            .provider        = AiProviderKind::DeepSeek,
-            .base_url        = "https://api.deepseek.com/v1",
-            .model           = "deepseek-v4.1",
-            .custom_prompt   = "",
-            .reasoning_effort = "high",
-            .autonomous_mode = true,
-            .timeout_seconds = 180,
-            .max_tool_rounds = 0,
+            .provider            = AiProviderKind::DeepSeek,
+            .base_url            = "https://api.deepseek.com/v1",
+            .model               = "deepseek-v4.1",
+            .custom_prompt       = "",
+            .reasoning_effort    = "high",
+            .autonomous_mode     = true,
+            .timeout_seconds     = 180,
+            .max_tool_rounds     = 0,
+            .enable_external_mcp = false,
         },
         {
-            .provider        = AiProviderKind::OpenAiCompatible,
-            .base_url        = "https://api.openai.com/v1",
-            .model           = "gpt-4.1",
-            .custom_prompt   = "",
-            .reasoning_effort = "high",
-            .autonomous_mode = true,
-            .timeout_seconds = 120,
-            .max_tool_rounds = 0,
+            .provider            = AiProviderKind::OpenAiCompatible,
+            .base_url            = "https://api.openai.com/v1",
+            .model               = "gpt-4.1",
+            .custom_prompt       = "",
+            .reasoning_effort    = "high",
+            .autonomous_mode     = true,
+            .timeout_seconds     = 120,
+            .max_tool_rounds     = 0,
+            .enable_external_mcp = false,
         },
         {
-            .provider        = AiProviderKind::AnthropicClaude,
-            .base_url        = "https://api.anthropic.com/v1",
-            .model           = "claude-sonnet-4-20250514",
-            .custom_prompt   = "",
-            .reasoning_effort = "high",
-            .autonomous_mode = true,
-            .timeout_seconds = 120,
-            .max_tool_rounds = 0,
+            .provider            = AiProviderKind::AnthropicClaude,
+            .base_url            = "https://api.anthropic.com/v1",
+            .model               = "claude-sonnet-4-20250514",
+            .custom_prompt       = "",
+            .reasoning_effort    = "high",
+            .autonomous_mode     = true,
+            .timeout_seconds     = 120,
+            .max_tool_rounds     = 0,
+            .enable_external_mcp = false,
         },
         {
-            .provider        = AiProviderKind::CodexCli,
-            .base_url        = "codex://cli",
-            .model           = "auto",
-            .custom_prompt   = "",
-            .reasoning_effort = "high",
-            .autonomous_mode = true,
-            .timeout_seconds = 300,
-            .max_tool_rounds = 0,
+            .provider            = AiProviderKind::CodexCli,
+            .base_url            = "codex://cli",
+            .model               = "auto",
+            .custom_prompt       = "",
+            .reasoning_effort    = "high",
+            .autonomous_mode     = true,
+            .timeout_seconds     = 300,
+            .max_tool_rounds     = 0,
+            .enable_external_mcp = true,
         },
     };
 }
@@ -1024,7 +1030,10 @@ bool DeserializeEndpointConfigJson(std::string_view json_str, AiEndpointConfig& 
     {
         out_cfg.max_tool_rounds = 0;
     }
-    out_cfg.enable_external_mcp     = parsed.value("enable_external_mcp", out_cfg.enable_external_mcp);
+    const bool defaultMcpForProvider =
+        (out_cfg.provider == AiProviderKind::AntigravityDesktop ||
+         out_cfg.provider == AiProviderKind::CodexCli);
+    out_cfg.enable_external_mcp     = parsed.value("enable_external_mcp", defaultMcpForProvider);
     out_cfg.antigravity_desktop_exe  = parsed.value("antigravity_desktop_exe", out_cfg.antigravity_desktop_exe);
     out_cfg.antigravity_cli_exe      = parsed.value("antigravity_cli_exe", out_cfg.antigravity_cli_exe);
     out_cfg.codex_cli_exe            = parsed.value("codex_cli_exe", out_cfg.codex_cli_exe);
@@ -2982,7 +2991,8 @@ AiReviewSessionResult RunAiDesignReviewSession(
 
     if (const auto findIt = parsed.find("findings"); findIt != parsed.end() && findIt->is_array())
     {
-        std::size_t idx = 1;
+        std::vector<AiCheckFinding> rawFindings;
+        std::size_t                 idx = 1;
         for (const auto& f : *findIt)
         {
             if (!f.is_object())
@@ -3013,7 +3023,13 @@ AiReviewSessionResult RunAiDesignReviewSession(
                 finding.jump_target.x_mm          = jDblOr(jt, "x_mm", 0.0);
                 finding.jump_target.y_mm          = jDblOr(jt, "y_mm", 0.0);
             }
+            rawFindings.push_back(std::move(finding));
+        }
 
+        (void)ValidateAndTagAiReviewFindings(snap, rawFindings, false);
+
+        for (auto& finding : rawFindings)
+        {
             const lixteen::workbench::FocusTarget focus_target =
                 ResolveFindingFocusTarget(snap, finding.jump_target);
 
@@ -3062,6 +3078,227 @@ AiReviewSessionResult RunAiDesignReviewSession(
 
     result.ok = true;
     return result;
+}
+
+AiFindingValidationStats ValidateAndTagAiReviewFindings(
+    const DesignEvidenceSnapshot& snap,
+    std::vector<AiCheckFinding>&  findings,
+    bool                          drop_hallucinated_refs)
+{
+    AiFindingValidationStats stats;
+
+    const bool hasComponentEvidence =
+        !snap.sch_symbols.empty() || !snap.pcb_footprints.empty();
+    const bool hasNetEvidence =
+        !snap.sch_nets.empty() || !snap.pcb_nets.empty();
+
+    std::vector<std::string> knownRefsLower;
+    if (hasComponentEvidence)
+    {
+        knownRefsLower.reserve(snap.sch_symbols.size() + snap.pcb_footprints.size());
+        for (const auto& sym : snap.sch_symbols)
+        {
+            const std::string r = ToLowerAscii(TrimAscii(sym.ref_des));
+            if (!r.empty())
+            {
+                knownRefsLower.push_back(r);
+            }
+        }
+        for (const auto& fp : snap.pcb_footprints)
+        {
+            const std::string r = ToLowerAscii(TrimAscii(fp.ref_des));
+            if (!r.empty())
+            {
+                knownRefsLower.push_back(r);
+            }
+        }
+        std::sort(knownRefsLower.begin(), knownRefsLower.end());
+        knownRefsLower.erase(
+            std::unique(knownRefsLower.begin(), knownRefsLower.end()),
+            knownRefsLower.end());
+    }
+
+    std::vector<std::string> knownNets;
+    if (hasNetEvidence)
+    {
+        knownNets.reserve(snap.sch_nets.size() + snap.pcb_nets.size());
+        for (const auto& n : snap.sch_nets)
+        {
+            const std::string nm(TrimAscii(n.net_name));
+            if (!nm.empty())
+            {
+                knownNets.push_back(nm);
+            }
+        }
+        for (const auto& n : snap.pcb_nets)
+        {
+            const std::string nm(TrimAscii(n.net_name));
+            if (!nm.empty())
+            {
+                knownNets.push_back(nm);
+            }
+        }
+        for (const auto& sym : snap.sch_symbols)
+        {
+            for (const auto& pin : sym.pins)
+            {
+                const std::string nm(TrimAscii(pin.net_name));
+                if (!nm.empty())
+                {
+                    knownNets.push_back(nm);
+                }
+            }
+        }
+        for (const auto& fp : snap.pcb_footprints)
+        {
+            for (const auto& pad : fp.pads)
+            {
+                const std::string nm(TrimAscii(pad.net_name));
+                if (!nm.empty())
+                {
+                    knownNets.push_back(nm);
+                }
+            }
+        }
+    }
+
+    auto refExistsInDesign = [&](std::string_view rawRef) -> bool
+    {
+        const std::string needle = ToLowerAscii(TrimAscii(rawRef));
+        if (needle.empty())
+        {
+            return true;
+        }
+        return std::binary_search(knownRefsLower.begin(), knownRefsLower.end(), needle);
+    };
+
+    auto netExistsInDesign = [&](std::string_view rawNet) -> bool
+    {
+        const std::string needle(TrimAscii(rawNet));
+        if (needle.empty())
+        {
+            return true;
+        }
+        const std::string needleLow = ToLowerAscii(needle);
+        for (const std::string& kn : knownNets)
+        {
+            if (SameNetNameIgnoringLeadingSlash(kn, needle) ||
+                SameNetNameIgnoringLeadingSlash(ToLowerAscii(kn), needleLow))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    auto normalizeConfidenceSlug = [](std::string_view c) -> std::string
+    {
+        const std::string low = ToLowerAscii(TrimAscii(c));
+        if (low == "high" || low == "高")
+        {
+            return "high";
+        }
+        if (low == "low" || low == "低")
+        {
+            return "low";
+        }
+        return "medium";
+    };
+
+    auto confidenceLabelZh = [](std::string_view normConf) -> std::string_view
+    {
+        if (normConf == "high")
+        {
+            return "高";
+        }
+        if (normConf == "low")
+        {
+            return "低";
+        }
+        return "中";
+    };
+
+    std::vector<AiCheckFinding> kept;
+    kept.reserve(findings.size());
+
+    for (auto& finding : findings)
+    {
+        finding.confidence = normalizeConfidenceSlug(finding.confidence);
+        bool hadUnverifiedTarget = false;
+
+        const std::string trimmedRef(TrimAscii(finding.jump_target.ref_des));
+        if (hasComponentEvidence && !trimmedRef.empty() && !refExistsInDesign(trimmedRef))
+        {
+            ++stats.downgraded_unverified_refs;
+            hadUnverifiedTarget = true;
+            if (drop_hallucinated_refs)
+            {
+                ++stats.dropped_hallucinated;
+                continue;
+            }
+            finding.confidence             = "low";
+            finding.severity               = "info";
+            finding.jump_target.ref_des.clear();
+            finding.jump_target.pin_number.clear();
+            const std::string note =
+                "[未在当前图纸中检出位号 " + trimmedRef + "，已自动降级仅供参考] ";
+            if (finding.summary.find(trimmedRef) == std::string::npos ||
+                finding.summary.rfind("[未在当前图纸中检出位号", 0) != 0)
+            {
+                finding.summary = note + finding.summary;
+            }
+        }
+
+        const std::string trimmedNet(TrimAscii(finding.jump_target.net_name));
+        if (hasNetEvidence && !trimmedNet.empty() && !netExistsInDesign(trimmedNet))
+        {
+            ++stats.downgraded_unverified_nets;
+            hadUnverifiedTarget = true;
+            if (drop_hallucinated_refs && finding.jump_target.ref_des.empty())
+            {
+                ++stats.dropped_hallucinated;
+                continue;
+            }
+            finding.confidence = "low";
+            finding.severity   = "info";
+            finding.jump_target.net_name.clear();
+            const std::string note =
+                "[未在当前网表中检出网络 " + trimmedNet + "，已自动降级仅供参考] ";
+            if (finding.summary.rfind("[未在当前网表中检出网络", 0) != 0)
+            {
+                finding.summary = note + finding.summary;
+            }
+        }
+
+        if (!hadUnverifiedTarget)
+        {
+            ++stats.verified_count;
+        }
+
+        // Strip any stale `[AI 建议...]` prefix before applying canonical confidence badge.
+        if (finding.title.rfind("[AI 建议", 0) == 0)
+        {
+            const std::size_t closeBracket = finding.title.find(']');
+            if (closeBracket != std::string::npos)
+            {
+                std::size_t nextStart = closeBracket + 1;
+                while (nextStart < finding.title.size() && finding.title[nextStart] == ' ')
+                {
+                    ++nextStart;
+                }
+                finding.title.erase(0, nextStart);
+            }
+        }
+
+        const std::string prefix =
+            "[AI 建议 · 置信度:" + std::string(confidenceLabelZh(finding.confidence)) + "] ";
+        finding.title = prefix + finding.title;
+
+        kept.push_back(std::move(finding));
+    }
+
+    findings = std::move(kept);
+    return stats;
 }
 
 namespace

@@ -4,9 +4,11 @@
 
 #include <wx/dialog.h>
 
+#include <filesystem>
 #include <functional>
 
 class wxCheckBox;
+class wxScrolledWindow;
 class wxStaticText;
 
 namespace lixteen::wb
@@ -29,12 +31,19 @@ public:
         ClearMarkers,
     };
 
-    LixteenDrcConfigDialog(wxWindow*                       aParent,
+    LixteenDrcConfigDialog(wxWindow*                          aParent,
                            const lixteen::pcb::DrcRunProfile& aInitialProfile,
-                           bool                            aDark);
+                           bool                               aDark,
+                           const std::filesystem::path&       aProjectFileOrDir = {});
 
     ResultAction GetResultAction() const { return m_resultAction; }
     const lixteen::pcb::DrcRunProfile& GetProfile() const { return m_profile; }
+
+    static std::filesystem::path ResolveDrcProfilePath(const std::filesystem::path& aProjectFileOrDir = {});
+    static bool LoadPersistedProfile(lixteen::pcb::DrcRunProfile& aOutProfile,
+                                     const std::filesystem::path& aProjectFileOrDir = {});
+    static bool SavePersistedProfile(const lixteen::pcb::DrcRunProfile& aProfile,
+                                     const std::filesystem::path&       aProjectFileOrDir = {});
 
 private:
     class TriStateBox;
@@ -50,16 +59,20 @@ private:
     };
 
     void syncUiFromProfile();
+    void syncGroupsScrollLayout();
     void applyPreset(int aPresetIdx);
 
     bool                        m_dark         = true;
+    std::filesystem::path       m_projectPath;
     lixteen::pcb::DrcRunProfile m_profile;
     ResultAction                m_resultAction = ResultAction::Cancel;
     int                         m_activePreset = 1;  // 0=quick, 1=standard, 2=full, -1=custom
 
+    wxScrolledWindow*         m_groupsScroll    = nullptr;
     wxCheckBox*               m_cbRefillZones   = nullptr;
     wxCheckBox*               m_cbAllTrackErr   = nullptr;
     wxStaticText*             m_selCountLbl     = nullptr;
+    wxStaticText*             m_coverageHintLbl = nullptr;
     class MacToolbarButton*   m_presetQuickBtn  = nullptr;
     class MacToolbarButton*   m_presetStdBtn    = nullptr;
     class MacToolbarButton*   m_presetFullBtn   = nullptr;

@@ -64,6 +64,7 @@
 #include <lixteen/ai/design_evidence.h>
 #include <lixteen/kicad_wb_gal_beacon.h>
 #include <lixteen/contracts/cross_probe_contract.h>
+#include <lixteen/library/parts_database.h>
 #include <lixteen/pcb/component_dnp_policy.h>
 #include <lixteen/workbench/messages_model.h>
 
@@ -96,6 +97,179 @@
 #endif
 
 using namespace lixteen::sch_mail;
+
+namespace
+{
+
+std::string NormalizeSchFieldKeySimple( const std::string& aRaw )
+{
+    std::string out;
+    out.reserve( aRaw.size() );
+    for( unsigned char ch : aRaw )
+    {
+        if( ch == ' ' || ch == '_' || ch == '-' || ch == '#' )
+            continue;
+        out.push_back( static_cast<char>( std::tolower( ch ) ) );
+    }
+    return out;
+}
+
+bool IsSchLcscFieldKey( const std::string& aKey )
+{
+    return aKey == "lcsc" || aKey == "lcscpart" || aKey == "jlc" || aKey == "jlcpart"
+           || aKey == "supplierpart" || aKey == "立创编号" || aKey == "立创商城编号";
+}
+
+bool IsSchMpnFieldKey( const std::string& aKey )
+{
+    return aKey == "mpn" || aKey == "manufacturerpartnumber" || aKey == "manufacturerpart"
+           || aKey == "partnumber" || aKey == "mfrpart" || aKey == "mfrpn"
+           || aKey == "厂家料号" || aKey == "料号" || aKey == "型号";
+}
+
+bool IsSchMfrFieldKey( const std::string& aKey )
+{
+    return aKey == "manufacturer" || aKey == "mfr" || aKey == "mfg" || aKey == "vendor"
+           || aKey == "brand" || aKey == "制造商" || aKey == "厂商" || aKey == "厂家" || aKey == "品牌";
+}
+
+bool IsSchSpecsFieldKey( const std::string& aKey )
+{
+    return aKey == "specs" || aKey == "specification" || aKey == "规格" || aKey == "参数";
+}
+
+bool IsSchPartIdFieldKey( const std::string& aKey )
+{
+    return aKey == "partid" || aKey == "lixteenpartid";
+}
+
+bool IsSchVoltageFieldKey( const std::string& aKey )
+{
+    return aKey == "voltage" || aKey == "ratedvoltage" || aKey == "耐压"
+           || aKey == "额定电压" || aKey == "工作电压";
+}
+
+bool IsSchToleranceFieldKey( const std::string& aKey )
+{
+    return aKey == "tolerance" || aKey == "dielectric" || aKey == "精度"
+           || aKey == "材质" || aKey == "精度/材质";
+}
+
+void ReconcileSchSymbolSkuFieldsOnParamChange( SCH_SYMBOL* aSym, const SCH_SHEET_PATH* aSheet )
+{
+    if( !aSym || aSym->IsPower() )
+        return;
+
+    auto wxToUtf8 = []( const wxString& s ) -> std::string
+    {
+        const wxScopedCharBuffer u = s.ToUTF8();
+        return u ? std::string( u.data(), u.length() ) : std::string();
+    };
+
+    lixteen::library::PartsDatabase::SkuReconcileInput in;
+    if( aSheet )
+        in.ref_prefix = wxToUtf8( aSym->GetRef( aSheet, false ) );
+    if( in.ref_prefix.empty() )
+        in.ref_prefix = wxToUtf8( aSym->GetLibId().Format() );
+
+    if( const SCH_FIELD* vf = aSym->GetField( FIELD_T::VALUE ) )
+        in.new_value = wxToUtf8( vf->GetText() );
+    if( const SCH_FIELD* ff = aSym->GetField( FIELD_T::FOOTPRINT ) )
+        in.new_footprint = wxToUtf8( ff->GetText() );
+
+    std::vector<std::size_t> lcscIndices;
+    std::vector<std::size_t> mpnIndices;
+    std::vector<std::size_t> mfrIndices;
+    std::vector<std::size_t> specsIndices;
+    std::vector<std::size_t> partIdIndices;
+
+    auto& fieldsVec = aSym->GetFields();
+    for( std::size_t fi = 0; fi < fieldsVec.size(); ++fi )
+    {
+        SCH_FIELD& fld = fieldsVec[fi];
+        if( fld.GetId() != FIELD_T::USER )
+            continue;
+        const std::string key = NormalizeSchFieldKeySimple( wxToUtf8( fld.GetName() ) );
+        const std::string val = wxToUtf8( fld.GetText() );
+        if( IsSchLcscFieldKey( key ) )
+        {
+            lcscIndices.push_back( fi );
+            if( in.current_lcsc.empty() && !val.empty() )
+                in.current_lcsc = val;
+        }
+        else if( IsSchMpnFieldKey( key ) )
+        {
+            mpnIndices.push_back( fi );
+            if( in.current_mpn.empty() && !val.empty() )
+                in.current_mpn = val;
+        }
+        else if( IsSchMfrFieldKey( key ) )
+        {
+            mfrIndices.push_back( fi );
+        }
+        else if( IsSchSpecsFieldKey( key ) )
+        {
+            specsIndices.push_back( fi );
+        }
+        else if( IsSchPartIdFieldKey( key ) )
+        {
+            partIdIndices.push_back( fi );
+        }
+        else if( IsSchVoltageFieldKey( key ) )
+        {
+            if( in.current_voltage.empty() && !val.empty() )
+                in.current_voltage = val;
+        }
+        else if( IsSchToleranceFieldKey( key ) )
+        {
+            if( in.current_tolerance.empty() && !val.empty() )
+                in.current_tolerance = val;
+        }
+    }
+
+    const auto rec = lixteen::library::PartsDatabase::ActiveOrBuiltinInstance()
+                         .ReconcileComponentSkuOnParamChange( in );
+
+    auto setOrAddHiddenField = [&]( const std::vector<std::size_t>& aIndices,
+                                    const char*                     aCanonicalName,
+                                    const std::string&              aNewVal )
+    {
+        auto& curFields = aSym->GetFields();
+        if( !aIndices.empty() )
+        {
+            curFields[aIndices[0]].SetText( wxString::FromUTF8( aNewVal ) );
+            for( std::size_t idx = 1; idx < aIndices.size(); ++idx )
+                curFields[aIndices[idx]].SetText( wxEmptyString );
+        }
+        else if( !aNewVal.empty() )
+        {
+            SCH_FIELD nf( aSym, FIELD_T::USER, wxString::FromUTF8( aCanonicalName ) );
+            nf.SetText( wxString::FromUTF8( aNewVal ) );
+            nf.SetVisible( false );
+            aSym->AddField( nf );
+        }
+    };
+
+    if( rec.action == lixteen::library::PartsDatabase::SkuReconcileAction::AutoUpdatedSku )
+    {
+        setOrAddHiddenField( lcscIndices, "LCSC", rec.lcsc );
+        setOrAddHiddenField( mpnIndices, "MPN", rec.mpn );
+        setOrAddHiddenField( mfrIndices, "Manufacturer", rec.manufacturer );
+        setOrAddHiddenField( specsIndices, "Specs", rec.specs );
+        setOrAddHiddenField( partIdIndices, "PartID", rec.part_id );
+    }
+    else if( rec.action == lixteen::library::PartsDatabase::SkuReconcileAction::ClearStaleSku )
+    {
+        auto& curFields = aSym->GetFields();
+        for( std::size_t fi : lcscIndices )   curFields[fi].SetText( wxEmptyString );
+        for( std::size_t fi : mpnIndices )    curFields[fi].SetText( wxEmptyString );
+        for( std::size_t fi : mfrIndices )    curFields[fi].SetText( wxEmptyString );
+        for( std::size_t fi : specsIndices )  curFields[fi].SetText( wxEmptyString );
+        for( std::size_t fi : partIdIndices ) curFields[fi].SetText( wxEmptyString );
+    }
+}
+
+}  // namespace
 
 void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload, bool& aHandled )
 {
@@ -1281,13 +1455,22 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
 
                     if( req.contains( "text" ) && req["text"].is_string() )
                     {
-                        const wxString tWx = wxString::FromUTF8( req["text"].get<std::string>() );
+                        const wxString tWx     = wxString::FromUTF8( req["text"].get<std::string>() );
+                        const wxString prevTxt = selFld->GetText();
                         if( sym && selFld->GetId() == FIELD_T::VALUE )
+                        {
                             sym->SetValueFieldText( tWx, &curSheet );
+                            if( prevTxt != tWx )
+                                ReconcileSchSymbolSkuFieldsOnParamChange( sym, &curSheet );
+                        }
                         else if( sym && selFld->GetId() == FIELD_T::REFERENCE && !tWx.IsEmpty() )
                             sym->SetRef( &curSheet, tWx );
                         else if( sym && selFld->GetId() == FIELD_T::FOOTPRINT )
+                        {
                             sym->SetFootprintFieldText( tWx );
+                            if( prevTxt != tWx )
+                                ReconcileSchSymbolSkuFieldsOnParamChange( sym, &curSheet );
+                        }
                         else
                             selFld->SetText( tWx );
                     }
@@ -1562,12 +1745,15 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                         return {};
                     };
 
+                    bool valueOrFpChanged = false;
                     if( req.contains( "value" ) && req["value"].is_string() )
                     {
                         const std::string newValStr = req["value"].get<std::string>();
                         const SCH_FIELD* curVf = sym->GetField( FIELD_T::VALUE );
                         const std::string prevValStr = curVf ? toUtf8( curVf->GetText() ) : std::string();
                         sym->SetValueFieldText( wxString::FromUTF8( newValStr ), &curSheet );
+                        if( newValStr != prevValStr )
+                            valueOrFpChanged = true;
 
                         if( !req.contains( "dnp" ) )
                         {
@@ -1603,7 +1789,16 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                     }
                     if( req.contains( "footprint" ) && req["footprint"].is_string() )
                     {
-                        sym->SetFootprintFieldText( wxString::FromUTF8( req["footprint"].get<std::string>() ) );
+                        const std::string newFpStr = req["footprint"].get<std::string>();
+                        const SCH_FIELD*  curFf    = sym->GetField( FIELD_T::FOOTPRINT );
+                        const std::string prevFpStr = curFf ? toUtf8( curFf->GetText() ) : std::string();
+                        sym->SetFootprintFieldText( wxString::FromUTF8( newFpStr ) );
+                        if( newFpStr != prevFpStr )
+                            valueOrFpChanged = true;
+                    }
+                    if( valueOrFpChanged && !req.contains( "set_field" ) )
+                    {
+                        ReconcileSchSymbolSkuFieldsOnParamChange( sym, &curSheet );
                     }
                     if( req.contains( "footprint_visible" ) && req["footprint_visible"].is_boolean() )
                     {

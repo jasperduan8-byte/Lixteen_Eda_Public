@@ -3482,13 +3482,56 @@ bool SCH_EDIT_FRAME::LixteenRestoreParkedDocument(
     if( !schBundle || !schBundle->schematic || m_isClosing || IsBeingDeleted() )
         return false;
 
+    // Pre-validate canonical target view file BEFORE touching active m_schematic or releasing bundle:
+    // multi-top-sheet projects must never restore Sheet A when asked to open standalone Sheet B.
+    if( !aTargetViewFile.IsEmpty() )
+    {
+        const wxFileName targetFn( aTargetViewFile );
+        bool             foundInParkedHierarchy =
+                !schBundle->primaryFilePath.IsEmpty()
+                && wxFileName( schBundle->primaryFilePath ).SameAs( targetFn );
+
+        if( !foundInParkedHierarchy )
+        {
+            for( const wxString& trackedFp : schBundle->trackedFilePaths )
+            {
+                if( !trackedFp.IsEmpty() && wxFileName( trackedFp ).SameAs( targetFn ) )
+                {
+                    foundInParkedHierarchy = true;
+                    break;
+                }
+            }
+        }
+
+        if( !foundInParkedHierarchy )
+        {
+            for( SCH_SHEET_PATH& sheetPath : schBundle->schematic->Hierarchy() )
+            {
+                SCH_SCREEN* screen = sheetPath.LastScreen();
+                if( screen && wxFileName( Prj().AbsolutePath( screen->GetFileName() ) ).SameAs( targetFn ) )
+                {
+                    foundInParkedHierarchy = true;
+                    break;
+                }
+            }
+        }
+
+        if( !foundInParkedHierarchy )
+            return false;
+    }
+
     const wxString lockPath = !schBundle->primaryFilePath.IsEmpty()
                                       ? schBundle->primaryFilePath
                                       : Prj().AbsolutePath( schBundle->schematic->GetFileName() );
     if( !lockPath.IsEmpty() )
     {
-        if( !LockFile( lockPath ) && m_file_checker && Prj().IsLockOverrideGranted() )
-            m_file_checker->OverrideLock();
+        if( !LockFile( lockPath ) )
+        {
+            if( m_file_checker && Prj().IsLockOverrideGranted() )
+                m_file_checker->OverrideLock();
+            else
+                return false;
+        }
     }
 
     if( m_infoBar )

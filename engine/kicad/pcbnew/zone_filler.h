@@ -60,6 +60,16 @@ public:
      */
     bool Fill( const std::vector<ZONE*>& aZones, bool aCheck = false, wxWindow* aParent = nullptr );
 
+    /**
+     * Unfills the given list of zones while preserving locked (`IsLocked()`) and frozen copper
+     * zones so bulk unfill (`Ctrl+B`) never strips locked power/ground planes and leaves them open.
+     *
+     * @param aZones list of zones to unfill.
+     * @param aSkipLocked when true (default), locked or frozen filled copper zones are skipped.
+     * @return number of zones whose fill was actually removed.
+     */
+    int Unfill( const std::vector<ZONE*>& aZones, bool aSkipLocked = true );
+
     bool IsDebug() const { return m_debugZoneFiller; }
 
 private:

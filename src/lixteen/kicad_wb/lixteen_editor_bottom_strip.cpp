@@ -95,9 +95,66 @@ wxString MakeLoadDocStemDisplay(const wxString& aDocName)
     clean.Trim(true).Trim(false);
     if (clean.IsEmpty())
         return wxString::FromUTF8("图纸");
-    if (clean.length() > 30)
-        clean = clean.Left(16) + wxString::FromUTF8("…") + clean.Right(11);
+    if (clean.length() > 26)
+        clean = clean.Left(14) + wxString::FromUTF8("…") + clean.Right(9);
     return clean;
+}
+
+wxString ResolveLoadStageDisplay(const LIXTEEN_BOTTOM_LOAD_SNAPSHOT& aSnap)
+{
+    if (aSnap.phase == LIXTEEN_BOTTOM_LOAD_PHASE::Ready)
+        return wxString::FromUTF8("就绪");
+
+    wxString det = aSnap.detail;
+    det.Trim(true).Trim(false);
+    const wxString low = det.Lower();
+
+    auto hasAny = [&](std::initializer_list<const char*> tokens) -> bool {
+        for (const char* t : tokens)
+        {
+            if (low.Find(wxString::FromUTF8(t)) != wxNOT_FOUND)
+                return true;
+        }
+        return false;
+    };
+
+    if (!det.IsEmpty())
+    {
+        if (hasAny({"就绪", "完成", "已打开", "ready", "done"}))
+            return wxString::FromUTF8("就绪");
+        if (hasAny({"覆铜", "铺铜", "多边形", "铜皮", "zone", "fill", "pour", "polygon", "triangul"}))
+            return wxString::FromUTF8("恢复覆铜几何");
+        if (hasAny({"连通", "飞线", "网络", "connect", "ratsnest", "netlist", "graph", "anchor"}))
+            return wxString::FromUTF8("构建连通图");
+        if (hasAny({"解析", "读取", "加载", "打开", "图纸", "板卡", "封装", "符号",
+                    "read", "pars", "load", "open", "sheet", "symbol", "footprint", "board"}))
+        {
+            return wxString::FromUTF8("解析图纸");
+        }
+
+        // Preserve concise custom Chinese stage text directly when provided by host
+        bool hasNonAscii = false;
+        for (wxUniChar ch : det)
+        {
+            if (ch.GetValue() > 127)
+            {
+                hasNonAscii = true;
+                break;
+            }
+        }
+        if (hasNonAscii)
+        {
+            if (det.length() > 12)
+                return det.Left(11) + wxString::FromUTF8("…");
+            return det;
+        }
+    }
+
+    if (aSnap.progress >= 0.72)
+        return wxString::FromUTF8("恢复覆铜几何");
+    if (aSnap.progress >= 0.38)
+        return wxString::FromUTF8("构建连通图");
+    return wxString::FromUTF8("解析图纸");
 }
 
 void DrawSequoiaFlowerSpinner(wxGraphicsContext& aGc,
@@ -170,17 +227,26 @@ int MeasureSequoiaBottomLoadPillWidth(wxWindow*                            aWin,
     const wxFont f = MakeStripFont(aWin, aDc, wxFONTWEIGHT_SEMIBOLD, -1);
     aDc.SetFont(f);
 
-    const wxString stem = MakeLoadDocStemDisplay(aSnap.docName);
-    // Reserve steady width including optional " 100%" during Loading so tabs never jitter!
-    const wxString probe = (aSnap.phase == LIXTEEN_BOTTOM_LOAD_PHASE::Loading)
-                               ? (stem + wxString::FromUTF8(" 加载中… 100%"))
-                               : (stem + wxString::FromUTF8(" 已打开"));
+    const wxString stem  = MakeLoadDocStemDisplay(aSnap.docName);
+    const wxString stage = ResolveLoadStageDisplay(aSnap);
+    // Reserve steady width across multi-stage Loading ("解析图纸 / 构建连通图 / 恢复覆铜几何 100%") so tabs never jitter!
+    wxString probe;
+    if (aSnap.phase == LIXTEEN_BOTTOM_LOAD_PHASE::Loading)
+    {
+        const wxString stdLongest = stem + wxString::FromUTF8(" · 恢复覆铜几何 100%");
+        const wxString curProbe   = stem + wxString::FromUTF8(" · ") + stage + wxString::FromUTF8(" 100%");
+        probe = (curProbe.length() > stdLongest.length()) ? curProbe : stdLongest;
+    }
+    else
+    {
+        probe = stem + wxString::FromUTF8(" · 就绪");
+    }
     int tw = 0, th = 0;
     aDc.GetTextExtent(probe, &tw, &th);
     const int rawW = aWin->FromDIP(28) + tw + aWin->FromDIP(12);
     return std::clamp(rawW,
-                      aWin->FromDIP(LixteenScaleUiDip(132)),
-                      aWin->FromDIP(LixteenScaleUiDip(276)));
+                      aWin->FromDIP(LixteenScaleUiDip(144)),
+                      aWin->FromDIP(LixteenScaleUiDip(324)));
 }
 
 void DrawSequoiaBottomLoadPill(wxWindow*                            aWin,
@@ -244,20 +310,21 @@ void DrawSequoiaBottomLoadPill(wxWindow*                            aWin,
     aDc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
     aDc.SetTextForeground(pal.textPrimary);
 
-    const wxString stem = MakeLoadDocStemDisplay(aSnap.docName);
+    const wxString stem  = MakeLoadDocStemDisplay(aSnap.docName);
+    const wxString stage = ResolveLoadStageDisplay(aSnap);
     wxString       label;
     if (isReady)
     {
-        label = stem + wxString::FromUTF8(" 已打开");
+        label = stem + wxString::FromUTF8(" · ") + stage;
     }
     else if (aSnap.progress >= 0.02 && aSnap.progress < 0.995)
     {
         const int pct = std::clamp(static_cast<int>(std::lround(aSnap.progress * 100.0)), 1, 99);
-        label = wxString::Format(wxString::FromUTF8("%s 加载中… %d%%"), stem, pct);
+        label = wxString::Format(wxString::FromUTF8("%s · %s %d%%"), stem, stage, pct);
     }
     else
     {
-        label = stem + wxString::FromUTF8(" 加载中…");
+        label = stem + wxString::FromUTF8(" · ") + stage + wxString::FromUTF8("…");
     }
 
     const int textX = aRect.x + aWin->FromDIP(25);

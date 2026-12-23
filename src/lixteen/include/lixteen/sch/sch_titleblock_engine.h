@@ -202,4 +202,9 @@ LIXTEEN_SCH_TB_API BoardAutoFitResult ComputeBoardAutoFitPage(
         double aMinXMm, double aMinYMm, double aMaxXMm, double aMaxYMm,
         bool aCustomTight = false, bool aKeepBoardCoords = true );
 
+// Heals legacy x254 unit-corrupted schematic text heights/widths in schematic IU
+// (1 mm = 10,000 schIU; standard 1.27 mm = 50 mils = 12,700 schIU) purely in-memory
+// without marking the schematic dirty on disk.
+LIXTEEN_SCH_TB_API int HealCorruptedSchematicTextSizeIu( int aSizeIu, int aDefaultIu = 12700 );
+
 }  // namespace lixteen::sch

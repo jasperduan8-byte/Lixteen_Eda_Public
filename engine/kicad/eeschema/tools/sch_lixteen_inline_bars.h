@@ -850,6 +850,53 @@ public:
         updateSuggestionsRow( wxEmptyString );
     }
 
+    void ShowWithoutStealingFocus()
+    {
+        RepositionOverCanvas();
+#ifdef __WXMSW__
+        if( HWND hwnd = reinterpret_cast<HWND>( GetHWND() ) )
+        {
+            ::ShowWindow( hwnd, SW_SHOWNOACTIVATE );
+            ReturnFocusToCanvas();
+            return;
+        }
+#endif
+        ShowWithoutActivating();
+        ReturnFocusToCanvas();
+    }
+
+    void FocusAndSeedChar( wxUniChar aCh )
+    {
+        const wxString seeded( aCh );
+        SetTextSilent( seeded, false );
+        m_userEdited = true;
+        updateSuggestionsRow( seeded );
+        if( OnTextChanged )
+            OnTextChanged( seeded );
+
+        if( !IsShown() )
+            Show();
+        Raise();
+#ifdef __WXMSW__
+        if( HWND hwnd = reinterpret_cast<HWND>( GetHWND() ) )
+            ::SetActiveWindow( hwnd );
+#endif
+        if( m_combo )
+        {
+            m_combo->SetFocus();
+            m_combo->SetInsertionPointEnd();
+            wxWeakRef<wxComboBox> comboRef( m_combo );
+            CallAfter( [comboRef]()
+            {
+                if( auto* cb = comboRef.get() )
+                {
+                    cb->SetFocus();
+                    cb->SetInsertionPointEnd();
+                }
+            } );
+        }
+    }
+
     void FocusAndSelectInput()
     {
         if( !IsShown() )

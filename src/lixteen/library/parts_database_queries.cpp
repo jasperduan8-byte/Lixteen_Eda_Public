@@ -4,7 +4,10 @@
 #include "lixteen/library/ipc7351_wizard.h"
 #include "lixteen/library/library_quality_auditor.h"
 #include "lixteen/library/naming_standard.h"
+#include "lixteen/pcb/component_dnp_policy.h"
 #include "lixteen/util/csv.h"
+
+#include <atomic>
 
 #ifdef _MSC_VER
 #pragma warning(push)
@@ -2426,5 +2429,394 @@ std::vector<FacetGroup> PartsDatabase::ComputeFootprintFacets(const FootprintFil
     return out;
 }
 
+namespace
+{
+
+std::atomic<const PartsDatabase*> g_activePartsDb{nullptr};
+
+std::string NormalizeReconcileRefPrefix(std::string_view aRawRefOrLib, std::string_view aFootprint)
+{
+    std::string clean = StripLibPrefix(TrimAscii(aRawRefOrLib));
+    while (!clean.empty() &&
+           (clean.back() == '?' || std::isdigit(static_cast<unsigned char>(clean.back())) != 0))
+    {
+        clean.pop_back();
+    }
+    std::string pfx = ExtractRefPrefix(clean.empty() ? aRawRefOrLib : std::string_view(clean));
+    if (pfx.empty())
+    {
+        const std::string libLow  = ExtractLibNickLow(aFootprint);
+        const std::string stemLow = ToLowerAscii(StripFootprintDensitySuffix(StripLibPrefix(aFootprint)));
+        if (IsPassiveResistorFp(stemLow, libLow)) pfx = "r";
+        else if (IsPassiveCapacitorFp(stemLow, libLow)) pfx = "c";
+        else if (IsPassiveInductorFp(stemLow, libLow, {})) pfx = "l";
+    }
+    return pfx;
+}
+
+double ParseExplicitTolerancePctHint(std::string_view aText)
+{
+    const std::string s = ToLowerAscii(TrimAscii(aText));
+    if (s.empty())
+    {
+        return 0.0;
+    }
+    for (std::size_t i = 0; i < s.size(); ++i)
+    {
+        if (s[i] != '%')
+        {
+            continue;
+        }
+        std::size_t start = i;
+        while (start > 0 &&
+               (std::isdigit(static_cast<unsigned char>(s[start - 1])) != 0 || s[start - 1] == '.'))
+        {
+            --start;
+        }
+        if (start < i)
+        {
+            const double v = std::strtod(s.substr(start, i - start).c_str(), nullptr);
+            if (v > 0.0 && v <= 50.0)
+            {
+                return v;
+            }
+        }
+    }
+    return 0.0;
+}
+
+}  // namespace
+
+void PartsDatabase::SetGlobalActiveInstance(const PartsDatabase* aDb) noexcept
+{
+    g_activePartsDb.store(aDb, std::memory_order_release);
+}
+
+const PartsDatabase& PartsDatabase::ActiveOrBuiltinInstance()
+{
+    if (const PartsDatabase* active = g_activePartsDb.load(std::memory_order_acquire))
+    {
+        if (active->TotalPartCount() > 0)
+        {
+            return *active;
+        }
+    }
+
+    static PartsDatabase  s_builtinDb;
+    static std::once_flag s_initOnce;
+    std::call_once(s_initOnce, []()
+    {
+        s_builtinDb.m_symbols           = BuiltinSymbolCatalog();
+        s_builtinDb.m_builtinFootprints = BuiltinFootprintCatalog();
+        s_builtinDb.m_footprints        = s_builtinDb.m_builtinFootprints;
+        s_builtinDb.m_parts             = BuiltinPartsCatalog();
+        s_builtinDb.m_alternates        = BuiltinPassiveAlternatesCatalog();
+        s_builtinDb.m_open              = true;
+    });
+    return s_builtinDb;
+}
+
+PartsDatabase::SkuReconcileResult PartsDatabase::ReconcileComponentSkuOnParamChange(
+    const SkuReconcileInput& aInput) const
+{
+    std::shared_lock<std::shared_mutex> lk(m_mutex);
+    return reconcileComponentSkuOnParamChangeLocked(aInput);
+}
+
+PartsDatabase::SkuReconcileResult PartsDatabase::reconcileComponentSkuOnParamChangeLocked(
+    const SkuReconcileInput& aInput) const
+{
+    SkuReconcileResult out;
+    const std::string  curLcsc = TrimAscii(aInput.current_lcsc);
+    const std::string  curMpn  = TrimAscii(aInput.current_mpn);
+    const std::string  newVal  = TrimAscii(aInput.new_value);
+    const std::string  newFp   = TrimAscii(aInput.new_footprint);
+
+    // Do not clobber SKU when value is temporarily marked NC / DNP (mount state toggle restores original value)
+    if (lixteen::pcb::IsComponentValueMarkedNc(newVal))
+    {
+        out.action = SkuReconcileAction::KeepExisting;
+        out.lcsc   = curLcsc;
+        out.mpn    = curMpn;
+        return out;
+    }
+
+    const std::string         pfx = NormalizeReconcileRefPrefix(aInput.ref_prefix, newFp);
+    const std::string         hintSpecs = TrimAscii(aInput.current_voltage) + " " + TrimAscii(aInput.current_tolerance);
+    const ParsedComponentSpec parsedValOnly = ParseComponentValueAndSpecs(
+        pfx.empty() ? std::string_view(aInput.ref_prefix) : std::string_view(pfx), newVal, newFp, "");
+    const ParsedComponentSpec parsedWithHints = ParseComponentValueAndSpecs(
+        pfx.empty() ? std::string_view(aInput.ref_prefix) : std::string_view(pfx), newVal, newFp, hintSpecs);
+
+    const std::string newValNorm = !parsedValOnly.primary_value_norm.empty()
+                                       ? parsedValOnly.primary_value_norm
+                                       : NormalizeComponentValueToken(newVal);
+    const std::string fpStripped = StripFootprintDensitySuffix(newFp);
+    const std::string newPkgNorm = !parsedWithHints.package_code.empty()
+                                       ? parsedWithHints.package_code
+                                       : NormalizePackageToken(fpStripped);
+    const double      reqVoltV   = parsedWithHints.voltage_v;
+    const double      reqTolPct  = ParseExplicitTolerancePctHint(newVal + " " + aInput.current_tolerance);
+    const std::string reqDielLow = ToLowerAscii(parsedWithHints.dielectric);
+
+    auto dielectricMatches = [](const PartRecord& aPart, const std::string& aReqDielLow) -> bool
+    {
+        if (aReqDielLow.empty())
+        {
+            return true;
+        }
+        const std::string tagLow = ToLowerAscii(aPart.spec_tag + " " + aPart.specs);
+        const bool        hasC0g = (tagLow.find("c0g") != std::string::npos || tagLow.find("np0") != std::string::npos);
+        const bool        hasX7r = (tagLow.find("x7r") != std::string::npos);
+        const bool        hasX5r = (tagLow.find("x5r") != std::string::npos);
+        if (!hasC0g && !hasX7r && !hasX5r)
+        {
+            return true;
+        }
+        if (aReqDielLow == "c0g" || aReqDielLow == "np0")
+        {
+            return hasC0g;
+        }
+        return tagLow.find(aReqDielLow) != std::string::npos;
+    };
+
+    // 1. Check whether current_lcsc / current_mpn exists in DB and still matches new_value + new_footprint + ratings
+    const PartRecord* existingPart = nullptr;
+    std::string       existingLcsc = curLcsc;
+    std::string       existingMpn  = curMpn;
+    std::string       existingMfr;
+
+    if (!curLcsc.empty() || !curMpn.empty())
+    {
+        const std::string lLow = ToLowerAscii(curLcsc);
+        const std::string mLow = ToLowerAscii(curMpn);
+        if (!lLow.empty())
+        {
+            for (const auto& p : m_parts)
+            {
+                if (ToLowerAscii(TrimAscii(p.lcsc_part)) == lLow)
+                {
+                    existingPart = &p;
+                    existingMfr  = p.manufacturer;
+                    if (existingMpn.empty()) existingMpn = p.mpn;
+                    break;
+                }
+            }
+            if (!existingPart)
+            {
+                for (const auto& a : m_alternates)
+                {
+                    if (ToLowerAscii(TrimAscii(a.lcsc_part)) == lLow)
+                    {
+                        if (const PartRecord* p = findPartLocked(a.part_id))
+                        {
+                            existingPart = p;
+                            existingMfr  = a.manufacturer.empty() ? p->manufacturer : a.manufacturer;
+                            if (existingMpn.empty()) existingMpn = a.mpn.empty() ? p->mpn : a.mpn;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (!existingPart && !mLow.empty())
+        {
+            existingPart = findPartByLcscOrMpnLocked({}, curMpn);
+            if (existingPart)
+            {
+                existingMfr = existingPart->manufacturer;
+                if (existingLcsc.empty()) existingLcsc = existingPart->lcsc_part;
+            }
+        }
+    }
+
+    if (existingPart)
+    {
+        const std::string exPfx     = ExtractRefPrefix(existingPart->symbol_lib_id);
+        const std::string exValNorm = NormalizeComponentValueToken(existingPart->value);
+        const std::string exPkgNorm = NormalizePackageToken(StripFootprintDensitySuffix(
+            existingPart->package_code.empty() ? existingPart->footprint_id : existingPart->package_code));
+
+        const bool isPassive = (pfx == "r" || pfx == "c" || pfx == "l" || pfx == "fb" ||
+                                exPfx == "r" || exPfx == "c" || exPfx == "l" || exPfx == "fb");
+        const bool catOk     = pfx.empty() || exPfx.empty() || !isPassive || (pfx == exPfx);
+        const bool pkgOk     = newPkgNorm.empty() || exPkgNorm.empty() || (newPkgNorm == exPkgNorm);
+
+        bool valOk = false;
+        if (isPassive)
+        {
+            valOk = !newValNorm.empty() && !exValNorm.empty() && (newValNorm == exValNorm);
+        }
+        else
+        {
+            const std::string nvLow    = ToLowerAscii(newVal);
+            const std::string exValLow = ToLowerAscii(TrimAscii(existingPart->value));
+            const std::string exMpnLow = ToLowerAscii(TrimAscii(existingMpn.empty() ? existingPart->mpn : existingMpn));
+            valOk = !nvLow.empty() &&
+                    (nvLow == exValLow ||
+                     (!newValNorm.empty() && newValNorm == exValNorm) ||
+                     (!exMpnLow.empty() && (nvLow == exMpnLow || (nvLow.size() >= 4 && exMpnLow.find(nvLow) != std::string::npos))));
+        }
+
+        bool voltOk = true;
+        if (reqVoltV > 0.0 && existingPart->voltage_rating_v > 0.0)
+        {
+            const double tolV = std::max(0.2, reqVoltV * 0.05);
+            voltOk = std::abs(reqVoltV - existingPart->voltage_rating_v) <= tolV;
+        }
+
+        bool tolOk = true;
+        if (reqTolPct > 0.0 && existingPart->tolerance_pct > 0.0)
+        {
+            tolOk = std::abs(reqTolPct - existingPart->tolerance_pct) <= 0.15;
+        }
+
+        const bool dielOk = dielectricMatches(*existingPart, reqDielLow);
+
+        if (catOk && pkgOk && valOk && voltOk && tolOk && dielOk)
+        {
+            out.action       = SkuReconcileAction::KeepExisting;
+            out.lcsc         = existingLcsc;
+            out.mpn          = existingMpn;
+            out.manufacturer = existingMfr;
+            out.specs        = existingPart->specs;
+            out.part_id      = existingPart->part_id;
+            out.package_code = existingPart->package_code;
+            out.reason       = "现有 LCSC/MPN 与最新数值及封装保持一致";
+            return out;
+        }
+    }
+
+    // 2. Existing SKU conflicts with new_value / new_footprint (or was empty):
+    //    For standard R / C / L / FB passives with both value & package known, attempt an unambiguous exact match.
+    const bool isStandardPassive = (pfx == "r" || pfx == "c" || pfx == "l" || pfx == "fb");
+    if (isStandardPassive && !newValNorm.empty() && !newPkgNorm.empty())
+    {
+        std::vector<const PartRecord*> exactCands;
+        for (const auto& p : m_parts)
+        {
+            const std::string pPfx = ExtractRefPrefix(p.symbol_lib_id);
+            if (!pPfx.empty() && pPfx != pfx)
+            {
+                continue;
+            }
+            const std::string pValNorm = NormalizeComponentValueToken(p.value);
+            if (pValNorm != newValNorm)
+            {
+                continue;
+            }
+            const std::string pPkgNorm = NormalizePackageToken(StripFootprintDensitySuffix(
+                p.package_code.empty() ? p.footprint_id : p.package_code));
+            if (pPkgNorm != newPkgNorm)
+            {
+                continue;
+            }
+            if (reqVoltV > 0.0)
+            {
+                if (p.voltage_rating_v <= 0.0)
+                {
+                    continue;
+                }
+                const double tolV = std::max(0.2, reqVoltV * 0.05);
+                if (std::abs(p.voltage_rating_v - reqVoltV) > tolV)
+                {
+                    continue;
+                }
+            }
+            if (reqTolPct > 0.0 && p.tolerance_pct > 0.0 && std::abs(p.tolerance_pct - reqTolPct) > 0.15)
+            {
+                continue;
+            }
+            if (!dielectricMatches(p, reqDielLow))
+            {
+                continue;
+            }
+            if (p.lcsc_part.empty() && p.mpn.empty())
+            {
+                continue;
+            }
+            exactCands.push_back(&p);
+        }
+
+        const PartRecord* uniqueChosen = nullptr;
+        if (exactCands.size() == 1)
+        {
+            uniqueChosen = exactCands.front();
+        }
+        else if (exactCands.size() > 1)
+        {
+            // For capacitors with no explicit user voltage: ONLY inherit old SKU's voltage+dielectric
+            // when capacitance itself did NOT change (pure package resize e.g. 100nF 0402 -> 100nF 0603).
+            if (pfx == "c" && reqVoltV <= 0.0 && existingPart &&
+                NormalizeComponentValueToken(existingPart->value) == newValNorm &&
+                existingPart->voltage_rating_v > 0.0)
+            {
+                std::vector<const PartRecord*> sameRating;
+                const std::string              exSpecLow = ToLowerAscii(existingPart->spec_tag);
+                for (const PartRecord* cand : exactCands)
+                {
+                    const double tolV = std::max(0.2, existingPart->voltage_rating_v * 0.05);
+                    if (cand->voltage_rating_v > 0.0 &&
+                        std::abs(cand->voltage_rating_v - existingPart->voltage_rating_v) <= tolV)
+                    {
+                        if (exSpecLow.empty() || ToLowerAscii(cand->spec_tag) == exSpecLow)
+                        {
+                            sameRating.push_back(cand);
+                        }
+                    }
+                }
+                if (sameRating.size() == 1)
+                {
+                    uniqueChosen = sameRating.front();
+                }
+            }
+            else if (pfx == "r" && reqTolPct <= 0.0 && existingPart && existingPart->tolerance_pct > 0.0)
+            {
+                std::vector<const PartRecord*> sameTol;
+                for (const PartRecord* cand : exactCands)
+                {
+                    if (cand->tolerance_pct > 0.0 &&
+                        std::abs(cand->tolerance_pct - existingPart->tolerance_pct) <= 0.15)
+                    {
+                        sameTol.push_back(cand);
+                    }
+                }
+                if (sameTol.size() == 1)
+                {
+                    uniqueChosen = sameTol.front();
+                }
+            }
+        }
+
+        if (uniqueChosen)
+        {
+            out.action             = SkuReconcileAction::AutoUpdatedSku;
+            out.lcsc               = uniqueChosen->lcsc_part;
+            out.mpn                = uniqueChosen->mpn;
+            out.manufacturer       = uniqueChosen->manufacturer;
+            out.specs              = uniqueChosen->specs;
+            out.part_id            = uniqueChosen->part_id;
+            out.package_code       = uniqueChosen->package_code;
+            out.cleared_stale_lcsc = curLcsc;
+            out.cleared_stale_mpn  = curMpn;
+            out.reason             = "已按最新阻容感值与封装唯一匹配标准物料 " + uniqueChosen->lcsc_part;
+            return out;
+        }
+    }
+
+    // 3. Ambiguous passive (e.g. multiple capacitor voltage ratings without explicit voltage) or active IC/connector:
+    //    Never blindly guess — clear any stale LCSC / MPN so BOM export never orders the wrong part!
+    if (!curLcsc.empty() || !curMpn.empty())
+    {
+        out.action             = SkuReconcileAction::ClearStaleSku;
+        out.cleared_stale_lcsc = curLcsc;
+        out.cleared_stale_mpn  = curMpn;
+        out.reason             = "原绑定料号与修改后的数值/封装冲突且无唯一免歧义替代料号，已自动清除旧料号";
+        return out;
+    }
+
+    out.action = SkuReconcileAction::KeepExisting;
+    return out;
+}
 
 }  // namespace lixteen::library

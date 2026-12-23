@@ -109,7 +109,7 @@ const std::vector<HelpCenterModuleSummary>& BuiltinHelpCenterModules()
             "快速入门",
             "3 分钟快速上手",
             "新建或导入工程、认识界面与鼠标操作、走完从原理图到出制板文件的 5 个步骤",
-            "按实际画板顺序介绍 Lixteen EDA 的基本操作：滚轮平移缩放、欢迎页拖拽导入、F8 同步原理图到 PCB、F7 跑检查与 Ctrl+Shift+M 导制板包。",
+            "按实际画板顺序介绍 Lixteen EDA 的基本操作：滚轮平移缩放、欢迎页拖拽导入、F8 同步原理图到 PCB、F7 跑检查与 Ctrl+Alt+M 导制板包。",
             {
                 "欢迎页支持直接拖入 Altium / 嘉立创 / OrCAD+Allegro / PADS / Eagle 工程，只读不改源文件",
                 "全编辑器统一鼠标习惯：滚轮上下移、Ctrl+滚轮缩放、Shift+滚轮左右移、右键拖拽平移",
@@ -183,7 +183,7 @@ const std::vector<HelpCenterModuleSummary>& BuiltinHelpCenterModules()
             {
                 "放件与连线：快捷条/A 键放件，Space 旋转、Tab 选常用值；阻容感拖近导线 ≤75 mil 自动吸附切入，Shift+Del 删件愈合导线",
                 "标签与差分对：N 放全局标号默认跨页直连，Ctrl+Shift+V 展开 DATA[0..7] 阵列；按 _P/_N 或 DP/DN 命名并可放差分对指令同步阻抗",
-                "标号与整理：Alt+A 静默补全 ?（支持按页码×100），Alt+T 自动避让整理位号数值，Shift+D 标记不贴装，内置 3 种标题栏风格",
+                "标号与整理：Alt+A 静默补全 ?（支持按页码×100），Alt+T 自动避让整理位号数值，Alt+D 标记不贴装（Shift+D 带线拖动），内置 3 种标题栏风格",
             },
             "二端磁吸切入导线 + 90° 标号正交跟随演练",
             "schematic 原理图 放置 器件 连线 导线 切入 标签 标号 网络 差分对 编号 位号 标题栏 dnp",
@@ -239,7 +239,7 @@ const std::vector<HelpCenterModuleSummary>& BuiltinHelpCenterModules()
             {
                 "双页签工程 PDF 导出中心：原理图 Shift/Ctrl 逐页勾选，PCB 自由组合丝印/焊盘/边框/阻焊层并实时预览颜色",
                 "导出 PDF 自动嵌入圆润中文字体轮廓回退，客户电脑或手机打开均不会出现中文方框",
-                "Ctrl+Shift+M 打包输出 Gerber、Excellon 钻孔、过滤不贴装器件的 BOM、贴片坐标 CPL、STEP、DXF 与 Altium 格式",
+                "Ctrl+Alt+M 打包输出 Gerber、Excellon 钻孔、过滤不贴装器件的 BOM、贴片坐标 CPL、STEP、DXF 与 Altium 格式",
             },
             "制板交付物与 PDF 图层组合清单",
             "export 导出 pdf gerber bom cpl 坐标 制板 生产 打样 step dxf 乱码",
@@ -308,32 +308,39 @@ std::vector<HelpCenterShortcutEntry> CollectLiveHelpShortcuts(std::string_view  
         out.push_back(std::move(entry));
     }
 
-    // 2. Curated core KiCad editor actions (resolved through profile preset + custom overrides)
-    const auto& presetMap = GetProfileKicadActionPreset(prof);
+    // 2. Curated core KiCad editor actions (resolved through profile factory baseline + custom overrides)
     for (const auto& meta : CuratedCoreKicadActions())
     {
         if (seenIds.count(meta.action_name) > 0)
         {
             continue;
         }
-        std::string defaultKey;
-        if (auto it = presetMap.find(meta.action_name); it != presetMap.end())
+        bool alreadyMirroredByWorkbench = false;
+        for (const auto& wb : BuiltinWorkbenchHotkeys())
         {
-            defaultKey = NormalizeShortcutString(it->second);
-        }
-        std::string activeKey = defaultKey;
-        bool        customized = false;
-        if (auto ov = aCustomHotkeys.kicad_action_overrides.find(meta.action_name);
-            ov != aCustomHotkeys.kicad_action_overrides.end())
-        {
-            const std::string normOv = NormalizeShortcutString(ov->second);
-            if (!normOv.empty())
+            if (wb.scope == meta.scope &&
+                IsMirroredWorkbenchKicadActionPair(wb.id, meta.action_name) &&
+                !aCustomHotkeys.kicad_action_overrides.count(meta.action_name))
             {
-                activeKey  = normOv;
-                customized = (normOv != defaultKey);
+                const std::string wbKey  = ResolveWorkbenchHotkey(wb.id, prof, aCustomHotkeys);
+                const std::string actKey = ResolveProfileDefaultKicadActionHotkey(meta.action_name, prof);
+                if (!wbKey.empty() && wbKey == actKey)
+                {
+                    alreadyMirroredByWorkbench = true;
+                    break;
+                }
             }
         }
-        if (activeKey.empty())
+        if (alreadyMirroredByWorkbench)
+        {
+            continue;
+        }
+        const std::string defaultKey =
+            ResolveProfileDefaultKicadActionHotkey(meta.action_name, prof);
+        const std::string activeKey =
+            ResolveEffectiveKicadActionHotkey(meta.action_name, prof, aCustomHotkeys);
+        const bool customized = (activeKey != defaultKey);
+        if (activeKey.empty() && defaultKey.empty())
         {
             continue;
         }
@@ -384,7 +391,6 @@ std::vector<HelpCenterShortcutEntry> CollectLiveHelpShortcuts(std::string_view  
         {"help.sch.flip_polarity", "schematic", "原理图 · 专业效率", "180° 快速翻转方向 / 极性", "原地翻转二极管、电容、电阻等二端器件极性方向", "Shift+F", "flip polarity 180 翻转 极性"},
         {"help.sch.step_e24", "schematic", "原理图 · 专业效率", "E24 标准阻容感值快速步进", "选中阻容感按标准 E24 序列上下步进并保留精度与封装后缀", "Ctrl+Up / Down", "e24 value step resistor capacitor 阻值 步进"},
         {"help.sch.format_brush", "schematic", "原理图 · 专业效率", "器件属性格式刷 (数值/封装/DNP)", "将源器件的数值、封装与贴装属性快速刷写到目标器件", "Shift+C", "format brush copy 属性 格式刷"},
-        {"help.sch.toggle_dnp", "schematic", "原理图 · 专业效率", "一键切换不贴装 (DNP / NC)", "快速标记或取消器件不贴装状态，并同步至 PCB/3D/BOM", "Shift+D", "dnp nc 不贴装 屏蔽"},
         {"help.sch.ctrl_drag_detach", "schematic", "原理图 · 专业效率", "分离拖拽网络标号（不带导线）", "默认左键拖标号 90° 带线跟随；按住 Ctrl 拖拽则仅移动标号本身", "Ctrl+拖拽", "detach label drag 分离 标号 拖拽"},
 
         {"help.pcb.tab_net_select", "pcb", "PCB · 智能选择与布线", "智能 Tab 逐级选网（含同网覆铜）", "单击走线按 1 次选同层至过孔，按 2 次跨层连覆铜全选；过孔按 1 次全网选中", "Tab", "tab select net copper 选网 逐级 覆铜"},

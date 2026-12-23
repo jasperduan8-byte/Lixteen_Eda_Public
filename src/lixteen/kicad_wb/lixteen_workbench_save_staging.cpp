@@ -274,51 +274,7 @@ void LIXTEEN_WORKBENCH_HOST::removeStagedDocForRealPath(const std::filesystem::p
 
 bool LIXTEEN_WORKBENCH_HOST::commitStagedDocToRealPath(const LixteenStagedModifiedDoc& aDoc)
 {
-    std::error_code ec;
-    if (aDoc.real_path.empty() || aDoc.staged_path.empty() ||
-        !std::filesystem::exists(aDoc.staged_path, ec))
-    {
-        return false;
-    }
-
-    if (!aDoc.real_path.parent_path().empty())
-    {
-        std::filesystem::create_directories(aDoc.real_path.parent_path(), ec);
-    }
-
-    // Clear read-only attribute on target if needed
-    if (std::filesystem::exists(aDoc.real_path, ec))
-    {
-        std::filesystem::permissions(
-            aDoc.real_path,
-            std::filesystem::perms::owner_write,
-            std::filesystem::perm_options::add, ec);
-        ec.clear();
-    }
-
-    const std::filesystem::path tmpTarget = aDoc.real_path.wstring() + L".lixteen_commit_tmp";
-    std::filesystem::copy_file(aDoc.staged_path, tmpTarget,
-                               std::filesystem::copy_options::overwrite_existing, ec);
-    if (ec)
-    {
-        return false;
-    }
-
-    std::filesystem::rename(tmpTarget, aDoc.real_path, ec);
-    if (ec)
-    {
-        // Fallback overwrite copy if rename across existing locked/cross-FS target fails
-        ec.clear();
-        std::filesystem::copy_file(aDoc.staged_path, aDoc.real_path,
-                                   std::filesystem::copy_options::overwrite_existing, ec);
-        std::error_code rmEc;
-        std::filesystem::remove(tmpTarget, rmEc);
-        if (ec)
-        {
-            return false;
-        }
-    }
-    return true;
+    return lixteen::workbench::AtomicReplaceFileFromSource(aDoc.staged_path, aDoc.real_path);
 }
 
 void LIXTEEN_WORKBENCH_HOST::StageActiveProjectModifiedDocuments()

@@ -1429,13 +1429,28 @@ void LIXTEEN_AGENT_PANE::showModelPickerMenu()
                 {
                     return;
                 }
-                auto next                = m_host->LoadAiEndpointConfig();
-                next.provider            = lixteen::ai::AiProviderKind::AntigravityDesktop;
-                next.base_url            = "antigravity://desktop";
-                next.model               = tierCopy;
-                next.enable_external_mcp = true;
+                auto       next           = m_host->LoadAiEndpointConfig();
+                const bool firstSelectAgy =
+                    (next.provider != lixteen::ai::AiProviderKind::AntigravityDesktop);
+                next.provider = lixteen::ai::AiProviderKind::AntigravityDesktop;
+                next.base_url = "antigravity://desktop";
+                next.model    = tierCopy;
+                if (firstSelectAgy)
+                {
+                    next.enable_external_mcp = true;
+                }
                 m_host->SaveAiEndpointConfig(next);
-                (void)m_host->SyncAntigravityPluginAndMcpSilent();
+                if (next.enable_external_mcp)
+                {
+                    if (!m_host->IsExternalMcpEnabled())
+                    {
+                        m_host->SetExternalMcpEnabled(true);
+                    }
+                    else
+                    {
+                        (void)m_host->SyncAntigravityPluginAndMcpSilent();
+                    }
+                }
                 RefreshPaneState();
             };
             entries.push_back(std::move(deskEntry));
@@ -1467,13 +1482,28 @@ void LIXTEEN_AGENT_PANE::showModelPickerMenu()
                 {
                     return;
                 }
-                auto next                = m_host->LoadAiEndpointConfig();
-                next.provider            = lixteen::ai::AiProviderKind::CodexCli;
-                next.base_url            = "codex://cli";
-                next.model               = tierCopy;
-                next.enable_external_mcp = true;
+                auto       next             = m_host->LoadAiEndpointConfig();
+                const bool firstSelectCodex =
+                    (next.provider != lixteen::ai::AiProviderKind::CodexCli);
+                next.provider = lixteen::ai::AiProviderKind::CodexCli;
+                next.base_url = "codex://cli";
+                next.model    = tierCopy;
+                if (firstSelectCodex)
+                {
+                    next.enable_external_mcp = true;
+                }
                 m_host->SaveAiEndpointConfig(next);
-                (void)m_host->SyncCodexMcpConfigSilent();
+                if (next.enable_external_mcp)
+                {
+                    if (!m_host->IsExternalMcpEnabled())
+                    {
+                        m_host->SetExternalMcpEnabled(true);
+                    }
+                    else
+                    {
+                        (void)m_host->SyncCodexMcpConfigSilent();
+                    }
+                }
                 RefreshPaneState();
             };
             entries.push_back(std::move(codexEntry));

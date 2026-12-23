@@ -35,10 +35,10 @@ struct AiEndpointConfig
     std::string    model;
     std::string    custom_prompt;
     std::string    reasoning_effort    = "high";  ///< low | medium | high | xhigh | max | ultra | persistent
-    bool           autonomous_mode     = true;    ///< Zero-nagging continuous execution
+    bool           autonomous_mode     = true;    ///< Zero-nagging continuous execution ([连续] mode default true)
     int            timeout_seconds     = 180;
     int            max_tool_rounds     = 0;       ///< 0 = unlimited rounds in autonomous mode
-    bool           enable_external_mcp = true;
+    bool           enable_external_mcp = false;   ///< Default false on fresh API-only config; auto-enabled when binding Antigravity/Codex
     std::string    antigravity_desktop_exe;       ///< Optional user-specified Antigravity.exe path (non-secret)
     std::string    antigravity_cli_exe;           ///< Optional user-specified agy.exe / agy.cmd path (non-secret)
     std::string    codex_cli_exe;                 ///< Optional user-specified codex.exe / codex.cmd path (non-secret)
@@ -677,6 +677,23 @@ bool IsLocalReferencePathPreApproved(const AiEndpointConfig& cfg, std::string_vi
 AiHttpResponse DefaultWinHttpTransport(
     const AiHttpRequest& req,
     const std::atomic<bool>* cancel_flag = nullptr);
+
+struct AiFindingValidationStats
+{
+    int verified_count             = 0;
+    int downgraded_unverified_refs = 0;
+    int downgraded_unverified_nets = 0;
+    int dropped_hallucinated       = 0;
+};
+
+/// Validates AI-returned findings against known design component references and net names
+/// when design evidence is provided (downgrading or filtering hallucinated refs/nets that do not
+/// exist in the design), and prefixes AI finding titles with `[AI 建议 · 置信度:...]` so they are
+/// visually distinct from deterministic native ERC/DRC errors.
+AiFindingValidationStats ValidateAndTagAiReviewFindings(
+    const DesignEvidenceSnapshot& snap,
+    std::vector<AiCheckFinding>&  findings,
+    bool                          drop_hallucinated_refs = false);
 
 /// Executes multi-turn read-only tool-calling AI design review against snap.
 AiReviewSessionResult RunAiDesignReviewSession(

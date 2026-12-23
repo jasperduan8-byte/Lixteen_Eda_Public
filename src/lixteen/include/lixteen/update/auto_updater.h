@@ -31,6 +31,9 @@ struct UpdateManifest
     std::string   hotfix_notes;
     std::string   published_at;
     std::string   channel = "stable";
+    std::string   patch_url;
+    bool          require_authenticode = false;
+    std::string   publisher_thumbprint;
 };
 
 struct UpdateCheckResult
@@ -60,6 +63,19 @@ struct DownloadVerifyResult
     std::filesystem::path installer_path;
     std::string           actual_sha256;
     std::string           error_message;
+    bool                  signature_checked  = false;
+    bool                  signature_verified = false;
+    std::string           signature_status;
+};
+
+struct AuthenticodeVerifyResult
+{
+    bool        signature_valid     = false;
+    bool        thumbprint_matched  = false;
+    long        win_verify_trust_hr = 0;
+    std::string signer_subject;
+    std::string signer_thumbprint_hex;
+    std::string status_message;
 };
 
 struct UpdateInstallPlan
@@ -105,6 +121,20 @@ int DetectCurrentProcessHotfixRev(std::string_view aExpectedVersion);
 
 /// Resolves manifest URL from explicit override, LIXTEEN_UPDATE_MANIFEST_URL env, or stable URL.
 std::string ResolveUpdateManifestUrl(std::string_view aOverrideUrl = {});
+
+/// Enforces strict HTTPS + official Lixteen domain allowlist (`eda.lixteen.com`, `dl.lixteen.com`,
+/// `cdn.lixteen.com`, `api.lixteen.com`, `lixteen.com`), with optional loopback / test-host override.
+bool IsAllowedUpdateUrl(std::string_view aUrl,
+                        bool             aAllowLoopbackForTesting = true,
+                        std::string*     aOutReason               = nullptr);
+
+/// Optional unit-test override allowing an additional HTTPS test host (pass "" to clear).
+void SetAllowedUpdateTestHostOverride(std::string_view aHost);
+
+/// Verifies PE Authenticode signature via Win32 WinVerifyTrust (+ optional SHA-1/SHA-256 thumbprint).
+AuthenticodeVerifyResult VerifyPeAuthenticodeSignature(
+    const std::filesystem::path& aPePath,
+    std::string_view             aExpectedThumbprintHex = {});
 
 /// Validates and parses update manifest JSON payload.
 bool ParseUpdateManifestJson(std::string_view aJsonText,

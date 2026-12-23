@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <map>
 #include <set>
@@ -664,13 +665,29 @@ ArcGeom2D SolveAltiumArcFromThreePointsYUp(double ax, double ay,
 // ============================================================================
 // PART 1: Schematic (.kicad_sch -> Altium ASCII 5.0 .SchDoc)
 // ============================================================================
+bool ExportSingleSchematicSheetWithContext(
+    const std::filesystem::path&         aSchPath,
+    const std::filesystem::path&         aOutSchDocPath,
+    const AltiumSheetExportContext&      aCtx,
+    SchExportSharedState&                aShared,
+    AltiumExportStats&                   aStats,
+    std::vector<AltiumExportDiagnostic>& aDiags,
+    std::string&                         aOutContent,
+    std::string*                         aOutErr);
 }  // namespace altium_detail
 
 namespace
 {
 using namespace lixteen::fab::altium_detail;
-std::string BuildPrjPcbContent(const std::vector<std::string>& aDocRelativePaths)
+std::string BuildPrjPcbContent(const std::vector<std::string>& aDocRelativePaths,
+                               int                             aNetIdentifierScope = 1,
+                               std::string_view                aTopLevelDoc        = {})
 {
+    // Altium .PrjPcb NetIdentifierScope enum:
+    //   0 = Automatic
+    //   1 = Flat (Ports global, Net Labels strictly sheet-local)
+    //   2 = Hierarchical (Sheet Entries <-> Subsheet Ports, Net Labels strictly sheet-local)
+    //   3 = Global (Net Labels & Ports both global)
     std::ostringstream oss;
     oss << "[Design]\r\n"
         << "Version=1.0\r\n"
@@ -682,9 +699,9 @@ std::string BuildPrjPcbContent(const std::vector<std::string>& aDocRelativePaths
         << "OpenOutputs=1\r\n"
         << "ArchiveProject=0\r\n"
         << "TimestampOutput=0\r\n"
-        << "TopLevelDoc=\r\n"
+        << "TopLevelDoc=" << aTopLevelDoc << "\r\n"
         << "UseNetIdentifierScope=1\r\n"
-        << "NetIdentifierScope=3\r\n"  // 3 = Global (Net Labels & Ports Global — matches Lixteen EDA!)
+        << "NetIdentifierScope=" << aNetIdentifierScope << "\r\n"
         << "AllowPortNetNames=1\r\n"
         << "AllowSheetEntryNetNames=1\r\n"
         << "AppendSheetNumberToLocalNets=0\r\n"
@@ -813,14 +830,81 @@ AltiumExportResult ExportAltiumDesignerProject(const AltiumExportOptions& aOptio
     if (std::filesystem::is_directory(aOptions.project_file, ec))
     {
         projDir = aOptions.project_file;
+        std::vector<std::filesystem::path> schCandidates;
+        std::vector<std::filesystem::path> pcbCandidates;
         for (const auto& entry : std::filesystem::directory_iterator(projDir, ec))
         {
             if (!entry.is_regular_file(ec)) continue;
             const std::string e = ToLowerAscii(PathToUtf8(entry.path().extension()));
             if (e == ".kicad_pro" && proFile.empty()) proFile = entry.path();
-            else if (e == ".kicad_sch" && rootSchFile.empty()) rootSchFile = entry.path();
-            else if (e == ".kicad_pcb" && pcbFile.empty()) pcbFile = entry.path();
+            else if (e == ".kicad_sch") schCandidates.push_back(entry.path());
+            else if (e == ".kicad_pcb") pcbCandidates.push_back(entry.path());
         }
+        std::sort(schCandidates.begin(), schCandidates.end());
+        std::sort(pcbCandidates.begin(), pcbCandidates.end());
+
+        if (!proFile.empty())
+        {
+            const std::string stemLow = ToLowerAscii(PathToUtf8(proFile.stem()));
+            for (const auto& s : schCandidates)
+            {
+                if (ToLowerAscii(PathToUtf8(s.stem())) == stemLow)
+                {
+                    rootSchFile = s;
+                    break;
+                }
+            }
+            for (const auto& p : pcbCandidates)
+            {
+                if (ToLowerAscii(PathToUtf8(p.stem())) == stemLow)
+                {
+                    pcbFile = p;
+                    break;
+                }
+            }
+        }
+        if (rootSchFile.empty() && !schCandidates.empty())
+        {
+            // Pick the top-level .kicad_sch that is not referenced as a Sheetfile by another sheet
+            std::set<std::string> referencedSubFiles;
+            for (const auto& s : schCandidates)
+            {
+                std::string txt;
+                SExprNode   rt;
+                if (!ReadWholeFileUtf8(s, txt) || !ParseSExprRoot(txt, rt)) continue;
+                for (std::size_t i = 1; i < rt.children.size(); ++i)
+                {
+                    const auto& ch = rt.children[i];
+                    if (!ch.is_list || ch.Head() != "sheet") continue;
+                    for (std::size_t k = 1; k < ch.children.size(); ++k)
+                    {
+                        const auto& pr = ch.children[k];
+                        if (pr.is_list && pr.Head() == "property")
+                        {
+                            const std::string pn = ToLowerAscii(TrimAscii(AtomAt(pr, 1)));
+                            if (pn == "sheetfile" || pn == "sheet file")
+                            {
+                                const auto sub = s.parent_path() / PathFromUtf8(AtomAt(pr, 2));
+                                referencedSubFiles.insert(
+                                    ToLowerAscii(PathToUtf8(std::filesystem::weakly_canonical(sub, ec))));
+                            }
+                        }
+                    }
+                }
+            }
+            for (const auto& s : schCandidates)
+            {
+                const std::string key =
+                    ToLowerAscii(PathToUtf8(std::filesystem::weakly_canonical(s, ec)));
+                if (!referencedSubFiles.count(key))
+                {
+                    rootSchFile = s;
+                    break;
+                }
+            }
+            if (rootSchFile.empty()) rootSchFile = schCandidates.front();
+        }
+        if (pcbFile.empty() && !pcbCandidates.empty()) pcbFile = pcbCandidates.front();
     }
     else if (extLow == ".kicad_pro")
     {
@@ -887,46 +971,378 @@ AltiumExportResult ExportAltiumDesignerProject(const AltiumExportOptions& aOptio
     std::vector<std::pair<std::string, std::string>> zipFiles;
     std::vector<std::string>                         prjDocs;
     SchExportSharedState                             schShared;
+    int                                              prjNetIdentifierScope = 1;
+    std::string                                      topLevelSchDocName;
+    std::map<std::string, std::string>               kicadPcbNetToAltiumNet;
 
-    // 1. Export Root Schematic + Recursively Discovered Sub-Sheets (.SchDoc)
+    // 1. Export Root Schematic + Recursively Discovered Sub-Sheet Instances (.SchDoc)
     if (aOptions.export_schematics && !rootSchFile.empty())
     {
-        const std::string rootCanon =
-            ToLowerAscii(PathToUtf8(std::filesystem::weakly_canonical(rootSchFile, ec)));
-        const std::string rootAdName =
-            schShared.AllocateUniqueSchDocName(PathToUtf8(rootSchFile.stem()));
-        schShared.visited_canon.insert(rootCanon);
-        schShared.sch_file_to_ad_rel[rootCanon] = rootAdName;
-        schShared.ordered_subsheets.push_back(rootSchFile);
-
-        for (std::size_t idx = 0; idx < schShared.ordered_subsheets.size(); ++idx)
+        struct PlannedSheetInstance
         {
-            const std::filesystem::path curSrc = schShared.ordered_subsheets[idx];
-            const std::string           curKey =
-                ToLowerAscii(PathToUtf8(std::filesystem::weakly_canonical(curSrc, ec)));
-            std::string adName;
-            auto        relIt = schShared.sch_file_to_ad_rel.find(curKey);
-            if (relIt != schShared.sch_file_to_ad_rel.end())
+            std::filesystem::path    src_path;
+            std::string              canon_key;
+            bool                     is_root             = false;
+            bool                     exists_on_disk      = true;
+            std::size_t              ordinal_for_file    = 0;
+            std::string              kiid_path;
+            std::string              sheet_symbol_uuid;
+            std::string              human_path;
+            std::string              room_name;
+            std::string              ad_filename;
+            std::set<std::string>    local_labels;
+            std::set<std::string>    global_labels;
+            int                      hier_label_count    = 0;
+            int                      sheet_pin_count     = 0;
+            std::vector<int>         child_plan_indices;
+            std::vector<std::string> child_fallback_names;
+        };
+
+        std::vector<PlannedSheetInstance>    plans;
+        std::map<std::string, std::size_t>   fileInstanceCounts;
+        std::set<std::string>                allGlobalAndPowerNets;
+
+        auto canonicalKey = [&](const std::filesystem::path& p) -> std::string {
+            std::error_code cec;
+            const auto      wc = std::filesystem::weakly_canonical(p, cec);
+            return ToLowerAscii(PathToUtf8(cec ? p.lexically_normal() : wc));
+        };
+
+        std::function<int(const std::filesystem::path&,
+                          bool,
+                          const std::string&,
+                          const std::string&,
+                          const std::string&,
+                          const std::string&,
+                          std::set<std::string>&,
+                          int)>
+            prescanSheetRec = [&](const std::filesystem::path& schPath,
+                                  bool                         isRoot,
+                                  const std::string&           parentKiidPath,
+                                  const std::string&           sheetSymUuid,
+                                  const std::string&           humanPath,
+                                  const std::string&           roomName,
+                                  std::set<std::string>&       ancestorCanons,
+                                  int                          depth) -> int {
+            if (depth > 16)
             {
-                adName = relIt->second;
+                return -1;
+            }
+            const std::string cKey = canonicalKey(schPath);
+            if (ancestorCanons.count(cKey))
+            {
+                return -1;  // Break circular sheet inclusion while allowing sibling multi-channel instances
+            }
+
+            std::string raw;
+            SExprNode   rt;
+            const bool  readable = ReadWholeFileUtf8(schPath, raw) && ParseSExprRoot(raw, rt) && rt.Head() == "kicad_sch";
+
+            std::string curKiidPath = parentKiidPath;
+            if (isRoot)
+            {
+                std::string rootUuid;
+                if (readable)
+                {
+                    if (const SExprNode* uu = FindChild(rt, "uuid"))
+                    {
+                        rootUuid = TrimAscii(AtomAt(*uu, 1));
+                    }
+                }
+                curKiidPath = rootUuid.empty() ? std::string("/") : ("/" + rootUuid);
+            }
+            else if (!sheetSymUuid.empty())
+            {
+                curKiidPath = (parentKiidPath == "/" || parentKiidPath.empty())
+                                  ? ("/" + sheetSymUuid)
+                                  : (parentKiidPath + "/" + sheetSymUuid);
+            }
+
+            const int planIdx = static_cast<int>(plans.size());
+            PlannedSheetInstance plan;
+            plan.src_path          = schPath;
+            plan.canon_key         = cKey;
+            plan.is_root           = isRoot;
+            plan.exists_on_disk    = readable;
+            plan.ordinal_for_file  = fileInstanceCounts[cKey]++;
+            plan.kiid_path         = curKiidPath;
+            plan.sheet_symbol_uuid = sheetSymUuid;
+            plan.human_path        = humanPath;
+            plan.room_name         = roomName;
+            plans.push_back(std::move(plan));
+
+            if (!readable)
+            {
+                return planIdx;
+            }
+
+            struct ChildSheetRef
+            {
+                std::string           sheet_name;
+                std::string           sheet_file;
+                std::string           sheet_uuid;
+                std::filesystem::path resolved_path;
+                bool                  exists = false;
+            };
+            std::vector<ChildSheetRef> childrenToVisit;
+
+            for (std::size_t i = 1; i < rt.children.size(); ++i)
+            {
+                const auto& n = rt.children[i];
+                if (!n.is_list) continue;
+                const std::string& h = n.Head();
+                if (h == "label")
+                {
+                    const std::string txt = TrimAscii(AtomAt(n, 1));
+                    if (!txt.empty()) plans[static_cast<std::size_t>(planIdx)].local_labels.insert(txt);
+                }
+                else if (h == "global_label")
+                {
+                    const std::string txt = TrimAscii(AtomAt(n, 1));
+                    if (!txt.empty())
+                    {
+                        plans[static_cast<std::size_t>(planIdx)].global_labels.insert(txt);
+                        allGlobalAndPowerNets.insert(txt);
+                    }
+                }
+                else if (h == "hierarchical_label")
+                {
+                    ++plans[static_cast<std::size_t>(planIdx)].hier_label_count;
+                }
+                else if (h == "symbol")
+                {
+                    const SExprNode* libIdN = FindChild(n, "lib_id");
+                    const std::string libId = libIdN ? AtomAt(*libIdN, 1) : std::string();
+                    std::string       refV, valV;
+                    for (std::size_t k = 1; k < n.children.size(); ++k)
+                    {
+                        const auto& ch = n.children[k];
+                        if (ch.is_list && ch.Head() == "property")
+                        {
+                            const std::string pn = AtomAt(ch, 1);
+                            if (pn == "Reference") refV = AtomAt(ch, 2);
+                            else if (pn == "Value") valV = AtomAt(ch, 2);
+                        }
+                    }
+                    if (ToLowerAscii(libId).rfind("power:", 0) == 0 || (!refV.empty() && refV[0] == '#'))
+                    {
+                        if (!valV.empty() && ToLowerAscii(valV) != "pwr_flag")
+                        {
+                            allGlobalAndPowerNets.insert(valV);
+                        }
+                    }
+                }
+                else if (h == "sheet")
+                {
+                    ChildSheetRef cref;
+                    cref.sheet_name = "SubSheet";
+                    if (const SExprNode* uu = FindChild(n, "uuid"))
+                    {
+                        cref.sheet_uuid = TrimAscii(AtomAt(*uu, 1));
+                    }
+                    for (std::size_t k = 1; k < n.children.size(); ++k)
+                    {
+                        const auto& ch = n.children[k];
+                        if (!ch.is_list) continue;
+                        if (ch.Head() == "property")
+                        {
+                            const std::string pn = ToLowerAscii(TrimAscii(AtomAt(ch, 1)));
+                            const std::string pv = AtomAt(ch, 2);
+                            if (pn == "sheetname" || pn == "sheet name") cref.sheet_name = pv;
+                            else if (pn == "sheetfile" || pn == "sheet file") cref.sheet_file = pv;
+                        }
+                        else if (ch.Head() == "pin")
+                        {
+                            ++plans[static_cast<std::size_t>(planIdx)].sheet_pin_count;
+                        }
+                    }
+                    if (!cref.sheet_file.empty())
+                    {
+                        cref.resolved_path = schPath.parent_path() / PathFromUtf8(cref.sheet_file);
+                        std::error_code sec;
+                        cref.exists = std::filesystem::exists(cref.resolved_path, sec);
+                    }
+                    childrenToVisit.push_back(std::move(cref));
+                }
+            }
+
+            ancestorCanons.insert(cKey);
+            for (const auto& cref : childrenToVisit)
+            {
+                if (cref.exists)
+                {
+                    const std::string childHuman =
+                        (humanPath.empty() || humanPath.back() != '/')
+                            ? (humanPath + "/" + cref.sheet_name + "/")
+                            : (humanPath + cref.sheet_name + "/");
+                    const int childIdx = prescanSheetRec(
+                        cref.resolved_path,
+                        false,
+                        curKiidPath,
+                        cref.sheet_uuid,
+                        childHuman,
+                        cref.sheet_name,
+                        ancestorCanons,
+                        depth + 1);
+                    plans[static_cast<std::size_t>(planIdx)].child_plan_indices.push_back(childIdx);
+                    plans[static_cast<std::size_t>(planIdx)].child_fallback_names.emplace_back();
+                }
+                else
+                {
+                    const std::string fallbackStem =
+                        cref.sheet_file.empty() ? cref.sheet_name
+                                                : PathToUtf8(PathFromUtf8(cref.sheet_file).stem());
+                    plans[static_cast<std::size_t>(planIdx)].child_plan_indices.push_back(-1);
+                    plans[static_cast<std::size_t>(planIdx)].child_fallback_names.push_back(
+                        schShared.AllocateUniqueSchDocName(fallbackStem));
+                }
+            }
+            ancestorCanons.erase(cKey);
+            return planIdx;
+        };
+
+        std::set<std::string> activeAncestors;
+        (void)prescanSheetRec(
+            rootSchFile, true, "/", "", "/", PathToUtf8(rootSchFile.stem()), activeAncestors, 0);
+
+        // Allocate .SchDoc names: single-instance files keep "<stem>.SchDoc",
+        // while multi-channel instances of the same .kicad_sch get distinct "<stem>_<SheetName>.SchDoc" files!
+        bool        hasAnySheetPins      = false;
+        bool        hasAnyGlobalLabels   = false;
+        int         subsheetLocalLabels  = 0;
+        int         sheetsWithLocalLabel = 0;
+        bool        hasMultiInstanceFile = false;
+        std::map<std::string, int> localLabelSheetOccurrenceCount;
+
+        for (auto& pl : plans)
+        {
+            const std::size_t totalInsts = fileInstanceCounts[pl.canon_key];
+            if (totalInsts >= 2)
+            {
+                hasMultiInstanceFile = true;
+            }
+            if (pl.is_root || totalInsts <= 1)
+            {
+                pl.ad_filename = schShared.AllocateUniqueSchDocName(PathToUtf8(pl.src_path.stem()));
+                schShared.sch_file_to_ad_rel[pl.canon_key] = pl.ad_filename;
             }
             else
             {
-                adName = schShared.AllocateUniqueSchDocName(PathToUtf8(curSrc.stem()));
-                schShared.sch_file_to_ad_rel[curKey] = adName;
+                const std::string chSuffix =
+                    SanitizeSafeFileStem(pl.room_name.empty()
+                                             ? ("Ch" + std::to_string(pl.ordinal_for_file + 1))
+                                             : pl.room_name);
+                pl.ad_filename = schShared.AllocateUniqueSchDocName(
+                    PathToUtf8(pl.src_path.stem()) + "_" + chSuffix);
             }
-            const std::filesystem::path outSchPath = res.output_dir / PathFromUtf8(adName);
 
-            std::string schBytes;
-            std::string schErr;
-            if (!ExportSingleSchematicSheet(curSrc, outSchPath, schShared, res.stats, res.diagnostics, schBytes, &schErr))
+            if (pl.sheet_pin_count > 0 || pl.hier_label_count > 0) hasAnySheetPins = true;
+            if (!pl.global_labels.empty()) hasAnyGlobalLabels = true;
+            if (!pl.local_labels.empty())
+            {
+                ++sheetsWithLocalLabel;
+                if (!pl.is_root)
+                {
+                    subsheetLocalLabels += static_cast<int>(pl.local_labels.size());
+                }
+                for (const auto& lbl : pl.local_labels)
+                {
+                    ++localLabelSheetOccurrenceCount[lbl];
+                }
+            }
+        }
+
+        const std::size_t totalSheets    = plans.size();
+        const std::size_t totalSubsheets = (totalSheets > 1) ? (totalSheets - 1) : 0;
+        if (totalSheets <= 1)
+        {
+            prjNetIdentifierScope = 1;  // Flat: Ports global, Net Labels sheet-local
+        }
+        else if (!hasAnySheetPins)
+        {
+            prjNetIdentifierScope = 1;  // Flat multi-sheet: RECORD=18 Ports global, RECORD=25 Net Labels strictly sheet-local
+        }
+        else if (!hasAnyGlobalLabels || subsheetLocalLabels > 0 ||
+                 sheetsWithLocalLabel >= 2 || totalSubsheets >= 2 || hasMultiInstanceFile)
+        {
+            prjNetIdentifierScope = 2;  // Hierarchical: Sheet Entries <-> Ports, Net Labels sheet-local, global_label -> RECORD=17
+        }
+        else
+        {
+            prjNetIdentifierScope = 3;
+        }
+        res.stats.net_identifier_scope = prjNetIdentifierScope;
+
+        if (!plans.empty())
+        {
+            topLevelSchDocName = (totalSheets > 1) ? plans[0].ad_filename : std::string();
+        }
+
+        // Build KiCad hierarchical PCB net ("/Buck1/FB") -> Altium compiled net ("FB_Buck1" / "FB") map
+        for (const auto& pl : plans)
+        {
+            const std::string roomClean = SanitizeSafeFileStem(
+                pl.room_name.empty() ? PathToUtf8(pl.ad_filename).substr(0, pl.ad_filename.find('.'))
+                                     : pl.room_name);
+            for (const auto& lbl : pl.local_labels)
+            {
+                const std::string kicadHierNet = pl.human_path + lbl;
+                const bool        needsRoomDisambig =
+                    (prjNetIdentifierScope != 3) &&
+                    (localLabelSheetOccurrenceCount[lbl] >= 2 || allGlobalAndPowerNets.count(lbl) > 0);
+                const std::string altCompiledNet =
+                    needsRoomDisambig ? (lbl + "_" + roomClean) : lbl;
+                if (kicadHierNet != altCompiledNet)
+                {
+                    kicadPcbNetToAltiumNet[kicadHierNet] = altCompiledNet;
+                }
+            }
+        }
+
+        // Export every planned sheet instance
+        for (std::size_t idx = 0; idx < plans.size(); ++idx)
+        {
+            const auto& pl = plans[idx];
+            if (!pl.exists_on_disk)
+            {
+                res.error_message = "无法读取原理图文件: " + PathToUtf8(pl.src_path);
+                return res;
+            }
+
+            AltiumSheetExportContext ctx;
+            ctx.is_root                   = pl.is_root;
+            ctx.net_identifier_scope      = prjNetIdentifierScope;
+            ctx.instance_ordinal_for_file = pl.ordinal_for_file;
+            ctx.project_name              = projStem;
+            ctx.kiid_path                 = pl.kiid_path;
+            ctx.sheet_symbol_uuid         = pl.sheet_symbol_uuid;
+            ctx.human_path                = pl.human_path;
+            ctx.child_sheet_ad_names.reserve(pl.child_plan_indices.size());
+            for (std::size_t ci = 0; ci < pl.child_plan_indices.size(); ++ci)
+            {
+                const int childIdx = pl.child_plan_indices[ci];
+                if (childIdx >= 0 && static_cast<std::size_t>(childIdx) < plans.size())
+                {
+                    ctx.child_sheet_ad_names.push_back(plans[static_cast<std::size_t>(childIdx)].ad_filename);
+                }
+                else
+                {
+                    ctx.child_sheet_ad_names.push_back(pl.child_fallback_names[ci]);
+                }
+            }
+
+            const std::filesystem::path outSchPath = res.output_dir / PathFromUtf8(pl.ad_filename);
+            std::string                 schBytes;
+            std::string                 schErr;
+            if (!ExportSingleSchematicSheetWithContext(
+                    pl.src_path, outSchPath, ctx, schShared, res.stats, res.diagnostics, schBytes, &schErr))
             {
                 res.error_message = schErr;
                 return res;
             }
             res.schdoc_paths.push_back(outSchPath);
-            prjDocs.push_back(adName);
-            zipFiles.emplace_back(adName, std::move(schBytes));
+            prjDocs.push_back(pl.ad_filename);
+            zipFiles.emplace_back(pl.ad_filename, std::move(schBytes));
         }
     }
 
@@ -943,6 +1359,68 @@ AltiumExportResult ExportAltiumDesignerProject(const AltiumExportOptions& aOptio
             res.error_message = pcbErr;
             return res;
         }
+        if (!kicadPcbNetToAltiumNet.empty())
+        {
+            // Keep .PcbDoc net names consistent with Altium's compiled schematic netlist
+            // without colliding with any pre-existing target net name on the PCB.
+            std::set<std::string> existingPcbNets;
+            {
+                std::size_t scanPos = 0;
+                while ((scanPos = pcbBytes.find("|RECORD=Net|", scanPos)) != std::string::npos)
+                {
+                    const std::size_t lineEnd = pcbBytes.find("\r\n", scanPos);
+                    const std::size_t nmPos   = pcbBytes.find("|NAME=", scanPos);
+                    if (nmPos != std::string::npos && (lineEnd == std::string::npos || nmPos < lineEnd))
+                    {
+                        const std::size_t valStart = nmPos + 6;
+                        const std::size_t valEnd   = pcbBytes.find_first_of("|\r\n", valStart);
+                        existingPcbNets.insert(pcbBytes.substr(valStart, valEnd - valStart));
+                    }
+                    scanPos = (lineEnd == std::string::npos) ? pcbBytes.size() : (lineEnd + 2);
+                }
+            }
+
+            bool pcbNetsModified = false;
+            auto replaceAllExact = [](std::string& hay, std::string_view needle, std::string_view repl) -> bool {
+                if (needle.empty() || needle == repl) return false;
+                bool        changed = false;
+                std::size_t pos     = 0;
+                while ((pos = hay.find(needle, pos)) != std::string::npos)
+                {
+                    hay.replace(pos, needle.size(), repl);
+                    pos += repl.size();
+                    changed = true;
+                }
+                return changed;
+            };
+
+            for (const auto& [kicadNet, altNet] : kicadPcbNetToAltiumNet)
+            {
+                const std::string srcSan = SanitizePipeValue(kicadNet);
+                const std::string dstSan = SanitizePipeValue(altNet);
+                if (!existingPcbNets.count(srcSan) || existingPcbNets.count(dstSan))
+                {
+                    continue;
+                }
+                if (replaceAllExact(pcbBytes, "|NAME=" + srcSan + "|", "|NAME=" + dstSan + "|"))
+                {
+                    pcbNetsModified = true;
+                    existingPcbNets.erase(srcSan);
+                    existingPcbNets.insert(dstSan);
+                    (void)replaceAllExact(pcbBytes, "InNet('" + srcSan + "')", "InNet('" + dstSan + "')");
+                    (void)replaceAllExact(pcbBytes, "|POSITIVENETNAME=" + srcSan + "|", "|POSITIVENETNAME=" + dstSan + "|");
+                    (void)replaceAllExact(pcbBytes, "|NEGATIVENETNAME=" + srcSan + "|", "|NEGATIVENETNAME=" + dstSan + "|");
+                }
+            }
+            if (pcbNetsModified)
+            {
+                if (!WriteWholeFileBinary(outPcbPath, pcbBytes, &pcbErr))
+                {
+                    res.error_message = pcbErr;
+                    return res;
+                }
+            }
+        }
         res.pcbdoc_path = outPcbPath;
         prjDocs.push_back(pcbAdName);
         zipFiles.emplace_back(pcbAdName, std::move(pcbBytes));
@@ -953,7 +1431,8 @@ AltiumExportResult ExportAltiumDesignerProject(const AltiumExportOptions& aOptio
     {
         const std::string           prjName  = projStem + ".PrjPcb";
         const std::filesystem::path prjPath  = res.output_dir / PathFromUtf8(prjName);
-        const std::string           prjBytes = BuildPrjPcbContent(prjDocs);
+        const std::string           prjBytes =
+            BuildPrjPcbContent(prjDocs, prjNetIdentifierScope, topLevelSchDocName);
         std::string                 prjErr;
         if (!WriteWholeFileBinary(prjPath, prjBytes, &prjErr))
         {

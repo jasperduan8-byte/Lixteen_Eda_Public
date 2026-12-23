@@ -1,4 +1,5 @@
 #include "lixteen/fab/fab_exporter.h"
+#include "lixteen/fab/smt_rotation_db.h"
 #include "lixteen/agent/sch_synthesis.h"
 #include "lixteen/library/naming_standard.h"
 #include "lixteen/library/parts_database.h"
@@ -42,6 +43,82 @@ bool IsMechanicalNonBomFootprint(std::string_view raw_fp)
            low.rfind("fiducial", 0) == 0 ||
            low.rfind("testpoint", 0) == 0 ||
            low.rfind("tp_", 0) == 0;
+}
+
+bool ShouldExcludeComponentFromBom(const FabComponentInput& c, bool exclude_dnp)
+{
+    const std::string ref = TrimAscii(c.ref);
+    if (ref.empty() || ref.front() == '#')
+    {
+        return true;
+    }
+    // Unified BOM/CPL exclusion rule: Value == "NC" / "DNP" / "不贴装" and exclude_from_bom
+    // are never orderable or placeable regardless of exclude_dnp toggle.
+    if (c.exclude_from_bom || lixteen::pcb::IsComponentValueMarkedNc(c.value))
+    {
+        return true;
+    }
+    if (exclude_dnp && lixteen::pcb::ShouldExcludeFromBomOrPos(c.dnp, c.exclude_from_bom, c.value))
+    {
+        return true;
+    }
+    if (IsMechanicalNonBomFootprint(c.footprint))
+    {
+        return true;
+    }
+    return false;
+}
+
+bool ShouldExcludeComponentFromCpl(const FabComponentInput& c, bool smd_only, bool exclude_dnp)
+{
+    if (ShouldExcludeComponentFromBom(c, exclude_dnp))
+    {
+        return true;
+    }
+    if (c.exclude_from_pos)
+    {
+        return true;
+    }
+    if (smd_only && (!c.is_smd || c.is_tht))
+    {
+        return true;
+    }
+    return false;
+}
+
+bool IsCapacitorComponentForVoltageNote(std::string_view aRef,
+                                        std::string_view aFootprint,
+                                        const lixteen::library::PartRecord* aMatched)
+{
+    if (aMatched && ToLowerAscii(TrimAscii(aMatched->category)).rfind("capacitor", 0) == 0)
+    {
+        return true;
+    }
+    const std::string r = TrimAscii(aRef);
+    if (!r.empty() && (r[0] == 'C' || r[0] == 'c') &&
+        (r.size() == 1 || r[1] == '?' || std::isdigit(static_cast<unsigned char>(r[1])) != 0))
+    {
+        return true;
+    }
+    const std::string stem = ToLowerAscii(StripFootprintLibraryPrefix(aFootprint));
+    return stem.rfind("c_", 0) == 0 || stem.rfind("cp_", 0) == 0 || stem.rfind("cap_", 0) == 0;
+}
+
+void AppendVoltageCheckNoteIfMissing(std::string& aSpecs)
+{
+    static constexpr std::string_view kNote = "[自动匹配·请核耐压]";
+    if (aSpecs.find(kNote) != std::string::npos)
+    {
+        return;
+    }
+    if (!TrimAscii(aSpecs).empty())
+    {
+        aSpecs = TrimAscii(aSpecs) + " " + std::string(kNote);
+    }
+    else
+    {
+        aSpecs = std::string(kNote);
+    }
 }
 
 std::string NormalizeFootprintForBom(std::string_view raw_fp, FabVendorProfile profile)
@@ -218,19 +295,11 @@ std::vector<FabBomGroupRow> BuildNormalizedBomRows(
 
     for (const auto& c : comps)
     {
+        if (ShouldExcludeComponentFromBom(c, exclude_dnp))
+        {
+            continue;
+        }
         const std::string ref = TrimAscii(c.ref);
-        if (ref.empty() || ref.front() == '#' || c.exclude_from_bom)
-        {
-            continue;
-        }
-        if (exclude_dnp && lixteen::pcb::ShouldExcludeFromBomOrPos(c.dnp, c.exclude_from_bom, c.value))
-        {
-            continue;
-        }
-        if (IsMechanicalNonBomFootprint(c.footprint))
-        {
-            continue;
-        }
 
         const std::string val       = TrimAscii(c.value);
         const std::string valKey    = lixteen::library::NormalizeComponentValueToken(val);
@@ -379,23 +448,94 @@ std::string FormatBomCsvUtf8Bom(
 int EnrichBomInputsFromDatabase(
     std::vector<FabComponentInput>& comps,
     const lixteen::library::PartsDatabase& db,
-    bool normalize_footprint_code)
+    bool normalize_footprint_code,
+    FabBomEnrichReport* out_report)
 {
+    if (out_report)
+    {
+        out_report->enriched_count = 0;
+        out_report->sku_mismatch_warnings.clear();
+    }
+
     int enriched = 0;
     for (auto& c : comps)
     {
-        const std::string ref = TrimAscii(c.ref);
-        if (ref.empty() || ref.front() == '#' ||
-            lixteen::pcb::ShouldExcludeFromBomOrPos(c.dnp, c.exclude_from_bom, c.value))
+        if (ShouldExcludeComponentFromBom(c, true))
         {
             continue;
         }
-        if (IsMechanicalNonBomFootprint(c.footprint))
+        const std::string ref       = TrimAscii(c.ref);
+        const std::string origLcsc  = TrimAscii(c.lcsc_part);
+        const std::string origMpn   = TrimAscii(c.mpn);
+        const std::string origSpecs = TrimAscii(c.specs);
+
+        const auto parsedValOnly = lixteen::library::ParseComponentValueAndSpecs(ref, c.value, c.footprint, "");
+        const auto parsedFull    = lixteen::library::ParseComponentValueAndSpecs(ref, c.value, c.footprint, origSpecs);
+
+        bool                              hadStaleConflict = false;
+        const lixteen::library::PartRecord* matched        = nullptr;
+
+        if (!origLcsc.empty() || !origMpn.empty())
         {
-            continue;
+            // Verify existing LCSC / MPN compatibility against c.value and c.footprint!
+            // Note: pass empty specs when checking stale conflict so stale specs copied from the old SKU
+            // do not mask a user's Value / Footprint edit.
+            const auto rematch = db.MatchByValueAndFootprint(ref, c.value, c.footprint, origLcsc, origMpn, {}, {});
+            if (rematch.has_stale_conflict)
+            {
+                hadStaleConflict = true;
+                c.lcsc_part.clear();
+                c.mpn.clear();
+                c.manufacturer.clear();
+                c.specs.clear();
+                c.unit_price_cny = 0.0;
+                c.lcsc_stock     = -1;
+                c.datasheet_url.clear();
+                c.purchase_url.clear();
+
+                matched = rematch.best_match;
+
+                if (out_report)
+                {
+                    FabSkuMismatchWarning warn;
+                    warn.ref                 = ref;
+                    warn.schematic_value     = TrimAscii(c.value);
+                    warn.schematic_footprint = TrimAscii(c.footprint);
+                    warn.stale_lcsc          = !origLcsc.empty() ? origLcsc : origMpn;
+                    warn.resolved_lcsc       = matched ? matched->lcsc_part : std::string();
+                    warn.message             = ref + ": " + rematch.conflict_reason;
+                    if (matched && !matched->lcsc_part.empty())
+                    {
+                        warn.message += " → 已忽略旧料号并按当前数值/封装重匹配为 " + matched->lcsc_part;
+                    }
+                    else
+                    {
+                        warn.message += " → 已忽略冲突旧料号（请人工核查选型）";
+                    }
+                    out_report->sku_mismatch_warnings.push_back(std::move(warn));
+                }
+            }
         }
 
-        const auto* matched = db.MatchBestPart(ref, c.value, c.footprint, c.lcsc_part, c.mpn);
+        const bool autoInferringSku = origLcsc.empty() || hadStaleConflict;
+        if (!hadStaleConflict)
+        {
+            if (!origLcsc.empty() || !origMpn.empty())
+            {
+                matched = db.MatchBestPart(ref, c.value, c.footprint, c.lcsc_part, c.mpn);
+            }
+            else if (!TrimAscii(c.footprint).empty())
+            {
+                // Strict base-package matching when footprint is present so an 0805 pad never receives an 0402 SKU
+                const auto rematch = db.MatchByValueAndFootprint(ref, c.value, c.footprint, {}, {}, {}, origSpecs);
+                matched = rematch.best_match;
+            }
+            else
+            {
+                matched = db.MatchBestPart(ref, c.value, c.footprint, {}, {});
+            }
+        }
+
         if (!matched)
         {
             if (normalize_footprint_code && !c.footprint.empty())
@@ -408,10 +548,14 @@ int EnrichBomInputsFromDatabase(
                     }
                 }
             }
+            if (hadStaleConflict)
+            {
+                ++enriched;
+            }
             continue;
         }
 
-        bool changed = false;
+        bool changed = hadStaleConflict;
         if (TrimAscii(c.lcsc_part).empty() && !matched->lcsc_part.empty())
         {
             c.lcsc_part = matched->lcsc_part;
@@ -432,6 +576,16 @@ int EnrichBomInputsFromDatabase(
             c.specs = matched->specs;
             changed = true;
         }
+
+        // Tag auto-inferred voltage-less capacitors with `[自动匹配·请核耐压]`
+        const double explicitUserVolt = hadStaleConflict ? parsedValOnly.voltage_v : parsedFull.voltage_v;
+        if (autoInferringSku && explicitUserVolt <= 0.0 &&
+            IsCapacitorComponentForVoltageNote(ref, c.footprint, matched))
+        {
+            AppendVoltageCheckNoteIfMissing(c.specs);
+            changed = true;
+        }
+
         if (c.unit_price_cny <= 0.0 && matched->lcsc_price_cny > 0.0)
         {
             c.unit_price_cny = matched->lcsc_price_cny;
@@ -462,7 +616,36 @@ int EnrichBomInputsFromDatabase(
             ++enriched;
         }
     }
+    if (out_report)
+    {
+        out_report->enriched_count = enriched;
+    }
     return enriched;
+}
+
+int CountJlcpcbRotationCompensatedComponents(
+    const std::vector<FabComponentInput>& comps,
+    bool smd_only,
+    bool exclude_dnp)
+{
+    int compensated = 0;
+    for (const auto& c : comps)
+    {
+        if (ShouldExcludeComponentFromCpl(c, smd_only, exclude_dnp))
+        {
+            continue;
+        }
+        const std::string layerLow = ToLowerAscii(TrimAscii(c.layer));
+        const bool        isBack   = (layerLow == "b.cu") || (layerLow == "bottom");
+        const double      rawRot   = NormalizeSmtAngle360(c.rotation_deg);
+        const double      jlcRot   = ComputeJlcpcbCplRotationDeg(c.footprint, c.lcsc_part, c.rotation_deg, isBack);
+        const auto        lookup   = LookupJlcpcbPackageRotationOffset(c.footprint, c.lcsc_part);
+        if (isBack || std::abs(lookup.offset_deg) > 1e-3 || std::abs(jlcRot - rawRot) > 1e-3)
+        {
+            ++compensated;
+        }
+    }
+    return compensated;
 }
 
 std::string FormatCplCsvUtf8Bom(
@@ -475,20 +658,7 @@ std::string FormatCplCsvUtf8Bom(
     filtered.reserve(comps.size());
     for (const auto& c : comps)
     {
-        const std::string ref = TrimAscii(c.ref);
-        if (ref.empty() || ref.front() == '#' || c.exclude_from_pos)
-        {
-            continue;
-        }
-        if (exclude_dnp && lixteen::pcb::ShouldExcludeFromBomOrPos(c.dnp, c.exclude_from_bom, c.value))
-        {
-            continue;
-        }
-        if (IsMechanicalNonBomFootprint(c.footprint))
-        {
-            continue;
-        }
-        if (smd_only && (!c.is_smd || c.is_tht))
+        if (ShouldExcludeComponentFromCpl(c, smd_only, exclude_dnp))
         {
             continue;
         }
@@ -520,10 +690,13 @@ std::string FormatCplCsvUtf8Bom(
 
     for (const FabComponentInput* c : filtered)
     {
-        const bool is_back = (ToLowerAscii(c->layer) == "b.cu") || (ToLowerAscii(c->layer) == "bottom");
+        const std::string layerLow = ToLowerAscii(TrimAscii(c->layer));
+        const bool is_back = (layerLow == "b.cu") || (layerLow == "bottom");
         const double mid_x = c->x_mm;
         const double mid_y = -c->y_mm;
-        const double rot   = NormalizeAngleDeg(c->rotation_deg);
+        const double rot   = (profile == FabVendorProfile::Jlcpcb)
+                                 ? ComputeJlcpcbCplRotationDeg(c->footprint, c->lcsc_part, c->rotation_deg, is_back)
+                                 : NormalizeAngleDeg(is_back ? (180.0 - c->rotation_deg) : c->rotation_deg);
 
         if (profile == FabVendorProfile::Jlcpcb)
         {

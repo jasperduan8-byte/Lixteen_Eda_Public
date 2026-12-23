@@ -1162,12 +1162,69 @@ bool LIXTEEN_WORKBENCH_HOST::hasFreshHotCachedDocForSwitch(
         return false;
     }
 
+    auto resolveExpectedDefaultDoc = [&](FRAME_T aFt) -> std::filesystem::path
+    {
+        const int wsIdx = findWorkspaceProjectIndex(aProjectFile);
+        if (wsIdx >= 0 && wsIdx < static_cast<int>(m_workspaceProjects.size()))
+        {
+            const auto& wsEntry = m_workspaceProjects[static_cast<std::size_t>(wsIdx)];
+            if (aFt == FRAME_SCH && !wsEntry.last_active_sch_file.empty())
+            {
+                return wsEntry.last_active_sch_file;
+            }
+            if (aFt == FRAME_PCB_EDITOR && !wsEntry.pcb_files.empty())
+            {
+                return wsEntry.pcb_files.front();
+            }
+        }
+        std::filesystem::path fallback = aProjectFile;
+        fallback.replace_extension(aFt == FRAME_PCB_EDITOR ? ".kicad_pcb" : ".kicad_sch");
+        return fallback;
+    };
+
     auto checkSlot = [&](FRAME_T aFt) -> bool
     {
         const std::string key = projKey + (aFt == FRAME_PCB_EDITOR ? "|pcb" : "|sch");
         const auto        it  = m_parkedHotDocs.find(key);
-        return it != m_parkedHotDocs.end() && it->second.bundle != nullptr &&
-               lixteen::workbench::AreHotDocFileStampsFresh(it->second.file_stamps);
+        if (it == m_parkedHotDocs.end() || it->second.bundle == nullptr)
+        {
+            return false;
+        }
+
+        const wxString                     primaryWx = it->second.bundle->GetPrimaryFilePath();
+        const std::filesystem::path        primaryPath =
+            primaryWx.IsEmpty() ? std::filesystem::path() : std::filesystem::path(primaryWx.wc_str());
+        std::vector<std::filesystem::path> trackedPaths;
+        for (const wxString& wfp : it->second.bundle->GetTrackedFilePaths())
+        {
+            if (!wfp.IsEmpty())
+            {
+                trackedPaths.emplace_back(wfp.wc_str());
+            }
+        }
+
+        const std::filesystem::path targetDoc = resolveExpectedDefaultDoc(aFt);
+        const std::filesystem::path expectedRoot =
+            (aFt == FRAME_PCB_EDITOR) ? targetDoc : std::filesystem::path();
+        if (!lixteen::workbench::DoesHotDocBundleMatchTargetPath(
+                primaryPath, trackedPaths, expectedRoot, targetDoc))
+        {
+            return false;
+        }
+
+        if (!primaryPath.empty() && lixteen::workbench::HasForeignLockFile(primaryPath))
+        {
+            return false;
+        }
+        for (const auto& tp : trackedPaths)
+        {
+            if (lixteen::workbench::HasForeignLockFile(tp))
+            {
+                return false;
+            }
+        }
+
+        return lixteen::workbench::AreHotDocFileStampsFresh(it->second.file_stamps);
     };
 
     if (aFrameHint.has_value())
@@ -1396,36 +1453,93 @@ bool LIXTEEN_WORKBENCH_HOST::TryRestoreHotProjectDocument(
         return false;
     }
 
-    if (aFrameType == FRAME_PCB_EDITOR && !aTargetViewFile.empty())
+    const wxString              parkedPrimaryWx = it->second.bundle->GetPrimaryFilePath();
+    const std::filesystem::path parkedPrimaryPath =
+        parkedPrimaryWx.IsEmpty() ? std::filesystem::path()
+                                  : std::filesystem::path(parkedPrimaryWx.wc_str());
+    std::vector<std::filesystem::path> parkedTrackedPaths;
+    for (const wxString& wfp : it->second.bundle->GetTrackedFilePaths())
     {
-        const wxString parkedPrimary = it->second.bundle->GetPrimaryFilePath();
-        if (!parkedPrimary.IsEmpty() &&
-            NormalizeWorkspacePathKey(std::filesystem::path(parkedPrimary.wc_str())) !=
-                NormalizeWorkspacePathKey(aTargetViewFile))
+        if (!wfp.IsEmpty())
+        {
+            parkedTrackedPaths.emplace_back(wfp.wc_str());
+        }
+    }
+
+    // Resolve canonical default root document when caller omitted explicit aTargetViewFile.
+    std::filesystem::path effectiveTargetView = aTargetViewFile;
+    std::filesystem::path expectedRootPath;
+    if (effectiveTargetView.empty())
+    {
+        if (m_managerFrame->IsProjectActive() &&
+            NormalizeWorkspacePathKey(
+                std::filesystem::path(m_managerFrame->GetProjectFileName().wc_str())) == projKey)
+        {
+            const wxString mgrDoc = (aFrameType == FRAME_PCB_EDITOR)
+                                        ? m_managerFrame->PcbFileName()
+                                        : m_managerFrame->SchFileName();
+            if (!mgrDoc.IsEmpty())
+            {
+                effectiveTargetView = std::filesystem::path(mgrDoc.wc_str());
+            }
+        }
+        if (effectiveTargetView.empty())
+        {
+            effectiveTargetView = aProjectFile;
+            effectiveTargetView.replace_extension(
+                aFrameType == FRAME_PCB_EDITOR ? ".kicad_pcb" : ".kicad_sch");
+        }
+        expectedRootPath = effectiveTargetView;
+    }
+    else if (aFrameType == FRAME_PCB_EDITOR)
+    {
+        expectedRootPath = effectiveTargetView;
+    }
+
+    // Layer 1 (R-03): Target root/sheet path exact match. Do NOT erase parked bundle on mismatch
+    // so multi-top-sheet projects preserve parked Sheet A (+ Undo stack) when cold-opening Sheet B.
+    if (!lixteen::workbench::DoesHotDocBundleMatchTargetPath(
+            parkedPrimaryPath, parkedTrackedPaths, expectedRootPath, effectiveTargetView))
+    {
+        return false;
+    }
+
+    // Layer 2 (R-06): Foreign `.lck` lock conflict guard. Refuse hot restore non-destructively
+    // so cold load handles lock resolution without losing the parked model or stealing a lock.
+    if ((!parkedPrimaryPath.empty() && lixteen::workbench::HasForeignLockFile(parkedPrimaryPath)) ||
+        (!effectiveTargetView.empty() && lixteen::workbench::HasForeignLockFile(effectiveTargetView)))
+    {
+        return false;
+    }
+    for (const std::filesystem::path& tp : parkedTrackedPaths)
+    {
+        if (lixteen::workbench::HasForeignLockFile(tp))
         {
             return false;
         }
     }
 
-    // Invalidate stale cache automatically if any tracked disk/staged file was externally altered.
+    // Layer 3 (R-04): Content hash + size + mtime freshness check.
     if (!lixteen::workbench::AreHotDocFileStampsFresh(it->second.file_stamps))
     {
         m_parkedHotDocs.erase(it);
         return false;
     }
 
+    // Layer 4 (R-06): Non-destructive restore-before-erase — verify player readiness before
+    // transferring bundle ownership, and only erase cache slot once restore validation completes.
     KIWAY_PLAYER* pl = m_managerFrame->Kiway().Player(aFrameType, true);
-    if (!pl)
+    if (!pl || pl->IsBeingDeleted())
     {
         return false;
     }
 
-    ParkedHotDocEntry entry = std::move(it->second);
-    m_parkedHotDocs.erase(it);
-
     const wxString targetViewWx =
-        aTargetViewFile.empty() ? wxString() : PathToWx(aTargetViewFile);
-    if (!pl->LixteenRestoreParkedDocument(std::move(entry.bundle), targetViewWx))
+        effectiveTargetView.empty() ? wxString() : PathToWx(effectiveTargetView);
+    const bool restoredOk =
+        pl->LixteenRestoreParkedDocument(std::move(it->second.bundle), targetViewWx);
+    m_parkedHotDocs.erase(it);
+    if (!restoredOk)
     {
         return false;
     }

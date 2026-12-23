@@ -36,6 +36,13 @@
 
 #ifdef _WIN32
 #include <shellapi.h>
+#include <wincrypt.h>
+#include <wintrust.h>
+#include <softpub.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "wintrust.lib")
+#pragma comment(lib, "crypt32.lib")
+#endif
 #endif
 
 namespace lixteen::update
@@ -306,9 +313,74 @@ bool OpenWinHttpSessionAndConnect(const ParsedWinHttpUrl& aUrl,
     return true;
 }
 
-bool IsAllowedManifestOrDownloadUrl(const std::string& aUrl, std::string* aOutReason = nullptr)
+std::mutex& TestUpdateHostOverrideMutex()
 {
-    const std::wstring wurl = Utf8ToWide(aUrl);
+    static std::mutex m;
+    return m;
+}
+
+std::wstring& TestUpdateHostOverrideValue()
+{
+    static std::wstring host;
+    return host;
+}
+
+bool IsOfficialAllowlistedUpdateHost(const std::wstring& aHost)
+{
+    if (aHost.empty())
+    {
+        return false;
+    }
+    static constexpr const wchar_t* kOfficialUpdateHosts[] = {
+        L"eda.lixteen.com",
+        L"dl.lixteen.com",
+        L"cdn.lixteen.com",
+        L"api.lixteen.com",
+        L"lixteen.com",
+    };
+    for (const wchar_t* allowed : kOfficialUpdateHosts)
+    {
+        if (_wcsicmp(aHost.c_str(), allowed) == 0)
+        {
+            return true;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(TestUpdateHostOverrideMutex());
+        const std::wstring&         overrideHost = TestUpdateHostOverrideValue();
+        if (!overrideHost.empty() && _wcsicmp(aHost.c_str(), overrideHost.c_str()) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string NormalizeHexThumbprint(std::string_view aRaw)
+{
+    std::string out;
+    out.reserve(aRaw.size());
+    for (unsigned char ch : aRaw)
+    {
+        if (ch == ':' || ch == '-' || ch <= 0x20U)
+        {
+            continue;
+        }
+        if (!std::isxdigit(ch))
+        {
+            return {};
+        }
+        out.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    return out;
+}
+
+bool IsAllowedManifestOrDownloadUrlImpl(std::string_view aUrl,
+                                        bool             aAllowLoopbackForTesting,
+                                        std::string*     aOutReason)
+{
+    const std::string  trimmed = TrimAscii(aUrl);
+    const std::wstring wurl    = Utf8ToWide(trimmed);
     if (wurl.empty())
     {
         if (aOutReason)
@@ -322,7 +394,10 @@ bool IsAllowedManifestOrDownloadUrl(const std::string& aUrl, std::string* aOutRe
     uc.dwStructSize     = sizeof(uc);
     uc.dwSchemeLength   = static_cast<DWORD>(-1);
     uc.dwHostNameLength = static_cast<DWORD>(-1);
-    if (!::WinHttpCrackUrl(wurl.c_str(), static_cast<DWORD>(wurl.size()), 0, &uc))
+    uc.dwUserNameLength = static_cast<DWORD>(-1);
+    uc.dwPasswordLength = static_cast<DWORD>(-1);
+    if (!::WinHttpCrackUrl(wurl.c_str(), static_cast<DWORD>(wurl.size()), 0, &uc) ||
+        uc.dwHostNameLength == 0 || !uc.lpszHostName)
     {
         if (aOutReason)
         {
@@ -331,21 +406,54 @@ bool IsAllowedManifestOrDownloadUrl(const std::string& aUrl, std::string* aOutRe
         return false;
     }
 
-    const std::wstring host(uc.lpszHostName, uc.dwHostNameLength);
-    if (uc.nScheme == INTERNET_SCHEME_HTTPS)
+    if (uc.dwUserNameLength > 0 || uc.dwPasswordLength > 0)
     {
-        return true;
-    }
-    if (uc.nScheme == INTERNET_SCHEME_HTTP && IsLocalHostName(host))
-    {
-        return true;
+        if (aOutReason)
+        {
+            *aOutReason = "更新地址不允许内嵌用户凭据";
+        }
+        return false;
     }
 
-    if (aOutReason)
+    const std::wstring host(uc.lpszHostName, uc.dwHostNameLength);
+    if (IsLocalHostName(host))
     {
-        *aOutReason = "更新地址必须使用 HTTPS 安全协议";
+        if (aAllowLoopbackForTesting &&
+            (uc.nScheme == INTERNET_SCHEME_HTTP || uc.nScheme == INTERNET_SCHEME_HTTPS))
+        {
+            return true;
+        }
+        if (aOutReason)
+        {
+            *aOutReason = "当前策略未开启本地回环测试更新源";
+        }
+        return false;
     }
-    return false;
+
+    if (uc.nScheme != INTERNET_SCHEME_HTTPS)
+    {
+        if (aOutReason)
+        {
+            *aOutReason = "更新地址必须使用 HTTPS 安全协议";
+        }
+        return false;
+    }
+
+    if (!IsOfficialAllowlistedUpdateHost(host))
+    {
+        if (aOutReason)
+        {
+            *aOutReason = "更新下载地址不在官方受信域名白名单内";
+        }
+        return false;
+    }
+
+    return true;
+}
+
+bool IsAllowedManifestOrDownloadUrl(const std::string& aUrl, std::string* aOutReason = nullptr)
+{
+    return IsAllowedManifestOrDownloadUrlImpl(aUrl, true, aOutReason);
 }
 
 struct WinHttpGetOutcome
@@ -953,6 +1061,197 @@ std::string ResolveUpdateManifestUrl(std::string_view aOverrideUrl)
     return std::string(kDefaultUpdateManifestUrl);
 }
 
+bool IsAllowedUpdateUrl(std::string_view aUrl,
+                        bool             aAllowLoopbackForTesting,
+                        std::string*     aOutReason)
+{
+    return IsAllowedManifestOrDownloadUrlImpl(aUrl, aAllowLoopbackForTesting, aOutReason);
+}
+
+void SetAllowedUpdateTestHostOverride(std::string_view aHost)
+{
+    const std::wstring wideHost = Utf8ToWide(TrimAscii(aHost));
+    std::lock_guard<std::mutex> lk(TestUpdateHostOverrideMutex());
+    TestUpdateHostOverrideValue() = wideHost;
+}
+
+AuthenticodeVerifyResult VerifyPeAuthenticodeSignature(
+    const std::filesystem::path& aPePath,
+    std::string_view             aExpectedThumbprintHex)
+{
+    AuthenticodeVerifyResult res;
+    std::error_code          ec;
+    if (aPePath.empty() || !std::filesystem::is_regular_file(aPePath, ec) || ec)
+    {
+        res.status_message = "待校验安装包文件不存在";
+        return res;
+    }
+
+    const std::string expectedThumb = NormalizeHexThumbprint(aExpectedThumbprintHex);
+    if (!TrimAscii(aExpectedThumbprintHex).empty() &&
+        expectedThumb.size() != 40 && expectedThumb.size() != 64)
+    {
+        res.status_message = "配置的发布者证书指纹格式无效（需为 40 位 SHA-1 或 64 位 SHA-256 十六进制）";
+        return res;
+    }
+
+#ifdef _WIN32
+    WINTRUST_FILE_INFO fileInfo{};
+    fileInfo.cbStruct      = sizeof(fileInfo);
+    fileInfo.pcwszFilePath = aPePath.c_str();
+
+    WINTRUST_DATA wtd{};
+    wtd.cbStruct            = sizeof(wtd);
+    wtd.dwUIChoice          = WTD_UI_NONE;
+    wtd.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
+    wtd.dwUnionChoice       = WTD_CHOICE_FILE;
+    wtd.pFile               = &fileInfo;
+    wtd.dwStateAction       = WTD_STATEACTION_VERIFY;
+    wtd.dwProvFlags         = WTD_SAFER_FLAG | WTD_CACHE_ONLY_URL_RETRIEVAL |
+                              WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT;
+
+    GUID       policyGuid = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    const LONG status     = ::WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &policyGuid, &wtd);
+    res.win_verify_trust_hr = static_cast<long>(status);
+
+    auto closeState = [&]()
+    {
+        wtd.dwStateAction = WTD_STATEACTION_CLOSE;
+        (void)::WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &policyGuid, &wtd);
+    };
+
+    if (status != ERROR_SUCCESS)
+    {
+        closeState();
+        res.signature_valid = false;
+        if (status == TRUST_E_NOSIGNATURE)
+        {
+            res.status_message = "安装包未包含 Authenticode 数字签名";
+        }
+        else if (status == TRUST_E_BAD_DIGEST)
+        {
+            res.status_message = "安装包数字签名摘要校验失败（文件可能已被篡改）";
+        }
+        else if (status == TRUST_E_EXPLICIT_DISTRUST || status == TRUST_E_SUBJECT_NOT_TRUSTED)
+        {
+            res.status_message = "安装包签名证书不受系统信任";
+        }
+        else
+        {
+            char hrBuf[32]{};
+            std::snprintf(hrBuf, sizeof(hrBuf), "0x%08lX", static_cast<unsigned long>(status));
+            res.status_message = std::string("WinVerifyTrust 数字签名校验失败 (") + hrBuf + ")";
+        }
+        return res;
+    }
+
+    CRYPT_PROVIDER_DATA* provData = ::WTHelperProvDataFromStateData(wtd.hWVTStateData);
+    CRYPT_PROVIDER_SGNR* provSgnr =
+        provData ? ::WTHelperGetProvSignerFromChain(provData, 0, FALSE, 0) : nullptr;
+    PCCERT_CONTEXT pCert =
+        (provSgnr && provSgnr->csCertChain > 0 && provSgnr->pasCertChain)
+            ? provSgnr->pasCertChain[0].pCert
+            : nullptr;
+
+    if (!pCert)
+    {
+        closeState();
+        res.signature_valid = false;
+        res.status_message  = "无法从签名链提取发布者证书";
+        return res;
+    }
+
+    wchar_t subjBuf[256]{};
+    const DWORD subjLen = ::CertGetNameStringW(
+        pCert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, nullptr, subjBuf, 256);
+    if (subjLen > 1)
+    {
+        res.signer_subject = WideToUtf8(subjBuf);
+    }
+
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string           sha1Hex;
+    {
+        std::array<BYTE, 20> sha1Buf{};
+        DWORD                cbSha1 = static_cast<DWORD>(sha1Buf.size());
+        if (::CertGetCertificateContextProperty(
+                pCert, CERT_SHA1_HASH_PROP_ID, sha1Buf.data(), &cbSha1) &&
+            cbSha1 == 20)
+        {
+            sha1Hex.reserve(40);
+            for (BYTE b : sha1Buf)
+            {
+                sha1Hex.push_back(kHex[(b >> 4) & 0xF]);
+                sha1Hex.push_back(kHex[b & 0xF]);
+            }
+        }
+    }
+
+    std::string sha256Hex;
+    if (pCert->pbCertEncoded && pCert->cbCertEncoded > 0)
+    {
+        BCRYPT_ALG_HANDLE hAlg = nullptr;
+        if (::BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0)
+        {
+            std::array<UCHAR, 32> digest{};
+            if (::BCryptHash(hAlg,
+                             nullptr,
+                             0,
+                             pCert->pbCertEncoded,
+                             pCert->cbCertEncoded,
+                             digest.data(),
+                             static_cast<ULONG>(digest.size())) == 0)
+            {
+                sha256Hex.reserve(64);
+                for (UCHAR b : digest)
+                {
+                    sha256Hex.push_back(kHex[(b >> 4) & 0xF]);
+                    sha256Hex.push_back(kHex[b & 0xF]);
+                }
+            }
+            ::BCryptCloseAlgorithmProvider(hAlg, 0);
+        }
+    }
+
+    closeState();
+
+    res.signer_thumbprint_hex = !sha256Hex.empty() ? sha256Hex : sha1Hex;
+    if (expectedThumb.empty())
+    {
+        res.signature_valid    = true;
+        res.thumbprint_matched = true;
+        res.status_message     = "Authenticode 数字签名校验通过";
+        return res;
+    }
+
+    if (expectedThumb.size() == 40)
+    {
+        res.signer_thumbprint_hex = sha1Hex;
+        res.thumbprint_matched    = (!sha1Hex.empty() && sha1Hex == expectedThumb);
+    }
+    else
+    {
+        res.signer_thumbprint_hex = sha256Hex;
+        res.thumbprint_matched    = (!sha256Hex.empty() && sha256Hex == expectedThumb);
+    }
+
+    if (!res.thumbprint_matched)
+    {
+        res.signature_valid = false;
+        res.status_message  = "安装包签名证书指纹与官方发布者不匹配";
+        return res;
+    }
+
+    res.signature_valid = true;
+    res.status_message  = "Authenticode 数字签名与发布者证书指纹校验通过";
+    return res;
+#else
+    (void)expectedThumb;
+    res.status_message = "当前平台不支持 WinVerifyTrust 校验";
+    return res;
+#endif
+}
+
 bool ParseUpdateManifestJson(std::string_view aJsonText,
                              UpdateManifest&  aOutManifest,
                              std::string*     aOutError)
@@ -983,9 +1282,30 @@ bool ParseUpdateManifestJson(std::string_view aJsonText,
         return false;
     }
 
-    m.url = TrimAscii(j.value("url", std::string()));
+    const std::string rawUrl      = TrimAscii(j.value("url", std::string()));
+    const std::string rawDlUrl    = TrimAscii(j.value("download_url", std::string()));
+    m.url                         = !rawUrl.empty() ? rawUrl : rawDlUrl;
     std::string urlReason;
     if (!IsAllowedManifestOrDownloadUrl(m.url, &urlReason))
+    {
+        if (aOutError)
+        {
+            *aOutError = urlReason;
+        }
+        return false;
+    }
+    if (!rawUrl.empty() && !rawDlUrl.empty() &&
+        !IsAllowedManifestOrDownloadUrl(rawDlUrl, &urlReason))
+    {
+        if (aOutError)
+        {
+            *aOutError = urlReason;
+        }
+        return false;
+    }
+
+    m.patch_url = TrimAscii(j.value("patch_url", std::string()));
+    if (!m.patch_url.empty() && !IsAllowedManifestOrDownloadUrl(m.patch_url, &urlReason))
     {
         if (aOutError)
         {
@@ -1037,8 +1357,12 @@ bool ParseUpdateManifestJson(std::string_view aJsonText,
             m.hotfix_rev = static_cast<int>(rev);
         }
     }
-    m.published_at = TrimAscii(j.value("published_at", std::string()));
-    m.channel      = TrimAscii(j.value("channel", std::string("stable")));
+    m.published_at         = TrimAscii(j.value("published_at", std::string()));
+    m.channel              = TrimAscii(j.value("channel", std::string("stable")));
+    m.require_authenticode =
+        j.value("require_authenticode", false) || j.value("signed", false);
+    m.publisher_thumbprint =
+        NormalizeHexThumbprint(j.value("publisher_thumbprint", std::string()));
 
     aOutManifest = std::move(m);
     return true;
@@ -1262,6 +1586,45 @@ DownloadVerifyResult DownloadAndVerifyInstaller(
     const std::atomic<bool>*                            aCancelFlag)
 {
     DownloadVerifyResult out;
+    std::string          urlReason;
+    if (!IsAllowedManifestOrDownloadUrl(aManifest.url, &urlReason))
+    {
+        out.error_message = urlReason;
+        return out;
+    }
+    if (!aManifest.patch_url.empty() &&
+        !IsAllowedManifestOrDownloadUrl(aManifest.patch_url, &urlReason))
+    {
+        out.error_message = urlReason;
+        return out;
+    }
+
+    auto verifyAuthenticodeIfRequired = [&](const std::filesystem::path& candidatePath) -> bool
+    {
+        const bool mustRequireSig =
+            aManifest.require_authenticode || !aManifest.publisher_thumbprint.empty();
+        if (!mustRequireSig)
+        {
+            out.signature_checked  = false;
+            out.signature_verified = false;
+            out.signature_status   = "not_required";
+            return true;
+        }
+        const AuthenticodeVerifyResult sigRes =
+            VerifyPeAuthenticodeSignature(candidatePath, aManifest.publisher_thumbprint);
+        out.signature_checked  = true;
+        out.signature_verified = sigRes.signature_valid;
+        out.signature_status   = sigRes.status_message;
+        if (!sigRes.signature_valid)
+        {
+            out.error_message = sigRes.status_message.empty()
+                                    ? "安装包 Authenticode 数字签名校验未通过"
+                                    : sigRes.status_message;
+            return false;
+        }
+        return true;
+    };
+
     std::error_code      ec;
     std::filesystem::create_directories(aCacheDir, ec);
     if (ec)
@@ -1278,7 +1641,7 @@ DownloadVerifyResult DownloadAndVerifyInstaller(
         std::filesystem::file_size(finalPath, ec) == aManifest.size)
     {
         const std::string existingSha = ComputeFileSha256Hex(finalPath);
-        if (existingSha == aManifest.sha256)
+        if (existingSha == aManifest.sha256 && verifyAuthenticodeIfRequired(finalPath))
         {
             if (aOnProgress)
             {
@@ -2099,6 +2462,12 @@ DownloadVerifyResult DownloadAndVerifyInstaller(
     {
         std::filesystem::remove(partPath, ec);
         out.error_message = "安装包 SHA-256 安全校验未通过，已自动丢弃";
+        return out;
+    }
+
+    if (!verifyAuthenticodeIfRequired(partPath))
+    {
+        std::filesystem::remove(partPath, ec);
         return out;
     }
 

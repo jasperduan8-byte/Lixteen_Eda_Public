@@ -1049,10 +1049,15 @@ private:
 
     struct AgentBatchLedger
     {
-        std::string label;
-        int         sch_commits = 0;
-        int         pcb_commits = 0;
+        std::string              label;
+        int                      sch_commits            = 0;
+        int                      pcb_commits            = 0;
+        int                      mutated_items_estimate = 0;
+        std::vector<std::string> tool_names;
     };
+
+    bool confirmAgentBatchIfConfirmMode(const AgentBatchLedger& aBatch);
+    void rollbackRejectedAgentBatch(const AgentBatchLedger& aBatch);
 
     struct SplitPaneSnapshot
     {
@@ -1091,7 +1096,8 @@ private:
     lixteen::agent::LocalNamedPipeServer           m_mcpIpcServer;
     std::filesystem::path                          m_mcpSessionFilePath;
     std::string                                    m_mcpSessionToken;
-    bool                                           m_externalMcpEnabled = true;
+    bool                                           m_externalMcpEnabled = false;
+    std::atomic<bool>                              m_agentBatchConfirmModalOpen{false};
     std::optional<AgentBatchLedger>                m_activeAgentBatch;
     std::vector<AgentBatchLedger>                  m_completedAgentBatches;
     std::vector<lixteen::agent::PcbBox2DMm>        m_lastCrystalKeepouts;
@@ -1301,6 +1307,7 @@ private:
     mutable std::optional<lixteen::ai::AiEndpointConfig> m_cachedAiEndpointCfg;
     lixteen::workspace::TrustedSourcesConfig       m_trustedSources;
     lixteen::contracts::EventBus                   m_eventBus;
+    lixteen::contracts::ScopedSubscription         m_crashDiagCmdSub;
     std::vector<lixteen::contracts::ScopedCommandRegistration> m_builtinCommandRegs;
     bool                                           m_partsDbLoaded = false;
 

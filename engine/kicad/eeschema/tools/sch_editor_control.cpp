@@ -1679,6 +1679,16 @@ bool ExecutePinStubFanoutOnSymbols( SCH_EDIT_FRAME*                             
             SCH_LINE* bus = new SCH_LINE( s0, LAYER_BUS );
             bus->SetEndPoint( s1 );
             activeCommit->Add( bus, screen );
+
+            if( !sp.bus_label.empty() )
+            {
+                SCH_LABEL* busLbl = new SCH_LABEL( s0, wxString::FromUTF8( sp.bus_label ) );
+                if( sp.side == "left" || sp.side == "right" )
+                    busLbl->SetSpinStyle( SPIN_STYLE::UP );
+                else
+                    busLbl->SetSpinStyle( SPIN_STYLE::RIGHT );
+                activeCommit->Add( busLbl, screen );
+            }
             ++totalSpines;
         }
         lastSummary = plan.summary;

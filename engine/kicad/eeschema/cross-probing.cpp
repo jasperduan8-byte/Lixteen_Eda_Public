@@ -109,6 +109,7 @@
 #include <wx/timer.h>
 #include <cmath>
 #include <filesystem>
+#include <set>
 #include <unordered_map>
 #ifdef __WXMSW__
 #include <wx/msw/wrapwin.h>
@@ -1479,11 +1480,208 @@ void SCH_EDIT_FRAME::KiwayMailIn( KIWAY_MAIL_EVENT& mail )
             SyncView();
         }
 
+        SYMBOL_LIBRARY_ADAPTER* adapter = PROJECT_SCH::SymbolLibAdapter( &Prj() );
+
+        // Live hot-reload embedded SCH_SCREEN::m_libSymbols and re-bind SCH_SYMBOL pins/geometry
+        // immediately so edited pin names, orientations, and electrical types appear without
+        // closing and reopening the schematic project.
+        if( m_schematic && adapter )
+        {
+            std::string trimmedPayload = payload;
+            while( !trimmedPayload.empty()
+                   && std::isspace( static_cast<unsigned char>( trimmedPayload.front() ) ) )
+            {
+                trimmedPayload.erase( trimmedPayload.begin() );
+            }
+            while( !trimmedPayload.empty()
+                   && std::isspace( static_cast<unsigned char>( trimmedPayload.back() ) ) )
+            {
+                trimmedPayload.pop_back();
+            }
+
+            wxString targetNick;
+            bool     reloadAllReferenced = ( trimmedPayload.empty() || trimmedPayload == "*" );
+            if( !reloadAllReferenced )
+            {
+                wxString rawWx = wxString::FromUTF8( trimmedPayload );
+                if( rawWx.IsEmpty() )
+                    rawWx = wxString( trimmedPayload );
+
+                if( adapter->HasLibrary( rawWx ) )
+                {
+                    targetNick = rawWx;
+                }
+                else if( auto optRow = adapter->FindRowByURI( rawWx ); optRow && *optRow )
+                {
+                    targetNick = ( *optRow )->Nickname();
+                }
+                else
+                {
+                    wxFileName fn( rawWx );
+                    if( !fn.GetName().IsEmpty() && adapter->HasLibrary( fn.GetName() ) )
+                        targetNick = fn.GetName();
+                }
+
+                if( targetNick.IsEmpty() )
+                    reloadAllReferenced = true;
+            }
+
+            adapter->AbortAsyncLoad();
+            if( !targetNick.IsEmpty() )
+            {
+                adapter->ReloadLibraryEntry( targetNick, LIBRARY_TABLE_SCOPE::BOTH );
+                (void) adapter->LoadLibraryEntry( targetNick );
+            }
+
+            std::set<SCH_SCREEN*> uniqueScreens;
+            for( SCH_SHEET_PATH& sp : m_schematic->Hierarchy() )
+            {
+                if( SCH_SCREEN* scr = sp.LastScreen() )
+                    uniqueScreens.insert( scr );
+            }
+            if( SCH_SCREEN* curScr = GetScreen() )
+                uniqueScreens.insert( curScr );
+
+            if( reloadAllReferenced )
+            {
+                std::set<wxString> usedNicks;
+                for( SCH_SCREEN* scr : uniqueScreens )
+                {
+                    for( const auto& [key, libSymPtr] : scr->GetLibSymbols() )
+                    {
+                        (void) key;
+                        if( libSymPtr && libSymPtr->GetLibId().IsValid() )
+                            usedNicks.insert( libSymPtr->GetLibId().GetLibNickname().wx_str() );
+                    }
+                    for( SCH_ITEM* it : scr->Items().OfType( SCH_SYMBOL_T ) )
+                    {
+                        auto* s = static_cast<SCH_SYMBOL*>( it );
+                        if( s && s->GetLibId().IsValid() )
+                            usedNicks.insert( s->GetLibId().GetLibNickname().wx_str() );
+                    }
+                }
+                for( const wxString& nk : usedNicks )
+                {
+                    if( !nk.IsEmpty() && adapter->HasLibrary( nk ) )
+                    {
+                        adapter->ReloadLibraryEntry( nk, LIBRARY_TABLE_SCOPE::BOTH );
+                        (void) adapter->LoadLibraryEntry( nk );
+                    }
+                }
+            }
+
+            bool                  updatedAnyScreen = false;
+            std::set<SCH_SCREEN*> updatedScreens;
+            for( SCH_SCREEN* scr : uniqueScreens )
+            {
+                std::vector<LIB_ID> candidateIds;
+                std::set<wxString>  seenFormattedIds;
+                auto                considerLibId = [&]( const LIB_ID& aLid )
+                {
+                    if( !aLid.IsValid() )
+                        return;
+                    const wxString nickWx = aLid.GetLibNickname().wx_str();
+                    if( !reloadAllReferenced && nickWx != targetNick )
+                        return;
+                    const wxString fmt = aLid.Format().wx_str();
+                    if( seenFormattedIds.insert( fmt ).second )
+                        candidateIds.push_back( aLid );
+                };
+
+                for( const auto& [key, libSymPtr] : scr->GetLibSymbols() )
+                {
+                    (void) key;
+                    if( libSymPtr )
+                        considerLibId( libSymPtr->GetLibId() );
+                }
+                for( SCH_ITEM* it : scr->Items().OfType( SCH_SYMBOL_T ) )
+                {
+                    if( auto* s = static_cast<SCH_SYMBOL*>( it ) )
+                        considerLibId( s->GetLibId() );
+                }
+
+                std::set<wxString> refreshedFormattedIds;
+                for( const LIB_ID& lid : candidateIds )
+                {
+                    const wxString nickWx = lid.GetLibNickname().wx_str();
+                    if( !adapter->HasLibrary( nickWx ) )
+                        continue;
+                    if( !adapter->IsLibraryLoaded( nickWx ) )
+                        (void) adapter->LoadLibraryEntry( nickWx );
+
+                    LIB_SYMBOL* freshSym = nullptr;
+                    try
+                    {
+                        freshSym = adapter->LoadSymbol( lid );
+                    }
+                    catch( const IO_ERROR& )
+                    {
+                        freshSym = nullptr;
+                    }
+                    if( !freshSym )
+                        continue;
+
+                    std::unique_ptr<LIB_SYMBOL> flat = freshSym->Flatten();
+                    if( !flat )
+                        continue;
+
+                    flat->SetParent();
+                    flat->SetLibId( lid );
+                    scr->AddLibSymbol( flat.release() );
+                    refreshedFormattedIds.insert( lid.Format().wx_str() );
+                }
+
+                if( !refreshedFormattedIds.empty() )
+                {
+                    for( SCH_ITEM* it : scr->Items().OfType( SCH_SYMBOL_T ) )
+                    {
+                        auto* s = static_cast<SCH_SYMBOL*>( it );
+                        if( s && refreshedFormattedIds.count( s->GetLibId().Format().wx_str() ) > 0 )
+                        {
+                            if( !s->UseLibIdLookup() )
+                                s->SetSchSymbolLibraryName( wxEmptyString );
+                        }
+                    }
+                    scr->UpdateLocalLibSymbolLinks();
+                    for( SCH_ITEM* it : scr->Items().OfType( SCH_SYMBOL_T ) )
+                    {
+                        auto* s = static_cast<SCH_SYMBOL*>( it );
+                        if( s && refreshedFormattedIds.count( s->GetLibId().Format().wx_str() ) > 0 )
+                            s->UpdatePins();
+                    }
+                    scr->SetConnectivityDirty();
+                    updatedScreens.insert( scr );
+                    updatedAnyScreen = true;
+                }
+            }
+
+            if( updatedAnyScreen )
+            {
+                RecalculateConnections( nullptr, GLOBAL_CLEANUP );
+                TestDanglingEnds();
+                if( GetCanvas() )
+                {
+                    if( KIGFX::VIEW* view = GetCanvas()->GetView() )
+                    {
+                        if( SCH_SCREEN* curScr = GetScreen();
+                            curScr && updatedScreens.count( curScr ) > 0 )
+                        {
+                            for( SCH_ITEM* it : curScr->Items().OfType( SCH_SYMBOL_T ) )
+                                view->Update( it, KIGFX::ALL );
+                        }
+                        view->UpdateAllItems( KIGFX::ALL );
+                    }
+                    GetCanvas()->Refresh();
+                }
+                UpdateProperties();
+                EmitLixteenSchLinkContext( this );
+            }
+        }
+
         // Show any symbol library load errors in the status bar
         if( KISTATUSBAR* statusBar = dynamic_cast<KISTATUSBAR*>( GetStatusBar() ) )
         {
-            SYMBOL_LIBRARY_ADAPTER* adapter = PROJECT_SCH::SymbolLibAdapter( &Prj() );
-            wxString errors = adapter->GetLibraryLoadErrors();
+            wxString errors = adapter ? adapter->GetLibraryLoadErrors() : wxString();
 
             if( !errors.IsEmpty() )
                 statusBar->AddWarningMessages( "load", errors );
@@ -1537,8 +1735,307 @@ void SCH_EDIT_FRAME::KiwayMailIn( KIWAY_MAIL_EVENT& mail )
     }
 
     case MAIL_LIXTEEN_RUN_CHECK:
+    {
+        auto wxToUtf8Local = []( const wxString& s ) -> std::string
+        {
+            const wxScopedCharBuffer u = s.ToUTF8();
+            return u ? std::string( u.data(), u.length() ) : std::string();
+        };
+
+        auto resolveTargetMultiUnitSymbol =
+                [&]( const nlohmann::json& aReq, SCH_SHEET_PATH& aOutSheet ) -> SCH_SYMBOL*
+        {
+            aOutSheet = GetCurrentSheet();
+            if( !m_schematic )
+                return nullptr;
+
+            const std::string uuidStr = aReq.is_object() ? aReq.value( "uuid", std::string() ) : std::string();
+            if( !uuidStr.empty() )
+            {
+                SCH_SHEET_PATH resolvedPath;
+                if( SCH_ITEM* item = m_schematic->ResolveItem( KIID( uuidStr ), &resolvedPath, true ) )
+                {
+                    if( item->Type() == SCH_SYMBOL_T )
+                    {
+                        if( !resolvedPath.empty() )
+                            aOutSheet = resolvedPath;
+                        return static_cast<SCH_SYMBOL*>( item );
+                    }
+                }
+            }
+
+            if( SCH_SELECTION_TOOL* selTool =
+                        m_toolManager ? m_toolManager->GetTool<SCH_SELECTION_TOOL>() : nullptr )
+            {
+                for( EDA_ITEM* it : selTool->GetSelection() )
+                {
+                    if( it && it->Type() == SCH_SYMBOL_T )
+                        return static_cast<SCH_SYMBOL*>( it );
+                    if( it && it->GetParent() && it->GetParent()->Type() == SCH_SYMBOL_T )
+                        return static_cast<SCH_SYMBOL*>( it->GetParent() );
+                }
+            }
+            return nullptr;
+        };
+
+        auto isPowerRailPinName = []( std::string aRawName ) -> bool
+        {
+            for( char& ch : aRawName )
+                ch = static_cast<char>( std::toupper( static_cast<unsigned char>( ch ) ) );
+            while( !aRawName.empty() && ( aRawName.front() == '~' || aRawName.front() == ' ' ) )
+                aRawName.erase( aRawName.begin() );
+            return aRawName == "VCC" || aRawName == "VDD" || aRawName == "VDDA" || aRawName == "VDDIO"
+                   || aRawName == "VCCIO" || aRawName == "AVCC" || aRawName == "AVDD" || aRawName == "V+"
+                   || aRawName == "VS+" || aRawName == "VP" || aRawName == "VBAT" || aRawName == "GND"
+                   || aRawName == "AGND" || aRawName == "PGND" || aRawName == "DGND" || aRawName == "VSS"
+                   || aRawName == "VSSA" || aRawName == "AVSS" || aRawName == "VEE" || aRawName == "V-"
+                   || aRawName == "VS-" || aRawName == "VN";
+        };
+
+        auto classifySymbolUnits = [&]( SCH_SYMBOL*           aSym,
+                                        const SCH_SHEET_PATH& aSymSheet,
+                                        std::set<int>&        aOutPlacedUnits,
+                                        std::set<int>&        aOutPowerUnits )
+        {
+            aOutPlacedUnits.clear();
+            aOutPowerUnits.clear();
+            if( !aSym || !m_schematic )
+                return;
+
+            const int unitCount = std::max( 1, aSym->GetUnitCount() );
+            if( const LIB_SYMBOL* libSym = aSym->GetLibSymbolRef().get() )
+            {
+                for( int u = 1; u <= unitCount; ++u )
+                {
+                    int totalPins = 0;
+                    int pwrPins   = 0;
+                    for( const SCH_ITEM& li : libSym->GetDrawItems() )
+                    {
+                        if( li.Type() != SCH_PIN_T || li.GetUnit() != u )
+                            continue;
+                        const auto& pin = static_cast<const SCH_PIN&>( li );
+                        ++totalPins;
+                        const ELECTRICAL_PINTYPE pt = pin.GetType();
+                        if( pt == ELECTRICAL_PINTYPE::PT_POWER_IN
+                            || pt == ELECTRICAL_PINTYPE::PT_POWER_OUT
+                            || isPowerRailPinName( wxToUtf8Local( pin.GetName() ) ) )
+                        {
+                            ++pwrPins;
+                        }
+                    }
+                    if( totalPins > 0 && ( pwrPins * 2 >= totalPins || ( pwrPins >= 2 && totalPins <= 8 ) ) )
+                        aOutPowerUnits.insert( u );
+                }
+            }
+
+            const wxString baseRefWx   = aSym->GetRef( &aSymSheet, false );
+            const bool     isAnnotated = !baseRefWx.IsEmpty() && !baseRefWx.EndsWith( '?' );
+            if( isAnnotated )
+            {
+                SCH_SHEET_LIST allSheets = m_schematic->BuildSheetListSortedByPageNumbers();
+                for( const SCH_SHEET_PATH& sp : allSheets )
+                {
+                    SCH_SCREEN* scr = sp.LastScreen();
+                    if( !scr )
+                        continue;
+                    for( SCH_ITEM* it : scr->Items().OfType( SCH_SYMBOL_T ) )
+                    {
+                        auto* cand = static_cast<SCH_SYMBOL*>( it );
+                        if( !cand || cand->IsPower() )
+                            continue;
+                        if( cand->GetRef( &sp, false ).IsSameAs( baseRefWx, false ) )
+                        {
+                            const int cu = std::clamp( cand->GetUnitSelection( &sp ), 1, unitCount );
+                            aOutPlacedUnits.insert( cu );
+                        }
+                    }
+                }
+            }
+            aOutPlacedUnits.insert( std::clamp( aSym->GetUnit(), 1, unitCount ) );
+        };
+
+        if( payload.rfind( "LIXTEEN_QUERY_MULTI_UNIT_STATUS:", 0 ) == 0 )
+        {
+            const nlohmann::json req = nlohmann::json::parse( payload.substr( 32 ), nullptr, false );
+            nlohmann::json       reply = { { "ok", false } };
+            SCH_SHEET_PATH       symSheet;
+            SCH_SYMBOL*          sym = resolveTargetMultiUnitSymbol( req, symSheet );
+            if( sym && !sym->IsPower() )
+            {
+                const int     unitCount  = std::max( 1, sym->GetUnitCount() );
+                const int     activeUnit = std::clamp( sym->GetUnit(), 1, unitCount );
+                std::set<int> placedUnits;
+                std::set<int> powerUnits;
+                classifySymbolUnits( sym, symSheet, placedUnits, powerUnits );
+
+                nlohmann::json placedArr       = nlohmann::json::array();
+                nlohmann::json missingArr      = nlohmann::json::array();
+                nlohmann::json powerArr        = nlohmann::json::array();
+                nlohmann::json missingPowerArr = nlohmann::json::array();
+                nlohmann::json unitLabelsArr   = nlohmann::json::array();
+
+                for( int u = 1; u <= unitCount; ++u )
+                {
+                    const std::string defLetter( 1, static_cast<char>( 'A' + ( ( u - 1 ) % 26 ) ) );
+                    std::string       disp = wxToUtf8Local( sym->GetUnitDisplayName( u, false ) );
+                    if( disp.empty() )
+                        disp = defLetter;
+                    unitLabelsArr.push_back( disp );
+
+                    const bool isPlaced = ( placedUnits.count( u ) > 0 );
+                    const bool isPwr    = ( powerUnits.count( u ) > 0 );
+                    if( isPwr )
+                        powerArr.push_back( u );
+                    if( isPlaced )
+                    {
+                        placedArr.push_back( u );
+                    }
+                    else
+                    {
+                        missingArr.push_back( u );
+                        if( isPwr )
+                            missingPowerArr.push_back( u );
+                    }
+                }
+
+                reply["ok"]                  = true;
+                reply["ref"]                 = wxToUtf8Local( sym->GetRef( &symSheet, false ) );
+                reply["lib_id"]              = wxToUtf8Local( sym->GetLibId().Format().wx_str() );
+                reply["active_unit"]         = activeUnit;
+                reply["unit_count"]          = unitCount;
+                reply["placed_units"]        = std::move( placedArr );
+                reply["missing_units"]       = std::move( missingArr );
+                reply["power_units"]         = std::move( powerArr );
+                reply["missing_power_units"] = std::move( missingPowerArr );
+                reply["unit_labels"]         = std::move( unitLabelsArr );
+            }
+            payload = reply.dump();
+            break;
+        }
+
+        if( payload.rfind( "LIXTEEN_PLACE_MISSING_UNIT:", 0 ) == 0 )
+        {
+            const nlohmann::json req = nlohmann::json::parse( payload.substr( 27 ), nullptr, false );
+            nlohmann::json       reply = { { "ok", false } };
+            SCH_SHEET_PATH       symSheet;
+            SCH_SYMBOL*          sym       = resolveTargetMultiUnitSymbol( req, symSheet );
+            SCH_SCREEN*          curScreen = GetScreen();
+            if( sym && !sym->IsPower() && curScreen && m_toolManager && sym->GetLibSymbolRef() )
+            {
+                const int     unitCount = std::max( 1, sym->GetUnitCount() );
+                std::set<int> placedUnits;
+                std::set<int> powerUnits;
+                classifySymbolUnits( sym, symSheet, placedUnits, powerUnits );
+
+                int targetUnit = req.is_object() ? req.value( "unit", 0 ) : 0;
+                if( targetUnit < 1 || targetUnit > unitCount )
+                {
+                    for( int u = 1; u <= unitCount; ++u )
+                    {
+                        if( placedUnits.count( u ) == 0 && powerUnits.count( u ) > 0 )
+                        {
+                            targetUnit = u;
+                            break;
+                        }
+                    }
+                    if( targetUnit < 1 )
+                    {
+                        for( int u = 1; u <= unitCount; ++u )
+                        {
+                            if( placedUnits.count( u ) == 0 )
+                            {
+                                targetUnit = u;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if( targetUnit >= 1 && targetUnit <= unitCount )
+                {
+                    const SCH_SHEET_PATH& curSheet = GetCurrentSheet();
+                    VECTOR2I              pos      = sym->GetPosition() + VECTOR2I( schIUScale.mmToIU( 15.24 ), 0 );
+                    if( GetCanvas() && GetCanvas()->GetView() )
+                    {
+                        const BOX2D& vp = GetCanvas()->GetView()->GetViewport();
+                        pos = VECTOR2I( static_cast<int>( vp.Centre().x ), static_cast<int>( vp.Centre().y ) );
+                    }
+
+                    SCH_SYMBOL* newSym = new SCH_SYMBOL( *sym->GetLibSymbolRef(), sym->GetLibId(), &curSheet,
+                                                         targetUnit, sym->GetBodyStyle(), pos, &Schematic() );
+                    newSym->SetParent( curScreen );
+                    newSym->SetUnit( targetUnit );
+                    newSym->SetUnitSelection( &curSheet, targetUnit );
+                    newSym->SetUnitSelection( targetUnit );
+
+                    if( const SCH_FIELD* vf = sym->GetField( FIELD_T::VALUE ) )
+                        newSym->SetValueFieldText( vf->GetText(), &curSheet );
+                    if( const SCH_FIELD* ff = sym->GetField( FIELD_T::FOOTPRINT ) )
+                        newSym->SetFootprintFieldText( ff->GetText() );
+
+                    for( const SCH_FIELD& fld : sym->GetFields() )
+                    {
+                        if( fld.GetId() == FIELD_T::USER && !fld.GetName().IsEmpty() && !fld.GetText().IsEmpty() )
+                            UpsertSymbolHiddenUserField( newSym, fld.GetName(), fld.GetText() );
+                    }
+
+                    const wxString baseRefWx        = sym->GetRef( &symSheet, false );
+                    bool           shouldReannotate = true;
+                    if( !baseRefWx.IsEmpty() && !baseRefWx.EndsWith( '?' ) )
+                    {
+                        newSym->SetRef( &curSheet, baseRefWx );
+                        if( SCH_FIELD* rf = newSym->GetField( FIELD_T::REFERENCE ) )
+                            rf->SetText( baseRefWx );
+                        shouldReannotate = false;
+                    }
+                    newSym->UpdatePins();
+                    newSym->AutoplaceFields( nullptr, AUTOPLACE_AUTO );
+
+                    Raise();
+                    m_toolManager->PostAction(
+                            SCH_ACTIONS::placeSymbol,
+                            SCH_ACTIONS::PLACE_SYMBOL_PARAMS{ newSym, shouldReannotate, false } );
+                    if( GetCanvas() )
+                        GetCanvas()->SetFocus();
+
+                    reply["ok"]   = true;
+                    reply["unit"] = targetUnit;
+                    reply["ref"]  = wxToUtf8Local( baseRefWx );
+                }
+            }
+            payload = reply.dump();
+            break;
+        }
+
+        const bool isUnitPropPatch =
+                ( payload.rfind( "LIXTEEN_SET_INSPECTOR_PROP:", 0 ) == 0
+                  && payload.find( "\"unit\"" ) != std::string::npos );
         lixteenHandleRunCheckMail( payload );
+        if( isUnitPropPatch && GetScreen() )
+        {
+            const SCH_SHEET_PATH& curSheet = GetCurrentSheet();
+            if( SCH_SELECTION_TOOL* selTool =
+                        m_toolManager ? m_toolManager->GetTool<SCH_SELECTION_TOOL>() : nullptr )
+            {
+                for( EDA_ITEM* it : selTool->GetSelection() )
+                {
+                    if( it && it->Type() == SCH_SYMBOL_T )
+                    {
+                        auto* s = static_cast<SCH_SYMBOL*>( it );
+                        s->SetUnitSelection( &curSheet, s->GetUnit() );
+                        s->UpdatePins();
+                        if( GetCanvas() && GetCanvas()->GetView() )
+                            GetCanvas()->GetView()->Update( s, KIGFX::ALL );
+                    }
+                }
+            }
+            RecalculateConnections( nullptr, GLOBAL_CLEANUP );
+            TestDanglingEnds();
+            if( GetCanvas() )
+                GetCanvas()->Refresh();
+        }
         break;
+    }
 
     case MAIL_LIXTEEN_FOCUS_ITEM:
     {

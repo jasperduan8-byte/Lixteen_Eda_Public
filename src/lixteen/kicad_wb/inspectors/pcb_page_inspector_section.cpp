@@ -201,10 +201,32 @@ struct PcbPageInspectorSection::Impl
         }
         if (oriSeg) oriSeg->SetSelectedIndex(portrait ? 1 : 0);
 
-        auto setTextSafe = [](wxTextCtrl* aCtrl, const std::string& aVal) {
-            if (!aCtrl || wxWindow::FindFocus() == aCtrl) return;
-            const wxString wv = wxString::FromUTF8(aVal);
-            if (aCtrl->GetValue() != wv) aCtrl->ChangeValue(wv);
+        auto setTextSafe = [](RoundedInputBox& aBox, const std::string& aVal) {
+            if (!aBox.ctrl || wxWindow::FindFocus() == aBox.ctrl) return;
+            SetRoundedInputTextProgrammatic(aBox, wxString::FromUTF8(aVal));
+        };
+
+        auto syncTbField = [&](RoundedInputBox& aBox, const char* aValKey,
+                               const char* aAutoKey, const char* aFallbackHint) {
+            if (!aBox.ctrl || wxWindow::FindFocus() == aBox.ctrl) return;
+            const std::string effVal = pg.value(aValKey, std::string());
+            const bool        isAuto = pg.value(aAutoKey, false);
+            if (isAuto)
+            {
+                SetRoundedInputTextProgrammatic(aBox, wxEmptyString);
+                const wxString hintStr = effVal.empty()
+                                             ? wxString::FromUTF8(aFallbackHint)
+                                             : wxString::FromUTF8("自动: " + effVal);
+                if (aBox.ctrl->GetHint() != hintStr)
+                    aBox.ctrl->SetHint(hintStr);
+            }
+            else
+            {
+                SetRoundedInputTextProgrammatic(aBox, wxString::FromUTF8(effVal));
+                const wxString hintStr = wxString::FromUTF8(aFallbackHint);
+                if (aBox.ctrl->GetHint() != hintStr)
+                    aBox.ctrl->SetHint(hintStr);
+            }
         };
 
         char wBuf[32]{}, hBuf[32]{}, rBuf[128]{};
@@ -214,8 +236,8 @@ struct PcbPageInspectorSection::Impl
             std::snprintf(rBuf, sizeof(rBuf), "板卡范围: %.0f × %.0f mm · 图幅: %.0f × %.0f mm", cwMm, chMm, wMm, hMm);
         else
             std::snprintf(rBuf, sizeof(rBuf), "当前图幅: %.0f × %.0f mm（尚未绘制板框）", wMm, hMm);
-        setTextSafe(wInput.ctrl, wBuf);
-        setTextSafe(hInput.ctrl, hBuf);
+        setTextSafe(wInput, wBuf);
+        setTextSafe(hInput, hBuf);
         if (rangeLbl)
         {
             const wxString wrapped = WrapTextCjkPx(rangeLbl, rangeLbl->GetFont(), wxString::FromUTF8(rBuf), wrapAvailW);
@@ -296,14 +318,14 @@ struct PcbPageInspectorSection::Impl
             tbDateModeSeg->SetSelectedIndex(dmIdx);
         }
 
-        setTextSafe(titleInput.ctrl, pg.value("title", std::string()));
-        setTextSafe(projectInput.ctrl, pg.value("project_name", std::string()));
-        setTextSafe(companyInput.ctrl, pg.value("company", std::string()));
-        setTextSafe(revInput.ctrl, pg.value("rev", std::string()));
-        setTextSafe(authorInput.ctrl, pg.value("author", std::string()));
-        setTextSafe(reviewerInput.ctrl, pg.value("reviewer", std::string()));
-        setTextSafe(notesInput.ctrl, pg.value("notes", std::string()));
-        setTextSafe(dateInput.ctrl, pg.value("date", std::string()));
+        syncTbField(titleInput, "title", "title_auto", "留空自动取当前 PCB 文件名");
+        syncTbField(projectInput, "project_name", "project_name_auto", "留空自动取当前工程名");
+        syncTbField(companyInput, "company", "company_auto", "公司/单位（自动记住）");
+        syncTbField(revInput, "rev", "rev_auto", "V1.0");
+        syncTbField(authorInput, "author", "author_auto", "自动");
+        syncTbField(reviewerInput, "reviewer", "reviewer_auto", "选填");
+        syncTbField(notesInput, "notes", "notes_auto", "选填");
+        syncTbField(dateInput, "date", "date_auto", "自动日期");
 
         syncing = false;
         if (layoutChanged && expanded && onHeightChanged)
@@ -426,6 +448,7 @@ PcbPageInspectorSection::PcbPageInspectorSection(wxWindow*               aParent
     m_impl->isoSeg->SetSegmentMetricsDip(28, 24);
     m_impl->isoSeg->SetFlexibleWidth(true, 96);
     m_impl->isoSeg->SetOnChanged([this](int aIdx) {
+        if (m_impl->syncing) return;
         static constexpr const char* kCodes[] = {"A4", "A3", "A2", "A1", "A0"};
         if (aIdx >= 0 && aIdx < 5)
             m_impl->commitPagePatch({{"size_code", kCodes[aIdx]}, {"portrait", m_impl->portrait}});
@@ -442,6 +465,7 @@ PcbPageInspectorSection::PcbPageInspectorSection(wxWindow*               aParent
     m_impl->oriSeg->SetSegmentMetricsDip(36, 24);
     m_impl->oriSeg->SetFlexibleWidth(true, 80);
     m_impl->oriSeg->SetOnChanged([this](int aIdx) {
+        if (m_impl->syncing) return;
         const bool wantPortrait = (aIdx == 1);
         if (wantPortrait != m_impl->portrait)
             m_impl->commitPagePatch({{"portrait", wantPortrait}});
@@ -544,6 +568,7 @@ PcbPageInspectorSection::PcbPageInspectorSection(wxWindow*               aParent
     m_impl->tbStyleSeg->SetSegmentMetricsDip(32, 22);
     m_impl->tbStyleSeg->SetFlexibleWidth(true, 96);
     m_impl->tbStyleSeg->SetOnChanged([this](int aIdx) {
+        if (m_impl->syncing) return;
         static constexpr const char* kStyles[] = {"slim3", "classic3", "ultra2"};
         if (aIdx >= 0 && aIdx < 3)
             m_impl->commitPagePatch({{"tb_style", kStyles[aIdx]}});
@@ -559,6 +584,7 @@ PcbPageInspectorSection::PcbPageInspectorSection(wxWindow*               aParent
     m_impl->tbLangSeg->SetSegmentMetricsDip(28, 22);
     m_impl->tbLangSeg->SetFlexibleWidth(true, 64);
     m_impl->tbLangSeg->SetOnChanged([this](int aIdx) {
+        if (m_impl->syncing) return;
         m_impl->commitPagePatch({{"tb_lang", aIdx == 1 ? "en" : "zh"}});
     });
     langZoneRow->Add(m_impl->tbLangSeg, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
@@ -629,7 +655,11 @@ PcbPageInspectorSection::PcbPageInspectorSection(wxWindow*               aParent
     dateRow->Add(m_impl->makeFormLabel(m_impl->tbCard, "日期", 48), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
     m_impl->dateInput = MakeRoundedInput(m_impl->tbCard, aDark, "自动日期", [this]() {
         if (m_impl->syncing || !m_impl->dateInput.ctrl) return;
-        m_impl->commitPagePatch({{"date_mode", "fixed"}, {"date", SafeUtf8(m_impl->dateInput.ctrl->GetValue())}});
+        const std::string val = TrimAsciiCopy(SafeUtf8(m_impl->dateInput.ctrl->GetValue()));
+        if (val.empty())
+            m_impl->commitPagePatch({{"date_mode", "auto_date"}, {"date", ""}});
+        else
+            m_impl->commitPagePatch({{"date_mode", "fixed"}, {"date", val}});
     }, 60);
     m_impl->allInputs.push_back(m_impl->dateInput);
     dateRow->Add(m_impl->dateInput.shell, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
@@ -656,6 +686,7 @@ PcbPageInspectorSection::PcbPageInspectorSection(wxWindow*               aParent
     m_impl->tbDateModeSeg->SetSegmentMetricsDip(28, 22);
     m_impl->tbDateModeSeg->SetFlexibleWidth(true, 88);
     m_impl->tbDateModeSeg->SetOnChanged([this](int aIdx) {
+        if (m_impl->syncing) return;
         if (aIdx == 0)
             m_impl->commitPagePatch({{"date_mode", "auto_date"}});
         else if (aIdx == 1)

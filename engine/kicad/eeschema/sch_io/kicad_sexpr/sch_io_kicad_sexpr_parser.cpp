@@ -68,9 +68,29 @@
 #include <trigo.h>
 #include <progress_reporter.h>
 #include <sim/sim_model.h>
+#include <lixteen/sch/sch_titleblock_engine.h>
 
 
 using namespace TSCHEMATIC_T;
+
+namespace
+{
+void HealSchematicTextSizeInMemory( EDA_TEXT* aText )
+{
+    if( !aText )
+        return;
+
+    const VECTOR2I sz = aText->GetTextSize();
+    const VECTOR2I healed( lixteen::sch::HealCorruptedSchematicTextSizeIu( sz.x ),
+                           lixteen::sch::HealCorruptedSchematicTextSizeIu( sz.y ) );
+    if( healed != sz )
+    {
+        aText->SetTextSize( healed, false );
+        if( aText->GetTextThickness() > std::max( healed.x, healed.y ) )
+            aText->SetTextThickness( 0 );
+    }
+}
+}
 
 
 SCH_IO_KICAD_SEXPR_PARSER::SCH_IO_KICAD_SEXPR_PARSER( LINE_READER* aLineReader,
@@ -1159,6 +1179,8 @@ SCH_FIELD* SCH_IO_KICAD_SEXPR_PARSER::parseProperty( std::unique_ptr<LIB_SYMBOL>
             Expecting( "id, at, hide, show_name, do_not_autoplace, or effects" );
         }
     }
+
+    HealSchematicTextSizeInMemory( static_cast<EDA_TEXT*>( field.get() ) );
 
     SCH_FIELD* existingField;
 
@@ -2435,6 +2457,8 @@ SCH_FIELD* SCH_IO_KICAD_SEXPR_PARSER::parseSchField( SCH_ITEM* aParent )
         }
     }
 
+    HealSchematicTextSizeInMemory( static_cast<EDA_TEXT*>( field.get() ) );
+
     return field.release();
 }
 
@@ -2520,6 +2544,8 @@ SCH_SHEET_PIN* SCH_IO_KICAD_SEXPR_PARSER::parseSchSheetPin( SCH_SHEET* aSheet )
             Expecting( "at, uuid or effects" );
         }
     }
+
+    HealSchematicTextSizeInMemory( static_cast<EDA_TEXT*>( sheetPin.get() ) );
 
     return sheetPin.release();
 }
@@ -4793,8 +4819,13 @@ SCH_TEXT* SCH_IO_KICAD_SEXPR_PARSER::parseSchText()
 
     SCH_LABEL_BASE* label = dynamic_cast<SCH_LABEL_BASE*>( text.get() );
 
-    if( label && label->GetFields().empty() )
-        label->SetFieldsAutoplaced( AUTOPLACE_AUTO );
+    if( label )
+    {
+        HealSchematicTextSizeInMemory( static_cast<EDA_TEXT*>( label ) );
+
+        if( label->GetFields().empty() )
+            label->SetFieldsAutoplaced( AUTOPLACE_AUTO );
+    }
 
     return text.release();
 }

@@ -1,8 +1,248 @@
 #include "kicad_wb/lixteen_workbench_host_internal.h"
 #include "kicad_wb/lixteen_drc_config_dialog.h"
 #include "kicad_wb/lixteen_check_launcher_dialog.h"
+#include "lixteen/pcb/rigid_flex_model.h"
+
+#include <api/board/board.pb.h>
+#include <board.h>
+#include <board_design_settings.h>
+#include <geometry/shape_poly_set.h>
+#include <google/protobuf/any.pb.h>
+#include <pcb_base_frame.h>
+#include <zone.h>
+
+#include <cmath>
+#include <cstdio>
 
 using namespace lixteen::wb::host_detail;
+
+namespace
+{
+
+std::filesystem::path ResolveActiveProjectFilePath(KICAD_MANAGER_FRAME* aManagerFrame)
+{
+    if (!aManagerFrame || !aManagerFrame->IsProjectActive())
+        return {};
+    return std::filesystem::path(aManagerFrame->GetProjectFileName().wc_str());
+}
+
+void EnsurePersistedProjectDrcProfileLoaded(KICAD_MANAGER_FRAME*        aManagerFrame,
+                                            lixteen::pcb::DrcRunProfile& aInOutProfile,
+                                            bool                        aForceReload = false)
+{
+    static std::filesystem::path s_loadedProject;
+    const std::filesystem::path  projFile = ResolveActiveProjectFilePath(aManagerFrame);
+    if (projFile.empty())
+        return;
+
+    if (!aForceReload && projFile == s_loadedProject)
+        return;
+
+    lixteen::pcb::DrcRunProfile persisted = lixteen::pcb::MakeStandardDrcProfile();
+    if (lixteen::wb::LixteenDrcConfigDialog::LoadPersistedProfile(persisted, projFile))
+    {
+        aInOutProfile = persisted;
+    }
+    s_loadedProject = projFile;
+}
+
+void MarkProjectDrcProfileSynced(KICAD_MANAGER_FRAME* aManagerFrame)
+{
+    EnsurePersistedProjectDrcProfileLoaded(aManagerFrame,
+                                           *[]() -> lixteen::pcb::DrcRunProfile* {
+                                               static lixteen::pcb::DrcRunProfile s_dummy;
+                                               return &s_dummy;
+                                           }(),
+                                           false);
+}
+
+void AppendRigidFlexDrcEntries(KICAD_MANAGER_FRAME*                             aManagerFrame,
+                               KIWAY_PLAYER*                                    aPcbPlayer,
+                               std::vector<lixteen::workbench::DiagnosticEntry>& aInOutEntries)
+{
+    if (!aManagerFrame || !aManagerFrame->IsProjectActive())
+        return;
+
+    PCB_BASE_FRAME* pcbFrame = dynamic_cast<PCB_BASE_FRAME*>(aPcbPlayer);
+    BOARD*          liveBrd  = pcbFrame ? pcbFrame->GetBoard() : nullptr;
+
+    std::filesystem::path boardPath;
+    if (liveBrd && !liveBrd->GetFileName().IsEmpty())
+    {
+        boardPath = std::filesystem::path(liveBrd->GetFileName().ToStdWstring());
+    }
+    else
+    {
+        boardPath = ResolveActiveProjectFilePath(aManagerFrame);
+        if (!boardPath.empty())
+            boardPath.replace_extension(".kicad_pcb");
+    }
+    if (boardPath.empty())
+        return;
+
+    lixteen::pcb::RigidFlexConfig rfCfg;
+    if (!lixteen::pcb::LoadRigidFlexConfig(boardPath, rfCfg))
+        return;
+    if (!rfCfg.enabled || rfCfg.board_mode == lixteen::pcb::FlexBoardMode::RigidOnly)
+        return;
+    if (rfCfg.regions.empty() && rfCfg.bend_lines.empty() &&
+        rfCfg.board_mode != lixteen::pcb::FlexBoardMode::PureFpc)
+        return;
+
+    lixteen::agent::PcbMutationCommand qCmd;
+    qCmd.action = "query_board_geometry";
+    std::string geoPayload = "M5_PCB_CMD:" + lixteen::agent::SerializePcbMutationCommandJson(qCmd);
+    aManagerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK,
+                                       geoPayload, aManagerFrame);
+
+    lixteen::agent::EditorMutationReply geo;
+    if (!lixteen::agent::ParseEditorMutationReplyJson(geoPayload, geo) || !geo.ok)
+        return;
+
+    double minXmm = 0.0;
+    double minYmm = 0.0;
+    double maxXmm = 100.0;
+    double maxYmm = 80.0;
+    if (geo.pcb_outline.has_outline && geo.pcb_outline.width_mm > 0.5 && geo.pcb_outline.height_mm > 0.5)
+    {
+        minXmm = geo.pcb_outline.x_mm;
+        minYmm = geo.pcb_outline.y_mm;
+        maxXmm = geo.pcb_outline.x_mm + geo.pcb_outline.width_mm;
+        maxYmm = geo.pcb_outline.y_mm + geo.pcb_outline.height_mm;
+    }
+    else
+    {
+        double bx0 = 1e9, by0 = 1e9, bx1 = -1e9, by1 = -1e9;
+        auto   expand = [&](double x, double y) {
+            bx0 = std::min(bx0, x);
+            by0 = std::min(by0, y);
+            bx1 = std::max(bx1, x);
+            by1 = std::max(by1, y);
+        };
+        for (const auto& fp : geo.pcb_footprints) expand(fp.x_mm, fp.y_mm);
+        for (const auto& tr : geo.pcb_tracks) { expand(tr.x1_mm, tr.y1_mm); expand(tr.x2_mm, tr.y2_mm); }
+        for (const auto& zn : geo.pcb_zones) { expand(zn.min_x_mm, zn.min_y_mm); expand(zn.max_x_mm, zn.max_y_mm); }
+        if (bx0 < bx1 && by0 < by1)
+        {
+            minXmm = bx0 - 2.0;
+            minYmm = by0 - 2.0;
+            maxXmm = bx1 + 2.0;
+            maxYmm = by1 + 2.0;
+        }
+    }
+
+    std::vector<lixteen::pcb::FlexBoardObstacleMm> obstacles;
+    obstacles.reserve(geo.pcb_footprints.size() + geo.pcb_vias.size());
+
+    for (const auto& fp : geo.pcb_footprints)
+    {
+        lixteen::pcb::FlexBoardObstacleMm obs;
+        obs.label     = fp.ref.empty() ? std::string("Footprint") : fp.ref;
+        obs.item_uuid = fp.uuid;
+
+        if (fp.local_crtyd_max_x_mm > fp.local_crtyd_min_x_mm &&
+            fp.local_crtyd_max_y_mm > fp.local_crtyd_min_y_mm)
+        {
+            const double rad      = fp.angle_deg * 3.14159265358979323846 / 180.0;
+            const double ca       = std::cos(rad);
+            const double sa       = std::sin(rad);
+            const double cs[4][2] = {
+                {fp.local_crtyd_min_x_mm, fp.local_crtyd_min_y_mm},
+                {fp.local_crtyd_max_x_mm, fp.local_crtyd_min_y_mm},
+                {fp.local_crtyd_max_x_mm, fp.local_crtyd_max_y_mm},
+                {fp.local_crtyd_min_x_mm, fp.local_crtyd_max_y_mm},
+            };
+            obs.x0_mm = 1e9;
+            obs.y0_mm = 1e9;
+            obs.x1_mm = -1e9;
+            obs.y1_mm = -1e9;
+            for (const auto& c : cs)
+            {
+                const double wx = fp.x_mm + c[0] * ca - c[1] * sa;
+                const double wy = fp.y_mm + c[0] * sa + c[1] * ca;
+                obs.x0_mm = std::min(obs.x0_mm, wx);
+                obs.y0_mm = std::min(obs.y0_mm, wy);
+                obs.x1_mm = std::max(obs.x1_mm, wx);
+                obs.y1_mm = std::max(obs.y1_mm, wy);
+            }
+        }
+        else if (!fp.pads.empty())
+        {
+            obs.x0_mm = 1e9;
+            obs.y0_mm = 1e9;
+            obs.x1_mm = -1e9;
+            obs.y1_mm = -1e9;
+            for (const auto& pd : fp.pads)
+            {
+                const double hx = 0.5 * std::max(0.10, pd.size_x_mm);
+                const double hy = 0.5 * std::max(0.10, pd.size_y_mm);
+                obs.x0_mm = std::min(obs.x0_mm, pd.world_x_mm - hx);
+                obs.y0_mm = std::min(obs.y0_mm, pd.world_y_mm - hy);
+                obs.x1_mm = std::max(obs.x1_mm, pd.world_x_mm + hx);
+                obs.y1_mm = std::max(obs.y1_mm, pd.world_y_mm + hy);
+            }
+        }
+        else
+        {
+            continue;
+        }
+
+        obstacles.push_back(std::move(obs));
+    }
+
+    for (const auto& v : geo.pcb_vias)
+    {
+        const double                      rMm = std::max(0.06, 0.5 * v.diameter_mm);
+        lixteen::pcb::FlexBoardObstacleMm obs;
+        obs.label = v.net_name.empty() ? std::string("Via") : ("Via(" + v.net_name + ")");
+        obs.x0_mm = v.x_mm - rMm;
+        obs.y0_mm = v.y_mm - rMm;
+        obs.x1_mm = v.x_mm + rMm;
+        obs.y1_mm = v.y_mm + rMm;
+        obstacles.push_back(std::move(obs));
+    }
+
+    const auto issues = lixteen::pcb::EvaluateRigidFlexDrc(
+        rfCfg, 1.0, minXmm, minYmm, maxXmm, maxYmm, obstacles, /* aMaxObstacleIssues */ 500);
+
+    for (const auto& iss : issues)
+    {
+        if (iss.severity != lixteen::pcb::FlexDrcSeverity::Error &&
+            iss.severity != lixteen::pcb::FlexDrcSeverity::Warning)
+        {
+            continue;
+        }
+
+        lixteen::workbench::DiagnosticEntry entry;
+        entry.source   = lixteen::workbench::DiagnosticSource::Drc;
+        entry.severity = (iss.severity == lixteen::pcb::FlexDrcSeverity::Error)
+                             ? lixteen::workbench::DiagnosticSeverity::Error
+                             : lixteen::workbench::DiagnosticSeverity::Warning;
+        entry.code     = lixteen::pcb::FormatRigidFlexMainDrcCode(iss.code);
+        entry.title    = lixteen::pcb::FormatRigidFlexMainDrcTitleZh(iss.code);
+        entry.detail   = iss.message_zh;
+        entry.target.document  = lixteen::workbench::DocumentKind::Pcb;
+        entry.target.item_uuid = iss.item_uuid;
+
+        if (iss.has_location)
+        {
+            char locBuf[96]{};
+            std::snprintf(locBuf, sizeof(locBuf), "(%.2f, %.2f) mm",
+                          iss.focus_x_mm, iss.focus_y_mm);
+            entry.location        = locBuf;
+            entry.target.pos_x_iu = static_cast<std::int64_t>(std::llround(iss.focus_x_mm * 1e6));
+            entry.target.pos_y_iu = static_cast<std::int64_t>(std::llround(iss.focus_y_mm * 1e6));
+        }
+        else
+        {
+            entry.location = "刚挠结合折弯区 (Rigid-Flex)";
+        }
+
+        aInOutEntries.push_back(std::move(entry));
+    }
+}
+
+} // namespace
 
 void LIXTEEN_WORKBENCH_HOST::RunLiveChecks(bool aRunErc, bool aRunDrc, bool aShowInspectorPane)
 {
@@ -40,10 +280,12 @@ void LIXTEEN_WORKBENCH_HOST::RunLiveChecks(bool aRunErc, bool aRunDrc, bool aSho
 
     if (aRunDrc && openOrEnsurePlayer(FRAME_PCB_EDITOR, false))
     {
+        EnsurePersistedProjectDrcProfileLoaded(m_managerFrame, m_pcbDrcProfile);
         std::string payload = "LIXTEEN_RUN_PCB_DRC:" + lixteen::pcb::SerializeDrcRunProfileJson(m_pcbDrcProfile);
         m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK,
                                              payload, m_managerFrame);
         auto drcEntries = lixteen::workbench::DeserializeEntriesPayload(payload);
+        AppendRigidFlexDrcEntries(m_managerFrame, LoadedPlayer(FRAME_PCB_EDITOR), drcEntries);
         m_messagesBoard.ReplaceSource(lixteen::workbench::DiagnosticSource::Drc,
                                       std::move(drcEntries));
     }
@@ -109,7 +351,9 @@ void LIXTEEN_WORKBENCH_HOST::OpenPcbDrcConfigDialog()
         return;
     }
 
-    lixteen::wb::LixteenDrcConfigDialog dlg(m_managerFrame, m_pcbDrcProfile, IsDarkWorkbenchTheme());
+    EnsurePersistedProjectDrcProfileLoaded(m_managerFrame, m_pcbDrcProfile);
+    const std::filesystem::path projFile = ResolveActiveProjectFilePath(m_managerFrame);
+    lixteen::wb::LixteenDrcConfigDialog dlg(m_managerFrame, m_pcbDrcProfile, IsDarkWorkbenchTheme(), projFile);
     if (dlg.ShowModal() != wxID_OK)
     {
         return;
@@ -119,6 +363,7 @@ void LIXTEEN_WORKBENCH_HOST::OpenPcbDrcConfigDialog()
     if (action == lixteen::wb::LixteenDrcConfigDialog::ResultAction::RunDrc)
     {
         m_pcbDrcProfile = dlg.GetProfile();
+        MarkProjectDrcProfileSynced(m_managerFrame);
         RunPcbDrcWithProfile(m_pcbDrcProfile, true);
     }
     else if (action == lixteen::wb::LixteenDrcConfigDialog::ResultAction::OpenBoardRules)
@@ -134,6 +379,7 @@ void LIXTEEN_WORKBENCH_HOST::OpenPcbDrcConfigDialog()
 void LIXTEEN_WORKBENCH_HOST::RunPcbDrcWithProfile(const lixteen::pcb::DrcRunProfile& aProfile,
                                                   bool                               aShowInspectorPane)
 {
+    MarkProjectDrcProfileSynced(m_managerFrame);
     m_pcbDrcProfile = aProfile;
     RunLiveChecks(false, true, aShowInspectorPane);
 }
@@ -148,6 +394,7 @@ void LIXTEEN_WORKBENCH_HOST::SyncExistingPcbDrcToSidebar(bool aShowInspectorPane
     m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK,
                                          payload, m_managerFrame);
     auto drcEntries = lixteen::workbench::DeserializeEntriesPayload(payload);
+    AppendRigidFlexDrcEntries(m_managerFrame, LoadedPlayer(FRAME_PCB_EDITOR), drcEntries);
     m_messagesBoard.ReplaceSource(lixteen::workbench::DiagnosticSource::Drc,
                                   std::move(drcEntries));
     if (m_checkInspectorPane)
@@ -364,6 +611,119 @@ bool LIXTEEN_WORKBENCH_HOST::BuildLiveSimBoardSnapshot(lixteen::sim::SimBoardSna
             }
         }
     }
+    PCB_BASE_FRAME* livePcbFrame = dynamic_cast<PCB_BASE_FRAME*>(LoadedPlayer(FRAME_PCB_EDITOR));
+    BOARD*          liveBoard    = livePcbFrame ? livePcbFrame->GetBoard() : nullptr;
+
+    if (aOut.stackup.copper_layers.empty() && livePcbFrame)
+    {
+        // Read real copper & dielectric layer thicknesses, Er, and tanD directly from
+        // board->GetDesignSettings().GetStackupDescriptor() via virtual SERIALIZABLE::Serialize()
+        // when `.lixteen_stackup` / `.lixteen_impedance.json` sidecar preset is absent!
+        google::protobuf::Any stackupAny;
+        const SERIALIZABLE&   stackupSer = livePcbFrame->GetDesignSettings().GetStackupDescriptor();
+        stackupSer.Serialize(stackupAny);
+
+        kiapi::board::BoardStackup pbStackup;
+        if (stackupAny.UnpackTo(&pbStackup) && pbStackup.layers_size() > 0)
+        {
+            lixteen::pcb::StackupSnapshot extracted;
+            double                        topMaskMm = 0.0;
+            double                        topMaskEr = 0.0;
+
+            for (int li = 0; li < pbStackup.layers_size(); ++li)
+            {
+                const auto& lyr = pbStackup.layers(li);
+                if (!lyr.enabled() && lyr.type() != kiapi::board::BoardStackupLayerType::BSLT_DIELECTRIC)
+                    continue;
+
+                if (lyr.type() == kiapi::board::BoardStackupLayerType::BSLT_COPPER)
+                {
+                    lixteen::pcb::StackupCopperLayer cu;
+                    cu.copper_index = static_cast<int>(extracted.copper_layers.size());
+                    const double thMm = static_cast<double>(lyr.thickness().value_nm()) * 1e-6;
+                    cu.thickness_mm   = (thMm > 0.004 && thMm < 0.5) ? thMm : 0.035;
+                    extracted.copper_layers.push_back(std::move(cu));
+                }
+                else if (lyr.type() == kiapi::board::BoardStackupLayerType::BSLT_DIELECTRIC && lyr.has_dielectric())
+                {
+                    const auto& diel = lyr.dielectric();
+                    double      sumThickMm   = 0.0;
+                    double      weightedEr   = 0.0;
+                    double      weightedTanD = 0.0;
+                    std::string matName;
+
+                    for (int si = 0; si < diel.layer_size(); ++si)
+                    {
+                        const auto&  sub  = diel.layer(si);
+                        const double subT = std::max(0.0, static_cast<double>(sub.thickness().value_nm()) * 1e-6);
+                        const double subE = (sub.epsilon_r() > 1.0 && sub.epsilon_r() < 25.0) ? sub.epsilon_r() : 4.5;
+                        const double subD = (sub.loss_tangent() > 0.0 && sub.loss_tangent() < 0.2) ? sub.loss_tangent() : 0.02;
+                        sumThickMm   += subT;
+                        weightedEr   += subT * subE;
+                        weightedTanD += subT * subD;
+                        if (matName.empty() && !sub.material_name().empty())
+                            matName = sub.material_name();
+                    }
+                    if (sumThickMm <= 1e-4)
+                    {
+                        const double topLevelT = static_cast<double>(lyr.thickness().value_nm()) * 1e-6;
+                        if (topLevelT > 1e-4)
+                        {
+                            sumThickMm   = topLevelT;
+                            weightedEr   = topLevelT * 4.5;
+                            weightedTanD = topLevelT * 0.02;
+                        }
+                    }
+
+                    if (sumThickMm > 1e-4)
+                    {
+                        lixteen::pcb::StackupDielectricLayer ds;
+                        ds.thickness_mm = sumThickMm;
+                        ds.epsilon_r    = weightedEr / sumThickMm;
+                        ds.loss_tangent = weightedTanD / sumThickMm;
+                        ds.material     = matName.empty() ? "FR4" : matName;
+                        ds.type_name    = (diel.type() == kiapi::board::BoardStackupDielectricType::BSDT_CORE)
+                                              ? "core"
+                                              : "prepreg";
+                        extracted.dielectrics.push_back(std::move(ds));
+                    }
+                }
+                else if (lyr.type() == kiapi::board::BoardStackupLayerType::BSLT_SOLDERMASK && lyr.has_soldermask())
+                {
+                    if (topMaskMm <= 0.0)
+                    {
+                        const double smT = static_cast<double>(lyr.soldermask().thickness().value_nm()) * 1e-6;
+                        if (smT > 0.002 && smT < 0.2)
+                            topMaskMm = smT;
+                        if (lyr.soldermask().epsilon_r() > 1.0 && lyr.soldermask().epsilon_r() < 15.0)
+                            topMaskEr = lyr.soldermask().epsilon_r();
+                    }
+                }
+            }
+
+            if (extracted.copper_layers.size() >= 2 &&
+                extracted.dielectrics.size() + 1 >= extracted.copper_layers.size())
+            {
+                extracted.copper_layer_count = static_cast<int>(extracted.copper_layers.size());
+                if (extracted.dielectrics.size() > extracted.copper_layers.size() - 1)
+                    extracted.dielectrics.resize(extracted.copper_layers.size() - 1);
+                for (std::size_t ci = 0; ci < extracted.copper_layers.size(); ++ci)
+                {
+                    extracted.copper_layers[ci].layer_name =
+                        lixteen::pcb::CopperLayerDisplayName(extracted, static_cast<int>(ci));
+                }
+                if (topMaskMm > 0.0)
+                {
+                    extracted.top_soldermask_mm    = topMaskMm;
+                    extracted.bottom_soldermask_mm = topMaskMm;
+                }
+                if (topMaskEr > 1.0)
+                    extracted.soldermask_er = topMaskEr;
+                aOut.stackup = std::move(extracted);
+            }
+        }
+    }
+
     if (aOut.stackup.copper_layers.empty())
     {
         aOut.stackup.NormalizeDefaultIfEmpty(cuLayers);
@@ -531,22 +891,134 @@ bool LIXTEEN_WORKBENCH_HOST::BuildLiveSimBoardSnapshot(lixteen::sim::SimBoardSna
         }
     }
 
-    for (const auto& zn : geo.pcb_zones)
+    // Extract real copper zone polygons (`outline_pts` + `holes`) directly from live `ZONE::GetFilledPolysList()`
+    // (falling back to `ZONE::Outline()` when unfilled) so split reference planes in SI and narrow necks / cutouts
+    // in PI / Thermal / RF are solved as true geometry rather than solid rectangular AABBs!
+    bool extractedLiveZonePolys = false;
+    if (liveBoard)
     {
-        if (zn.layers.empty()) continue;
-        for (const auto& ln : zn.layers)
+        using ZoneGeoElem = std::decay_t<decltype(geo.pcb_zones.front())>;
+        std::unordered_map<std::string, const ZoneGeoElem*> geoZoneByUuid;
+        for (const auto& zn : geo.pcb_zones)
         {
-            lixteen::sim::SimZonePolygon sz;
-            sz.uuid         = zn.uuid;
-            sz.net_name     = zn.net_name;
-            sz.layer_name   = ln;
-            sz.cu_layer_idx = resolveLayerIdx(ln);
-            sz.is_filled    = zn.is_filled;
-            sz.min_x_mm     = zn.min_x_mm;
-            sz.min_y_mm     = zn.min_y_mm;
-            sz.max_x_mm     = zn.max_x_mm;
-            sz.max_y_mm     = zn.max_y_mm;
-            aOut.zones.push_back(std::move(sz));
+            if (!zn.uuid.empty())
+                geoZoneByUuid[zn.uuid] = &zn;
+        }
+
+        const int  activeCuCount = std::max(2, static_cast<int>(aOut.stackup.copper_layers.size()));
+        const LSET allCuMask     = LSET::AllCuMask(activeCuCount);
+        const auto cuStackOrder  = allCuMask.CuStack();
+
+        auto cuLayerIndexFromId = [&](PCB_LAYER_ID aLid) -> std::pair<int, std::string>
+        {
+            for (std::size_t idx = 0; idx < cuStackOrder.size(); ++idx)
+            {
+                if (cuStackOrder[idx] == aLid)
+                {
+                    const int ci = static_cast<int>(idx);
+                    return {ci, lixteen::pcb::CopperLayerDisplayName(aOut.stackup, ci)};
+                }
+            }
+            const wxString rawName = LSET::Name(aLid);
+            const std::string utf8 = lixteen::wb::SafeUtf8(rawName);
+            return {resolveLayerIdx(utf8), utf8.empty() ? std::string("F.Cu") : utf8};
+        };
+
+        for (const ZONE* zone : liveBoard->Zones())
+        {
+            if (!zone || zone->GetIsRuleArea() || zone->IsTeardropArea())
+                continue;
+
+            const std::string zUuid = lixteen::wb::SafeUtf8(zone->m_Uuid.AsString());
+            const auto        itMeta = geoZoneByUuid.find(zUuid);
+            const std::string zNet   = (itMeta != geoZoneByUuid.end()) ? itMeta->second->net_name : std::string();
+            const bool        metaFilled = (itMeta != geoZoneByUuid.end()) ? itMeta->second->is_filled : true;
+
+            const LSET zCuSet = zone->GetLayerSet() & allCuMask;
+            for (PCB_LAYER_ID lid : zCuSet.CuStack())
+            {
+                std::shared_ptr<SHAPE_POLY_SET> filledPolys =
+                    zone->HasFilledPolysForLayer(lid) ? zone->GetFilledPolysList(lid) : nullptr;
+                const bool            usingFilled = (filledPolys && filledPolys->OutlineCount() > 0);
+                const SHAPE_POLY_SET* polySrc     = usingFilled ? filledPolys.get() : zone->Outline();
+                if (!polySrc || polySrc->OutlineCount() <= 0)
+                    continue;
+
+                const auto [cuIdx, layerDispName] = cuLayerIndexFromId(lid);
+
+                for (int ci = 0; ci < polySrc->OutlineCount(); ++ci)
+                {
+                    const SHAPE_LINE_CHAIN& outer = polySrc->COutline(ci);
+                    if (outer.PointCount() < 3)
+                        continue;
+
+                    lixteen::sim::SimZonePolygon sz;
+                    sz.uuid         = zUuid;
+                    sz.net_name     = zNet;
+                    sz.layer_name   = layerDispName;
+                    sz.cu_layer_idx = cuIdx;
+                    sz.is_filled    = usingFilled ? true : metaFilled;
+                    sz.min_x_mm     = 1e9;
+                    sz.min_y_mm     = 1e9;
+                    sz.max_x_mm     = -1e9;
+                    sz.max_y_mm     = -1e9;
+                    sz.outline_pts.reserve(static_cast<std::size_t>(outer.PointCount()));
+
+                    for (int pi = 0; pi < outer.PointCount(); ++pi)
+                    {
+                        const VECTOR2I& pt  = outer.CPoint(pi);
+                        const double    xmm = static_cast<double>(pt.x) * 1e-6;
+                        const double    ymm = static_cast<double>(pt.y) * 1e-6;
+                        sz.outline_pts.push_back({xmm, ymm});
+                        sz.min_x_mm = std::min(sz.min_x_mm, xmm);
+                        sz.min_y_mm = std::min(sz.min_y_mm, ymm);
+                        sz.max_x_mm = std::max(sz.max_x_mm, xmm);
+                        sz.max_y_mm = std::max(sz.max_y_mm, ymm);
+                    }
+
+                    const int holeCnt = polySrc->HoleCount(ci);
+                    for (int hi = 0; hi < holeCnt; ++hi)
+                    {
+                        const SHAPE_LINE_CHAIN& holeChain = polySrc->CHole(ci, hi);
+                        if (holeChain.PointCount() < 3)
+                            continue;
+                        std::vector<lixteen::sim::SimPoint2D> holePts;
+                        holePts.reserve(static_cast<std::size_t>(holeChain.PointCount()));
+                        for (int hpi = 0; hpi < holeChain.PointCount(); ++hpi)
+                        {
+                            const VECTOR2I& hpt = holeChain.CPoint(hpi);
+                            holePts.push_back({static_cast<double>(hpt.x) * 1e-6,
+                                               static_cast<double>(hpt.y) * 1e-6});
+                        }
+                        sz.holes.push_back(std::move(holePts));
+                    }
+
+                    aOut.zones.push_back(std::move(sz));
+                    extractedLiveZonePolys = true;
+                }
+            }
+        }
+    }
+
+    if (!extractedLiveZonePolys)
+    {
+        for (const auto& zn : geo.pcb_zones)
+        {
+            if (zn.layers.empty()) continue;
+            for (const auto& ln : zn.layers)
+            {
+                lixteen::sim::SimZonePolygon sz;
+                sz.uuid         = zn.uuid;
+                sz.net_name     = zn.net_name;
+                sz.layer_name   = ln;
+                sz.cu_layer_idx = resolveLayerIdx(ln);
+                sz.is_filled    = zn.is_filled;
+                sz.min_x_mm     = zn.min_x_mm;
+                sz.min_y_mm     = zn.min_y_mm;
+                sz.max_x_mm     = zn.max_x_mm;
+                sz.max_y_mm     = zn.max_y_mm;
+                aOut.zones.push_back(std::move(sz));
+            }
         }
     }
 

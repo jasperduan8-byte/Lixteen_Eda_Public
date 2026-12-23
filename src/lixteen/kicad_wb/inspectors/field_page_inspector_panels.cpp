@@ -35,6 +35,96 @@ std::string FormatCompactCount(int aVal)
     return std::to_string(aVal);
 }
 
+std::string LocalizeSingleBoardToken(std::string_view aPart)
+{
+    const std::string trimmed = TrimAsciiCopy(aPart);
+    const std::string low     = LowerAscii(trimmed);
+    if (low.empty() || low == "not specified" || low == "none" || low == "unspecified" ||
+        low == "fr4" || low == "fr-4")
+    {
+        return "FR-4";
+    }
+    if (low == "green")
+        return "绿油";
+    if (low == "black")
+        return "黑油";
+    if (low == "red")
+        return "红油";
+    if (low == "blue")
+        return "蓝油";
+    if (low == "white")
+        return "白油";
+    if (low == "yellow")
+        return "黄油";
+    if (low == "purple")
+        return "紫油";
+    if (low.find("hasl") != std::string::npos && low.find("lead-free") != std::string::npos)
+        return "无铅喷锡";
+    if (low.find("hasl") != std::string::npos)
+        return "有铅喷锡";
+    if (low.find("enepig") != std::string::npos)
+        return "化镍钯金";
+    if (low.find("enig") != std::string::npos)
+        return "沉金 ENIG";
+    if (low.find("osp") != std::string::npos)
+        return "OSP 工艺";
+    if (low.find("immersion tin") != std::string::npos || low == "tin")
+        return "沉锡";
+    if (low.find("immersion silver") != std::string::npos || low == "silver")
+        return "沉银";
+    if (low.find("hard gold") != std::string::npos)
+        return "镀硬金";
+
+    // Replace any embedded case-insensitive "not specified" substring defensively
+    std::string out = trimmed;
+    for (;;)
+    {
+        const std::string curLow = LowerAscii(out);
+        const size_t      pos    = curLow.find("not specified");
+        if (pos == std::string::npos)
+            break;
+        out.replace(pos, 13, "FR-4");
+    }
+    return out;
+}
+
+std::string LocalizeBoardMaterialOrFinish(const std::string& aRaw)
+{
+    const std::string trimmed = TrimAsciiCopy(aRaw);
+    if (trimmed.empty())
+        return "FR-4";
+
+    static constexpr std::string_view kSep = " · ";
+    std::vector<std::string>          parts;
+    size_t                            start = 0;
+    while (start <= trimmed.size())
+    {
+        const size_t pos = trimmed.find(kSep, start);
+        const std::string seg = (pos == std::string::npos)
+                                    ? trimmed.substr(start)
+                                    : trimmed.substr(start, pos - start);
+        const std::string loc = LocalizeSingleBoardToken(seg);
+        if (!loc.empty() && std::find(parts.begin(), parts.end(), loc) == parts.end())
+        {
+            parts.push_back(loc);
+        }
+        if (pos == std::string::npos)
+            break;
+        start = pos + kSep.size();
+    }
+    if (parts.empty())
+        return "FR-4";
+
+    std::string joined;
+    for (size_t i = 0; i < parts.size(); ++i)
+    {
+        if (i > 0)
+            joined += " · ";
+        joined += parts[i];
+    }
+    return joined;
+}
+
 enum class MetricTone
 {
     Default = 0,
@@ -376,18 +466,28 @@ public:
         Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
     }
 
-    void SetProgress(int aTotalNets, int aUnroutedNets)
+    void SetProgress(int aTotalNets, int aUnroutedNets, int aUnroutedAirwires, bool aHasCopperConnections)
     {
-        const double pct = (aTotalNets > 0)
-                               ? std::clamp(100.0 * static_cast<double>(std::max(0, aTotalNets - aUnroutedNets)) /
-                                                static_cast<double>(aTotalNets),
-                                            0.0, 100.0)
-                               : 100.0;
-        if (m_totalNets != aTotalNets || m_unroutedNets != aUnroutedNets || std::abs(m_pct - pct) > 0.05)
+        double pct = 0.0;
+        if (aTotalNets > 0 && aHasCopperConnections)
         {
-            m_totalNets    = aTotalNets;
-            m_unroutedNets = aUnroutedNets;
-            m_pct          = pct;
+            const int routed = std::max(0, aTotalNets - std::max(0, aUnroutedNets));
+            pct = std::clamp(100.0 * static_cast<double>(routed) / static_cast<double>(aTotalNets),
+                             0.0, 100.0);
+            if ((aUnroutedNets > 0 || aUnroutedAirwires > 0) && pct >= 99.95)
+            {
+                pct = 99.9;
+            }
+        }
+        if (m_totalNets != aTotalNets || m_unroutedNets != aUnroutedNets ||
+            m_unroutedAirwires != aUnroutedAirwires || m_hasCopper != aHasCopperConnections ||
+            std::abs(m_pct - pct) > 0.05)
+        {
+            m_totalNets        = aTotalNets;
+            m_unroutedNets     = aUnroutedNets;
+            m_unroutedAirwires = aUnroutedAirwires;
+            m_hasCopper        = aHasCopperConnections;
+            m_pct              = pct;
             Refresh(false);
         }
     }
@@ -427,7 +527,9 @@ private:
         dc.DrawRectangle(wxRect(wxPoint(0, 0), sz));
         if (sz.x <= 16 || sz.y <= 12) return;
 
-        const bool allDone = (m_unroutedNets == 0);
+        const bool hasPendingAirwires = (m_unroutedNets > 0 || m_unroutedAirwires > 0);
+        const bool noEffectiveRouting = (m_totalNets <= 0) || (!m_hasCopper && !hasPendingAirwires);
+        const bool allDone            = (!noEffectiveRouting && m_hasCopper && !hasPendingAirwires);
         const wxColour barFill = allDone
                                      ? (c.dark ? wxColour(52, 211, 153) : wxColour(16, 185, 129))
                                      : (c.dark ? wxColour(59, 130, 246) : wxColour(0, 113, 227));
@@ -437,11 +539,15 @@ private:
         const wxFont pctF   = LixteenMakeUiFont(wxFONTWEIGHT_BOLD, -1.0);
 
         const wxString leftLbl = wxString::FromUTF8("器件与网络连通性");
-        char pbuf[32]{};
+        char pbuf[48]{};
         if (m_totalNets <= 0)
-            std::snprintf(pbuf, sizeof(pbuf), "无网络");
+            std::snprintf(pbuf, sizeof(pbuf), "待连线");
+        else if (noEffectiveRouting)
+            std::snprintf(pbuf, sizeof(pbuf), "待连线");
         else if (allDone)
             std::snprintf(pbuf, sizeof(pbuf), "布通 100%%");
+        else if (!m_hasCopper)
+            std::snprintf(pbuf, sizeof(pbuf), "待布线 0%%");
         else
             std::snprintf(pbuf, sizeof(pbuf), "布通 %.1f%%", m_pct);
         const wxString rightLbl = wxString::FromUTF8(pbuf);
@@ -450,7 +556,12 @@ private:
         dc.SetFont(pctF);
         int rw = 0, rh = 0;
         dc.GetTextExtent(rightLbl, &rw, &rh);
-        dc.SetTextForeground(allDone ? (c.dark ? wxColour(110, 231, 183) : wxColour(5, 122, 85)) : c.softBlueFg);
+        const wxColour rightFg = noEffectiveRouting
+                                     ? c.textSecondary
+                                     : (allDone
+                                            ? (c.dark ? wxColour(110, 231, 183) : wxColour(5, 122, 85))
+                                            : c.softBlueFg);
+        dc.SetTextForeground(rightFg);
         dc.DrawText(rightLbl, std::max(0, sz.x - rw), 0);
 
         dc.SetFont(titleF);
@@ -460,7 +571,7 @@ private:
 
         const double barH = FromDIP(5);
         const double barY = sz.y - barH - FromDIP(1);
-        const double fillW = std::max(0.0, static_cast<double>(sz.x) * (m_pct / 100.0));
+        const double fillW = noEffectiveRouting ? 0.0 : std::max(0.0, static_cast<double>(sz.x) * (m_pct / 100.0));
         std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
         if (gc)
         {
@@ -476,9 +587,11 @@ private:
         }
     }
 
-    int    m_totalNets    = 0;
-    int    m_unroutedNets = 0;
-    double m_pct          = 100.0;
+    int    m_totalNets        = 0;
+    int    m_unroutedNets     = 0;
+    int    m_unroutedAirwires = 0;
+    bool   m_hasCopper        = false;
+    double m_pct              = 0.0;
 };
 
 // Lightweight custom-painted copper stackup list (zero flicker from 2L to 32L)
@@ -513,8 +626,20 @@ public:
             {
                 if (!item.is_object()) continue;
                 LayerRow r;
-                r.name     = wxString::FromUTF8(item.value("name", std::string("-")));
-                r.role     = wxString::FromUTF8(item.value("role", std::string("信号层")));
+                std::string rawName = item.value("name", std::string("-"));
+                std::string rawRole = item.value("role", std::string("信号层"));
+                if (LowerAscii(TrimAsciiCopy(rawName)) == "not specified")
+                    rawName = "FR-4";
+                if (LowerAscii(TrimAsciiCopy(rawRole)) == "not specified")
+                    rawRole = "FR-4";
+                if (item.contains("material") && item["material"].is_string())
+                {
+                    const std::string matLoc = LocalizeBoardMaterialOrFinish(item["material"].get<std::string>());
+                    if (!matLoc.empty() && rawRole.find(matLoc) == std::string::npos)
+                        rawRole += " · " + matLoc;
+                }
+                r.name     = wxString::FromUTF8(rawName);
+                r.role     = wxString::FromUTF8(rawRole);
                 r.color    = ParseHexColorOr(item.value("color", std::string()), wxColour(200, 52, 52));
                 r.isActive = item.value("is_active", false);
                 const double mm = item.value("thickness_mm", 0.035);
@@ -860,7 +985,7 @@ public:
 
         auto* pRow = new wxBoxSizer(wxHORIZONTAL);
         m_pitchInput = MakeRoundedInput(m_card, m_dark, "间距 mm", []() {}, 38);
-        m_pitchInput.ctrl->ChangeValue(wxS("1.0"));
+        SetRoundedInputTextProgrammatic(m_pitchInput, wxS("1.0"));
         auto* phBtn = new MacToolbarButton(m_card, wxID_ANY, wxString::FromUTF8("定距横排"),
                                            MacIconId::DistributeH, MacButtonVariant::Capsule);
         phBtn->SetMinHeightDip(24);
@@ -928,32 +1053,15 @@ public:
             const double bwMm    = bs.value("width_mm", 0.0);
             const double bhMm    = bs.value("height_mm", 0.0);
             const double areaCm2 = bs.value("area_cm2", 0.0);
-            const std::string rawFinish = bs.value("mask_finish", std::string());
-            auto localizeFinish = [](const std::string& s) -> std::string {
-                std::string low = s;
-                std::transform(low.begin(), low.end(), low.begin(),
-                               [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-                if (low.empty() || low == "not specified" || low == "none" || low == "unspecified")
-                    return "标准工艺";
-                if (low.find("hasl") != std::string::npos && low.find("lead-free") != std::string::npos)
-                    return "无铅喷锡";
-                if (low.find("hasl") != std::string::npos)
-                    return "有铅喷锡";
-                if (low.find("enepig") != std::string::npos)
-                    return "化镍钯金";
-                if (low.find("enig") != std::string::npos)
-                    return "沉金 ENIG";
-                if (low.find("osp") != std::string::npos)
-                    return "OSP 工艺";
-                if (low.find("tin") != std::string::npos)
-                    return "沉锡";
-                if (low.find("silver") != std::string::npos)
-                    return "沉银";
-                if (low.find("hard gold") != std::string::npos)
-                    return "镀硬金";
-                return s;
-            };
-            const std::string maskFinish = localizeFinish(rawFinish);
+            const std::string rawFinish   = bs.value("mask_finish", std::string());
+            const std::string rawMaterial = bs.value("dielectric", bs.value("material", std::string()));
+            std::string       maskFinish  = LocalizeBoardMaterialOrFinish(rawFinish);
+            if (!rawMaterial.empty())
+            {
+                const std::string matZh = LocalizeBoardMaterialOrFinish(rawMaterial);
+                if (!matZh.empty() && maskFinish.find(matZh) == std::string::npos)
+                    maskFinish = matZh + " · " + maskFinish;
+            }
 
             if (m_idleHeader)
             {
@@ -1010,24 +1118,52 @@ public:
                     "顶 " + std::to_string(fpTop) + " · 底 " + std::to_string(fpBot));
             }
 
-            const int netCount     = bs.value("net_count", 0);
-            const int unroutedNets = bs.value("unrouted_nets", 0);
-            const int unroutedWires = bs.value("unrouted_airwires", 0);
-            const int routedNets   = std::max(0, netCount - unroutedNets);
+            const int  vias               = bs.value("via_count", 0);
+            const int  tracks             = bs.value("track_count", 0);
+            const int  zones              = bs.value("zone_count", 0);
+            const int  netCount           = bs.value("net_count", 0);
+            const int  unroutedNets       = bs.value("unrouted_nets", 0);
+            const int  unroutedWires      = bs.value("unrouted_airwires", 0);
+            const bool hasCopperConn      = (tracks > 0 || zones > 0 || vias > 0);
+            const bool hasPendingAirwires = (unroutedNets > 0 || unroutedWires > 0);
+            const bool noEffectiveRouting = (netCount <= 0) || (!hasCopperConn && !hasPendingAirwires);
+            const int  routedNets         = hasCopperConn ? std::max(0, netCount - unroutedNets) : 0;
+
             if (m_routingBar)
             {
-                m_routingBar->SetProgress(netCount, unroutedNets);
+                m_routingBar->SetProgress(netCount, unroutedNets, unroutedWires, hasCopperConn);
             }
             if (m_tileNets)
             {
-                m_tileNets->SetMetric(
-                    std::to_string(netCount),
-                    "已连通 " + std::to_string(routedNets),
-                    MetricTone::Accent);
+                if (netCount <= 0)
+                {
+                    m_tileNets->SetMetric(
+                        "0",
+                        fpTotal > 0 ? "暂无多脚有效连线" : "暂无网络",
+                        MetricTone::Default);
+                }
+                else if (noEffectiveRouting)
+                {
+                    m_tileNets->SetMetric(
+                        std::to_string(netCount),
+                        "暂无多脚有效连线",
+                        MetricTone::Default);
+                }
+                else
+                {
+                    m_tileNets->SetMetric(
+                        std::to_string(netCount),
+                        "已连通 " + std::to_string(routedNets),
+                        MetricTone::Accent);
+                }
             }
             if (m_tileUnrouted)
             {
-                if (unroutedNets <= 0 && unroutedWires <= 0)
+                if (noEffectiveRouting)
+                {
+                    m_tileUnrouted->SetMetric("待连线", "暂无多脚有效连线", MetricTone::Default);
+                }
+                else if (hasCopperConn && !hasPendingAirwires)
                 {
                     m_tileUnrouted->SetMetric("0 ✓", "全部网络已连通", MetricTone::Success);
                 }
@@ -1042,9 +1178,6 @@ public:
 
             if (m_tileVias)
             {
-                const int vias   = bs.value("via_count", 0);
-                const int tracks = bs.value("track_count", 0);
-                const int zones  = bs.value("zone_count", 0);
                 m_tileVias->SetMetric(
                     FormatCompactCount(vias) + " / " + FormatCompactCount(tracks),
                     "覆铜 " + std::to_string(zones) + " 块");
@@ -1177,7 +1310,7 @@ private:
         if (!m_host || !m_ownerPlayer) return;
         const std::string cmd = TrimAsciiCopy(SafeUtf8(m_cmdInput.ctrl->GetValue()));
         if (cmd.empty()) return;
-        m_cmdInput.ctrl->ChangeValue(wxEmptyString);
+        SetRoundedInputTextProgrammatic(m_cmdInput, wxEmptyString);
         std::string err;
         m_host->ApplyActiveInspectorPropJson(m_ownerPlayer, {{"target", "move_cmd"}, {"cmd", cmd}}, &err);
         if (wxWindow* canvas = m_ownerPlayer->GetToolCanvas()) canvas->SetFocus();
@@ -1510,7 +1643,8 @@ public:
             m_valInput.ctrl->Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& aEvt) {
                 if (aEvt.GetKeyCode() == WXK_ESCAPE)
                 {
-                    m_valInput.ctrl->ChangeValue(wxString::FromUTF8(m_fieldState.value("text", std::string())));
+                    SetRoundedInputTextProgrammatic(
+                        m_valInput, wxString::FromUTF8(m_fieldState.value("text", std::string())));
                     updateParsedSpecBanner(m_fieldState.value("text", std::string()));
                     if (m_ownerPlayer)
                     {
@@ -1698,18 +1832,17 @@ public:
             SetStaticTextIfChanged(m_nameValLbl, wxString::FromUTF8(fName.empty() ? fId : fName));
         }
 
-        auto setTextSafe = [](wxTextCtrl* aCtrl, const std::string& aVal) {
-            if (!aCtrl || wxWindow::FindFocus() == aCtrl) return;
-            const wxString wv = wxString::FromUTF8(aVal);
-            if (aCtrl->GetValue() != wv) aCtrl->ChangeValue(wv);
+        auto setTextSafe = [](RoundedInputBox& aBox, const std::string& aVal) {
+            if (!aBox.ctrl || wxWindow::FindFocus() == aBox.ctrl) return;
+            SetRoundedInputTextProgrammatic(aBox, wxString::FromUTF8(aVal));
         };
 
         const std::string unitTag = m_imperial ? "mil" : "mm";
         SetStaticTextIfChanged(m_unitLbl, wxString::FromUTF8("(X/Y) " + unitTag));
 
-        setTextSafe(m_xInput.ctrl, FormatCoordForUnit(m_fieldState.value("x_mm", 0.0), m_imperial));
-        setTextSafe(m_yInput.ctrl, FormatCoordForUnit(m_fieldState.value("y_mm", 0.0), m_imperial));
-        setTextSafe(m_valInput.ctrl, text);
+        setTextSafe(m_xInput, FormatCoordForUnit(m_fieldState.value("x_mm", 0.0), m_imperial));
+        setTextSafe(m_yInput, FormatCoordForUnit(m_fieldState.value("y_mm", 0.0), m_imperial));
+        setTextSafe(m_valInput, text);
 
         if (m_fontPicker) m_fontPicker->SetFontName(m_fieldState.value("font", std::string()));
         if (m_sizeCombo)  m_sizeCombo->SetSizeMm(m_fieldState.value("font_size_mm", 1.27), m_imperial);
@@ -2039,6 +2172,7 @@ public:
         m_isoSeg->SetSegmentMetricsDip(28, 24);
         m_isoSeg->SetFlexibleWidth(true, 96);
         m_isoSeg->SetOnChanged([this](int aIdx) {
+            if (m_syncing) return;
             static constexpr const char* kCodes[] = {"A4", "A3", "A2", "A1", "A0"};
             if (aIdx >= 0 && aIdx < 5)
             {
@@ -2057,6 +2191,7 @@ public:
         m_oriSeg->SetSegmentMetricsDip(36, 24);
         m_oriSeg->SetFlexibleWidth(true, 80);
         m_oriSeg->SetOnChanged([this](int aIdx) {
+            if (m_syncing) return;
             const bool wantPortrait = (aIdx == 1);
             if (wantPortrait != m_portrait)
             {
@@ -2175,6 +2310,7 @@ public:
         m_tbStyleSeg->SetSegmentMetricsDip(32, 22);
         m_tbStyleSeg->SetFlexibleWidth(true, 96);
         m_tbStyleSeg->SetOnChanged([this](int aIdx) {
+            if (m_syncing) return;
             static constexpr const char* kStyles[] = {"slim3", "classic3", "ultra2"};
             if (aIdx >= 0 && aIdx < 3)
                 commitPagePatch({{"tb_style", kStyles[aIdx]}});
@@ -2190,6 +2326,7 @@ public:
         m_tbLangSeg->SetSegmentMetricsDip(28, 22);
         m_tbLangSeg->SetFlexibleWidth(true, 64);
         m_tbLangSeg->SetOnChanged([this](int aIdx) {
+            if (m_syncing) return;
             commitPagePatch({{"tb_lang", aIdx == 1 ? "en" : "zh"}});
         });
         langZoneRow->Add(m_tbLangSeg, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
@@ -2260,7 +2397,11 @@ public:
         dateRow->Add(makeFormLabel(tbCard, "日期", 48), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
         m_dateInput = MakeRoundedInput(tbCard, m_dark, "自动日期", [this]() {
             if (m_syncing || !m_dateInput.ctrl) return;
-            commitPagePatch({{"date_mode", "fixed"}, {"date", SafeUtf8(m_dateInput.ctrl->GetValue())}});
+            const std::string val = TrimAsciiCopy(SafeUtf8(m_dateInput.ctrl->GetValue()));
+            if (val.empty())
+                commitPagePatch({{"date_mode", "auto_date"}, {"date", ""}});
+            else
+                commitPagePatch({{"date_mode", "fixed"}, {"date", val}});
         }, 60);
         m_allInputs.push_back(m_dateInput);
         dateRow->Add(m_dateInput.shell, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
@@ -2287,6 +2428,7 @@ public:
         m_tbDateModeSeg->SetSegmentMetricsDip(28, 22);
         m_tbDateModeSeg->SetFlexibleWidth(true, 88);
         m_tbDateModeSeg->SetOnChanged([this](int aIdx) {
+            if (m_syncing) return;
             if (aIdx == 0)
                 commitPagePatch({{"date_mode", "auto_date"}});
             else if (aIdx == 1)
@@ -2413,10 +2555,32 @@ public:
         }
         if (m_oriSeg) m_oriSeg->SetSelectedIndex(m_portrait ? 1 : 0);
 
-        auto setTextSafe = [](wxTextCtrl* aCtrl, const std::string& aVal) {
-            if (!aCtrl || wxWindow::FindFocus() == aCtrl) return;
-            const wxString wv = wxString::FromUTF8(aVal);
-            if (aCtrl->GetValue() != wv) aCtrl->ChangeValue(wv);
+        auto setTextSafe = [](RoundedInputBox& aBox, const std::string& aVal) {
+            if (!aBox.ctrl || wxWindow::FindFocus() == aBox.ctrl) return;
+            SetRoundedInputTextProgrammatic(aBox, wxString::FromUTF8(aVal));
+        };
+
+        auto syncTbField = [&](RoundedInputBox& aBox, const char* aValKey,
+                               const char* aAutoKey, const char* aFallbackHint) {
+            if (!aBox.ctrl || wxWindow::FindFocus() == aBox.ctrl) return;
+            const std::string effVal = pg.value(aValKey, std::string());
+            const bool        isAuto = pg.value(aAutoKey, false);
+            if (isAuto)
+            {
+                SetRoundedInputTextProgrammatic(aBox, wxEmptyString);
+                const wxString hintStr = effVal.empty()
+                                             ? wxString::FromUTF8(aFallbackHint)
+                                             : wxString::FromUTF8("自动: " + effVal);
+                if (aBox.ctrl->GetHint() != hintStr)
+                    aBox.ctrl->SetHint(hintStr);
+            }
+            else
+            {
+                SetRoundedInputTextProgrammatic(aBox, wxString::FromUTF8(effVal));
+                const wxString hintStr = wxString::FromUTF8(aFallbackHint);
+                if (aBox.ctrl->GetHint() != hintStr)
+                    aBox.ctrl->SetHint(hintStr);
+            }
         };
 
         char wBuf[32]{}, hBuf[32]{}, cBuf[128]{};
@@ -2424,8 +2588,8 @@ public:
         std::snprintf(hBuf, sizeof(hBuf), "%.1f", hMm);
         std::snprintf(cBuf, sizeof(cBuf), "器件范围: %.0f × %.0f mm\n当前图幅: %.0f × %.0f mm",
                       cwMm, chMm, wMm, hMm);
-        setTextSafe(m_wInput.ctrl, wBuf);
-        setTextSafe(m_hInput.ctrl, hBuf);
+        setTextSafe(m_wInput, wBuf);
+        setTextSafe(m_hInput, hBuf);
         if (m_contentSizeLbl)
         {
             const wxString wrapped = WrapTextCjkPx(
@@ -2501,14 +2665,14 @@ public:
             m_tbDateModeSeg->SetSelectedIndex(dmIdx);
         }
 
-        setTextSafe(m_titleInput.ctrl, pg.value("title", std::string()));
-        setTextSafe(m_projectInput.ctrl, pg.value("project_name", std::string()));
-        setTextSafe(m_companyInput.ctrl, pg.value("company", std::string()));
-        setTextSafe(m_revInput.ctrl, pg.value("rev", std::string()));
-        setTextSafe(m_authorInput.ctrl, pg.value("author", std::string()));
-        setTextSafe(m_reviewerInput.ctrl, pg.value("reviewer", std::string()));
-        setTextSafe(m_notesInput.ctrl, pg.value("notes", std::string()));
-        setTextSafe(m_dateInput.ctrl, pg.value("date", std::string()));
+        syncTbField(m_titleInput, "title", "title_auto", "留空自动取当前图纸页名");
+        syncTbField(m_projectInput, "project_name", "project_name_auto", "留空自动取当前工程名");
+        syncTbField(m_companyInput, "company", "company_auto", "公司/单位（自动记住）");
+        syncTbField(m_revInput, "rev", "rev_auto", "V1.0");
+        syncTbField(m_authorInput, "author", "author_auto", "自动");
+        syncTbField(m_reviewerInput, "reviewer", "reviewer_auto", "选填");
+        syncTbField(m_notesInput, "notes", "notes_auto", "选填");
+        syncTbField(m_dateInput, "date", "date_auto", "自动日期");
 
         if (m_statusMsgLbl && m_statusMsgLbl->IsShown() && !m_lastStatusErrRaw.IsEmpty())
         {

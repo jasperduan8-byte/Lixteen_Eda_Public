@@ -141,7 +141,9 @@ ThermalAnalysisResult RunThermalAnalysis(const SimBoardSnapshot& boardIn, const 
     auto toIy  = [&](double y) -> int { return std::clamp(static_cast<int>(std::floor((y - minY) / dyMm)), 0, ny - 1); };
 
     // 1. Compute actual per-cell copper fill ratio [0..1] on each copper layer 0..nCu-1
+    //    (respecting real SimZonePolygon outlines & cutout holes instead of solid rectangular AABBs!)
     std::vector<double> cuFill(static_cast<std::size_t>(totalNodes), 0.0);
+    const double zoneEdgeTolMm = 0.35 * std::min(dxMm, dyMm);
     for (const auto& z : board.zones)
     {
         if (!z.is_filled) continue;
@@ -150,9 +152,14 @@ ThermalAnalysisResult RunThermalAnalysis(const SimBoardSnapshot& boardIn, const 
         const int iy0 = toIy(z.min_y_mm), iy1 = toIy(z.max_y_mm);
         for (int iy = iy0; iy <= iy1; ++iy)
         {
+            const double cy = cellY(iy);
             for (int ix = ix0; ix <= ix1; ++ix)
             {
-                cuFill[static_cast<std::size_t>(nid(iz, ix, iy))] = std::max(cuFill[static_cast<std::size_t>(nid(iz, ix, iy))], 0.92);
+                if (z.ContainsPointMm(cellX(ix), cy, zoneEdgeTolMm))
+                {
+                    cuFill[static_cast<std::size_t>(nid(iz, ix, iy))] =
+                        std::max(cuFill[static_cast<std::size_t>(nid(iz, ix, iy))], 0.92);
+                }
             }
         }
     }
@@ -299,14 +306,18 @@ ThermalAnalysisResult RunThermalAnalysis(const SimBoardSnapshot& boardIn, const 
     }
     res.thermal_vias_modeled = viaCount;
 
-    // 4. Assemble Component Heat Sources Q (Watts)
+    // 4. Assemble Component Heat Sources Q (Watts) & track provenance honestly (`uses_assumed_power`)
+    bool usesAssumedPower = false;
     std::vector<ThermalPowerSourceSpec> sources = req.explicit_sources;
     if (sources.empty())
     {
         for (const auto& fp : board.footprints)
         {
-            const double pw = InferDefaultPowerW(fp);
+            const bool   hasUserPower = (fp.power_w > 0.0);
+            const double pw           = InferDefaultPowerW(fp);
             if (pw <= 1e-5) continue;
+            if (!hasUserPower)
+                usesAssumedPower = true;
             ThermalPowerSourceSpec sp;
             sp.ref            = fp.ref;
             sp.x_mm           = fp.x_mm;
@@ -321,6 +332,7 @@ ThermalAnalysisResult RunThermalAnalysis(const SimBoardSnapshot& boardIn, const 
         }
         if (sources.empty())
         {
+            usesAssumedPower = true;
             sources.push_back({"BOARD_HEAT", 0.5 * (minX + maxX), 0.5 * (minY + maxY), 6.0, 6.0, 0, 1.0, 15.0, 125.0});
         }
     }
@@ -495,9 +507,15 @@ ThermalAnalysisResult RunThermalAnalysis(const SimBoardSnapshot& boardIn, const 
         if (ofs) ofs << res.calculix_inp_excerpt;
     }
 
-    // Build PCB GAL Pseudo-Color Thermal Overlay
-    res.pcb_overlay.domain      = "thermal";
-    res.pcb_overlay.title       = "3D 热仿真温度场云图 (F.Cu)";
+    // Build PCB GAL Pseudo-Color Thermal Overlay + Honest Provenance Metadata
+    res.pcb_overlay.domain             = "thermal";
+    res.pcb_overlay.uses_assumed_power = usesAssumedPower;
+    res.pcb_overlay.geometry_source_label =
+        usesAssumedPower ? "[估算值 · 基于默认假设功耗，输入实测功耗后方可签核]" : "实测/自定义功耗输入";
+    res.pcb_overlay.title =
+        usesAssumedPower
+            ? "3D 热仿真温度场云图 (F.Cu) [估算值 · 基于默认假设功耗，输入实测功耗后方可签核]"
+            : "3D 热仿真温度场云图 (F.Cu)";
     res.pcb_overlay.opacity     = 0.58;
     res.pcb_overlay.has_heatmap = true;
     res.pcb_overlay.heatmap     = res.top_temp_heatmap_c;

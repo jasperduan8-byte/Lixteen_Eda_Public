@@ -1154,6 +1154,141 @@ bool LIXTEEN_CANVAS_LINK_BAR::HasQuickPartsShown() const
     return (m_ctx.editor != "pcb") && m_ctx.show_quick_parts_bar;
 }
 
+std::string LIXTEEN_CANVAS_LINK_BAR::GetActiveQuickPassivePackage() const
+{
+    static constexpr const char* kPkgs[3] = {"0402", "0603", "0805"};
+    return kPkgs[std::clamp(m_quickPassivePkgIdx, 0, 2)];
+}
+
+void LIXTEEN_CANVAS_LINK_BAR::SetActiveQuickPassivePackage(const std::string& aPackageCode)
+{
+    int nextIdx = m_quickPassivePkgIdx;
+    if (aPackageCode == "0402")
+        nextIdx = 0;
+    else if (aPackageCode == "0603")
+        nextIdx = 1;
+    else if (aPackageCode == "0805")
+        nextIdx = 2;
+
+    if (nextIdx != m_quickPassivePkgIdx)
+    {
+        m_quickPassivePkgIdx = nextIdx;
+        m_paintCacheValid    = false;
+        Refresh(false);
+    }
+}
+
+void LIXTEEN_CANVAS_LINK_BAR::placeQuickPassiveByKind(const std::string& aKind)
+{
+    if (!m_host)
+        return;
+
+    const std::string pkg = GetActiveQuickPassivePackage();
+    std::string       symId = "R";
+    std::string       val   = "10k";
+    std::string       fp    = "R_" + pkg;
+    std::string       fallbackPreset = "R";
+
+    if (aKind == "R" || aKind == "R_0402")
+    {
+        symId = "R";
+        val   = (pkg == "0402") ? "4.7k" : "10k";
+        fp    = "R_" + pkg;
+        fallbackPreset = (pkg == "0402") ? "R_0402" : "R";
+    }
+    else if (aKind == "C" || aKind == "C_BULK")
+    {
+        symId = "C";
+        val   = (aKind == "C_BULK") ? "10uF" : "100nF";
+        fp    = "C_" + pkg;
+        fallbackPreset = (pkg == "0805" || aKind == "C_BULK") ? "C_BULK" : "C";
+    }
+    else if (aKind == "L")
+    {
+        symId = "L";
+        val   = "10uH";
+        fp    = "L_" + pkg;
+        fallbackPreset = "L";
+    }
+    else if (aKind == "FB")
+    {
+        symId = "FB";
+        val   = "600R@100M";
+        fp    = "L_" + pkg;
+        fallbackPreset = "FB";
+    }
+    else if (aKind == "LED")
+    {
+        symId = "LED";
+        val   = "LED";
+        fp    = "LED_" + pkg;
+        fallbackPreset = "LED";
+    }
+    else
+    {
+        m_host->TriggerQuickPlaceSchematicPart(aKind, false);
+        return;
+    }
+
+    if (const auto* dbPart = m_host->GetPartsDatabase().MatchBestPart(symId, val, fp))
+    {
+        if (m_host->PlaceDatabasePartInSchematic(dbPart->part_id, false))
+            return;
+    }
+    if (m_host->PlaceGlobalSymbolInSchematic(symId, fp, val))
+        return;
+    m_host->TriggerQuickPlaceSchematicPart(fallbackPreset, false);
+}
+
+void LIXTEEN_CANVAS_LINK_BAR::showQuickPassivePkgPopup(const wxRect& aRect)
+{
+    if (!m_host)
+        return;
+
+    std::vector<LixteenMenuEntry> items;
+    auto addPkgOption = [&](int aIdx, const char* aCode, const char* aDesc)
+    {
+        const bool isSel = (m_quickPassivePkgIdx == aIdx);
+        items.push_back({LixteenMenuEntry::Kind::Action,
+                         wxString::FromUTF8(std::string(aCode) + "  ·  " + aDesc),
+                         isSel ? wxString::FromUTF8("当前默认") : wxString(),
+                         MacIconId::QuickPassive,
+                         isSel ? MacSemanticTint::Blue : MacSemanticTint::None,
+                         true, isSel, false, true,
+                         [this, code = std::string(aCode)]() {
+                             SetActiveQuickPassivePackage(code);
+                         }});
+    };
+    addPkgOption(0, "0402", "高密度紧凑贴片阻容感");
+    addPkgOption(1, "0603", "通用标准贴片阻容感");
+    addPkgOption(2, "0805", "功率 / 手焊友好贴片阻容感");
+
+    const std::string curPkg = GetActiveQuickPassivePackage();
+    items.push_back({LixteenMenuEntry::Kind::Separator});
+    items.push_back({LixteenMenuEntry::Kind::Action,
+                     wxString::FromUTF8("快捷放置 电阻 R · 10k (" + curPkg + ")"), wxEmptyString,
+                     MacIconId::QuickPassive, MacSemanticTint::Blue, false, false, false, true,
+                     [this]() { placeQuickPassiveByKind("R"); }});
+    items.push_back({LixteenMenuEntry::Kind::Action,
+                     wxString::FromUTF8("快捷放置 去耦电容 C · 100nF (" + curPkg + ")"), wxEmptyString,
+                     MacIconId::QuickPassive, MacSemanticTint::Teal, false, false, false, true,
+                     [this]() { placeQuickPassiveByKind("C"); }});
+    items.push_back({LixteenMenuEntry::Kind::Action,
+                     wxString::FromUTF8("快捷放置 电感 L · 10uH (" + curPkg + ")"), wxEmptyString,
+                     MacIconId::QuickPassive, MacSemanticTint::Amber, false, false, false, true,
+                     [this]() { placeQuickPassiveByKind("L"); }});
+    items.push_back({LixteenMenuEntry::Kind::Action,
+                     wxString::FromUTF8("快捷放置 磁珠 FB · 600R (" + curPkg + ")"), wxEmptyString,
+                     MacIconId::QuickPassive, MacSemanticTint::Violet, false, false, false, true,
+                     [this]() { placeQuickPassiveByKind("FB"); }});
+    items.push_back({LixteenMenuEntry::Kind::Action,
+                     wxString::FromUTF8("快捷放置 指示灯 LED (" + curPkg + ")"), wxEmptyString,
+                     MacIconId::QuickPassive, MacSemanticTint::Green, false, false, false, true,
+                     [this]() { placeQuickPassiveByKind("LED"); }});
+
+    ShowLixteenPopupMenu(this, items, wxPoint(aRect.x, aRect.GetBottom() + 2));
+}
+
 void LIXTEEN_CANVAS_LINK_BAR::onSize(wxSizeEvent& aEvent)
 {
     if (GetClientSize() != m_paintCacheSize)
@@ -1281,6 +1416,8 @@ void LIXTEEN_CANVAS_LINK_BAR::onHoldTimer(wxTimerEvent&)
     {
         switch (aAction)
         {
+        case ActionId::QuickPassivePkg:
+        case ActionId::QuickPassivePkgMenu:
         case ActionId::SchMove:
         case ActionId::SchMoveMenu:
         case ActionId::SchSelectMode:
@@ -1336,6 +1473,10 @@ bool LIXTEEN_CANVAS_LINK_BAR::openMenuForAction(ActionId aAction, const wxRect& 
     hideTooltipPopup();
     switch (aAction)
     {
+    case ActionId::QuickPassivePkg:
+    case ActionId::QuickPassivePkgMenu:
+        showQuickPassivePkgPopup(aAnchorRect);
+        return true;
     case ActionId::SchMove:
     case ActionId::SchMoveMenu:
         showSchMovePopup(aAnchorRect);
@@ -1452,19 +1593,55 @@ void LIXTEEN_CANVAS_LINK_BAR::showQuickCategoryPopup(const std::string& aCategor
         catIc = MacIconId::QuickConnector;
     }
 
+    if (aCategoryId == "basic")
+    {
+        for (const char* pkgCode : {"0402", "0603", "0805"})
+        {
+            const bool isCur = (GetActiveQuickPassivePackage() == pkgCode);
+            items.push_back({LixteenMenuEntry::Kind::Action,
+                             wxString::FromUTF8(std::string("快捷阻容封装规格：") + pkgCode),
+                             isCur ? wxString::FromUTF8("当前") : wxString(),
+                             MacIconId::QuickPassive,
+                             isCur ? MacSemanticTint::Blue : MacSemanticTint::None,
+                             true, isCur, false, true,
+                             [this, code = std::string(pkgCode)]() {
+                                 SetActiveQuickPassivePackage(code);
+                             }});
+        }
+        items.push_back({LixteenMenuEntry::Kind::Separator});
+    }
+
+    const std::string activePkg = GetActiveQuickPassivePackage();
     for (const auto& preset : LIXTEEN_WORKBENCH_HOST::BuiltinQuickPartPresets())
     {
         if (preset.category != aCategoryId)
         {
             continue;
         }
+        if (aCategoryId == "basic" && preset.id == "R_0402")
+        {
+            continue;  // Unified into dynamic active package size (0402 / 0603 / 0805)
+        }
+        const bool isSizeAwarePassive =
+            (preset.id == "R" || preset.id == "C" || preset.id == "C_BULK" ||
+             preset.id == "L" || preset.id == "FB" || preset.id == "LED");
+        std::string dispLabel = preset.menu_label.empty() ? preset.label : preset.menu_label;
+        if (isSizeAwarePassive)
+        {
+            const std::size_t lp = dispLabel.rfind('(');
+            if (lp != std::string::npos)
+                dispLabel = dispLabel.substr(0, lp) + "(" + activePkg + ")";
+        }
         LixteenMenuEntry entry;
         entry.kind  = LixteenMenuEntry::Kind::Action;
-        entry.label = wxString::FromUTF8(preset.menu_label.empty() ? preset.label : preset.menu_label);
+        entry.label = wxString::FromUTF8(dispLabel);
         entry.icon  = (preset.id == "GND" || preset.id == "AGND") ? MacIconId::QuickGround : catIc;
         entry.tint  = tint;
         const std::string pid = preset.id;
-        entry.action          = [h = m_host, pid]() { h->TriggerQuickPlaceSchematicPart(pid, false); };
+        if (isSizeAwarePassive)
+            entry.action = [this, pid]() { placeQuickPassiveByKind(pid); };
+        else
+            entry.action = [h = m_host, pid]() { h->TriggerQuickPlaceSchematicPart(pid, false); };
         items.push_back(std::move(entry));
     }
 
@@ -1557,11 +1734,16 @@ void LIXTEEN_CANVAS_LINK_BAR::showSchSymbolPopup(const wxRect& aRect)
     {
         return;
     }
+    const std::string partsDbSc = m_host->GetEffectiveShortcut("lixteen.open_parts_db");
+    const std::string placeSymSc =
+        m_host->GetEffectiveKicadActionShortcut("eeschema.InteractiveDrawing.placeSymbol", "A");
     std::vector<LixteenMenuEntry> items;
-    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("分类筛选器件选型库 (阻容/MOS/IC/接口)..."), wxString::FromUTF8("Ctrl+Shift+L"),
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("分类筛选器件选型库 (阻容/MOS/IC/接口)..."),
+                     wxString::FromUTF8(partsDbSc.empty() ? "Ctrl+Shift+L" : partsDbSc),
                      MacIconId::PartsDb, MacSemanticTint::Blue, false, false, false, true,
                      [h = m_host]() { h->OpenPartsDatabaseDialog("parts"); }});
-    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("打开完整 KiCad 原生符号库"), wxString::FromUTF8("A"),
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("打开完整 KiCad 原生符号库"),
+                     wxString::FromUTF8(placeSymSc),
                      MacIconId::PlaceComponent, MacSemanticTint::Violet, false, false, false, true,
                      [h = m_host]() { h->RunEditorAction(FRAME_SCH, "eeschema.InteractiveDrawing.placeSymbol", true); }});
     items.push_back({LixteenMenuEntry::Kind::Separator});
@@ -1600,31 +1782,41 @@ void LIXTEEN_CANVAS_LINK_BAR::showSchSymbolPopup(const wxRect& aRect)
 void LIXTEEN_CANVAS_LINK_BAR::showSchMovePopup(const wxRect& aRect)
 {
     if (!m_host) return;
+    const std::string dragSc =
+        m_host->GetEffectiveKicadActionShortcut("eeschema.InteractiveMove.drag", "Shift+D");
+    const std::string moveSc =
+        m_host->GetEffectiveKicadActionShortcut("eeschema.InteractiveMove.move", "M");
+    const std::string rotSc =
+        m_host->GetEffectiveKicadActionShortcut("eeschema.InteractiveEdit.rotateCCW", "Space");
+    const std::string mirHSc =
+        m_host->GetEffectiveKicadActionShortcut("eeschema.InteractiveEdit.mirrorH", "X");
+    const std::string mirVSc =
+        m_host->GetEffectiveKicadActionShortcut("eeschema.InteractiveEdit.mirrorV", "Y");
     std::vector<LixteenMenuEntry> items;
-    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("拖动（保持连线跟随）"), wxString::FromUTF8("G"),
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("拖动（保持连线跟随）"), wxString::FromUTF8(dragSc),
                      MacIconId::AdMoveCross, MacSemanticTint::Blue, true, m_schMoveMode == 0, false, true,
                      [this]() {
                          m_schMoveMode = 0; m_paintCacheValid = false; Refresh(false);
                          m_host->RunEditorAction(FRAME_SCH, "eeschema.InteractiveMove.drag", true);
                      }});
-    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("移动（断开连线自由移动）"), wxString::FromUTF8("M"),
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("移动（断开连线自由移动 · Tab 切带线）"), wxString::FromUTF8(moveSc),
                      MacIconId::AdMoveCross, MacSemanticTint::None, true, m_schMoveMode == 1, false, true,
                      [this]() {
                          m_schMoveMode = 1; m_paintCacheValid = false; Refresh(false);
                          m_host->RunEditorAction(FRAME_SCH, "eeschema.InteractiveMove.move", true);
                      }});
     items.push_back({LixteenMenuEntry::Kind::Separator});
-    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("旋转选中对象 (90°)"), wxString::FromUTF8("Space"),
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("旋转选中对象 (90°)"), wxString::FromUTF8(rotSc),
                      MacIconId::Refresh, MacSemanticTint::Blue, false, false, false, true,
                      [h = m_host]() { h->RunEditorAction(FRAME_SCH, "eeschema.InteractiveEdit.rotateCCW", true); }});
     items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("顺时针旋转选中对象"), wxEmptyString,
                      MacIconId::Refresh, MacSemanticTint::None, false, false, false, true,
                      [h = m_host]() { h->RunEditorAction(FRAME_SCH, "eeschema.InteractiveEdit.rotateCW", true); }});
     items.push_back({LixteenMenuEntry::Kind::Separator});
-    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("水平镜像翻转选中对象"), wxString::FromUTF8("X"),
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("水平镜像翻转选中对象"), wxString::FromUTF8(mirHSc),
                      MacIconId::FlipBoard, MacSemanticTint::Teal, false, false, false, true,
                      [h = m_host]() { h->RunEditorAction(FRAME_SCH, "eeschema.InteractiveEdit.mirrorH", true); }});
-    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("垂直镜像翻转选中对象"), wxString::FromUTF8("Y"),
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("垂直镜像翻转选中对象"), wxString::FromUTF8(mirVSc),
                      MacIconId::FlipBoard, MacSemanticTint::None, false, false, false, true,
                      [h = m_host]() { h->RunEditorAction(FRAME_SCH, "eeschema.InteractiveEdit.mirrorV", true); }});
     ShowLixteenPopupMenu(this, items, wxPoint(aRect.x, aRect.GetBottom() + 2));
@@ -1762,8 +1954,10 @@ void LIXTEEN_CANVAS_LINK_BAR::showSchLabelPopup(const wxRect& aRect)
     {
         return;
     }
+    const std::string labelSc =
+        m_host->GetEffectiveKicadActionShortcut("eeschema.InteractiveDrawing.placeLabel", "N");
     std::vector<LixteenMenuEntry> items;
-    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("放置网络标签（默认全局直连 · 引脚自动引线）"), wxString::FromUTF8("L"),
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("放置网络标签（默认全局直连 · 引脚自动引线）"), wxString::FromUTF8(labelSc),
                      MacIconId::AdNetLabelTag, MacSemanticTint::Blue, false, false, false, true,
                      [h = m_host]() { h->RunEditorAction(FRAME_SCH, "eeschema.InteractiveDrawing.placeLabel", true); }});
     items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("智能粘贴网络阵列 (Smart Paste)..."), wxString::FromUTF8("Ctrl+Shift+V"),
@@ -1791,26 +1985,34 @@ void LIXTEEN_CANVAS_LINK_BAR::showSchWirePopup(const wxRect& aRect)
     {
         return;
     }
+    const std::string wireSc =
+        m_host->GetEffectiveKicadActionShortcut("eeschema.InteractiveDrawingLineWireBus.drawWires", "W");
+    const std::string busSc =
+        m_host->GetEffectiveKicadActionShortcut("eeschema.InteractiveDrawingLineWireBus.drawBuses", "B");
+    const std::string busEntrySc =
+        m_host->GetEffectiveKicadActionShortcut("eeschema.InteractiveDrawing.placeBusWireEntry", "U");
+    const std::string labelSc =
+        m_host->GetEffectiveKicadActionShortcut("eeschema.InteractiveDrawing.placeLabel", "N");
     std::vector<LixteenMenuEntry> items;
-    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("线 (Wire)"), wxString::FromUTF8("W"),
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("线 (Wire)"), wxString::FromUTF8(wireSc),
                      MacIconId::AdWireWaves, MacSemanticTint::Blue, true, m_schWireMode == 0, false, true,
                      [this]() {
                          m_schWireMode = 0; m_paintCacheValid = false; Refresh(false);
                          m_host->RunEditorAction(FRAME_SCH, "eeschema.InteractiveDrawingLineWireBus.drawWires", true);
                      }});
-    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("总线 (Bus)"), wxString::FromUTF8("B"),
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("总线 (Bus)"), wxString::FromUTF8(busSc),
                      MacIconId::DrawBus, MacSemanticTint::Amber, true, m_schWireMode == 1, false, true,
                      [this]() {
                          m_schWireMode = 1; m_paintCacheValid = false; Refresh(false);
                          m_host->RunEditorAction(FRAME_SCH, "eeschema.InteractiveDrawingLineWireBus.drawBuses", true);
                      }});
-    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("总线入口 (Bus Entry)"), wxString::FromUTF8("U"),
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("总线入口 (Bus Entry)"), wxString::FromUTF8(busEntrySc),
                      MacIconId::DrawBus, MacSemanticTint::Teal, true, m_schWireMode == 2, false, true,
                      [this]() {
                          m_schWireMode = 2; m_paintCacheValid = false; Refresh(false);
                          m_host->RunEditorAction(FRAME_SCH, "eeschema.InteractiveDrawing.placeBusWireEntry", true);
                      }});
-    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("网络标签 (Net Label)"), wxString::FromUTF8("N"),
+    items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("网络标签 (Net Label)"), wxString::FromUTF8(labelSc),
                      MacIconId::AdNetLabelTag, MacSemanticTint::Blue, true, m_schWireMode == 3, false, true,
                      [this]() {
                          m_schWireMode = 3; m_paintCacheValid = false; Refresh(false);
@@ -2525,6 +2727,20 @@ void LIXTEEN_CANVAS_LINK_BAR::invokeAction(ActionId aAction, const wxRect& aRect
     case ActionId::QuickCollapsed:
         showCollapsedQuickPartsPopup(aRect);
         break;
+    case ActionId::QuickPlaceR:
+        placeQuickPassiveByKind("R");
+        break;
+    case ActionId::QuickPlaceC:
+        placeQuickPassiveByKind("C");
+        break;
+    case ActionId::QuickPassivePkg:
+        m_quickPassivePkgIdx = (m_quickPassivePkgIdx + 1) % 3;
+        m_paintCacheValid    = false;
+        Refresh(false);
+        break;
+    case ActionId::QuickPassivePkgMenu:
+        showQuickPassivePkgPopup(aRect);
+        break;
 
     // Schematic authoring & analysis (AD Active Bar style)
     case ActionId::SchFilter:
@@ -3040,12 +3256,17 @@ void LIXTEEN_CANVAS_LINK_BAR::onPaint(wxPaintEvent&)
     const bool            filterActiveNow = m_host && m_host->IsActiveSelectionFilterShown();
     const std::string     shuttleScNow =
         m_host ? m_host->GetEffectiveShortcut("lixteen.cross_probe_shuttle") : std::string("F4");
+    const std::string     dragScNow =
+        m_host ? m_host->GetEffectiveKicadActionShortcut("eeschema.InteractiveMove.drag", "Shift+D")
+               : std::string("Shift+D");
     if (m_paintCacheValid && m_paintCacheBmp.IsOk() &&
         m_paintCacheSize == sz && m_paintCacheTheme == themeMode &&
         m_paintCacheDpi100 == dpi100 &&
         m_paintCacheHover == m_hovered && m_paintCachePress == m_pressed &&
         m_paintCacheFilterActive == filterActiveNow &&
+        m_paintCachePassivePkgIdx == m_quickPassivePkgIdx &&
         m_paintCacheShuttleSc == shuttleScNow &&
+        m_paintCacheDragSc == dragScNow &&
         m_paintCacheLiveState == m_liveState)
     {
         m_hitZones      = m_paintCacheZones;
@@ -3603,9 +3824,13 @@ void LIXTEEN_CANVAS_LINK_BAR::onPaint(wxPaintEvent&)
         const bool filterActive = m_host && m_host->IsActiveSelectionFilterShown();
         drawAdTile(ActionId::SchFilter, ActionId::None, MacIconId::FilterFunnel, MacSemanticTint::Blue,
                    "对象选择筛选器（快速按器件/导线/标号/电源筛选）", filterActive);
+        const std::string moveTip =
+            m_schMoveMode == 1
+                ? ("移动对象 (" + (m_host ? m_host->GetEffectiveKicadActionShortcut("eeschema.InteractiveMove.move", "M") : std::string("M"))
+                   + ") · 按 Tab 即时切带线拖动 · 右键或点右下角切换拖动/旋转/翻转")
+                : ("拖动对象保持连线 (" + dragScNow + ") · 右键或点右下角切换移动/旋转/翻转");
         drawAdTile(ActionId::SchMove, ActionId::SchMoveMenu, MacIconId::AdMoveCross, MacSemanticTint::Blue,
-                   m_schMoveMode == 1 ? "移动对象 (M) · 右键或点右下角切换拖动/旋转/翻转"
-                                      : "拖动对象保持连线 (G) · 右键或点右下角切换移动/旋转/翻转");
+                   moveTip.c_str());
         drawAdTile(ActionId::SchSelectMode, ActionId::SchSelectModeMenu, MacIconId::SelectMarquee, MacSemanticTint::Blue,
                    m_schSelectMode == 1 ? "Lasso 自由套索选择 · 右键或点右下角切换框选/全选/连接"
                                         : "矩形区域框选 (Esc) · 右键或点右下角切换套索/全选/连接");
@@ -3682,6 +3907,23 @@ void LIXTEEN_CANVAS_LINK_BAR::onPaint(wxPaintEvent&)
         if (drawnCapW > 0.0)
         {
             leftX += drawnCapW + FromDIP(8);
+        }
+
+        // Quick-Passive Placement & Package Size Selector Pill (0402 / 0603 / 0805)
+        if (m_ctx.show_quick_parts_bar)
+        {
+            const std::string curPkg  = GetActiveQuickPassivePackage();
+            const std::string rTip    = "一键放置贴片电阻 R (" + curPkg + ") · 点右侧规格胶囊可切换 0402 / 0603 / 0805";
+            const std::string cTip    = "一键放置去耦电容 C · 100nF (" + curPkg + ") · 点右侧规格胶囊可切换 0402 / 0603 / 0805";
+            const std::string pkgTip  = "快捷阻容感封装尺寸 (" + curPkg
+                                        + ") · 单击循环切换 0402 / 0603 / 0805 · 点下拉箭头或右键选择规格并直接放置 R/C/L/FB/LED";
+            tryDrawTool(ActionId::QuickPlaceR, "R", rTip.c_str(),
+                        MacSemanticTint::Blue, MacIconId::QuickPassive);
+            tryDrawTool(ActionId::QuickPlaceC, "C", cTip.c_str(),
+                        MacSemanticTint::Teal, MacIconId::QuickPassive);
+            tryDrawTool(ActionId::QuickPassivePkg, curPkg.c_str(), pkgTip.c_str(),
+                        MacSemanticTint::Blue, MacIconId::None, true, ActionId::QuickPassivePkgMenu);
+            drawDiv();
         }
 
         // Compact Engineering Utility Cluster after AD Active Bar
@@ -3799,9 +4041,11 @@ void LIXTEEN_CANVAS_LINK_BAR::onPaint(wxPaintEvent&)
     m_paintCacheDpi100       = dpi100;
     m_paintCacheHover        = m_hovered;
     m_paintCachePress        = m_pressed;
-    m_paintCacheFilterActive = filterActiveNow;
-    m_paintCacheShuttleSc    = shuttleScNow;
-    m_paintCacheLiveState    = m_liveState;
+    m_paintCacheFilterActive  = filterActiveNow;
+    m_paintCachePassivePkgIdx = m_quickPassivePkgIdx;
+    m_paintCacheShuttleSc     = shuttleScNow;
+    m_paintCacheDragSc        = dragScNow;
+    m_paintCacheLiveState     = m_liveState;
     m_paintCacheZones        = m_hitZones;
     m_paintCacheOverflow = m_overflowTools;
     m_paintCacheValid    = true;

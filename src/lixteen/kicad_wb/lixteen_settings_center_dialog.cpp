@@ -12,6 +12,7 @@
 #include <api/api_server.h>
 #include <confirm.h>
 #include <eda_base_frame.h>
+#include <font/font.h>
 #include <class_draw_panel_gal.h>
 #include <kicad_manager_frame.h>
 #include <frame_type.h>
@@ -69,6 +70,57 @@ struct MeanderProfileUi
     bool   rounded     = true;
     bool   singleSided = false;
 };
+
+std::filesystem::path GetPcbSilkFontPrefsPath()
+{
+    return std::filesystem::path(PATHS::GetUserSettingsPath().wc_str()) / "lixteen_pcb_silk_font.json";
+}
+
+std::string LoadPersistedPcbSilkFont()
+{
+    std::error_code ec;
+    const std::filesystem::path path = GetPcbSilkFontPrefsPath();
+    if (std::filesystem::exists(path, ec))
+    {
+        std::ifstream ifs(path, std::ios::binary);
+        if (ifs)
+        {
+            const nlohmann::json j = nlohmann::json::parse(ifs, nullptr, false);
+            if (j.is_object() && j.contains("pcb_silk_font") && j["pcb_silk_font"].is_string())
+            {
+                const std::string saved = j["pcb_silk_font"].get<std::string>();
+                if (!saved.empty() && saved != "Times New Roman")
+                    return saved;
+            }
+        }
+    }
+    const std::string current = std::string(KIFONT::FONT::GetPreferredPcbSilkFontName().ToUTF8());
+    return (current.empty() || current == "Times New Roman") ? std::string("KiCad Font") : current;
+}
+
+void SavePersistedPcbSilkFont(const std::string& aFontName)
+{
+    std::error_code ec;
+    const std::filesystem::path path = GetPcbSilkFontPrefsPath();
+    std::filesystem::create_directories(path.parent_path(), ec);
+    nlohmann::json j = {{"pcb_silk_font", aFontName}};
+    const std::string payload = j.dump(2);
+    const std::filesystem::path tmpPath = path.string() + ".tmp";
+    {
+        std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!ofs) return;
+        ofs.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        ofs.flush();
+        if (!ofs.good()) return;
+    }
+    std::filesystem::rename(tmpPath, path, ec);
+    if (ec)
+    {
+        std::error_code rmEc;
+        std::filesystem::remove(path, rmEc);
+        std::filesystem::rename(tmpPath, path, ec);
+    }
+}
 
 // Sidebar navigation item painted cleanly with zero Win32 flicker
 class SettingsNavButton : public wxControl
@@ -1960,9 +2012,27 @@ private:
             else if (prefs.canvas_font != "Times New Roman") cfIdx = -1;
             if (cfIdx >= 0) m_canvasFontSeg->SetSelectedIndex(cfIdx);
             else m_canvasFontSeg->ClearSelection();
-            AddSettingRow(c1, c1s, wxString::FromUTF8("新建图纸默认字体"),
-                          wxString::FromUTF8("默认 Times New Roman；原理图与 PCB 缺字自动使用下方中文回退字体"),
+            AddSettingRow(c1, c1s, wxString::FromUTF8("原理图与图纸默认字体"),
+                          wxString::FromUTF8("默认 Times New Roman；原理图与非丝印标注缺字自动使用下方中文回退字体"),
                           m_canvasFontSeg);
+
+            const std::string silkFontPref = LoadPersistedPcbSilkFont();
+            m_pcbSilkFontSeg = new MacSegmentedControl(
+                c1, wxID_ANY,
+                {{MacIconId::None, wxString::FromUTF8("圆润等线矢量"), wxEmptyString},
+                 {MacIconId::None, wxString::FromUTF8("资源圆体"), wxEmptyString},
+                 {MacIconId::None, wxString::FromUTF8("更纱黑体"), wxEmptyString},
+                 {MacIconId::None, wxS("Arial"), wxEmptyString}});
+            m_pcbSilkFontSeg->SetSegmentMetricsDip(68, 27);
+            m_pcbSilkFontSeg->SetAccentHighlight(true);
+            int sfIdx = 0;
+            if (silkFontPref == "Resource Han Rounded CN") sfIdx = 1;
+            else if (silkFontPref == "Sarasa UI SC") sfIdx = 2;
+            else if (silkFontPref == "Arial") sfIdx = 3;
+            m_pcbSilkFontSeg->SetSelectedIndex(sfIdx);
+            AddSettingRow(c1, c1s, wxString::FromUTF8("PCB 丝印层默认字体"),
+                          wxString::FromUTF8("F.SilkS / B.SilkS 位号与丝印文本独立默认字体，消除 0402/0603 细衬线字宽 DRC 告警"),
+                          m_pcbSilkFontSeg);
 
             m_cjkFallbackSeg = new MacSegmentedControl(
                 c1, wxID_ANY,
@@ -4104,6 +4174,19 @@ private:
                 if (cfSel >= 0 && cfSel < 5)
                     prefs.canvas_font = kCanvasFonts[cfSel];
 
+                static constexpr const char* kPcbSilkFonts[4] = {
+                    "KiCad Font", "Resource Han Rounded CN", "Sarasa UI SC", "Arial"};
+                if (m_pcbSilkFontSeg)
+                {
+                    const int sfSel = m_pcbSilkFontSeg->GetSelectedIndex();
+                    if (sfSel >= 0 && sfSel < 4)
+                    {
+                        const std::string chosenSilk = kPcbSilkFonts[sfSel];
+                        KIFONT::FONT::SetPreferredPcbSilkFontName(wxString::FromUTF8(chosenSilk));
+                        SavePersistedPcbSilkFont(chosenSilk);
+                    }
+                }
+
                 static constexpr const char* kCjkFallbacks[3] = {
                     "Sarasa UI SC", "Resource Han Rounded CN", "Microsoft YaHei"};
                 if (m_cjkFallbackSeg)
@@ -4217,6 +4300,14 @@ private:
 
             m_host->ApplyUiPreferences(true);
             m_host->ConfigureAutoSaveTimer();
+
+            if (m_scopeBuilt[0] && m_pcbSilkFontSeg &&
+                m_host->ManagerFrame() && m_host->ManagerFrame()->Kiway().Player(FRAME_PCB_EDITOR, false))
+            {
+                std::string syncMail = "LIXTEEN_SYNC_PREFS";
+                m_host->ManagerFrame()->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK, syncMail,
+                                                            m_host->ManagerFrame());
+            }
 
             // 3. Push live Schematic preferences via ExpressMail if open AND Schematic scope was visited
             if (m_scopeBuilt[1] && m_schColorSeg &&
@@ -4377,6 +4468,7 @@ private:
     MacSegmentedControl* m_uiFontSeg     = nullptr;
     MacSegmentedControl* m_uiScaleSeg    = nullptr;
     MacSegmentedControl* m_canvasFontSeg  = nullptr;
+    MacSegmentedControl* m_pcbSilkFontSeg = nullptr;
     MacSegmentedControl* m_cjkFallbackSeg = nullptr;
     MacSegmentedControl* m_themeSeg      = nullptr;
     MacSegmentedControl* m_iconSizeSeg   = nullptr;

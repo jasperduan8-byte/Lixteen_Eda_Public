@@ -2,6 +2,8 @@
 #include "kicad_wb/lixteen_wx_util.h"
 #include "kicad_wb/lixteen_workbench_host.h"
 
+#include <lixteen_ui_fonts.h>
+
 #include <wx/dcbuffer.h>
 #include <wx/filedlg.h>
 #include <wx/graphics.h>
@@ -10,6 +12,7 @@
 #include <wx/textctrl.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -72,6 +75,26 @@ std::string PickDefaultNet(const sim::SimBoardSnapshot& snap, bool wantPower)
     return wantPower ? "+3V3" : "/USB_DP";
 }
 
+std::string PickDefaultRfNet(const sim::SimBoardSnapshot& snap)
+{
+    for (const auto& t : snap.tracks)
+    {
+        if (t.net_name.empty()) continue;
+        std::string up = t.net_name;
+        for (char& c : up) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if (up.find("ANT") != std::string::npos || up.find("RF") != std::string::npos)
+            return t.net_name;
+    }
+    return "RF_ANT";
+}
+
+constexpr const char* kThermalHeuristicProvenanceLabel =
+    "[估算值 · 基于默认假设功耗，输入实测功耗后方可签核]";
+constexpr const char* kRfTemplateProvenanceLabel =
+    "[模板参考几何 · 未检出实板馈线，结果仅供选型参考]";
+constexpr const char* kThPowerOverrideCtrlName = "LixteenThPowerOverrideCtrl";
+constexpr const char* kThThetaOverrideCtrlName = "LixteenThThetaOverrideCtrl";
+
 }  // namespace
 
 // ============================================================================
@@ -115,18 +138,24 @@ public:
 private:
     struct PlotRect { double x, y, w, h; };
 
-    void drawPanelBox(wxGraphicsContext* gc, const PlotRect& r, const std::string& title, const MacThemePalette& pal) const
+    wxFont makeCanvasFont(const wxDC& dc, LIXTEEN_FONT_ROLE role, wxFontWeight weight = wxFONTWEIGHT_INVALID) const
+    {
+        return LixteenScaleFontForMemoryDC(this, dc, LixteenMakeRoleFont(role, weight));
+    }
+
+    void drawPanelBox(const wxDC& dc, wxGraphicsContext* gc, const PlotRect& r, const std::string& title, const MacThemePalette& pal) const
     {
         const wxColour bg = m_dark ? wxColour(17, 22, 30) : wxColour(250, 252, 255);
         const wxColour bd = pal.hairline;
         gc->SetBrush(wxBrush(bg));
         gc->SetPen(wxPen(bd, 1));
         gc->DrawRoundedRectangle(r.x, r.y, r.w, r.h, 8.0);
-        gc->SetFont(wxFont(9, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD), pal.textPrimary);
+        gc->SetFont(makeCanvasFont(dc, LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_SEMIBOLD), pal.textPrimary);
         gc->DrawText(Wx(title), r.x + 12.0, r.y + 8.0);
     }
 
-    void drawGridAxes(wxGraphicsContext* gc,
+    void drawGridAxes(const wxDC&        dc,
+                      wxGraphicsContext* gc,
                       const PlotRect&    inR,
                       double             xMin,
                       double             xMax,
@@ -148,7 +177,7 @@ private:
             gc->StrokeLine(gx, inR.y, gx, inR.y + inR.h);
             gc->StrokeLine(inR.x, gy, inR.x + inR.w, gy);
         }
-        gc->SetFont(wxFont(8, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL), pal.textSecondary);
+        gc->SetFont(makeCanvasFont(dc, LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_NORMAL), pal.textSecondary);
         const double yMid = logY ? std::sqrt(std::max(1e-9, yMin * yMax)) : 0.5 * (yMin + yMax);
         const double xMid = logX ? std::sqrt(std::max(1e-9, xMin * xMax)) : 0.5 * (xMin + xMax);
         gc->DrawText(Wx(Fmt(yMax, 1)), inR.x - 40.0, inR.y - 4.0);
@@ -198,7 +227,8 @@ private:
         gc->StrokePath(path);
     }
 
-    void drawHeatmapInRect(wxGraphicsContext*            gc,
+    void drawHeatmapInRect(const wxDC&                   dc,
+                           wxGraphicsContext*            gc,
                            const PlotRect&               r,
                            const sim::HeatmapGrid2D&     hm,
                            const std::vector<sim::HotspotMarker>& spots,
@@ -287,14 +317,14 @@ private:
                                           static_cast<unsigned char>(cb * 255.0))));
             gc->DrawRectangle(bx, by + k * (bh / 40.0), bw, (bh / 40.0) + 1.0);
         }
-        gc->SetFont(wxFont(8, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL), pal.textSecondary);
+        gc->SetFont(makeCanvasFont(dc, LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_NORMAL), pal.textSecondary);
         gc->DrawText(Wx(hm.unit), bx - 4.0, by - 16.0);
         gc->DrawText(Wx(Fmt(hm.max_val, 1)), bx + bw + 4.0, by - 4.0);
         gc->DrawText(Wx(Fmt(0.5 * (hm.min_val + hm.max_val), 1)), bx + bw + 4.0, by + 0.5 * bh - 6.0);
         gc->DrawText(Wx(Fmt(hm.min_val, 1)), bx + bw + 4.0, by + bh - 10.0);
     }
 
-    void drawSiTab(wxGraphicsContext* gc, double W, double H, const MacThemePalette& pal) const
+    void drawSiTab(const wxDC& dc, wxGraphicsContext* gc, double W, double H, const MacThemePalette& pal) const
     {
         const double gap = 10.0;
         const double cw  = 0.5 * (W - gap);
@@ -304,10 +334,10 @@ private:
         PlotRect r2{0, ch + gap, cw, ch};
         PlotRect r3{cw + gap, ch + gap, cw, ch};
 
-        drawPanelBox(gc, r0, "TDR 阻抗剖面 Z_TDR(mm) · 实测 Ngspice 瞬态", pal);
-        drawPanelBox(gc, r1, "PRBS 眼图 (Eye Diagram) · 实测 Ngspice 瞬态", pal);
-        drawPanelBox(gc, r2, "宽带插损 S21 / 回损 S11 (dB vs GHz)", pal);
-        drawPanelBox(gc, r3, "近端 NEXT / 远端 FEXT 串扰与通道诊断", pal);
+        drawPanelBox(dc, gc, r0, "TDR 阻抗剖面 Z_TDR(mm) · 实测 Ngspice 瞬态", pal);
+        drawPanelBox(dc, gc, r1, "PRBS 眼图 (Eye Diagram) · 实测 Ngspice 瞬态", pal);
+        drawPanelBox(dc, gc, r2, "宽带插损 S21 / 回损 S11 (dB vs GHz)", pal);
+        drawPanelBox(dc, gc, r3, "近端 NEXT / 远端 FEXT 串扰与通道诊断", pal);
 
         if (!m_si || !m_si->ok) return;
 
@@ -317,7 +347,7 @@ private:
             const double xMax = std::max(10.0, m_si->total_length_mm * 1.25);
             const double yMin = std::max(10.0, std::floor((std::min(35.0, m_si->tdr_z_min_ohm) - 5.0) / 5.0) * 5.0);
             const double yMax = std::min(160.0, std::ceil((std::max(70.0, m_si->tdr_z_max_ohm) + 8.0) / 5.0) * 5.0);
-            drawGridAxes(gc, in, 0.0, xMax, yMin, yMax, "mm", "Ω", pal);
+            drawGridAxes(dc, gc, in, 0.0, xMax, yMin, yMax, "mm", "Ω", pal);
             // 50 Ohm +/-10% reference band
             const double y45 = in.y + (1.0 - std::clamp((45.0 - yMin) / (yMax - yMin), 0.0, 1.0)) * in.h;
             const double y55 = in.y + (1.0 - std::clamp((55.0 - yMin) / (yMax - yMin), 0.0, 1.0)) * in.h;
@@ -334,13 +364,13 @@ private:
             double yMax = 1.2;
             for (const auto& tr : m_si->eye_voltage_v)
                 for (double v : tr) yMax = std::max(yMax, v * 1.15);
-            drawGridAxes(gc, in, 0.0, xMax, -0.1, yMax, "ps", "V", pal);
+            drawGridAxes(dc, gc, in, 0.0, xMax, -0.1, yMax, "ps", "V", pal);
             const wxColour eyeCol = m_dark ? wxColour(52, 211, 153, 185) : wxColour(16, 145, 95, 185);
             for (std::size_t i = 0; i < m_si->eye_time_ps.size(); ++i)
             {
                 drawPolyline(gc, in, m_si->eye_time_ps[i], m_si->eye_voltage_v[i], 0.0, xMax, -0.1, yMax, eyeCol, 1.3);
             }
-            gc->SetFont(wxFont(8, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD), pal.accentAmber);
+            gc->SetFont(makeCanvasFont(dc, LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_BOLD), pal.accentAmber);
             gc->DrawText(Wx("Eye H=" + Fmt(m_si->eye_height_mv, 0) + "mV · W=" + Fmt(m_si->eye_width_ui, 2) +
                             "UI · Jitter=" + Fmt(m_si->jitter_pp_ps, 1) + "ps"),
                          in.x + 4.0, in.y + 4.0);
@@ -350,16 +380,16 @@ private:
         {
             PlotRect in{r2.x + 52, r2.y + 34, r2.w - 68, r2.h - 58};
             const double xMax = m_si->freqs_ghz.empty() ? 10.0 : m_si->freqs_ghz.back();
-            drawGridAxes(gc, in, 0.0, xMax, -40.0, 0.0, "GHz", "dB", pal);
+            drawGridAxes(dc, gc, in, 0.0, xMax, -40.0, 0.0, "GHz", "dB", pal);
             drawPolyline(gc, in, m_si->freqs_ghz, m_si->s21_db, 0.0, xMax, -40.0, 0.0, wxColour(52, 211, 153), 2.0);
             drawPolyline(gc, in, m_si->freqs_ghz, m_si->s11_db, 0.0, xMax, -40.0, 0.0, wxColour(251, 146, 60), 1.8);
             const wxString s21Txt = Wx("S21 (BW-3dB=" + Fmt(m_si->bw_3db_ghz, 2) + "GHz)");
             const wxString s11Txt = Wx("S11 (Max=" + Fmt(m_si->worst_s11_inband_db, 1) + "dB)");
-            gc->SetFont(wxFont(8, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD), wxColour(52, 211, 153));
+            gc->SetFont(makeCanvasFont(dc, LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_BOLD), wxColour(52, 211, 153));
             double s21W = 140.0, s21H = 12.0;
             gc->GetTextExtent(s21Txt, &s21W, &s21H);
             gc->DrawText(s21Txt, in.x + 6.0, in.y + 4.0);
-            gc->SetFont(wxFont(8, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD), wxColour(251, 146, 60));
+            gc->SetFont(makeCanvasFont(dc, LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_BOLD), wxColour(251, 146, 60));
             gc->DrawText(s11Txt, in.x + 6.0 + s21W + 18.0, in.y + 4.0);
         }
 
@@ -370,18 +400,18 @@ private:
                 PlotRect in{r3.x + 52, r3.y + 34, r3.w - 68, r3.h - 58};
                 const double xMax = m_si->xtalk_time_ps.back();
                 double pk = 20.0;
-                for (double v : m_si->next_mv) pk = std::max(pk, std::abs(v) * 1.25);
+                for (double v : m_si->xtalk_time_ps.empty() ? std::vector<double>{} : m_si->next_mv) pk = std::max(pk, std::abs(v) * 1.25);
                 for (double v : m_si->fext_mv) pk = std::max(pk, std::abs(v) * 1.25);
-                drawGridAxes(gc, in, 0.0, xMax, -pk, pk, "ps", "mV", pal);
+                drawGridAxes(dc, gc, in, 0.0, xMax, -pk, pk, "ps", "mV", pal);
                 drawPolyline(gc, in, m_si->xtalk_time_ps, m_si->next_mv, 0.0, xMax, -pk, pk, wxColour(248, 113, 113), 1.8);
                 drawPolyline(gc, in, m_si->xtalk_time_ps, m_si->fext_mv, 0.0, xMax, -pk, pk, wxColour(167, 139, 250), 1.8);
-                gc->SetFont(wxFont(8, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD), wxColour(248, 113, 113));
+                gc->SetFont(makeCanvasFont(dc, LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_BOLD), wxColour(248, 113, 113));
                 gc->DrawText(Wx("NEXT=" + Fmt(m_si->next_peak_pct, 2) + "% · FEXT=" + Fmt(m_si->fext_peak_pct, 2) + "%"),
                              in.x + 6.0, in.y + 4.0);
             }
             else
             {
-                gc->SetFont(wxFont(9, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL), pal.textSecondary);
+                gc->SetFont(makeCanvasFont(dc, LIXTEEN_FONT_ROLE::BODY_SECONDARY, wxFONTWEIGHT_NORMAL), pal.textSecondary);
                 double ty = r3.y + 42.0;
                 gc->DrawText(Wx("并行耦合攻击网络：无显著近距并行走线（NEXT/FEXT < 0.5%）"), r3.x + 16.0, ty); ty += 22.0;
                 gc->DrawText(Wx("走线总长：" + Fmt(m_si->total_length_mm, 2) + " mm · 传播延迟：" + Fmt(m_si->total_delay_ps, 1) + " ps"), r3.x + 16.0, ty); ty += 22.0;
@@ -395,18 +425,18 @@ private:
         }
     }
 
-    void drawPiTab(wxGraphicsContext* gc, double W, double H, const MacThemePalette& pal) const
+    void drawPiTab(const wxDC& dc, wxGraphicsContext* gc, double W, double H, const MacThemePalette& pal) const
     {
         const double gap = 10.0;
         const double cw  = 0.5 * (W - gap);
         PlotRect rL{0, 0, cw, H};
         PlotRect rR{cw + gap, 0, cw, H};
-        drawPanelBox(gc, rL, "DCIR 直流压降伪彩云图 (CSR 2.5D FVM · α=0.00393/K)", pal);
-        drawPanelBox(gc, rR, "AC PDN 阻抗曲线 |Z_PDN(f)| vs 目标阻抗红线 (Ngspice)", pal);
+        drawPanelBox(dc, gc, rL, "DCIR 直流压降伪彩云图 (CSR 2.5D FVM · α=0.00393/K)", pal);
+        drawPanelBox(dc, gc, rR, "AC PDN 阻抗曲线 |Z_PDN(f)| vs 目标阻抗红线 (Ngspice)", pal);
 
         if (!m_pi || !m_pi->ok) return;
 
-        drawHeatmapInRect(gc, rL, m_pi->ir_drop_heatmap_mv, m_pi->pcb_overlay.hotspots, pal);
+        drawHeatmapInRect(dc, gc, rL, m_pi->ir_drop_heatmap_mv, m_pi->pcb_overlay.hotspots, pal);
 
         PlotRect in{rR.x + 56, rR.y + 42, rR.w - 74, rR.h - 108};
         const double fMin = m_pi->pdn_freqs_hz.empty() ? 1e4 : m_pi->pdn_freqs_hz.front();
@@ -415,7 +445,7 @@ private:
         double zMax = std::max(1.0, m_pi->z_target_ohm * 6.0);
         for (double z : m_pi->pdn_z_ohm) zMax = std::max(zMax, z * 1.5);
         zMax = std::min(100.0, zMax);
-        drawGridAxes(gc, in, fMin * 1e-6, fMax * 1e-6, zMin, zMax, "MHz", "Ω", pal, true, true);
+        drawGridAxes(dc, gc, in, fMin * 1e-6, fMax * 1e-6, zMin, zMax, "MHz", "Ω", pal, true, true);
 
         // Target impedance red dashed line
         const double ly0 = std::log10(zMin), ly1 = std::log10(zMax);
@@ -423,12 +453,12 @@ private:
         wxPen redDash(wxColour(248, 81, 73), 2, wxPENSTYLE_LONG_DASH);
         gc->SetPen(redDash);
         gc->StrokeLine(in.x, yTgt, in.x + in.w, yTgt);
-        gc->SetFont(wxFont(8, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD), wxColour(248, 81, 73));
+        gc->SetFont(makeCanvasFont(dc, LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_BOLD), wxColour(248, 81, 73));
         gc->DrawText(Wx("Z_target = " + Fmt(m_pi->z_target_ohm * 1000.0, 1) + " mΩ"), in.x + 8.0, yTgt - 15.0);
 
         drawPolyline(gc, in, m_pi->pdn_freqs_hz, m_pi->pdn_z_ohm, fMin, fMax, zMin, zMax, wxColour(56, 189, 248), 2.2, true, true);
 
-        gc->SetFont(wxFont(8, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL), pal.textSecondary);
+        gc->SetFont(makeCanvasFont(dc, LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_NORMAL), pal.textSecondary);
         const double fy = rR.y + rR.h - 42.0;
         gc->DrawText(Wx("最大压降: " + Fmt(m_pi->max_ir_drop_mv, 2) + " mV (" + Fmt(m_pi->max_ir_drop_pct, 2) +
                         "%) · 等效 Rdc: " + Fmt(m_pi->effective_dc_r_mohm, 2) + " mΩ · 过孔过载: " +
@@ -440,41 +470,53 @@ private:
                      rR.x + 14.0, fy + 18.0);
     }
 
-    void drawThermalTab(wxGraphicsContext* gc, double W, double H, const MacThemePalette& pal) const
+    void drawThermalTab(const wxDC& dc, wxGraphicsContext* gc, double W, double H, const MacThemePalette& pal) const
     {
         const double gap = 10.0;
         const double cw  = 0.5 * (W - gap);
         PlotRect rL{0, 0, cw, H};
         PlotRect rR{cw + gap, 0, cw, H};
-        drawPanelBox(gc, rL, "PCB 3D 分层各向异性温度场云图 (F.Cu · Inferno)", pal);
-        drawPanelBox(gc, rR, "瞬态温升曲线 T(t) 与器件最高结温预警清单", pal);
+        drawPanelBox(dc, gc, rL, "PCB 3D 分层各向异性温度场云图 (F.Cu · Inferno)", pal);
+        drawPanelBox(dc, gc, rR, "瞬态温升曲线 T(t) 与器件最高结温预警清单", pal);
 
         if (!m_th || !m_th->ok) return;
 
-        drawHeatmapInRect(gc, rL, m_th->top_temp_heatmap_c, m_th->pcb_overlay.hotspots, pal);
+        drawHeatmapInRect(dc, gc, rL, m_th->top_temp_heatmap_c, m_th->pcb_overlay.hotspots, pal);
 
-        PlotRect in{rR.x + 52, rR.y + 38, rR.w - 70, H * 0.44};
+        PlotRect in{rR.x + 52, rR.y + 38, rR.w - 70, H * 0.42};
         const double tEnd = m_th->transient_time_s.empty() ? 180.0 : m_th->transient_time_s.back();
         const double yMin = std::floor(m_th->ambient_temp_c);
         const double yMax = std::ceil(std::max(m_th->ambient_temp_c + 15.0, m_th->max_board_temp_c + 8.0));
-        drawGridAxes(gc, in, 0.0, tEnd, yMin, yMax, "s", "°C", pal);
+        drawGridAxes(dc, gc, in, 0.0, tEnd, yMin, yMax, "s", "°C", pal);
         drawPolyline(gc, in, m_th->transient_time_s, m_th->transient_tmax_c, 0.0, tEnd, yMin, yMax, wxColour(251, 113, 133), 2.2);
         drawPolyline(gc, in, m_th->transient_time_s, m_th->transient_tavg_c, 0.0, tEnd, yMin, yMax, wxColour(251, 191, 36), 1.8);
 
-        // Junction temperature table
-        double ty = in.y + in.h + 32.0;
-        gc->SetFont(wxFont(9, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD), pal.textPrimary);
+        // Junction temperature table + Honest Power Provenance Callout
+        double ty = in.y + in.h + 26.0;
+        if (m_th->pcb_overlay.uses_assumed_power)
+        {
+            gc->SetFont(makeCanvasFont(dc, LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_BOLD), pal.accentAmber);
+            gc->DrawText(Wx(kThermalHeuristicProvenanceLabel), rR.x + 14.0, ty);
+            ty += 20.0;
+        }
+        else
+        {
+            const wxColour okCol = m_dark ? wxColour(74, 222, 128) : wxColour(22, 163, 74);
+            gc->SetFont(makeCanvasFont(dc, LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_BOLD), okCol);
+            gc->DrawText(Wx("[实测功耗输入 · 总功耗 " + Fmt(m_th->total_power_w, 2) + "W 已载入求解]"), rR.x + 14.0, ty);
+            ty += 20.0;
+        }
+        gc->SetFont(makeCanvasFont(dc, LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_SEMIBOLD), pal.textPrimary);
         gc->DrawText(Wx("核心热源结温清单 (总功耗 " + Fmt(m_th->total_power_w, 2) + "W · 能量守恒误差 " +
                         Fmt(m_th->energy_balance_err_pct, 3) + "%)"),
                      rR.x + 14.0, ty);
-        ty += 22.0;
-        gc->SetFont(wxFont(8, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL), pal.textSecondary);
+        ty += 21.0;
         int shown = 0;
         for (const auto& cr : m_th->component_reports)
         {
             if (shown >= 6 || ty + 18.0 > rR.y + rR.h) break;
             const wxColour col = cr.over_temp ? wxColour(248, 81, 73) : pal.textPrimary;
-            gc->SetFont(wxFont(8, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, cr.over_temp ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL), col);
+            gc->SetFont(makeCanvasFont(dc, LIXTEEN_FONT_ROLE::CAPTION, cr.over_temp ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL), col);
             gc->DrawText(Wx(cr.ref + "  |  P=" + Fmt(cr.power_w, 2) + "W  |  T_pcb=" + Fmt(cr.t_board_c, 1) +
                             "°C  |  T_j=" + Fmt(cr.t_junction_c, 1) + "°C (限值 " + Fmt(cr.tj_max_c, 0) + "°C)"),
                          rR.x + 16.0, ty);
@@ -483,7 +525,7 @@ private:
         }
     }
 
-    void drawRfTab(wxGraphicsContext* gc, double W, double H, const MacThemePalette& pal) const
+    void drawRfTab(const wxDC& dc, wxGraphicsContext* gc, double W, double H, const MacThemePalette& pal) const
     {
         const double gap = 10.0;
         const double cw  = 0.5 * (W - gap);
@@ -493,10 +535,14 @@ private:
         PlotRect r2{0, ch + gap, cw, ch};
         PlotRect r3{cw + gap, ch + gap, cw, ch};
 
-        drawPanelBox(gc, r0, "回波损耗 S11 (dB) · 3D Yee Maxwell FDTD", pal);
-        drawPanelBox(gc, r1, "复数输入阻抗史密斯圆图 (Smith Chart)", pal);
-        drawPanelBox(gc, r2, "2D E面 / H面 远场辐射方向图 (dBi)", pal);
-        drawPanelBox(gc, r3, "天线近场 |E| 伪彩分布与辐射效率", pal);
+        drawPanelBox(dc, gc, r0, "回波损耗 S11 (dB) · 3D Yee Maxwell FDTD", pal);
+        drawPanelBox(dc, gc, r1, "复数输入阻抗史密斯圆图 (Smith Chart)", pal);
+        drawPanelBox(dc, gc, r2, "2D E面 / H面 远场辐射方向图 (dBi)", pal);
+        drawPanelBox(dc, gc, r3,
+                     (m_rf && m_rf->ok && m_rf->pcb_overlay.uses_template_geometry)
+                         ? std::string("天线近场 |E| 分布 · 模板参考几何")
+                         : std::string("天线近场 |E| 伪彩分布与辐射效率"),
+                     pal);
 
         if (!m_rf || !m_rf->ok) return;
 
@@ -505,16 +551,20 @@ private:
             PlotRect in{r0.x + 52, r0.y + 34, r0.w - 68, r0.h - 58};
             const double f0 = m_rf->freqs_ghz.empty() ? 1.5 : m_rf->freqs_ghz.front();
             const double f1 = m_rf->freqs_ghz.empty() ? 3.5 : m_rf->freqs_ghz.back();
-            drawGridAxes(gc, in, f0, f1, -30.0, 0.0, "GHz", "dB", pal);
+            drawGridAxes(dc, gc, in, f0, f1, -30.0, 0.0, "GHz", "dB", pal);
             // -10 dB line
             const double y10 = in.y + (1.0 - ((-10.0 - (-30.0)) / 30.0)) * in.h;
             gc->SetPen(wxPen(wxColour(248, 81, 73), 1, wxPENSTYLE_LONG_DASH));
             gc->StrokeLine(in.x, y10, in.x + in.w, y10);
             drawPolyline(gc, in, m_rf->freqs_ghz, m_rf->s11_db, f0, f1, -30.0, 0.0, wxColour(56, 189, 248), 2.2);
-            gc->SetFont(wxFont(8, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD), pal.accentAmber);
+            gc->SetFont(makeCanvasFont(dc, LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_BOLD), pal.accentAmber);
             gc->DrawText(Wx("f0=" + Fmt(m_rf->resonant_freq_ghz, 3) + "GHz · Min S11=" + Fmt(m_rf->min_s11_db, 1) +
                             "dB · VSWR=" + Fmt(m_rf->min_vswr, 2)),
                          in.x + 6.0, in.y + 4.0);
+            if (m_rf->pcb_overlay.uses_template_geometry)
+            {
+                gc->DrawText(Wx(kRfTemplateProvenanceLabel), in.x + 6.0, in.y + 20.0);
+            }
         }
 
         // 2. Real Smith Chart
@@ -547,7 +597,7 @@ private:
                 gc->SetPen(wxPen(wxColour(52, 211, 153), 2));
                 gc->StrokePath(sp);
             }
-            gc->SetFont(wxFont(8, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL), pal.textSecondary);
+            gc->SetFont(makeCanvasFont(dc, LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_NORMAL), pal.textSecondary);
             gc->DrawText(Wx("Z(f0)=" + Fmt(m_rf->z_at_resonance_r, 1) + (m_rf->z_at_resonance_x >= 0 ? "+j" : "-j") +
                             Fmt(std::abs(m_rf->z_at_resonance_x), 1) + "Ω"),
                          r1.x + 12.0, r1.y + r1.h - 20.0);
@@ -586,14 +636,14 @@ private:
             };
             plotPolar(m_rf->e_plane_gain_dbi, wxColour(56, 189, 248));
             plotPolar(m_rf->h_plane_gain_dbi, wxColour(251, 146, 60));
-            gc->SetFont(wxFont(8, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD), wxColour(56, 189, 248));
+            gc->SetFont(makeCanvasFont(dc, LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_BOLD), wxColour(56, 189, 248));
             gc->DrawText(Wx("E面(蓝) · H面(橙) · Gain=" + Fmt(m_rf->peak_gain_dbi, 2) + "dBi · η=" +
                             Fmt(m_rf->radiation_efficiency_pct, 1) + "%"),
                          r2.x + 12.0, r2.y + r2.h - 20.0);
         }
 
         // 4. Near-field |E| Heatmap
-        drawHeatmapInRect(gc, r3, m_rf->efield_heatmap_vm, m_rf->pcb_overlay.hotspots, pal);
+        drawHeatmapInRect(dc, gc, r3, m_rf->efield_heatmap_vm, m_rf->pcb_overlay.hotspots, pal);
     }
 
     void onPaint(wxPaintEvent&)
@@ -612,10 +662,10 @@ private:
 
         switch (m_tab)
         {
-        case 0: drawSiTab(gc.get(), W, H, pal); break;
-        case 1: drawPiTab(gc.get(), W, H, pal); break;
-        case 2: drawThermalTab(gc.get(), W, H, pal); break;
-        case 3: drawRfTab(gc.get(), W, H, pal); break;
+        case 0: drawSiTab(dc, gc.get(), W, H, pal); break;
+        case 1: drawPiTab(dc, gc.get(), W, H, pal); break;
+        case 2: drawThermalTab(dc, gc.get(), W, H, pal); break;
+        case 3: drawRfTab(dc, gc.get(), W, H, pal); break;
         default: break;
         }
     }
@@ -657,12 +707,14 @@ LIXTEEN_MULTIPHYSICS_SIM_DIALOG::LIXTEEN_MULTIPHYSICS_SIM_DIALOG(
     auto* hdrRow = new wxBoxSizer(wxHORIZONTAL);
     auto* titleCol = new wxBoxSizer(wxVERTICAL);
     m_titleLbl = new wxStaticText(this, wxID_ANY, Wx("PCB 多物理场真实仿真工作室"));
-    m_titleLbl->SetFont(wxFont(13, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD));
+    LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE, wxFONTWEIGHT_BOLD);
     m_subLbl = new wxStaticText(
         this, wxID_ANY,
         Wx(std::to_string(m_snapshot.stackup.copper_layer_count) + " 层板叠构 · " +
            std::to_string(m_snapshot.tracks.size()) + " 段走线 · " +
-           std::to_string(m_snapshot.vias.size()) + " 颗过孔（支持通孔/盲埋孔/微孔/反钻）"));
+           std::to_string(m_snapshot.vias.size()) + " 颗过孔 · " +
+           std::to_string(m_snapshot.zones.size()) + " 块真实覆铜多边形"));
+    LixteenSetWindowFontRole(m_subLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
     titleCol->Add(m_titleLbl, 0, wxBOTTOM, FromDIP(2));
     titleCol->Add(m_subLbl, 0);
     hdrRow->Add(titleCol, 1, wxALIGN_CENTER_VERTICAL);
@@ -689,9 +741,12 @@ LIXTEEN_MULTIPHYSICS_SIM_DIALOG::LIXTEEN_MULTIPHYSICS_SIM_DIALOG(
 
     auto addField = [&](wxWindow* parent, wxBoxSizer* row, const std::string& lbl, const std::string& defVal, int wDip) -> wxTextCtrl*
     {
-        row->Add(new wxStaticText(parent, wxID_ANY, Wx(lbl)), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
+        auto* st = new wxStaticText(parent, wxID_ANY, Wx(lbl));
+        LixteenSetWindowFontRole(st, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
+        row->Add(st, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
         auto* tc = new wxTextCtrl(parent, wxID_ANY, Wx(defVal), wxDefaultPosition, FromDIP(wxSize(wDip, 26)));
-        row->Add(tc, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(12));
+        LixteenSetWindowFontRole(tc, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
+        row->Add(tc, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(10));
         return tc;
     };
 
@@ -721,42 +776,56 @@ LIXTEEN_MULTIPHYSICS_SIM_DIALOG::LIXTEEN_MULTIPHYSICS_SIM_DIALOG(
     }
     paramWrap->Add(m_piPane, 0, wxEXPAND | wxALL, FromDIP(10));
 
-    // Thermal parameter pane
+    // Thermal parameter pane (includes measured total/IC power W and θJB/θJA override fields!)
     m_thPane = new wxPanel(m_paramCard);
     {
         auto* r = new wxBoxSizer(wxHORIZONTAL);
-        m_thAmbCtrl = addField(m_thPane, r, "环境温度(°C):", "25", 60);
-        r->Add(new wxStaticText(m_thPane, wxID_ANY, Wx("散热条件:")), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+        m_thAmbCtrl = addField(m_thPane, r, "环温(°C):", "25", 48);
+        auto* coolLbl = new wxStaticText(m_thPane, wxID_ANY, Wx("散热:"));
+        LixteenSetWindowFontRole(coolLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
+        r->Add(coolLbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
         m_thCoolSeg = new MacSegmentedControl(m_thPane, wxID_ANY, {
             {MacIconId::None, Wx("自然对流 10"), Wx("自然对流 h=10 W/(m²·K)")},
             {MacIconId::None, Wx("中等风冷 25"), Wx("强迫风冷 h=25 W/(m²·K)")},
             {MacIconId::None, Wx("强力风冷 50"), Wx("强风冷 h=50 W/(m²·K)")},
         });
-        m_thCoolSeg->SetSegmentMetricsDip(96, 26);
+        m_thCoolSeg->SetSegmentMetricsDip(88, 26);
         m_thCoolSeg->SetSelectedIndex(0);
-        r->Add(m_thCoolSeg, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(14));
-        m_thDurCtrl = addField(m_thPane, r, "瞬态时长(s):", "180", 60);
+        r->Add(m_thCoolSeg, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(10));
+        m_thDurCtrl = addField(m_thPane, r, "时长(s):", "180", 52);
+
+        auto* pwrOverrideCtrl = addField(m_thPane, r, "实测功耗(W):", "", 66);
+        pwrOverrideCtrl->SetName(Wx(kThPowerOverrideCtrlName));
+        pwrOverrideCtrl->SetHint(Wx("留空估算"));
+        pwrOverrideCtrl->SetToolTip(Wx("输入实测总功耗/核心 IC 功耗 (W)；留空时使用默认假设功耗并标注 [估算值]"));
+
+        auto* thetaOverrideCtrl = addField(m_thPane, r, "θJB(°C/W):", "", 56);
+        thetaOverrideCtrl->SetName(Wx(kThThetaOverrideCtrlName));
+        thetaOverrideCtrl->SetHint(Wx("默认18"));
+        thetaOverrideCtrl->SetToolTip(Wx("可选：覆盖器件结板/结环热阻 θJB / θJA (°C/W)"));
+
         m_thPane->SetSizer(r);
     }
     paramWrap->Add(m_thPane, 0, wxEXPAND | wxALL, FromDIP(10));
 
-    // RF parameter pane
+    // RF parameter pane ("auto" real-board copper extraction as index 0 default!)
     m_rfPane = new wxPanel(m_paramCard);
     {
         auto* r = new wxBoxSizer(wxHORIZONTAL);
-        m_rfNetCtrl = addField(m_rfPane, r, "天线网络:", "RF_ANT", 84);
+        m_rfNetCtrl = addField(m_rfPane, r, "天线网络:", PickDefaultRfNet(m_snapshot), 70);
         m_rfTopoSeg = new MacSegmentedControl(m_rfPane, wxID_ANY, {
-            {MacIconId::None, Wx("2.4G IFA"), Wx("2.45 GHz 倒 F 板载天线")},
-            {MacIconId::None, Wx("蛇形单极"),  Wx("2.45 GHz 蛇形天线")},
-            {MacIconId::None, Wx("微带贴片"),  Wx("微带矩形贴片天线")},
-            {MacIconId::None, Wx("半波偶极"),  Wx("半波偶极子解析基准")},
+            {MacIconId::None, Wx("实板自动"), Wx("实板走线自动提取（未检出时回退参考模板）")},
+            {MacIconId::None, Wx("2.4G IFA"), Wx("2.45 GHz 倒 F 板载参考模板天线")},
+            {MacIconId::None, Wx("蛇形单极"),  Wx("2.45 GHz 蛇形单极参考模板天线")},
+            {MacIconId::None, Wx("微带贴片"),  Wx("微带矩形贴片参考模板天线")},
+            {MacIconId::None, Wx("半波偶极"),  Wx("半波偶极子解析基准模板")},
         });
-        m_rfTopoSeg->SetSegmentMetricsDip(76, 26);
+        m_rfTopoSeg->SetSegmentMetricsDip(62, 26);
         m_rfTopoSeg->SetSelectedIndex(0);
-        r->Add(m_rfTopoSeg, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(10));
-        m_rfFminCtrl = addField(m_rfPane, r, "起频(GHz):", "1.8", 54);
-        m_rfFmaxCtrl = addField(m_rfPane, r, "止频(GHz):", "3.2", 54);
-        m_rfLenCtrl  = addField(m_rfPane, r, "臂长(mm):", "26.0", 56);
+        r->Add(m_rfTopoSeg, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+        m_rfFminCtrl = addField(m_rfPane, r, "起频(GHz):", "1.8", 46);
+        m_rfFmaxCtrl = addField(m_rfPane, r, "止频(GHz):", "3.2", 46);
+        m_rfLenCtrl  = addField(m_rfPane, r, "臂长(mm):", "26.0", 48);
         m_rfPane->SetSizer(r);
     }
     paramWrap->Add(m_rfPane, 0, wxEXPAND | wxALL, FromDIP(10));
@@ -775,7 +844,9 @@ LIXTEEN_MULTIPHYSICS_SIM_DIALOG::LIXTEEN_MULTIPHYSICS_SIM_DIALOG(
 
     // Footer bar: summary + actions
     auto* footRow = new wxBoxSizer(wxHORIZONTAL);
-    m_summaryLbl = new wxStaticText(this, wxID_ANY, Wx("点击「运行真实求解」启动当前物理场计算。"));
+    m_summaryLbl = new wxStaticText(this, wxID_ANY, Wx("点击「运行真实求解」启动当前物理场计算。"),
+                                    wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
+    m_summaryLbl->SetMinSize(wxSize(FromDIP(160), -1));
     footRow->Add(m_summaryLbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(10));
 
     m_runBtn     = new MacToolbarButton(this, wxID_ANY, Wx("运行真实求解"), MacIconId::AiSparkles, MacButtonVariant::PrimaryAccent);
@@ -832,6 +903,12 @@ void LIXTEEN_MULTIPHYSICS_SIM_DIALOG::ApplyTheme(bool aDark)
         if (b) b->ApplyTheme(aDark);
     }
 
+    ApplyMacWindowTitlebarTheme(this, aDark);
+    SyncWindowSubtreeExplorerTheme(this, aDark);
+    LixteenApplyUiFontToWindowTree(this);
+    LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE, wxFONTWEIGHT_BOLD);
+    LixteenSetWindowFontRole(m_subLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
+    LixteenSetWindowFontRole(m_summaryLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
     LixteenApplyWindowChromeTheme(this);
     Refresh(true);
 }
@@ -913,7 +990,85 @@ void LIXTEEN_MULTIPHYSICS_SIM_DIALOG::runThermal()
     req.h_conv_bot_w_m2k     = req.h_conv_top_w_m2k * 0.8;
     req.transient_duration_s = std::clamp(ParseDoubleOr(m_thDurCtrl, 180.0), 10.0, 1200.0);
     req.run_transient        = true;
-    m_thRes = sim::RunThermalAnalysis(m_snapshot, req);
+
+    const auto* pwrCtrl = dynamic_cast<const wxTextCtrl*>(
+        m_thPane ? wxWindow::FindWindowByName(Wx(kThPowerOverrideCtrlName), m_thPane) : nullptr);
+    const auto* thetaCtrl = dynamic_cast<const wxTextCtrl*>(
+        m_thPane ? wxWindow::FindWindowByName(Wx(kThThetaOverrideCtrlName), m_thPane) : nullptr);
+
+    double customPowerW = -1.0;
+    if (pwrCtrl)
+    {
+        wxString s = pwrCtrl->GetValue();
+        s.Trim(true).Trim(false);
+        double v = 0.0;
+        if (!s.IsEmpty() && s.ToCDouble(&v) && v > 0.0)
+            customPowerW = std::clamp(v, 0.005, 500.0);
+    }
+
+    double customThetaCW = -1.0;
+    if (thetaCtrl)
+    {
+        wxString s = thetaCtrl->GetValue();
+        s.Trim(true).Trim(false);
+        double v = 0.0;
+        if (!s.IsEmpty() && s.ToCDouble(&v) && v > 0.0)
+            customThetaCW = std::clamp(v, 0.2, 250.0);
+    }
+
+    sim::SimBoardSnapshot thSnap = m_snapshot;
+    if (customThetaCW > 0.0)
+    {
+        for (auto& fp : thSnap.footprints)
+            fp.r_theta_jb_c_w = customThetaCW;
+    }
+
+    if (customPowerW > 0.0)
+    {
+        const int nCu = std::max(2, thSnap.stackup.copper_layer_count);
+        std::vector<const sim::SimFootprintInfo*> activeFps;
+        for (const auto& fp : thSnap.footprints)
+        {
+            if (fp.ref.empty()) continue;
+            const char c0 = static_cast<char>(std::toupper(static_cast<unsigned char>(fp.ref[0])));
+            if (c0 == 'U' || c0 == 'Q' || c0 == 'L' || c0 == 'D')
+                activeFps.push_back(&fp);
+        }
+        if (!activeFps.empty())
+        {
+            const double perFpW = customPowerW / static_cast<double>(activeFps.size());
+            for (const auto* fp : activeFps)
+            {
+                sim::ThermalPowerSourceSpec sp;
+                sp.ref            = fp->ref;
+                sp.x_mm           = fp->x_mm;
+                sp.y_mm           = fp->y_mm;
+                sp.width_mm       = std::max(1.5, fp->max_x_mm - fp->min_x_mm);
+                sp.height_mm      = std::max(1.5, fp->max_y_mm - fp->min_y_mm);
+                sp.cu_layer_idx   = (fp->cu_layer_idx >= nCu - 1) ? (nCu - 1) : 0;
+                sp.power_w        = perFpW;
+                sp.r_theta_jb_c_w = (customThetaCW > 0.0) ? customThetaCW : fp->r_theta_jb_c_w;
+                sp.tj_max_c       = fp->tj_max_c;
+                req.explicit_sources.push_back(std::move(sp));
+            }
+        }
+        else
+        {
+            req.explicit_sources.push_back({
+                "MEASURED_LOAD",
+                0.5 * (thSnap.min_x_mm + thSnap.max_x_mm),
+                0.5 * (thSnap.min_y_mm + thSnap.max_y_mm),
+                6.0,
+                6.0,
+                0,
+                customPowerW,
+                (customThetaCW > 0.0) ? customThetaCW : 18.0,
+                125.0,
+            });
+        }
+    }
+
+    m_thRes = sim::RunThermalAnalysis(thSnap, req);
     m_plotCanvas->Refresh(false);
     updateSummaryReadout();
 }
@@ -923,10 +1078,11 @@ void LIXTEEN_MULTIPHYSICS_SIM_DIALOG::runRf()
     sim::RfAntennaRequest req;
     req.antenna_net  = Utf8(m_rfNetCtrl->GetValue());
     const int topoI  = m_rfTopoSeg ? m_rfTopoSeg->GetSelectedIndex() : 0;
-    req.topology     = (topoI == 3) ? sim::RfAntennaTopology::HalfWaveDipole
-                                    : (topoI == 2 ? sim::RfAntennaTopology::MicrostripPatch
-                                                  : (topoI == 1 ? sim::RfAntennaTopology::Meander24Ghz
-                                                                : sim::RfAntennaTopology::Ifa24Ghz));
+    req.topology     = (topoI == 4) ? sim::RfAntennaTopology::HalfWaveDipole
+                                    : (topoI == 3 ? sim::RfAntennaTopology::MicrostripPatch
+                                                  : (topoI == 2 ? sim::RfAntennaTopology::Meander24Ghz
+                                                                : (topoI == 1 ? sim::RfAntennaTopology::Ifa24Ghz
+                                                                              : sim::RfAntennaTopology::AutoFromBoard)));
     req.f_min_ghz    = std::clamp(ParseDoubleOr(m_rfFminCtrl, 1.8), 0.2, 20.0);
     req.f_max_ghz    = std::clamp(ParseDoubleOr(m_rfFmaxCtrl, 3.2), req.f_min_ghz + 0.2, 30.0);
     req.center_freq_ghz = 0.5 * (req.f_min_ghz + req.f_max_ghz);
@@ -1041,13 +1197,23 @@ void LIXTEEN_MULTIPHYSICS_SIM_DIALOG::updateSummaryReadout()
     {
         if (m_thRes.ok)
         {
-            m_engineBadge->SetBadge(Wx(m_thRes.solver_engine),
-                                    m_thRes.over_temp_count == 0 ? MacBadgeTone::Success : MacBadgeTone::Danger, true);
-            m_summaryLbl->SetLabel(Wx("热仿真完成 (" + Fmt(m_thRes.elapsed_ms, 0) + "ms · " +
-                                      std::to_string(m_thRes.fvm_layers) + "层/" +
-                                      std::to_string(m_thRes.fvm_nodes) + "体元) · 最高板温 " +
-                                      Fmt(m_thRes.max_board_temp_c, 1) + "°C · 最高结温 " +
-                                      Fmt(m_thRes.max_junction_temp_c, 1) + "°C"));
+            const MacBadgeTone tone =
+                (m_thRes.over_temp_count > 0)
+                    ? MacBadgeTone::Danger
+                    : (m_thRes.pcb_overlay.uses_assumed_power ? MacBadgeTone::Warning : MacBadgeTone::Success);
+            m_engineBadge->SetBadge(
+                Wx(m_thRes.pcb_overlay.uses_assumed_power ? "3D 分层 FVM 热求解 · 默认估算功耗"
+                                                          : "3D 分层 FVM 热求解 · 实测功耗"),
+                tone,
+                true);
+            std::string sum = "热仿真完成 (" + Fmt(m_thRes.elapsed_ms, 0) + "ms · " +
+                              std::to_string(m_thRes.fvm_layers) + "层/" +
+                              std::to_string(m_thRes.fvm_nodes) + "体元) · 最高板温 " +
+                              Fmt(m_thRes.max_board_temp_c, 1) + "°C · 最高结温 " +
+                              Fmt(m_thRes.max_junction_temp_c, 1) + "°C";
+            if (m_thRes.pcb_overlay.uses_assumed_power)
+                sum += std::string(" ") + kThermalHeuristicProvenanceLabel;
+            m_summaryLbl->SetLabel(Wx(sum));
         }
         else if (!m_thRes.error.empty())
         {
@@ -1059,13 +1225,23 @@ void LIXTEEN_MULTIPHYSICS_SIM_DIALOG::updateSummaryReadout()
     {
         if (m_rfRes.ok)
         {
-            m_engineBadge->SetBadge(Wx(m_rfRes.solver_engine),
-                                    m_rfRes.min_s11_db <= -10.0 ? MacBadgeTone::Success : MacBadgeTone::Warning, true);
-            m_summaryLbl->SetLabel(Wx("RF FDTD 完成 (" + Fmt(m_rfRes.elapsed_ms, 0) + "ms · " +
-                                      std::to_string(m_rfRes.grid_nx) + "x" + std::to_string(m_rfRes.grid_ny) + "x" +
-                                      std::to_string(m_rfRes.grid_nz) + ") · f0=" + Fmt(m_rfRes.resonant_freq_ghz, 3) +
-                                      "GHz · S11=" + Fmt(m_rfRes.min_s11_db, 1) + "dB · Gain=" +
-                                      Fmt(m_rfRes.peak_gain_dbi, 2) + "dBi"));
+            const MacBadgeTone tone =
+                m_rfRes.pcb_overlay.uses_template_geometry
+                    ? MacBadgeTone::Warning
+                    : (m_rfRes.min_s11_db <= -10.0 ? MacBadgeTone::Success : MacBadgeTone::Warning);
+            m_engineBadge->SetBadge(
+                Wx(m_rfRes.pcb_overlay.uses_template_geometry ? "3D Yee FDTD 全波 · 模板参考几何"
+                                                              : "3D Yee FDTD 全波 · 实板走线提取"),
+                tone,
+                true);
+            std::string sum = "RF FDTD 完成 (" + Fmt(m_rfRes.elapsed_ms, 0) + "ms · " +
+                              std::to_string(m_rfRes.grid_nx) + "x" + std::to_string(m_rfRes.grid_ny) + "x" +
+                              std::to_string(m_rfRes.grid_nz) + ") · f0=" + Fmt(m_rfRes.resonant_freq_ghz, 3) +
+                              "GHz · S11=" + Fmt(m_rfRes.min_s11_db, 1) + "dB · Gain=" +
+                              Fmt(m_rfRes.peak_gain_dbi, 2) + "dBi";
+            if (m_rfRes.pcb_overlay.uses_template_geometry)
+                sum += std::string(" ") + kRfTemplateProvenanceLabel;
+            m_summaryLbl->SetLabel(Wx(sum));
         }
         else if (!m_rfRes.error.empty())
         {
@@ -1073,6 +1249,8 @@ void LIXTEEN_MULTIPHYSICS_SIM_DIALOG::updateSummaryReadout()
             m_summaryLbl->SetLabel(Wx(m_rfRes.error));
         }
     }
+    Layout();
+    Refresh(false);
 }
 
 }  // namespace lixteen::wb

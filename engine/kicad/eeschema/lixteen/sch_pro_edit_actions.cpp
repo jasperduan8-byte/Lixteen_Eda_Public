@@ -23,6 +23,7 @@
 #include <tools/ee_grid_helper.h>
 
 #include <lixteen/cad/sch_pro_ops.h>
+#include <lixteen/library/parts_database.h>
 
 #include <eeschema_settings.h>
 #include <reporter.h>
@@ -44,6 +45,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <optional>
 #include <unordered_map>
 #include <vector>
@@ -53,17 +55,178 @@ namespace
 
 struct FormatBrushState
 {
-    bool     has_data  = false;
-    wxString source_ref;
-    wxString value;
-    wxString footprint;
-    bool     dnp = false;
+    bool        has_data = false;
+    wxString    source_ref;
+    wxString    value;
+    wxString    footprint;
+    bool        dnp = false;
+    std::string lcsc;
+    std::string mpn;
+    std::string manufacturer;
+    std::string specs;
+    std::string part_id;
+    std::string voltage;
+    std::string tolerance;
 };
 
 FormatBrushState& BrushState()
 {
     static FormatBrushState s_brush;
     return s_brush;
+}
+
+std::string ProWxToUtf8( const wxString& aStr )
+{
+    const wxScopedCharBuffer u = aStr.ToUTF8();
+    return u ? std::string( u.data(), u.length() ) : std::string();
+}
+
+std::string NormProFieldKey( const std::string& aRaw )
+{
+    std::string out;
+    out.reserve( aRaw.size() );
+    for( unsigned char ch : aRaw )
+    {
+        if( ch == ' ' || ch == '_' || ch == '-' || ch == '#' )
+            continue;
+        out.push_back( static_cast<char>( std::tolower( ch ) ) );
+    }
+    return out;
+}
+
+void ExtractSymbolSkuAttrs( const SCH_SYMBOL* aSym,
+                            std::string&      aLcsc,
+                            std::string&      aMpn,
+                            std::string&      aMfr,
+                            std::string&      aSpecs,
+                            std::string&      aPartId,
+                            std::string&      aVoltage,
+                            std::string&      aTolerance )
+{
+    aLcsc.clear();
+    aMpn.clear();
+    aMfr.clear();
+    aSpecs.clear();
+    aPartId.clear();
+    aVoltage.clear();
+    aTolerance.clear();
+    if( !aSym )
+        return;
+
+    for( const SCH_FIELD& fld : aSym->GetFields() )
+    {
+        if( fld.GetId() != FIELD_T::USER )
+            continue;
+        const std::string k = NormProFieldKey( ProWxToUtf8( fld.GetName() ) );
+        const std::string v = ProWxToUtf8( fld.GetText() );
+        if( v.empty() )
+            continue;
+        if( aLcsc.empty() && ( k == "lcsc" || k == "lcscpart" || k == "jlc" || k == "jlcpart" || k == "supplierpart" || k == "立创编号" || k == "立创商城编号" ) )
+            aLcsc = v;
+        else if( aMpn.empty() && ( k == "mpn" || k == "manufacturerpartnumber" || k == "manufacturerpart" || k == "partnumber" || k == "mfrpart" || k == "mfrpn" || k == "厂家料号" || k == "料号" || k == "型号" ) )
+            aMpn = v;
+        else if( aMfr.empty() && ( k == "manufacturer" || k == "mfr" || k == "mfg" || k == "vendor" || k == "brand" || k == "制造商" || k == "厂商" || k == "厂家" || k == "品牌" ) )
+            aMfr = v;
+        else if( aSpecs.empty() && ( k == "specs" || k == "specification" || k == "规格" || k == "参数" ) )
+            aSpecs = v;
+        else if( aPartId.empty() && ( k == "partid" || k == "lixteenpartid" ) )
+            aPartId = v;
+        else if( aVoltage.empty() && ( k == "voltage" || k == "ratedvoltage" || k == "耐压" || k == "额定电压" || k == "工作电压" ) )
+            aVoltage = v;
+        else if( aTolerance.empty() && ( k == "tolerance" || k == "dielectric" || k == "精度" || k == "材质" || k == "精度/材质" ) )
+            aTolerance = v;
+    }
+}
+
+void WriteOrClearSymbolSkuFieldGroup( SCH_SYMBOL*                                    aSym,
+                                      const char*                                    aCanonicalName,
+                                      const std::string&                             aVal,
+                                      const std::function<bool(const std::string&)>& aMatcher )
+{
+    if( !aSym )
+        return;
+    bool updatedFirst = false;
+    for( SCH_FIELD& fld : aSym->GetFields() )
+    {
+        if( fld.GetId() != FIELD_T::USER )
+            continue;
+        const std::string k = NormProFieldKey( ProWxToUtf8( fld.GetName() ) );
+        if( aMatcher( k ) )
+        {
+            if( !updatedFirst )
+            {
+                fld.SetText( wxString::FromUTF8( aVal ) );
+                updatedFirst = true;
+            }
+            else
+            {
+                fld.SetText( wxEmptyString );
+            }
+        }
+    }
+    if( !updatedFirst && !aVal.empty() )
+    {
+        SCH_FIELD nf( aSym, FIELD_T::USER, wxString::FromUTF8( aCanonicalName ) );
+        nf.SetText( wxString::FromUTF8( aVal ) );
+        nf.SetVisible( false );
+        aSym->AddField( nf );
+    }
+}
+
+void ReconcileProEditedSymbolSku( SCH_SYMBOL* aSym, const SCH_SHEET_PATH* aSheet )
+{
+    if( !aSym || aSym->IsPower() )
+        return;
+
+    lixteen::library::PartsDatabase::SkuReconcileInput in;
+    if( aSheet )
+        in.ref_prefix = ProWxToUtf8( aSym->GetRef( aSheet, false ) );
+    if( in.ref_prefix.empty() )
+        in.ref_prefix = ProWxToUtf8( aSym->GetLibId().Format() );
+    if( const SCH_FIELD* vf = aSym->GetField( FIELD_T::VALUE ) )
+        in.new_value = ProWxToUtf8( vf->GetText() );
+    if( const SCH_FIELD* ff = aSym->GetField( FIELD_T::FOOTPRINT ) )
+        in.new_footprint = ProWxToUtf8( ff->GetText() );
+
+    std::string mfr, specs, partId;
+    ExtractSymbolSkuAttrs( aSym, in.current_lcsc, in.current_mpn, mfr, specs, partId,
+                           in.current_voltage, in.current_tolerance );
+
+    const auto rec = lixteen::library::PartsDatabase::ActiveOrBuiltinInstance()
+                         .ReconcileComponentSkuOnParamChange( in );
+
+    auto isLcsc = []( const std::string& k ) {
+        return k == "lcsc" || k == "lcscpart" || k == "jlc" || k == "jlcpart" || k == "supplierpart" || k == "立创编号" || k == "立创商城编号";
+    };
+    auto isMpn = []( const std::string& k ) {
+        return k == "mpn" || k == "manufacturerpartnumber" || k == "manufacturerpart" || k == "partnumber" || k == "mfrpart" || k == "mfrpn" || k == "厂家料号" || k == "料号" || k == "型号";
+    };
+    auto isMfr = []( const std::string& k ) {
+        return k == "manufacturer" || k == "mfr" || k == "mfg" || k == "vendor" || k == "brand" || k == "制造商" || k == "厂商" || k == "厂家" || k == "品牌";
+    };
+    auto isSpecs = []( const std::string& k ) {
+        return k == "specs" || k == "specification" || k == "规格" || k == "参数";
+    };
+    auto isPartId = []( const std::string& k ) {
+        return k == "partid" || k == "lixteenpartid";
+    };
+
+    if( rec.action == lixteen::library::PartsDatabase::SkuReconcileAction::AutoUpdatedSku )
+    {
+        WriteOrClearSymbolSkuFieldGroup( aSym, "LCSC", rec.lcsc, isLcsc );
+        WriteOrClearSymbolSkuFieldGroup( aSym, "MPN", rec.mpn, isMpn );
+        WriteOrClearSymbolSkuFieldGroup( aSym, "Manufacturer", rec.manufacturer, isMfr );
+        WriteOrClearSymbolSkuFieldGroup( aSym, "Specs", rec.specs, isSpecs );
+        WriteOrClearSymbolSkuFieldGroup( aSym, "PartID", rec.part_id, isPartId );
+    }
+    else if( rec.action == lixteen::library::PartsDatabase::SkuReconcileAction::ClearStaleSku )
+    {
+        WriteOrClearSymbolSkuFieldGroup( aSym, "LCSC", "", isLcsc );
+        WriteOrClearSymbolSkuFieldGroup( aSym, "MPN", "", isMpn );
+        WriteOrClearSymbolSkuFieldGroup( aSym, "Manufacturer", "", isMfr );
+        WriteOrClearSymbolSkuFieldGroup( aSym, "Specs", "", isSpecs );
+        WriteOrClearSymbolSkuFieldGroup( aSym, "PartID", "", isPartId );
+    }
 }
 
 }  // namespace
@@ -811,6 +974,7 @@ int SCH_EDIT_TOOL::LixteenStepStdValue( const TOOL_EVENT& aEvent )
             commit.Modify( sym, screen );
             const wxString newVal = wxString::FromUTF8( stepRes.formatted_value );
             valField->SetText( newVal );
+            ReconcileProEditedSymbolSku( sym, &m_frame->GetCurrentSheet() );
             lastPreview = sym->GetRef( &m_frame->GetCurrentSheet(), false )
                           + wxS( ": " ) + origVal + wxString::FromUTF8( " → " ) + newVal;
             ++updated;
@@ -874,6 +1038,8 @@ int SCH_EDIT_TOOL::LixteenFormatBrush( const TOOL_EVENT& aEvent )
         brush.value      = syms[0]->GetField( FIELD_T::VALUE ) ? syms[0]->GetField( FIELD_T::VALUE )->GetText() : wxString();
         brush.footprint  = syms[0]->GetField( FIELD_T::FOOTPRINT ) ? syms[0]->GetField( FIELD_T::FOOTPRINT )->GetText() : wxString();
         brush.dnp        = syms[0]->GetDNP( &sheet, variant );
+        ExtractSymbolSkuAttrs( syms[0], brush.lcsc, brush.mpn, brush.manufacturer,
+                               brush.specs, brush.part_id, brush.voltage, brush.tolerance );
 
         m_frame->SetStatusText( wxString::Format(
                 wxString::FromUTF8( "🖌 格式刷已吸取 [%s · 值:%s · 封装:%s%s] · 选中其他器件再按 Shift+C 一键刷入（空白处按 Shift+C 清空）" ),
@@ -898,6 +1064,30 @@ int SCH_EDIT_TOOL::LixteenFormatBrush( const TOOL_EVENT& aEvent )
         if( SCH_FIELD* ff = sym->GetField( FIELD_T::FOOTPRINT ) )
             ff->SetText( brush.footprint );
         sym->SetDNP( brush.dnp, &sheet, variant );
+
+        // Copy brushed SKU fields (clearing any incompatible stale SKU on target) and reconcile against target ref/value/footprint!
+        WriteOrClearSymbolSkuFieldGroup( sym, "LCSC", brush.lcsc, []( const std::string& k ) {
+            return k == "lcsc" || k == "lcscpart" || k == "jlc" || k == "jlcpart" || k == "supplierpart" || k == "立创编号" || k == "立创商城编号";
+        } );
+        WriteOrClearSymbolSkuFieldGroup( sym, "MPN", brush.mpn, []( const std::string& k ) {
+            return k == "mpn" || k == "manufacturerpartnumber" || k == "manufacturerpart" || k == "partnumber" || k == "mfrpart" || k == "mfrpn" || k == "厂家料号" || k == "料号" || k == "型号";
+        } );
+        WriteOrClearSymbolSkuFieldGroup( sym, "Manufacturer", brush.manufacturer, []( const std::string& k ) {
+            return k == "manufacturer" || k == "mfr" || k == "mfg" || k == "vendor" || k == "brand" || k == "制造商" || k == "厂商" || k == "厂家" || k == "品牌";
+        } );
+        WriteOrClearSymbolSkuFieldGroup( sym, "Specs", brush.specs, []( const std::string& k ) {
+            return k == "specs" || k == "specification" || k == "规格" || k == "参数";
+        } );
+        WriteOrClearSymbolSkuFieldGroup( sym, "PartID", brush.part_id, []( const std::string& k ) {
+            return k == "partid" || k == "lixteenpartid";
+        } );
+        WriteOrClearSymbolSkuFieldGroup( sym, "Voltage", brush.voltage, []( const std::string& k ) {
+            return k == "voltage" || k == "ratedvoltage" || k == "耐压" || k == "额定电压" || k == "工作电压";
+        } );
+        WriteOrClearSymbolSkuFieldGroup( sym, "Tolerance", brush.tolerance, []( const std::string& k ) {
+            return k == "tolerance" || k == "dielectric" || k == "精度" || k == "材质" || k == "精度/材质";
+        } );
+        ReconcileProEditedSymbolSku( sym, &sheet );
         ++applied;
     }
 

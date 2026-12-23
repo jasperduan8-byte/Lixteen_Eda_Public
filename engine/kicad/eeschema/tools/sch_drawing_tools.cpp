@@ -37,6 +37,7 @@
 #include <tools/sch_drawing_tools.h>
 #include <tools/sch_lixteen_inline_bars.h>
 #include <tools/sch_lixteen_pro_ui.h>
+#include <lixteen/library/parts_database.h>
 #include <tools/sch_line_wire_bus_tool.h>
 #include <tools/sch_selection_tool.h>
 #include <tools/ee_grid_helper.h>
@@ -71,6 +72,7 @@
 #include <schematic.h>
 #include <sch_commit.h>
 #include <scoped_set_reset.h>
+#include <wx/utils.h>
 #include <libraries/legacy_symbol_library.h>
 #include <eeschema_settings.h>
 #include <dialogs/dialog_label_properties.h>
@@ -245,6 +247,115 @@ int SCH_DRAWING_TOOLS::PlaceSymbol( const TOOL_EVENT& aEvent )
 
                 if( !symBar )
                 {
+                    auto reconcileFloatingSymbolSku = [&]( SCH_SYMBOL* aSym )
+                    {
+                        if( !aSym || aSym->IsPower() )
+                            return;
+                        auto toUtf8 = []( const wxString& s ) -> std::string
+                        {
+                            const wxScopedCharBuffer u = s.ToUTF8();
+                            return u ? std::string( u.data(), u.length() ) : std::string();
+                        };
+                        auto normKey = []( const std::string& s ) -> std::string
+                        {
+                            std::string o;
+                            for( unsigned char ch : s )
+                            {
+                                if( ch == ' ' || ch == '_' || ch == '-' || ch == '#' )
+                                    continue;
+                                o.push_back( static_cast<char>( std::tolower( ch ) ) );
+                            }
+                            return o;
+                        };
+                        lixteen::library::PartsDatabase::SkuReconcileInput in;
+                        in.ref_prefix = toUtf8( aSym->GetRef( &m_frame->GetCurrentSheet(), false ) );
+                        if( in.ref_prefix.empty() )
+                            in.ref_prefix = toUtf8( aSym->GetLibId().Format() );
+                        if( const SCH_FIELD* vf = aSym->GetField( FIELD_T::VALUE ) )
+                            in.new_value = toUtf8( vf->GetText() );
+                        if( const SCH_FIELD* ff = aSym->GetField( FIELD_T::FOOTPRINT ) )
+                            in.new_footprint = toUtf8( ff->GetText() );
+
+                        std::optional<std::size_t> lcscIdx;
+                        std::optional<std::size_t> mpnIdx;
+                        std::optional<std::size_t> mfrIdx;
+                        std::optional<std::size_t> specsIdx;
+                        std::optional<std::size_t> partIdIdx;
+                        auto& fieldsVec = aSym->GetFields();
+                        for( std::size_t fi = 0; fi < fieldsVec.size(); ++fi )
+                        {
+                            SCH_FIELD& fld = fieldsVec[fi];
+                            if( fld.GetId() != FIELD_T::USER )
+                                continue;
+                            const std::string k = normKey( toUtf8( fld.GetName() ) );
+                            const std::string v = toUtf8( fld.GetText() );
+                            if( k == "lcsc" || k == "lcscpart" || k == "jlc" || k == "jlcpart" || k == "立创编号" )
+                            {
+                                if( !lcscIdx ) lcscIdx = fi;
+                                if( in.current_lcsc.empty() ) in.current_lcsc = v;
+                            }
+                            else if( k == "mpn" || k == "manufacturerpartnumber" || k == "厂家料号" || k == "料号" )
+                            {
+                                if( !mpnIdx ) mpnIdx = fi;
+                                if( in.current_mpn.empty() ) in.current_mpn = v;
+                            }
+                            else if( k == "manufacturer" || k == "mfr" || k == "brand" || k == "制造商" )
+                            {
+                                if( !mfrIdx ) mfrIdx = fi;
+                            }
+                            else if( k == "specs" || k == "specification" || k == "规格" )
+                            {
+                                if( !specsIdx ) specsIdx = fi;
+                            }
+                            else if( k == "partid" || k == "lixteenpartid" )
+                            {
+                                if( !partIdIdx ) partIdIdx = fi;
+                            }
+                            else if( k == "voltage" || k == "ratedvoltage" || k == "耐压" || k == "额定电压" )
+                            {
+                                if( in.current_voltage.empty() ) in.current_voltage = v;
+                            }
+                            else if( k == "tolerance" || k == "dielectric" || k == "精度" || k == "材质" )
+                            {
+                                if( in.current_tolerance.empty() ) in.current_tolerance = v;
+                            }
+                        }
+
+                        const auto rec = lixteen::library::PartsDatabase::ActiveOrBuiltinInstance()
+                                             .ReconcileComponentSkuOnParamChange( in );
+                        if( rec.action == lixteen::library::PartsDatabase::SkuReconcileAction::AutoUpdatedSku )
+                        {
+                            auto upsert = [&]( std::optional<std::size_t> existingIdx,
+                                               const char*                name,
+                                               const std::string&         val )
+                            {
+                                if( existingIdx )
+                                    aSym->GetFields()[*existingIdx].SetText( wxString::FromUTF8( val ) );
+                                else if( !val.empty() )
+                                {
+                                    SCH_FIELD nf( aSym, FIELD_T::USER, wxString::FromUTF8( name ) );
+                                    nf.SetText( wxString::FromUTF8( val ) );
+                                    nf.SetVisible( false );
+                                    aSym->AddField( nf );
+                                }
+                            };
+                            upsert( lcscIdx, "LCSC", rec.lcsc );
+                            upsert( mpnIdx, "MPN", rec.mpn );
+                            upsert( mfrIdx, "Manufacturer", rec.manufacturer );
+                            upsert( specsIdx, "Specs", rec.specs );
+                            upsert( partIdIdx, "PartID", rec.part_id );
+                        }
+                        else if( rec.action == lixteen::library::PartsDatabase::SkuReconcileAction::ClearStaleSku )
+                        {
+                            auto& curFields = aSym->GetFields();
+                            if( lcscIdx )   curFields[*lcscIdx].SetText( wxEmptyString );
+                            if( mpnIdx )    curFields[*mpnIdx].SetText( wxEmptyString );
+                            if( mfrIdx )    curFields[*mfrIdx].SetText( wxEmptyString );
+                            if( specsIdx )  curFields[*specsIdx].SetText( wxEmptyString );
+                            if( partIdIdx ) curFields[*partIdIdx].SetText( wxEmptyString );
+                        }
+                    };
+
                     lixteen::sch_ui::FloatingSymbolPlaceBar::Callbacks cb;
                     cb.onRefChanged = [&]( const wxString& aNewRef )
                     {
@@ -254,19 +365,21 @@ int SCH_DRAWING_TOOLS::PlaceSymbol( const TOOL_EVENT& aEvent )
                             m_toolMgr->PostAction( ACTIONS::refreshPreview );
                         }
                     };
-                    cb.onValueChanged = [&]( const wxString& aNewVal )
+                    cb.onValueChanged = [&, reconcileFloatingSymbolSku]( const wxString& aNewVal )
                     {
                         if( symbol && symbol->GetField( FIELD_T::VALUE ) )
                         {
                             symbol->GetField( FIELD_T::VALUE )->SetText( aNewVal );
+                            reconcileFloatingSymbolSku( symbol );
                             m_toolMgr->PostAction( ACTIONS::refreshPreview );
                         }
                     };
-                    cb.onFootprintChanged = [&]( const wxString& aNewFp )
+                    cb.onFootprintChanged = [&, reconcileFloatingSymbolSku]( const wxString& aNewFp )
                     {
                         if( symbol && symbol->GetField( FIELD_T::FOOTPRINT ) )
                         {
                             symbol->GetField( FIELD_T::FOOTPRINT )->SetText( aNewFp );
+                            reconcileFloatingSymbolSku( symbol );
                             m_toolMgr->PostAction( ACTIONS::refreshPreview );
                         }
                     };
@@ -3540,11 +3653,10 @@ int SCH_DRAWING_TOOLS::TwoClickPlace( const TOOL_EVENT& aEvent )
             dispatchInlineToolEvent( TOOL_EVENT( TC_COMMAND, TA_CANCEL_TOOL, WXK_ESCAPE ) );
         };
 
-        inlineBar->Show();
-        inlineBar->FocusAndSelectInput();
+        inlineBar->ShowWithoutStealingFocus();
 
         m_frame->SetStatusText(
-                wxString::FromUTF8( "全局网络标号：默认跨页直连！输入即模糊联想，单击导线或裸引脚自动引线放置 · Tab改名 · Space旋转 · 右键/Esc退出" ) );
+                wxString::FromUTF8( "全局网络标号：默认跨页直连！按 Space / R 直接旋转 · 按 Tab 或直接键入网络名编辑 · 单击导线或裸引脚放置 · 右键/Esc退出" ) );
     }
     else if( useInlineTextFlow )
     {
@@ -3652,6 +3764,28 @@ int SCH_DRAWING_TOOLS::TwoClickPlace( const TOOL_EVENT& aEvent )
             else if( item )
                 m_toolMgr->PostAction( SCH_ACTIONS::properties );
             continue;
+        }
+        else if( useInlineLabelFlow && item && evt->IsKeyPressed() && !evt->Modifier( MD_CTRL | MD_ALT ) )
+        {
+            const int kc = evt->KeyCode();
+            if( kc == WXK_SPACE || kc == 'R' || kc == 'r' )
+            {
+                m_toolMgr->PostAction( SCH_ACTIONS::rotateCCW );
+                continue;
+            }
+            const bool isPrintableNetChar =
+                    ( kc >= '0' && kc <= '9' ) || ( kc >= 'A' && kc <= 'Z' )
+                    || ( kc >= 'a' && kc <= 'z' ) || kc == '_' || kc == '+'
+                    || kc == '-' || kc == '/';
+            if( inlineBar && isPrintableNetChar )
+            {
+                wxUniChar ch = static_cast<wxUniChar>( kc );
+                if( kc >= 'A' && kc <= 'Z' && !evt->Modifier( MD_SHIFT ) && !wxGetKeyState( WXK_CAPITAL ) )
+                    ch = static_cast<wxUniChar>( kc - 'A' + 'a' );
+                inlineBar->FocusAndSeedChar( ch );
+                continue;
+            }
+            evt->SetPassEvent();
         }
         else if( evt->IsActivate() && !isSyntheticClick )
         {

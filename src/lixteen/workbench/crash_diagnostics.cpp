@@ -1,0 +1,693 @@
+#include "lixteen/workbench/crash_diagnostics.h"
+
+#include "lixteen/util/fs.h"
+#include "lixteen/util/win_utf8.h"
+#include "lixteen/version.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <ctime>
+#include <fstream>
+#include <mutex>
+#include <system_error>
+
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4127 4456 4458 4459 4702)
+#endif
+#ifdef LIXTEEN_USE_KICAD_JSON_COMMON
+#include <json_common.h>
+#else
+#include <nlohmann/json.hpp>
+#endif
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <dbghelp.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "dbghelp.lib")
+#endif
+#endif
+
+namespace lixteen::workbench
+{
+
+namespace
+{
+
+using json = nlohmann::json;
+
+std::mutex               g_diagMutex;
+CrashDiagnosticsConfig   g_diagCfg;
+std::vector<std::string> g_breadcrumbs;
+std::atomic<bool>        g_crashHandlerInstalled{false};
+std::atomic<bool>        g_inCrashHandler{false};
+#ifdef _WIN32
+LPTOP_LEVEL_EXCEPTION_FILTER g_prevUnhandledFilter = nullptr;
+#endif
+
+bool IsSecretTokenChar(unsigned char ch) noexcept
+{
+    return std::isalnum(ch) != 0 || ch == '_' || ch == '-' || ch == '.' ||
+           ch == '~' || ch == '+' || ch == '/' || ch == '=';
+}
+
+bool EqualsAsciiIgnoreCase(std::string_view a, std::string_view b) noexcept
+{
+    if (a.size() != b.size())
+    {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i)
+    {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i])))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string ScrubPrefixPattern(std::string_view aInput,
+                               std::string_view aPrefix,
+                               std::size_t      aMinSecretBodyLen,
+                               bool             aCaseInsensitive)
+{
+    std::string out;
+    out.reserve(aInput.size());
+
+    std::size_t i = 0;
+    while (i < aInput.size())
+    {
+        bool matchedPrefix = false;
+        if (i + aPrefix.size() <= aInput.size())
+        {
+            const std::string_view slice = aInput.substr(i, aPrefix.size());
+            matchedPrefix                = aCaseInsensitive ? EqualsAsciiIgnoreCase(slice, aPrefix)
+                                                            : (slice == aPrefix);
+        }
+        if (matchedPrefix &&
+            (i == 0 || std::isalnum(static_cast<unsigned char>(aInput[i - 1])) == 0))
+        {
+            std::size_t end = i + aPrefix.size();
+            while (end < aInput.size() &&
+                   (std::isalnum(static_cast<unsigned char>(aInput[end])) != 0 ||
+                    aInput[end] == '_' || aInput[end] == '-'))
+            {
+                ++end;
+            }
+            if (end - (i + aPrefix.size()) >= aMinSecretBodyLen)
+            {
+                out.append(aInput.substr(i, aPrefix.size()));
+                out.append("[REDACTED]");
+                i = end;
+                continue;
+            }
+        }
+        out.push_back(aInput[i]);
+        ++i;
+    }
+    return out;
+}
+
+std::string ScrubBearerTokens(std::string_view aInput)
+{
+    static constexpr std::string_view kBearer = "bearer";
+    std::string                       out;
+    out.reserve(aInput.size());
+
+    std::size_t i = 0;
+    while (i < aInput.size())
+    {
+        if (i + kBearer.size() < aInput.size() &&
+            EqualsAsciiIgnoreCase(aInput.substr(i, kBearer.size()), kBearer) &&
+            (i == 0 || std::isalnum(static_cast<unsigned char>(aInput[i - 1])) == 0))
+        {
+            std::size_t wsEnd = i + kBearer.size();
+            while (wsEnd < aInput.size() && (aInput[wsEnd] == ' ' || aInput[wsEnd] == '\t'))
+            {
+                ++wsEnd;
+            }
+            if (wsEnd > i + kBearer.size() && wsEnd < aInput.size() &&
+                IsSecretTokenChar(static_cast<unsigned char>(aInput[wsEnd])))
+            {
+                std::size_t tokEnd = wsEnd;
+                while (tokEnd < aInput.size() &&
+                       IsSecretTokenChar(static_cast<unsigned char>(aInput[tokEnd])))
+                {
+                    ++tokEnd;
+                }
+                if (aInput.substr(wsEnd, tokEnd - wsEnd) != "[REDACTED]")
+                {
+                    out.append(aInput.substr(i, kBearer.size()));
+                    out.append(" [REDACTED]");
+                    i = tokEnd;
+                    continue;
+                }
+            }
+        }
+        out.push_back(aInput[i]);
+        ++i;
+    }
+    return out;
+}
+
+std::string ScrubSensitiveKeyValueAssignments(std::string_view aInput)
+{
+    static constexpr std::string_view kSensitiveKeys[] = {
+        "x-api-key",
+        "client_secret",
+        "session_token",
+        "refresh_token",
+        "access_token",
+        "auth_token",
+        "id_token",
+        "api_key",
+        "apikey",
+        "password",
+        "secret",
+        "token",
+    };
+
+    std::string out;
+    out.reserve(aInput.size());
+
+    std::size_t i = 0;
+    while (i < aInput.size())
+    {
+        std::string_view matchedKey;
+        for (const std::string_view key : kSensitiveKeys)
+        {
+            if (i + key.size() <= aInput.size() &&
+                EqualsAsciiIgnoreCase(aInput.substr(i, key.size()), key))
+            {
+                const bool prevWord =
+                    (i > 0) && (std::isalnum(static_cast<unsigned char>(aInput[i - 1])) != 0 ||
+                                aInput[i - 1] == '_');
+                const std::size_t after = i + key.size();
+                const bool        nextWord =
+                    (after < aInput.size()) &&
+                    (std::isalnum(static_cast<unsigned char>(aInput[after])) != 0 ||
+                     aInput[after] == '_' || aInput[after] == '-');
+                if (!prevWord && !nextWord)
+                {
+                    matchedKey = key;
+                    break;
+                }
+            }
+        }
+
+        if (!matchedKey.empty())
+        {
+            std::size_t p = i + matchedKey.size();
+            if (p < aInput.size() && (aInput[p] == '"' || aInput[p] == '\''))
+            {
+                ++p;
+            }
+            while (p < aInput.size() && (aInput[p] == ' ' || aInput[p] == '\t'))
+            {
+                ++p;
+            }
+            if (p < aInput.size() && (aInput[p] == '=' || aInput[p] == ':'))
+            {
+                ++p;
+                while (p < aInput.size() && (aInput[p] == ' ' || aInput[p] == '\t'))
+                {
+                    ++p;
+                }
+                char quoteCh = '\0';
+                if (p < aInput.size() && (aInput[p] == '"' || aInput[p] == '\''))
+                {
+                    quoteCh = aInput[p];
+                    ++p;
+                }
+                const std::size_t valStart = p;
+                if (quoteCh != '\0')
+                {
+                    while (p < aInput.size() && aInput[p] != quoteCh &&
+                           aInput[p] != '\r' && aInput[p] != '\n')
+                    {
+                        ++p;
+                    }
+                }
+                else
+                {
+                    while (p < aInput.size() &&
+                           aInput[p] != ' ' && aInput[p] != '\t' &&
+                           aInput[p] != '\r' && aInput[p] != '\n' &&
+                           aInput[p] != '&' && aInput[p] != ',' &&
+                           aInput[p] != ';' && aInput[p] != '}' &&
+                           aInput[p] != '"' && aInput[p] != '\'')
+                    {
+                        ++p;
+                    }
+                }
+                if (p > valStart)
+                {
+                    out.append(aInput.substr(i, valStart - i));
+                    out.append("[REDACTED]");
+                    if (quoteCh != '\0' && p < aInput.size() && aInput[p] == quoteCh)
+                    {
+                        out.push_back(quoteCh);
+                        ++p;
+                    }
+                    i = p;
+                    continue;
+                }
+            }
+        }
+
+        out.push_back(aInput[i]);
+        ++i;
+    }
+    return out;
+}
+
+std::filesystem::path ResolveDefaultDiagnosticsDir()
+{
+#ifdef _WIN32
+    const DWORD needed = ::GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
+    if (needed > 1)
+    {
+        std::wstring localApp(needed, L'\0');
+        const DWORD  got = ::GetEnvironmentVariableW(L"LOCALAPPDATA", localApp.data(), needed);
+        if (got > 0)
+        {
+            localApp.resize(got);
+            return std::filesystem::path(localApp) / L"LixteenEDA" / L"diagnostics";
+        }
+    }
+#endif
+    std::error_code ec;
+    return std::filesystem::temp_directory_path(ec) / "LixteenEDA" / "diagnostics";
+}
+
+std::string FormatTimestampNow(bool aCompactForFileName)
+{
+    const auto        now  = std::chrono::system_clock::now();
+    const std::time_t nowT = std::chrono::system_clock::to_time_t(now);
+    std::tm           tmVal{};
+#ifdef _WIN32
+    localtime_s(&tmVal, &nowT);
+#else
+    localtime_r(&nowT, &tmVal);
+#endif
+    char buf[48]{};
+    if (aCompactForFileName)
+    {
+        std::snprintf(buf, sizeof(buf), "%04d%02d%02d_%02d%02d%02d",
+                      tmVal.tm_year + 1900, tmVal.tm_mon + 1, tmVal.tm_mday,
+                      tmVal.tm_hour, tmVal.tm_min, tmVal.tm_sec);
+    }
+    else
+    {
+        std::snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02d",
+                      tmVal.tm_year + 1900, tmVal.tm_mon + 1, tmVal.tm_mday,
+                      tmVal.tm_hour, tmVal.tm_min, tmVal.tm_sec);
+    }
+    return std::string(buf);
+}
+
+std::string QuerySystemOsDescription()
+{
+#ifdef _WIN32
+    using RtlGetVersionFn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
+    RTL_OSVERSIONINFOW osvi{};
+    osvi.dwOSVersionInfoSize = sizeof(osvi);
+    if (HMODULE hNtdll = ::GetModuleHandleW(L"ntdll.dll"))
+    {
+        if (auto pRtlGetVersion = reinterpret_cast<RtlGetVersionFn>(
+                ::GetProcAddress(hNtdll, "RtlGetVersion")))
+        {
+            if (pRtlGetVersion(&osvi) == 0)
+            {
+                char buf[96]{};
+                std::snprintf(buf, sizeof(buf), "Windows %lu.%lu Build %lu (x64)",
+                              static_cast<unsigned long>(osvi.dwMajorVersion),
+                              static_cast<unsigned long>(osvi.dwMinorVersion),
+                              static_cast<unsigned long>(osvi.dwBuildNumber));
+                return std::string(buf);
+            }
+        }
+    }
+    return "Windows x64";
+#else
+    return "Non-Windows";
+#endif
+}
+
+int QueryEffectiveDpiPercent(int aConfiguredDpiPercent)
+{
+    if (aConfiguredDpiPercent > 0 && aConfiguredDpiPercent != 100)
+    {
+        return aConfiguredDpiPercent;
+    }
+#ifdef _WIN32
+    if (HMODULE hUser32 = ::GetModuleHandleW(L"user32.dll"))
+    {
+        using GetDpiForSystemFn = UINT(WINAPI*)();
+        if (auto pGetDpiForSystem = reinterpret_cast<GetDpiForSystemFn>(
+                ::GetProcAddress(hUser32, "GetDpiForSystem")))
+        {
+            const UINT dpi = pGetDpiForSystem();
+            if (dpi >= 72 && dpi <= 576)
+            {
+                return static_cast<int>((dpi * 100U + 48U) / 96U);
+            }
+        }
+    }
+#endif
+    return aConfiguredDpiPercent > 0 ? aConfiguredDpiPercent : 100;
+}
+
+#ifdef _WIN32
+LONG WINAPI LixteenUnhandledExceptionFilter(EXCEPTION_POINTERS* aExceptionInfo)
+{
+    bool expected = false;
+    if (!g_inCrashHandler.compare_exchange_strong(expected, true))
+    {
+        return EXCEPTION_EXECUTE_HANDLER;
+    }
+
+    std::filesystem::path    diagDir;
+    std::string              appVer;
+    int                      dpiPct = 100;
+    std::vector<std::string> crumbs;
+    {
+        std::lock_guard<std::mutex> lk(g_diagMutex);
+        diagDir = g_diagCfg.diagnostics_dir.empty() ? ResolveDefaultDiagnosticsDir()
+                                                    : g_diagCfg.diagnostics_dir;
+        appVer  = g_diagCfg.app_version.empty() ? std::string(lixteen::kVersion)
+                                                : g_diagCfg.app_version;
+        dpiPct  = g_diagCfg.dpi_percent;
+        crumbs  = g_breadcrumbs;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(diagDir, ec);
+
+    const DWORD       pid      = ::GetCurrentProcessId();
+    const std::string stampStr = FormatTimestampNow(true);
+    const std::filesystem::path dmpPath =
+        diagDir / ("lixteen_crash_" + stampStr + "_pid" + std::to_string(pid) + ".dmp");
+
+    HANDLE hDump = ::CreateFileW(dmpPath.c_str(),
+                                 GENERIC_WRITE,
+                                 FILE_SHARE_READ,
+                                 nullptr,
+                                 CREATE_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL,
+                                 nullptr);
+    if (hDump != INVALID_HANDLE_VALUE)
+    {
+        MINIDUMP_EXCEPTION_INFORMATION mdei{};
+        mdei.ThreadId          = ::GetCurrentThreadId();
+        mdei.ExceptionPointers = aExceptionInfo;
+        mdei.ClientPointers    = FALSE;
+
+        const auto dumpType = static_cast<MINIDUMP_TYPE>(
+            MiniDumpNormal | MiniDumpWithThreadInfo | MiniDumpWithIndirectlyReferencedMemory);
+        (void)::MiniDumpWriteDump(::GetCurrentProcess(),
+                                  pid,
+                                  hDump,
+                                  dumpType,
+                                  aExceptionInfo ? &mdei : nullptr,
+                                  nullptr,
+                                  nullptr);
+        ::FlushFileBuffers(hDump);
+        ::CloseHandle(hDump);
+    }
+
+    char excCodeBuf[32] = "0x00000000";
+    if (aExceptionInfo && aExceptionInfo->ExceptionRecord)
+    {
+        std::snprintf(excCodeBuf, sizeof(excCodeBuf), "0x%08lX",
+                      static_cast<unsigned long>(aExceptionInfo->ExceptionRecord->ExceptionCode));
+    }
+
+    const std::filesystem::path crumbsPath = diagDir / "crash_last_breadcrumbs.json";
+    {
+        json payload = {
+            {"generator", "Lixteen EDA"},
+            {"app_version", RedactDiagnosticText(appVer)},
+            {"os_version", QuerySystemOsDescription()},
+            {"dpi_percent", QueryEffectiveDpiPercent(dpiPct)},
+            {"pid", static_cast<std::uint64_t>(pid)},
+            {"crash_timestamp", FormatTimestampNow(false)},
+            {"exception_code", std::string(excCodeBuf)},
+            {"minidump_file", lixteen::util::PathToUtf8(dmpPath.filename())},
+            {"breadcrumbs", crumbs},
+        };
+        std::ofstream ofs(crumbsPath, std::ios::binary | std::ios::trunc);
+        if (ofs.is_open())
+        {
+            const std::string text = payload.dump(2) + "\n";
+            ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
+            ofs.flush();
+        }
+    }
+
+    g_inCrashHandler.store(false);
+    if (g_prevUnhandledFilter && g_prevUnhandledFilter != &LixteenUnhandledExceptionFilter)
+    {
+        return g_prevUnhandledFilter(aExceptionInfo);
+    }
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+#endif
+
+} // namespace
+
+void InitializeCrashDiagnostics(const CrashDiagnosticsConfig& aConfig)
+{
+    std::filesystem::path resolvedDir;
+    {
+        std::lock_guard<std::mutex> lk(g_diagMutex);
+        g_diagCfg = aConfig;
+        if (g_diagCfg.diagnostics_dir.empty())
+        {
+            g_diagCfg.diagnostics_dir = ResolveDefaultDiagnosticsDir();
+        }
+        if (g_diagCfg.app_version.empty())
+        {
+            g_diagCfg.app_version = std::string(lixteen::kVersion);
+        }
+        if (g_diagCfg.dpi_percent <= 0)
+        {
+            g_diagCfg.dpi_percent = 100;
+        }
+        if (g_diagCfg.max_ring_entries == 0)
+        {
+            g_diagCfg.max_ring_entries = 64;
+        }
+        if (g_breadcrumbs.size() > g_diagCfg.max_ring_entries)
+        {
+            const auto excess = g_breadcrumbs.size() - g_diagCfg.max_ring_entries;
+            g_breadcrumbs.erase(g_breadcrumbs.begin(),
+                                g_breadcrumbs.begin() + static_cast<std::ptrdiff_t>(excess));
+        }
+        resolvedDir = g_diagCfg.diagnostics_dir;
+    }
+
+    std::error_code ec;
+    if (!resolvedDir.empty())
+    {
+        std::filesystem::create_directories(resolvedDir, ec);
+    }
+
+#ifdef _WIN32
+    bool expected = false;
+    if (g_crashHandlerInstalled.compare_exchange_strong(expected, true))
+    {
+        g_prevUnhandledFilter = ::SetUnhandledExceptionFilter(&LixteenUnhandledExceptionFilter);
+    }
+#endif
+}
+
+std::string RedactDiagnosticText(std::string_view aRaw)
+{
+    if (aRaw.empty())
+    {
+        return {};
+    }
+    std::string s = ScrubPrefixPattern(aRaw, "sk-", 6, false);
+    s             = ScrubPrefixPattern(s, "AIza", 8, false);
+    s             = ScrubBearerTokens(s);
+    s             = ScrubSensitiveKeyValueAssignments(s);
+    return s;
+}
+
+void RecordDiagnosticBreadcrumb(std::string_view aCategory, std::string_view aDetail)
+{
+    const std::string cleanCat    = RedactDiagnosticText(aCategory);
+    const std::string cleanDetail = RedactDiagnosticText(aDetail);
+    const std::string entry       = "[" + FormatTimestampNow(false) + "] " + cleanCat + ": " + cleanDetail;
+
+    std::lock_guard<std::mutex> lk(g_diagMutex);
+    const std::size_t cap = g_diagCfg.max_ring_entries > 0 ? g_diagCfg.max_ring_entries : 64;
+    while (g_breadcrumbs.size() >= cap && !g_breadcrumbs.empty())
+    {
+        g_breadcrumbs.erase(g_breadcrumbs.begin());
+    }
+    g_breadcrumbs.push_back(entry);
+}
+
+std::vector<std::string> GetRecentDiagnosticBreadcrumbs()
+{
+    std::lock_guard<std::mutex> lk(g_diagMutex);
+    return g_breadcrumbs;
+}
+
+std::filesystem::path ExportDiagnosticReportSummary(const std::filesystem::path& aOutputDir)
+{
+    std::filesystem::path    diagDir;
+    std::string              appVer;
+    int                      dpiPct  = 100;
+    std::size_t              ringCap = 64;
+    std::vector<std::string> crumbs;
+    {
+        std::lock_guard<std::mutex> lk(g_diagMutex);
+        diagDir = g_diagCfg.diagnostics_dir.empty() ? ResolveDefaultDiagnosticsDir()
+                                                    : g_diagCfg.diagnostics_dir;
+        appVer  = g_diagCfg.app_version.empty() ? std::string(lixteen::kVersion)
+                                                : g_diagCfg.app_version;
+        dpiPct  = g_diagCfg.dpi_percent;
+        ringCap = g_diagCfg.max_ring_entries > 0 ? g_diagCfg.max_ring_entries : 64;
+        crumbs  = g_breadcrumbs;
+    }
+
+    const std::filesystem::path targetDir = aOutputDir.empty() ? diagDir : aOutputDir;
+    std::error_code             ec;
+    std::filesystem::create_directories(targetDir, ec);
+
+    struct DumpInfo
+    {
+        std::string                        filename;
+        std::uint64_t                      size_bytes = 0;
+        std::filesystem::file_time_type    mtime{};
+    };
+    std::vector<DumpInfo> dumps;
+    auto collectDumpsInDir = [&](const std::filesystem::path& dirPath)
+    {
+        if (dirPath.empty())
+        {
+            return;
+        }
+        std::error_code itEc;
+        for (const auto& entry : std::filesystem::directory_iterator(dirPath, itEc))
+        {
+            std::error_code stEc;
+            if (!entry.is_regular_file(stEc) || stEc)
+            {
+                continue;
+            }
+            std::string ext = lixteen::util::PathToUtf8(entry.path().extension());
+            for (char& ch : ext)
+            {
+                ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            }
+            if (ext != ".dmp")
+            {
+                continue;
+            }
+            const std::string fname = lixteen::util::PathToUtf8(entry.path().filename());
+            const bool alreadyListed = std::any_of(
+                dumps.begin(), dumps.end(),
+                [&](const DumpInfo& d) { return d.filename == fname; });
+            if (alreadyListed)
+            {
+                continue;
+            }
+            DumpInfo di;
+            di.filename   = RedactDiagnosticText(fname);
+            di.size_bytes = static_cast<std::uint64_t>(entry.file_size(stEc));
+            di.mtime      = entry.last_write_time(stEc);
+            dumps.push_back(std::move(di));
+        }
+    };
+
+    collectDumpsInDir(diagDir);
+    if (targetDir != diagDir)
+    {
+        collectDumpsInDir(targetDir);
+    }
+
+    std::sort(dumps.begin(), dumps.end(),
+              [](const DumpInfo& a, const DumpInfo& b) { return a.mtime > b.mtime; });
+    if (dumps.size() > 20)
+    {
+        dumps.resize(20);
+    }
+
+    json dumpArr = json::array();
+    for (const auto& d : dumps)
+    {
+        dumpArr.push_back({
+            {"filename", d.filename},
+            {"size_bytes", d.size_bytes},
+        });
+    }
+
+    json redactedCrumbs = json::array();
+    for (const auto& c : crumbs)
+    {
+        redactedCrumbs.push_back(RedactDiagnosticText(c));
+    }
+
+    const std::uint64_t pid =
+#ifdef _WIN32
+        static_cast<std::uint64_t>(::GetCurrentProcessId());
+#else
+        0ULL;
+#endif
+
+    json summary = {
+        {"generator", "Lixteen EDA"},
+        {"app_version", RedactDiagnosticText(appVer)},
+        {"base_kicad_version", std::string(lixteen::kBaseKiCadVersion)},
+        {"os_version", QuerySystemOsDescription()},
+        {"dpi_percent", QueryEffectiveDpiPercent(dpiPct)},
+        {"pid", pid},
+        {"exported_at", FormatTimestampNow(false)},
+        {"diagnostics_dir", RedactDiagnosticText(lixteen::util::PathToUtf8(diagDir))},
+        {"breadcrumb_ring_capacity", ringCap},
+        {"breadcrumb_count", redactedCrumbs.size()},
+        {"breadcrumbs", std::move(redactedCrumbs)},
+        {"recent_minidumps", std::move(dumpArr)},
+    };
+
+    const std::filesystem::path summaryPath = targetDir / "lixteen_diagnostics_summary.json";
+    std::ofstream               ofs(summaryPath, std::ios::binary | std::ios::trunc);
+    if (ofs.is_open())
+    {
+        const std::string text = summary.dump(2) + "\n";
+        ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
+        ofs.flush();
+    }
+    return summaryPath;
+}
+
+std::filesystem::path GetCrashDiagnosticsDirectory()
+{
+    std::lock_guard<std::mutex> lk(g_diagMutex);
+    if (g_diagCfg.diagnostics_dir.empty())
+    {
+        return ResolveDefaultDiagnosticsDir();
+    }
+    return g_diagCfg.diagnostics_dir;
+}
+
+} // namespace lixteen::workbench

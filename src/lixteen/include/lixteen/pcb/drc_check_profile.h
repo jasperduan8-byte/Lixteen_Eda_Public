@@ -63,7 +63,7 @@ LIXTEEN_DRC_PROFILE_API const std::vector<DrcCheckItemSpec>& GetDrcCheckItems();
 /// Preset 1: Fast routing-phase check (skips refill, silk, courtyard, parity & library comparison).
 LIXTEEN_DRC_PROFILE_API DrcRunProfile MakeQuickRoutingDrcProfile();
 
-/// Preset 2: Recommended default standard check (refills zones, runs 17/19 rules, skips sch_parity & lib_parity).
+/// Preset 2: Recommended default standard check (refills zones, runs 18/19 rules including sch_parity, skips only lib_parity).
 LIXTEEN_DRC_PROFILE_API DrcRunProfile MakeStandardDrcProfile();
 
 /// Preset 3: Full pre-manufacturing tape-out sign-off (refills zones + all 19 rules).
@@ -75,6 +75,13 @@ LIXTEEN_DRC_PROFILE_API std::unordered_set<std::string> BuildDisabledDrcProvider
 
 /// Returns how many of the 19 check items are currently enabled.
 LIXTEEN_DRC_PROFILE_API size_t CountEnabledDrcItems(const DrcRunProfile& aProfile);
+
+/// Returns the Chinese display titles (label_zh) of all currently unchecked DRC items.
+LIXTEEN_DRC_PROFILE_API std::vector<std::string> GetUncheckedDrcItemTitles(
+    const DrcRunProfile& aProfile);
+
+/// Formats an honest human-readable coverage summary disclosing checked count and unchecked rule titles.
+LIXTEEN_DRC_PROFILE_API std::string FormatDrcCoverageSummary(const DrcRunProfile& aProfile);
 
 /// Convenience checks for special Lixteen/KiCad run flags.
 LIXTEEN_DRC_PROFILE_API bool IsDrcSchematicParityEnabled(const DrcRunProfile& aProfile);

@@ -6,9 +6,13 @@
 #endif
 #include <windows.h>
 #include <bcrypt.h>
+#include <dbghelp.h>
 #include <shellapi.h>
 #include <shobjidl_core.h>
 #include <tlhelp32.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "dbghelp.lib")
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -158,6 +162,62 @@ bool EnsureDirRecursive(const std::wstring& path)
         }
     }
     return DirExists(norm);
+}
+
+LONG WINAPI LauncherUnhandledExceptionFilter(EXCEPTION_POINTERS* aExceptionInfo)
+{
+    const std::wstring localApp = GetEnvStr(L"LOCALAPPDATA");
+    if (localApp.empty())
+    {
+        return EXCEPTION_EXECUTE_HANDLER;
+    }
+    const std::wstring diagDir = localApp + L"\\LixteenEDA\\diagnostics";
+    EnsureDirRecursive(diagDir);
+
+    SYSTEMTIME st{};
+    ::GetLocalTime(&st);
+    const DWORD pid = ::GetCurrentProcessId();
+    wchar_t     dmpName[128]{};
+    std::swprintf(dmpName, 128, L"launcher_crash_%04u%02u%02u_%02u%02u%02u_pid%lu.dmp",
+                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
+                  static_cast<unsigned long>(pid));
+    const std::wstring dmpPath = diagDir + L"\\" + dmpName;
+
+    HANDLE hDump = ::CreateFileW(dmpPath.c_str(),
+                                 GENERIC_WRITE,
+                                 FILE_SHARE_READ,
+                                 nullptr,
+                                 CREATE_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL,
+                                 nullptr);
+    if (hDump != INVALID_HANDLE_VALUE)
+    {
+        MINIDUMP_EXCEPTION_INFORMATION mdei{};
+        mdei.ThreadId          = ::GetCurrentThreadId();
+        mdei.ExceptionPointers = aExceptionInfo;
+        mdei.ClientPointers    = FALSE;
+        (void)::MiniDumpWriteDump(
+            ::GetCurrentProcess(),
+            pid,
+            hDump,
+            static_cast<MINIDUMP_TYPE>(MiniDumpNormal | MiniDumpWithThreadInfo),
+            aExceptionInfo ? &mdei : nullptr,
+            nullptr,
+            nullptr);
+        ::FlushFileBuffers(hDump);
+        ::CloseHandle(hDump);
+    }
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+void InitializeCrashDiagnostics()
+{
+    const std::wstring localApp = GetEnvStr(L"LOCALAPPDATA");
+    if (!localApp.empty())
+    {
+        EnsureDirRecursive(localApp + L"\\LixteenEDA\\diagnostics");
+    }
+    (void)::SetUnhandledExceptionFilter(&LauncherUnhandledExceptionFilter);
 }
 
 std::wstring ToLowerAsciiW(std::wstring_view s)
@@ -1040,6 +1100,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int nShowCmd)
     ::SetDllDirectoryW(L"");
     ::SetCurrentProcessExplicitAppUserModelID(L"Lixteen.EDA");
     EnablePerMonitorDpiAwareness();
+    InitializeCrashDiagnostics();
 
     int     argc = 0;
     LPWSTR* argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);

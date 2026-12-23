@@ -1,4 +1,5 @@
 #include "lixteen/pcb/rigid_flex_model.h"
+#include "lixteen/pcb/drc_rule_studio.h"
 
 #include <nlohmann/json.hpp>
 
@@ -854,7 +855,8 @@ std::vector<FlexDrcIssue> EvaluateRigidFlexDrc(const RigidFlexConfig&           
                                                double                                  aBoardMinYmm,
                                                double                                  aBoardMaxXmm,
                                                double                                  aBoardMaxYmm,
-                                               const std::vector<FlexBoardObstacleMm>& aObstacles)
+                                               const std::vector<FlexBoardObstacleMm>& aObstacles,
+                                               std::size_t                             aMaxObstacleIssues)
 {
     std::vector<FlexDrcIssue> out;
     if (!aCfg.enabled || aCfg.board_mode == FlexBoardMode::RigidOnly)
@@ -885,12 +887,25 @@ std::vector<FlexDrcIssue> EvaluateRigidFlexDrc(const RigidFlexConfig&           
         const double actualR = solver.MinCurvatureRadiusMm();
         if (actualR < minSafe)
         {
+            double focusX = 0.5 * (aBoardMinXmm + aBoardMaxXmm);
+            double focusY = 0.5 * (aBoardMinYmm + aBoardMaxYmm);
+            if (!aCfg.bend_lines.empty())
+            {
+                if (aCfg.bend_axis == BendAxisDirection::AlongX)
+                    focusX = aCfg.bend_lines.front().axis_pos_mm;
+                else
+                    focusY = aCfg.bend_lines.front().axis_pos_mm;
+            }
             out.push_back({
                 FlexDrcSeverity::Error,
                 "MIN_BEND_RADIUS",
                 "当前最小曲率半径 Rmin=" + formatDouble2(actualR) + " mm 小于安全下限 " +
                     formatDouble2(minSafe) + " mm（" + std::to_string(static_cast<int>(factor)) +
-                    "×柔区厚 " + formatDouble2(flexThickMm) + " mm），铜箔存在断裂风险。"
+                    "×柔区厚 " + formatDouble2(flexThickMm) + " mm），铜箔存在断裂风险。",
+                {},
+                focusX,
+                focusY,
+                true
             });
         }
         else
@@ -953,17 +968,24 @@ std::vector<FlexDrcIssue> EvaluateRigidFlexDrc(const RigidFlexConfig&           
         {
             if (rectsOverlap(st.x0_mm, st.y0_mm, st.x1_mm, st.y1_mm, bz.x0, bz.y0, bz.x1, bz.y1, 0.0))
             {
+                const double cx = 0.5 * (std::max(st.x0_mm, bz.x0) + std::min(st.x1_mm, bz.x1));
+                const double cy = 0.5 * (std::max(st.y0_mm, bz.y0) + std::min(st.y1_mm, bz.y1));
                 out.push_back({
                     FlexDrcSeverity::Warning,
                     "STIFFENER_IN_BEND",
-                    "补强「" + st.name + "」与「" + bz.label + "」存在重叠，建议保持 ≥ 1.0 mm 过渡避让防止撕裂。"
+                    "补强「" + st.name + "」与「" + bz.label + "」存在重叠，建议保持 ≥ 1.0 mm 过渡避让防止撕裂。",
+                    {},
+                    cx,
+                    cy,
+                    true
                 });
             }
         }
     }
 
     // 3. Footprint / Via Obstacles in Bend Zone
-    int obstacleHits = 0;
+    const std::size_t maxObsOut    = (aMaxObstacleIssues == 0) ? static_cast<std::size_t>(-1) : aMaxObstacleIssues;
+    std::size_t       obstacleHits = 0;
     for (const auto& obs : aObstacles)
     {
         for (const auto& bz : bendZones)
@@ -971,24 +993,28 @@ std::vector<FlexDrcIssue> EvaluateRigidFlexDrc(const RigidFlexConfig&           
             if (rectsOverlap(obs.x0_mm, obs.y0_mm, obs.x1_mm, obs.y1_mm, bz.x0, bz.y0, bz.x1, bz.y1, 0.0))
             {
                 ++obstacleHits;
-                if (obstacleHits <= 3)
+                if (obstacleHits <= maxObsOut)
                 {
                     out.push_back({
                         FlexDrcSeverity::Error,
                         "ITEM_IN_BEND_ZONE",
-                        "器件/过孔「" + obs.label + "」落入「" + bz.label + "」内部，弯折易导致焊点开裂或孔壁断裂。"
+                        "器件/过孔「" + obs.label + "」落入「" + bz.label + "」内部，弯折易导致焊点开裂或孔壁断裂。",
+                        obs.item_uuid,
+                        0.5 * (obs.x0_mm + obs.x1_mm),
+                        0.5 * (obs.y0_mm + obs.y1_mm),
+                        true
                     });
                 }
                 break;
             }
         }
     }
-    if (obstacleHits > 3)
+    if (obstacleHits > maxObsOut)
     {
         out.push_back({
             FlexDrcSeverity::Error,
             "ITEM_IN_BEND_ZONE_MORE",
-            "另有 " + std::to_string(obstacleHits - 3) + " 个器件或过孔落入弯折区域内。"
+            "另有 " + std::to_string(obstacleHits - maxObsOut) + " 个器件或过孔落入弯折区域内。"
         });
     }
 
@@ -1213,6 +1239,300 @@ bool SaveRigidFlexConfig(const std::filesystem::path& aBoardPath, const RigidFle
     const std::string data = SerializeRigidFlexConfigJson(aCfg);
     ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
     return ofs.good();
+}
+
+namespace
+{
+
+std::string trimAsciiWhitespace(std::string_view aStr)
+{
+    size_t b = 0;
+    size_t e = aStr.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(aStr[b])))
+        ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(aStr[e - 1])))
+        --e;
+    return std::string(aStr.substr(b, e - b));
+}
+
+std::string sanitizeRuleIdent(std::string_view aText)
+{
+    std::string out;
+    out.reserve(aText.size());
+    for (char c : aText)
+    {
+        if (c == '"' || c == '\\' || c == '\r' || c == '\n')
+            out.push_back('_');
+        else
+            out.push_back(c);
+    }
+    return out;
+}
+
+std::string escapeSingleQuotes(std::string_view aText)
+{
+    std::string out;
+    out.reserve(aText.size());
+    for (char c : aText)
+    {
+        if (c == '\'' || c == '\\')
+            out.push_back('\\');
+        out.push_back(c);
+    }
+    return out;
+}
+
+std::string canonicalKiCadCopperLayerName(int aCopperIndex, int aTotalCopperLayers)
+{
+    if (aCopperIndex <= 0)
+        return "F.Cu";
+    if (aTotalCopperLayers >= 2 && aCopperIndex >= aTotalCopperLayers - 1)
+        return "B.Cu";
+    return "In" + std::to_string(aCopperIndex) + ".Cu";
+}
+
+} // namespace
+
+bool IsWildcardOrRegexNetPattern(std::string_view             aPattern,
+                                 const std::set<std::string>* aKnownExactNets)
+{
+    const std::string pat = trimAsciiWhitespace(aPattern);
+    if (pat.empty())
+        return false;
+
+    if (aKnownExactNets && aKnownExactNets->count(pat) > 0)
+        return false;
+
+    const std::string low = toLowerAscii(pat);
+    if (low.rfind("regex:", 0) == 0 || low.rfind("re:", 0) == 0)
+        return true;
+
+    if (pat.size() >= 3 && pat.front() == '/' && pat.back() == '/')
+        return true;
+
+    for (size_t i = 0; i < pat.size(); ++i)
+    {
+        const char c = pat[i];
+        if (c == '*' || c == '?' || c == '^' || c == '$' || c == '|' || c == '\\')
+            return true;
+        if (c == '[' && pat.find(']', i + 1) != std::string::npos)
+            return true;
+        if (c == '{' && pat.find('}', i + 1) != std::string::npos)
+            return true;
+        if (c == '.' && i + 1 < pat.size() && (pat[i + 1] == '*' || pat[i + 1] == '+' || pat[i + 1] == '?'))
+            return true;
+    }
+
+    return false;
+}
+
+std::vector<std::pair<std::string, std::string>> OrderExactBeforeWildcardNetAssignments(
+    const std::vector<std::pair<std::string, std::string>>& aAssignments,
+    const std::set<std::string>*                            aKnownExactNets)
+{
+    std::vector<std::pair<std::string, std::string>> ordered;
+    ordered.reserve(aAssignments.size());
+    for (const auto& kv : aAssignments)
+    {
+        const std::string pat = trimAsciiWhitespace(kv.first);
+        const std::string nc  = trimAsciiWhitespace(kv.second);
+        if (!pat.empty() && !nc.empty())
+            ordered.emplace_back(pat, nc);
+    }
+
+    std::stable_partition(ordered.begin(), ordered.end(),
+                          [aKnownExactNets](const std::pair<std::string, std::string>& item)
+                          {
+                              return !IsWildcardOrRegexNetPattern(item.first, aKnownExactNets);
+                          });
+    return ordered;
+}
+
+std::string BuildPerLayerImpedanceDruBlock(const StackupSnapshot&        aStackup,
+                                           const ProjectImpedanceConfig& aConfig)
+{
+    StackupSnapshot snap = aStackup;
+    if (snap.copper_layers.size() < 2)
+        snap.NormalizeDefaultIfEmpty(std::max(2, snap.copper_layer_count));
+
+    const int cuCount = static_cast<int>(snap.copper_layers.size());
+    if (cuCount < 2)
+        return {};
+
+    std::ostringstream oss;
+    int                emittedRules = 0;
+
+    oss << kImpedanceLayerBeginMarker << "\n";
+    oss << "# Auto-generated per-layer controlled impedance rules (outer microstrip vs inner stripline)\n";
+
+    for (const auto& rule : aConfig.rules)
+    {
+        if (!rule.enabled || rule.scope_kind != "netclass")
+            continue;
+        const std::string ncName = trimAsciiWhitespace(rule.scope_name);
+        if (ncName.empty() || rule.target_ohms < 10.0 || rule.target_ohms > 250.0)
+            continue;
+
+        const std::string condExpr = "A.hasNetclass('" + escapeSingleQuotes(ncName) + "')";
+        const std::string safeNc   = sanitizeRuleIdent(ncName);
+
+        for (int cuIdx = 0; cuIdx < cuCount; ++cuIdx)
+        {
+            const bool isInner = (cuIdx > 0 && cuIdx < cuCount - 1);
+            ImpedanceSynthesisRequest req;
+            req.copper_layer_index = cuIdx;
+            req.is_differential    = rule.is_differential;
+            req.target_ohms        = rule.target_ohms;
+            req.preferred_gap_mm   = (rule.preferred_gap_mm > 0.04)
+                                         ? rule.preferred_gap_mm
+                                         : (rule.is_differential ? 0.15 : 0.20);
+            // Inner copper layers always resolve to inner stripline geometry even if outer UI showed microstrip
+            if (isInner)
+            {
+                req.model = ImpedanceModelKind::AutoByLayer;
+            }
+            else if (rule.model == ImpedanceModelKind::InnerStripline
+                     || rule.model == ImpedanceModelKind::InnerDiffStripline)
+            {
+                req.model = ImpedanceModelKind::AutoByLayer;
+            }
+            else
+            {
+                req.model = rule.model;
+            }
+
+            const ImpedanceSynthesisResult syn = SynthesizeImpedanceGeometry(snap, req);
+            if (syn.width_mm <= 0.02)
+                continue;
+
+            const std::string canonLayer = canonicalKiCadCopperLayerName(cuIdx, cuCount);
+
+            StudioRuleEntry wRule;
+            wRule.name            = "LX_Imp_" + safeNc + "_" + canonLayer + (rule.is_differential ? "_W" : "");
+            wRule.layer           = canonLayer;
+            wRule.condition       = condExpr;
+            wRule.constraint_kind = StudioConstraintKind::TrackWidth;
+            wRule.has_opt         = true;
+            wRule.opt_val         = syn.width_mm;
+            oss << BuildRuleSExpr(wRule) << "\n";
+            ++emittedRules;
+
+            if (rule.is_differential && syn.gap_mm > 0.02)
+            {
+                StudioRuleEntry gRule;
+                gRule.name            = "LX_Imp_" + safeNc + "_" + canonLayer + "_G";
+                gRule.layer           = canonLayer;
+                gRule.condition       = condExpr;
+                gRule.constraint_kind = StudioConstraintKind::DiffPairGap;
+                gRule.has_opt         = true;
+                gRule.opt_val         = syn.gap_mm;
+                oss << BuildRuleSExpr(gRule) << "\n";
+                ++emittedRules;
+            }
+        }
+    }
+
+    oss << kImpedanceLayerEndMarker;
+    if (emittedRules == 0)
+        return {};
+    return oss.str();
+}
+
+bool CompareReferenceDesignatorNatural(std::string_view aLhs, std::string_view aRhs) noexcept
+{
+    std::size_t i = 0;
+    std::size_t j = 0;
+    while (i < aLhs.size() && j < aRhs.size())
+    {
+        const unsigned char ca = static_cast<unsigned char>(aLhs[i]);
+        const unsigned char cb = static_cast<unsigned char>(aRhs[j]);
+        const bool          da = (ca >= '0' && ca <= '9');
+        const bool          db = (cb >= '0' && cb <= '9');
+
+        if (da && db)
+        {
+            std::size_t za = i;
+            while (za < aLhs.size() && aLhs[za] == '0')
+                ++za;
+            std::size_t ea = za;
+            while (ea < aLhs.size() && aLhs[ea] >= '0' && aLhs[ea] <= '9')
+                ++ea;
+
+            std::size_t zb = j;
+            while (zb < aRhs.size() && aRhs[zb] == '0')
+                ++zb;
+            std::size_t eb = zb;
+            while (eb < aRhs.size() && aRhs[eb] >= '0' && aRhs[eb] <= '9')
+                ++eb;
+
+            const std::size_t lenA = ea - za;
+            const std::size_t lenB = eb - zb;
+            if (lenA != lenB)
+                return lenA < lenB;
+
+            for (std::size_t k = 0; k < lenA; ++k)
+            {
+                if (aLhs[za + k] != aRhs[zb + k])
+                    return aLhs[za + k] < aRhs[zb + k];
+            }
+
+            // Tie-break leading zeros (fewer leading zeros first, e.g. R1 before R01)
+            const std::size_t fullLenA = ea - i;
+            const std::size_t fullLenB = eb - j;
+            if (fullLenA != fullLenB)
+                return fullLenA < fullLenB;
+
+            i = ea;
+            j = eb;
+            continue;
+        }
+
+        const unsigned char ua = (ca >= 'a' && ca <= 'z') ? static_cast<unsigned char>(ca - 'a' + 'A') : ca;
+        const unsigned char ub = (cb >= 'a' && cb <= 'z') ? static_cast<unsigned char>(cb - 'a' + 'A') : cb;
+        if (ua != ub)
+            return ua < ub;
+
+        ++i;
+        ++j;
+    }
+
+    if (aLhs.size() != aRhs.size())
+        return aLhs.size() < aRhs.size();
+    return aLhs < aRhs;
+}
+
+std::string FormatRigidFlexMainDrcCode(std::string_view aIssueCode)
+{
+    std::string lower;
+    lower.reserve(aIssueCode.size());
+    for (char ch : aIssueCode)
+    {
+        const unsigned char uc = static_cast<unsigned char>(ch);
+        if (uc >= 'A' && uc <= 'Z')
+            lower.push_back(static_cast<char>(uc - 'A' + 'a'));
+        else if ((uc >= 'a' && uc <= 'z') || (uc >= '0' && uc <= '9'))
+            lower.push_back(ch);
+        else
+            lower.push_back('_');
+    }
+    if (lower.empty())
+        lower = "violation";
+    return "rigid_flex_" + lower;
+}
+
+std::string FormatRigidFlexMainDrcTitleZh(std::string_view aIssueCode)
+{
+    if (aIssueCode == "ITEM_IN_BEND_ZONE" || aIssueCode == "ITEM_IN_BEND_ZONE_MORE")
+        return "动态折弯区内存在器件或过孔 (Rigid-Flex)";
+    if (aIssueCode == "MIN_BEND_RADIUS")
+        return "刚挠折弯半径小于 IPC-2223 下限 (Rigid-Flex)";
+    if (aIssueCode == "STIFFENER_IN_BEND")
+        return "补强板侵入动态折弯区 (Rigid-Flex)";
+    if (aIssueCode == "NO_BEND_SPAN")
+        return "折弯线未命中有挠性区 (Rigid-Flex)";
+    if (aIssueCode == "ZIF_STACK_THICKNESS")
+        return "ZIF 金手指补强叠合总厚提示 (Rigid-Flex)";
+    return "刚挠结合设计规则检查 (Rigid-Flex)";
 }
 
 } // namespace lixteen::pcb

@@ -855,13 +855,15 @@ private:
 // Crisp Apple Sequoia tinted rounded input shell wrapping a borderless wxTextCtrl with accent focus ring
 struct RoundedInputBox
 {
-    MacCardPanel*        shell       = nullptr;
-    wxTextCtrl*          ctrl        = nullptr;
-    wxPanel*             resizeGrip  = nullptr;
-    std::shared_ptr<int> userHeightDip;
-    bool                 multiLine   = false;
-    bool                 readOnly    = false;
-    int                  minWidthDip = 36;
+    MacCardPanel*             shell         = nullptr;
+    wxTextCtrl*               ctrl          = nullptr;
+    wxPanel*                  resizeGrip    = nullptr;
+    std::shared_ptr<int>      userHeightDip;
+    std::shared_ptr<wxString> syncedValue   = std::make_shared<wxString>();
+    std::shared_ptr<bool>     userDirty     = std::make_shared<bool>(false);
+    bool                      multiLine     = false;
+    bool                      readOnly      = false;
+    int                       minWidthDip   = 36;
 };
 
 inline void RelayoutInspectorAncestors(wxWindow* aWin)
@@ -1079,9 +1081,11 @@ inline RoundedInputBox MakeRoundedInput(wxWindow*             aParent,
     }
     box.shell->SetSizer(outerSz);
 
-    auto* shellPtr = box.shell;
-    auto* ctrlPtr  = box.ctrl;
-    auto* gripPtr  = box.resizeGrip;
+    auto* shellPtr  = box.shell;
+    auto* ctrlPtr   = box.ctrl;
+    auto* gripPtr   = box.resizeGrip;
+    auto  syncedVal = box.syncedValue;
+    auto  dirtyFlag = box.userDirty;
     if (!aReadOnly && shellPtr && ctrlPtr)
     {
         shellPtr->SetCursor(wxCursor(wxCURSOR_IBEAM));
@@ -1102,34 +1106,78 @@ inline RoundedInputBox MakeRoundedInput(wxWindow*             aParent,
             e.Skip(false);
         });
     }
-    ctrlPtr->Bind(wxEVT_SET_FOCUS, [shellPtr, ctrlPtr, gripPtr, aReadOnly](wxFocusEvent& e) {
+    ctrlPtr->Bind(wxEVT_SET_FOCUS, [shellPtr, ctrlPtr, gripPtr, syncedVal, dirtyFlag, aReadOnly](wxFocusEvent& e) {
+        if (ctrlPtr && !ctrlPtr->IsBeingDeleted() && !*dirtyFlag)
+        {
+            *syncedVal = ctrlPtr->GetValue();
+        }
         const SequoiaInspectorColors sc = GetSequoiaInspectorColors();
         const wxColour               bg = aReadOnly ? sc.inputReadOnlyBg : sc.inputFocusBg;
-        shellPtr->SetCardColours(bg, sc.inputFocusBorder);
-        ctrlPtr->SetBackgroundColour(bg);
-        shellPtr->Refresh(false);
-        ctrlPtr->Refresh(false);
-        if (gripPtr) gripPtr->Refresh(false);
+        if (shellPtr && !shellPtr->IsBeingDeleted())
+        {
+            shellPtr->SetCardColours(bg, sc.inputFocusBorder);
+            shellPtr->Refresh(false);
+        }
+        if (ctrlPtr && !ctrlPtr->IsBeingDeleted())
+        {
+            ctrlPtr->SetBackgroundColour(bg);
+            ctrlPtr->Refresh(false);
+        }
+        if (gripPtr && !gripPtr->IsBeingDeleted())
+            gripPtr->Refresh(false);
         e.Skip();
     });
-    ctrlPtr->Bind(wxEVT_KILL_FOCUS, [shellPtr, ctrlPtr, gripPtr, aOnCommit, aReadOnly](wxFocusEvent& e) {
+    ctrlPtr->Bind(wxEVT_KILL_FOCUS, [shellPtr, ctrlPtr, gripPtr, syncedVal, dirtyFlag, aOnCommit, aReadOnly](wxFocusEvent& e) {
         const SequoiaInspectorColors sc = GetSequoiaInspectorColors();
         const wxColour               bg = aReadOnly ? sc.inputReadOnlyBg : sc.inputBg;
-        shellPtr->SetCardColours(bg, sc.inputBorder);
-        ctrlPtr->SetBackgroundColour(bg);
-        shellPtr->Refresh(false);
-        ctrlPtr->Refresh(false);
-        if (gripPtr) gripPtr->Refresh(false);
-        if (aOnCommit) aOnCommit();
+        if (shellPtr && !shellPtr->IsBeingDeleted())
+        {
+            shellPtr->SetCardColours(bg, sc.inputBorder);
+            shellPtr->Refresh(false);
+        }
+        if (ctrlPtr && !ctrlPtr->IsBeingDeleted())
+        {
+            ctrlPtr->SetBackgroundColour(bg);
+            ctrlPtr->Refresh(false);
+        }
+        if (gripPtr && !gripPtr->IsBeingDeleted())
+            gripPtr->Refresh(false);
+
+        if (!aReadOnly && ctrlPtr && !ctrlPtr->IsBeingDeleted())
+        {
+            const wxString curVal       = ctrlPtr->GetValue();
+            const bool     shouldCommit = (*dirtyFlag && curVal != *syncedVal);
+            *dirtyFlag                  = false;
+            *syncedVal                  = curVal;
+            if (shouldCommit && aOnCommit)
+                aOnCommit();
+        }
         e.Skip();
     });
+
+    RoundedInputBox boxCopy = box;
+    ctrlPtr->Bind(wxEVT_TEXT, [boxCopy, ctrlPtr, syncedVal, dirtyFlag, aMultiLine, aReadOnly](wxCommandEvent& e) {
+        if (ctrlPtr && !ctrlPtr->IsBeingDeleted())
+        {
+            if (!aReadOnly && wxWindow::FindFocus() == ctrlPtr)
+            {
+                *dirtyFlag = (ctrlPtr->GetValue() != *syncedVal);
+            }
+            else
+            {
+                *syncedVal = ctrlPtr->GetValue();
+                *dirtyFlag = false;
+            }
+            if (aMultiLine)
+            {
+                SyncMultilineInputHeight(boxCopy);
+            }
+        }
+        e.Skip();
+    });
+
     if (aMultiLine)
     {
-        RoundedInputBox boxCopy = box;
-        ctrlPtr->Bind(wxEVT_TEXT, [boxCopy](wxCommandEvent& e) {
-            SyncMultilineInputHeight(boxCopy);
-            e.Skip();
-        });
         ctrlPtr->Bind(wxEVT_SIZE, [boxCopy](wxSizeEvent& e) {
             e.Skip();
             if (boxCopy.ctrl && !boxCopy.ctrl->IsBeingDeleted())
@@ -1143,11 +1191,33 @@ inline RoundedInputBox MakeRoundedInput(wxWindow*             aParent,
     }
     else
     {
-        ctrlPtr->Bind(wxEVT_TEXT_ENTER, [aOnCommit](wxCommandEvent&) {
-            if (aOnCommit) aOnCommit();
+        ctrlPtr->Bind(wxEVT_TEXT_ENTER, [ctrlPtr, syncedVal, dirtyFlag, aOnCommit, aReadOnly](wxCommandEvent&) {
+            if (aReadOnly || !ctrlPtr || ctrlPtr->IsBeingDeleted())
+                return;
+            const wxString curVal       = ctrlPtr->GetValue();
+            const bool     shouldCommit = (*dirtyFlag || curVal != *syncedVal);
+            *dirtyFlag                  = false;
+            *syncedVal                  = curVal;
+            if (shouldCommit && aOnCommit)
+                aOnCommit();
         });
     }
     return box;
+}
+
+inline void SetRoundedInputTextProgrammatic(RoundedInputBox& aBox, const wxString& aVal)
+{
+    if (aBox.syncedValue)
+        *aBox.syncedValue = aVal;
+    if (aBox.userDirty)
+        *aBox.userDirty = false;
+    if (aBox.ctrl && !aBox.ctrl->IsBeingDeleted())
+    {
+        if (aBox.ctrl->GetValue() != aVal)
+            aBox.ctrl->ChangeValue(aVal);
+        if (aBox.multiLine)
+            SyncMultilineInputHeight(aBox);
+    }
 }
 
 using RoundedInput = RoundedInputBox;

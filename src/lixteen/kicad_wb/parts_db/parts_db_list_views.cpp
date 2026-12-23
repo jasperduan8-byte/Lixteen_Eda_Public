@@ -197,7 +197,13 @@ GlobalSymbolListBox::GlobalSymbolListBox(LIXTEEN_PARTS_DB_DIALOG* aOwner, wxWind
             const std::string symId = m_owner->m_filteredSymbols[static_cast<size_t>(hit)].symbol_id;
             if (m_owner->m_host)
             {
-                (void)m_owner->m_host->PlaceGlobalSymbolInSchematic(symId);
+                if (m_owner->m_host->PlaceGlobalSymbolInSchematic(symId) &&
+                    m_owner->m_mode == LIXTEEN_PARTS_DB_DIALOG::Mode::Studio &&
+                    m_owner->IsShown())
+                {
+                    m_owner->Hide();
+                    m_owner->m_host->NotifyPartsLibraryWindowHidden();
+                }
             }
         }
     });

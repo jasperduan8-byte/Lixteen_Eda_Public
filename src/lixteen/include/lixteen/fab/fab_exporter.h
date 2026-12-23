@@ -75,11 +75,37 @@ std::vector<FabBomGroupRow> BuildNormalizedBomRows(
     FabVendorProfile profile,
     bool exclude_dnp = true);
 
+struct FabSkuMismatchWarning
+{
+    std::string ref;
+    std::string schematic_value;
+    std::string schematic_footprint;
+    std::string stale_lcsc;
+    std::string resolved_lcsc;
+    std::string message;
+};
+
+struct FabBomEnrichReport
+{
+    int                                enriched_count = 0;
+    std::vector<FabSkuMismatchWarning> sku_mismatch_warnings;
+};
+
 /// Enriches missing LCSC/MPN/Manufacturer/Specs and canonical footprint from unified PartsDatabase.
+/// Also enforces a BOM mismatch gate: if `c.lcsc_part` conflicts with `c.value` or `c.footprint`,
+/// records a `sku_mismatch_warnings` diagnostic, discards the conflicting stale SKU, re-matches strictly
+/// by `c.value + c.footprint`, and tags auto-inferred voltage-less capacitors with `[自动匹配·请核耐压]`.
 int EnrichBomInputsFromDatabase(
     std::vector<FabComponentInput>& comps,
     const lixteen::library::PartsDatabase& db,
-    bool normalize_footprint_code = true);
+    bool normalize_footprint_code = true,
+    FabBomEnrichReport* out_report = nullptr);
+
+/// Counts how many CPL-eligible components receive non-zero JLCPCB Pin-1 / B.Cu mirror orientation compensation.
+int CountJlcpcbRotationCompensatedComponents(
+    const std::vector<FabComponentInput>& comps,
+    bool smd_only = false,
+    bool exclude_dnp = true);
 
 /// Formats normalized BOM CSV with UTF-8 BOM for JLCPCB SMT or generic PCB/PCBA houses.
 std::string FormatBomCsvUtf8Bom(

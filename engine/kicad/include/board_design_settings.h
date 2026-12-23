@@ -301,12 +301,12 @@ public:
     /**
      * Return true if netclass values should be used to obtain appropriate track width.
      */
-    inline bool UseNetClassTrack() const { return ( m_trackWidthIndex <= 0 && !m_useCustomTrackVia ); }
+    inline bool UseNetClassTrack() const { return ( m_trackWidthIndex <= 0 && !m_useCustomTrackWidth ); }
 
     /**
      * Return true if netclass values should be used to obtain appropriate via size.
      */
-    inline bool UseNetClassVia() const { return ( m_viaSizeIndex <= 0 && !m_useCustomTrackVia ); }
+    inline bool UseNetClassVia() const { return ( m_viaSizeIndex <= 0 && !m_useCustomViaSize ); }
 
     /**
      * Return true if netclass values should be used to obtain appropriate diff pair dimensions.
@@ -432,17 +432,41 @@ public:
      *
      * @param aEnabled decides if custom settings should be used for new tracks/vias.
      */
+    inline void UseCustomTrackWidth( bool aEnabled )
+    {
+        m_useCustomTrackWidth = aEnabled;
+        m_useCustomTrackVia   = ( m_useCustomTrackWidth || m_useCustomViaSize );
+    }
+
+    inline bool UseCustomTrackWidth() const
+    {
+        return m_useCustomTrackWidth;
+    }
+
+    inline void UseCustomViaSize( bool aEnabled )
+    {
+        m_useCustomViaSize  = aEnabled;
+        m_useCustomTrackVia = ( m_useCustomTrackWidth || m_useCustomViaSize );
+    }
+
+    inline bool UseCustomViaSize() const
+    {
+        return m_useCustomViaSize;
+    }
+
     inline void UseCustomTrackViaSize( bool aEnabled )
     {
-        m_useCustomTrackVia = aEnabled;
+        m_useCustomTrackWidth = aEnabled;
+        m_useCustomViaSize    = aEnabled;
+        m_useCustomTrackVia   = aEnabled;
     }
 
     /**
-     * @return True if custom sizes of tracks & vias are enabled, false otherwise.
+     * @return True if custom sizes of tracks or vias are enabled, false otherwise.
      */
     inline bool UseCustomTrackViaSize() const
     {
-        return m_useCustomTrackVia;
+        return m_useCustomTrackWidth || m_useCustomViaSize;
     }
 
     /**
@@ -801,8 +825,10 @@ private:
     int        m_viaSizeIndex;
     int        m_diffPairIndex;
 
-    // Custom values for track/via sizes (specified via dialog instead of netclass or lists)
+    // Custom values for track/via sizes (decoupled so via presets never lock track width and vice versa)
     bool       m_useCustomTrackVia;
+    bool       m_useCustomTrackWidth;
+    bool       m_useCustomViaSize;
     int        m_customTrackWidth;
     VIA_DIMENSION m_customViaSize;
 

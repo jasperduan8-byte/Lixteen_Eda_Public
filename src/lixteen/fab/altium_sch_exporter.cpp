@@ -411,11 +411,219 @@ bool IsPowerFlagSymbol(std::string_view aLibId, std::string_view aVal)
     return l1.find("pwr_flag") != std::string::npos || l2 == "pwr_flag";
 }
 
+int MapLabelShapeToAltiumPortIoType(std::string_view aShape) noexcept
+{
+    // Altium Port IOTYPE: 0=Unspecified, 1=Output, 2=Input, 3=Bidirectional
+    if (aShape == "output") return 1;
+    if (aShape == "input") return 2;
+    if (aShape == "bidirectional") return 3;
+    return 0;
+}
+
+std::string NormalizeHierarchyPathNoTrail(std::string_view aRaw)
+{
+    std::string out(TrimAscii(aRaw));
+    std::replace(out.begin(), out.end(), '\\', '/');
+    while (out.size() > 1 && out.back() == '/')
+    {
+        out.pop_back();
+    }
+    if (!out.empty() && out.front() != '/')
+    {
+        out.insert(out.begin(), '/');
+    }
+    return out;
+}
+
+bool PathEndsWithUuidSegment(std::string_view aNormPath, std::string_view aSeg)
+{
+    if (aSeg.empty() || aNormPath.size() < aSeg.size())
+    {
+        return false;
+    }
+    const std::size_t off = aNormPath.size() - aSeg.size();
+    if (ToLowerAscii(aNormPath.substr(off)) != ToLowerAscii(aSeg))
+    {
+        return false;
+    }
+    return off == 0 || aNormPath[off - 1] == '/';
+}
+
+struct KiCadSymbolInstanceEntry
+{
+    std::string project;
+    std::string path;
+    std::string reference;
+    int         unit          = 1;
+    bool        has_unit      = false;
+    std::string value;
+    bool        has_value     = false;
+    std::string footprint;
+    bool        has_footprint = false;
+};
+
+std::vector<KiCadSymbolInstanceEntry> ParseSymbolInstanceEntries(const SExprNode& aSymbolNode)
+{
+    std::vector<KiCadSymbolInstanceEntry> out;
+    const SExprNode* instNode = FindChild(aSymbolNode, "instances");
+    if (!instNode)
+    {
+        return out;
+    }
+    for (std::size_t p = 1; p < instNode->children.size(); ++p)
+    {
+        const auto& projNode = instNode->children[p];
+        if (!projNode.is_list || projNode.Head() != "project")
+        {
+            continue;
+        }
+        const std::string projName = AtomAt(projNode, 1);
+        for (std::size_t q = 2; q < projNode.children.size(); ++q)
+        {
+            const auto& pathNode = projNode.children[q];
+            if (!pathNode.is_list || pathNode.Head() != "path")
+            {
+                continue;
+            }
+            KiCadSymbolInstanceEntry ent;
+            ent.project = projName;
+            ent.path    = NormalizeHierarchyPathNoTrail(AtomAt(pathNode, 1));
+            for (std::size_t r = 2; r < pathNode.children.size(); ++r)
+            {
+                const auto& attr = pathNode.children[r];
+                if (!attr.is_list)
+                {
+                    continue;
+                }
+                const std::string& ah = attr.Head();
+                if (ah == "reference")
+                {
+                    ent.reference = TrimAscii(AtomAt(attr, 1));
+                }
+                else if (ah == "unit")
+                {
+                    double u = 1.0;
+                    if (DoubleAt(attr, 1, u))
+                    {
+                        ent.unit     = std::max(1, static_cast<int>(std::lround(u)));
+                        ent.has_unit = true;
+                    }
+                }
+                else if (ah == "value")
+                {
+                    ent.value     = AtomAt(attr, 1);
+                    ent.has_value = true;
+                }
+                else if (ah == "footprint")
+                {
+                    ent.footprint     = AtomAt(attr, 1);
+                    ent.has_footprint = true;
+                }
+            }
+            out.push_back(std::move(ent));
+        }
+    }
+    return out;
+}
+
+const KiCadSymbolInstanceEntry* SelectMatchingSymbolInstance(
+    const std::vector<KiCadSymbolInstanceEntry>& aEntries,
+    const AltiumSheetExportContext&              aCtx)
+{
+    if (aEntries.empty())
+    {
+        return nullptr;
+    }
+
+    const std::string wantKiid  = NormalizeHierarchyPathNoTrail(aCtx.kiid_path);
+    const std::string wantHuman = NormalizeHierarchyPathNoTrail(aCtx.human_path);
+    const std::string wantProj  = ToLowerAscii(TrimAscii(aCtx.project_name));
+
+    int                             bestScore = -1;
+    const KiCadSymbolInstanceEntry* best      = nullptr;
+
+    for (const auto& ent : aEntries)
+    {
+        const bool projMatches = !wantProj.empty() && ToLowerAscii(TrimAscii(ent.project)) == wantProj;
+        int        score       = -1;
+
+        if (!wantKiid.empty() && wantKiid != "/" && ToLowerAscii(ent.path) == ToLowerAscii(wantKiid))
+        {
+            score = projMatches ? 1000 : 950;
+        }
+        else if (!aCtx.sheet_symbol_uuid.empty() && PathEndsWithUuidSegment(ent.path, aCtx.sheet_symbol_uuid))
+        {
+            score = projMatches ? 860 : 820;
+        }
+        else if (!wantHuman.empty() && wantHuman != "/" && ToLowerAscii(ent.path) == ToLowerAscii(wantHuman))
+        {
+            score = projMatches ? 760 : 720;
+        }
+        else if (aCtx.is_root)
+        {
+            const auto slashCount = std::count(ent.path.begin(), ent.path.end(), '/');
+            if (ent.path == "/" || (slashCount == 1 && ent.path.size() > 1))
+            {
+                score = projMatches ? 650 : 600;
+            }
+        }
+
+        if (score > bestScore)
+        {
+            bestScore = score;
+            best      = &ent;
+        }
+    }
+
+    if (best)
+    {
+        return best;
+    }
+
+    if (aEntries.size() == 1)
+    {
+        return &aEntries[0];
+    }
+    if (aCtx.instance_ordinal_for_file < aEntries.size())
+    {
+        return &aEntries[aCtx.instance_ordinal_for_file];
+    }
+    return nullptr;
+}
+
 }  // namespace
+
+bool ExportSingleSchematicSheetWithContext(
+    const std::filesystem::path&         aSchPath,
+    const std::filesystem::path&         aOutSchDocPath,
+    const AltiumSheetExportContext&      aCtx,
+    SchExportSharedState&                aShared,
+    AltiumExportStats&                   aStats,
+    std::vector<AltiumExportDiagnostic>& aDiags,
+    std::string&                         aOutContent,
+    std::string*                         aOutErr);
 
 bool ExportSingleSchematicSheet(
     const std::filesystem::path&           aSchPath,
     const std::filesystem::path&           aOutSchDocPath,
+    SchExportSharedState&                  aShared,
+    AltiumExportStats&                     aStats,
+    std::vector<AltiumExportDiagnostic>&   aDiags,
+    std::string&                           aOutContent,
+    std::string*                           aOutErr)
+{
+    AltiumSheetExportContext defaultCtx;
+    defaultCtx.is_root              = true;
+    defaultCtx.net_identifier_scope = 1;
+    defaultCtx.human_path           = "/";
+    return ExportSingleSchematicSheetWithContext(
+        aSchPath, aOutSchDocPath, defaultCtx, aShared, aStats, aDiags, aOutContent, aOutErr);
+}
+
+bool ExportSingleSchematicSheetWithContext(
+    const std::filesystem::path&           aSchPath,
+    const std::filesystem::path&           aOutSchDocPath,
+    const AltiumSheetExportContext&        aCtx,
     SchExportSharedState&                  aShared,
     AltiumExportStats&                     aStats,
     std::vector<AltiumExportDiagnostic>&   aDiags,
@@ -574,7 +782,34 @@ bool ExportSingleSchematicSheet(
         emitSheetParam("company", "Organization");
     }
 
-    int skippedPowerFlags = 0;
+    int         skippedPowerFlags = 0;
+    std::size_t sheetOrdInParent  = 0;
+
+    auto emitPortRecord = [&](const SExprNode& aNode, const std::string& aText, double aX, double aY, double aAng) {
+        const SExprNode*  shNode = FindChild(aNode, "shape");
+        const std::string shape  = shNode ? AtomAt(*shNode, 1, "bidirectional") : "bidirectional";
+        const int         ioType = MapLabelShapeToAltiumPortIoType(shape);
+
+        // Use exact integer DXP width so LOCATION.X + WIDTH lands precisely on the wire hotspot without fractional drift
+        const double widthDxp = std::ceil(std::max(4.0, static_cast<double>(aText.size()) * 0.75 + 1.4));
+        const int    ori      = MapAltiumOrientationFromDeg(aAng);
+        double       locXDxp  = toDxpX(aX);
+        if (ori == 2 && locXDxp >= widthDxp)
+        {
+            locXDxp -= widthDxp;
+        }
+
+        std::string rec = "|RECORD=18|OWNERINDEX=0|TEXTFONTID=1|COLOR=128|AREACOLOR=8454143|TEXTCOLOR=128";
+        AppendSchCoord(rec, "LOCATION.X", locXDxp);
+        AppendSchCoord(rec, "LOCATION.Y", toDxpY(aY));
+        AppendSchCoord(rec, "WIDTH", widthDxp);
+        AppendSchCoord(rec, "HEIGHT", 1.0);
+        rec += "|IOTYPE=" + std::to_string(ioType);
+        rec += "|STYLE=3|ALIGNMENT=1";
+        AppendSchProp(rec, "NAME", aText);
+        emitRec(std::move(rec));
+        ++aStats.schematic_labels;
+    };
 
     // 3. Walk top-level items inside (kicad_sch ...)
     for (std::size_t i = 1; i < root.children.size(); ++i)
@@ -665,8 +900,8 @@ bool ExportSingleSchematicSheet(
                 ++aStats.schematic_no_ercs;
             }
         }
-        // --- Net Label & Global Label -> RECORD=25 (with NetIdentifierScope=3 Global in .PrjPcb) ---
-        else if (head == "label" || head == "global_label")
+        // --- Sheet-Local Net Label -> RECORD=25 (strictly sheet-local under NetIdentifierScope=1/2) ---
+        else if (head == "label")
         {
             const std::string text = AtomAt(node, 1);
             double            x = 0.0, y = 0.0, ang = 0.0;
@@ -682,31 +917,45 @@ bool ExportSingleSchematicSheet(
                 ++aStats.schematic_labels;
             }
         }
-        // --- Hierarchical Label -> Altium Port (RECORD=18) ---
-        else if (head == "hierarchical_label")
+        // --- Cross-Sheet Global Label -> Global Port (RECORD=18 in Flat/Global; RECORD=17 Power Port in Hierarchical) ---
+        else if (head == "global_label")
         {
-            const std::string text  = AtomAt(node, 1);
+            const std::string text = AtomAt(node, 1);
             double            x = 0.0, y = 0.0, ang = 0.0;
             if (!text.empty() && ParseAtXYAngle(node, x, y, &ang))
             {
-                const SExprNode* shNode = FindChild(node, "shape");
-                const std::string shape = shNode ? AtomAt(*shNode, 1, "bidirectional") : "bidirectional";
-                int               ioType = 0;  // 0=Unspecified, 1=Output, 2=Input, 3=Bidirectional
-                if (shape == "output") ioType = 1;
-                else if (shape == "input") ioType = 2;
-                else if (shape == "bidirectional") ioType = 3;
+                if (aCtx.net_identifier_scope == 2)
+                {
+                    // In Altium Hierarchical scope (NetIdentifierScope=2), RECORD=18 Ports bind strictly
+                    // to parent Sheet Entries, whereas RECORD=17 Power Ports (ISOFFSHEETCONNECTOR=F)
+                    // always connect globally across all sheets without "Unmatched Port" ERC errors.
+                    const bool isGnd  = IsGroundNetName(text);
+                    const int  style  = isGnd ? 4 : 1;  // 4=Power Ground, 1=Arrow
+                    const int  altOri = MapAltiumOrientationFromDeg(ang);
 
-                const double portW = std::max(40.0, static_cast<double>(text.size()) * 7.5 + 14.0);
-                std::string  rec   = "|RECORD=18|OWNERINDEX=0|TEXTFONTID=1|COLOR=128|AREACOLOR=8454143|TEXTCOLOR=128";
-                AppendSchCoord(rec, "LOCATION.X", toDxpX(x));
-                AppendSchCoord(rec, "LOCATION.Y", toDxpY(y));
-                AppendSchCoord(rec, "WIDTH", portW / 10.0);
-                AppendSchCoord(rec, "HEIGHT", 1.0);
-                rec += "|IOTYPE=" + std::to_string(ioType);
-                rec += "|STYLE=3|ALIGNMENT=1";
-                AppendSchProp(rec, "NAME", text);
-                emitRec(std::move(rec));
-                ++aStats.schematic_labels;
+                    std::string pwr = "|RECORD=17|OWNERINDEX=0|COLOR=128|FONTID=1|SHOWNETNAME=T|ISOFFSHEETCONNECTOR=F";
+                    AppendSchCoord(pwr, "LOCATION.X", toDxpX(x));
+                    AppendSchCoord(pwr, "LOCATION.Y", toDxpY(y));
+                    pwr += "|STYLE=" + std::to_string(style);
+                    pwr += "|ORIENTATION=" + std::to_string(altOri);
+                    AppendSchProp(pwr, "TEXT", text);
+                    emitRec(std::move(pwr));
+                    ++aStats.schematic_labels;
+                }
+                else
+                {
+                    emitPortRecord(node, text, x, y, ang);
+                }
+            }
+        }
+        // --- Hierarchical Label -> Altium Port (RECORD=18) ---
+        else if (head == "hierarchical_label")
+        {
+            const std::string text = AtomAt(node, 1);
+            double            x = 0.0, y = 0.0, ang = 0.0;
+            if (!text.empty() && ParseAtXYAngle(node, x, y, &ang))
+            {
+                emitPortRecord(node, text, x, y, ang);
             }
         }
         // --- Differential Pair / NetClass Directive Flag -> Altium Parameter Set (RECORD=43 + RECORD=41) ---
@@ -863,8 +1112,14 @@ bool ExportSingleSchematicSheet(
                 }
             }
 
-            std::string adSubFileName;
-            if (!sheetFile.empty())
+            const std::size_t curSheetOrd = sheetOrdInParent++;
+            std::string       adSubFileName;
+            if (curSheetOrd < aCtx.child_sheet_ad_names.size() &&
+                !aCtx.child_sheet_ad_names[curSheetOrd].empty())
+            {
+                adSubFileName = aCtx.child_sheet_ad_names[curSheetOrd];
+            }
+            else if (!sheetFile.empty())
             {
                 const std::filesystem::path subSrc = aSchPath.parent_path() / PathFromUtf8(sheetFile);
                 std::error_code             ec;
@@ -1055,6 +1310,62 @@ bool ExportSingleSchematicSheet(
                 props.push_back(std::move(pi));
             }
 
+            // Override Reference / Unit / Value / Footprint from KiCad 7-10 hierarchical (instances ...) block
+            const auto instEntries = ParseSymbolInstanceEntries(node);
+            if (const KiCadSymbolInstanceEntry* matchedInst = SelectMatchingSymbolInstance(instEntries, aCtx))
+            {
+                if (!matchedInst->reference.empty())
+                {
+                    refVal      = matchedInst->reference;
+                    bool hadRef = false;
+                    for (auto& prop : props)
+                    {
+                        if (prop.name == "Reference")
+                        {
+                            prop.value = matchedInst->reference;
+                            hadRef     = true;
+                            break;
+                        }
+                    }
+                    if (!hadRef)
+                    {
+                        SchPropInfo refProp;
+                        refProp.name  = "Reference";
+                        refProp.value = matchedInst->reference;
+                        props.insert(props.begin(), std::move(refProp));
+                    }
+                }
+                if (matchedInst->has_unit && matchedInst->unit >= 1)
+                {
+                    unit = matchedInst->unit;
+                }
+                if (matchedInst->has_value && matchedInst->value != "~")
+                {
+                    valVal      = matchedInst->value;
+                    bool hadVal = false;
+                    for (auto& prop : props)
+                    {
+                        if (prop.name == "Value")
+                        {
+                            prop.value = matchedInst->value;
+                            hadVal     = true;
+                            break;
+                        }
+                    }
+                    if (!hadVal)
+                    {
+                        SchPropInfo valProp;
+                        valProp.name  = "Value";
+                        valProp.value = matchedInst->value;
+                        props.push_back(std::move(valProp));
+                    }
+                }
+                if (matchedInst->has_footprint && matchedInst->footprint != "~")
+                {
+                    fpVal = matchedInst->footprint;
+                }
+            }
+
             const auto   libIt   = libDefs.find(libId);
             const bool   isPower = (libIt != libDefs.end() && libIt->second.is_power) ||
                                    ToLowerAscii(libId).rfind("power:", 0) == 0 ||
@@ -1105,7 +1416,11 @@ bool ExportSingleSchematicSheet(
             };
 
             // Stable 8-char Altium UniqueID shared with PCB SOURCEUNIQUEID via Reference
-            std::string uid = MakeAltiumUid8(kicadUuid.empty() ? (refVal + ":" + libId) : kicadUuid);
+            const std::string baseUidSeed = kicadUuid.empty() ? (refVal + ":" + libId) : kicadUuid;
+            const std::string uidSeed     = (!aCtx.is_root && !aCtx.kiid_path.empty())
+                                                ? (aCtx.kiid_path + ":" + baseUidSeed)
+                                                : baseUidSeed;
+            std::string uid = MakeAltiumUid8(uidSeed);
             if (!refVal.empty())
             {
                 auto uidIt = aShared.ref_to_altium_uid.find(refVal);

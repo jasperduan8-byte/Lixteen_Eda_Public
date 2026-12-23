@@ -1,5 +1,7 @@
 #include "kicad_wb/widgets/mac_widgets_internal.h"
 
+#include <wx/list.h>
+
 #include <chrono>
 
 namespace lixteen::wb
@@ -143,6 +145,7 @@ public:
 
     ~LixteenPopupMenuCard() override
     {
+        m_closing = true;
         m_hoverTimer.Stop();
         m_sliderApplyTimer.Stop();
         if (HasCapture())
@@ -152,11 +155,21 @@ public:
         if (m_session)
         {
             m_session->UnregisterCard(this);
+            m_session.reset();
         }
+    }
+
+    bool IsClosing() const
+    {
+        return m_closing || IsBeingDeleted();
     }
 
     bool SetSliderValue(double aValue)
     {
+        if (m_closing || IsBeingDeleted())
+        {
+            return false;
+        }
         for (int i = 0; i < static_cast<int>(m_rows.size()); ++i)
         {
             if (m_rows[static_cast<size_t>(i)].entry.kind == LixteenMenuEntry::Kind::Slider)
@@ -170,6 +183,10 @@ public:
 
     void ReplaceEntriesInPlace(const std::vector<LixteenMenuEntry>& aEntries)
     {
+        if (m_closing || IsBeingDeleted())
+        {
+            return;
+        }
         if (m_session)
         {
             m_session->DismissFromDepth(m_depth + 1);
@@ -198,6 +215,12 @@ public:
 
     void CloseCard()
     {
+        if (m_closing || IsBeingDeleted())
+        {
+            return;
+        }
+        m_closing = true;
+        m_session.reset();
         m_hoverTimer.Stop();
         m_sliderApplyTimer.Stop();
         if (HasCapture())
@@ -215,7 +238,13 @@ public:
             }
         }
         Hide();
-        Destroy();
+        // wxPopupWindow inherits from wxNonOwnedWindow (NOT wxTopLevelWindow), so calling
+        // wxWindowBase::Destroy() would execute `delete this` synchronously while event
+        // handlers / FilterEvent are still unwinding inside wxEvtHandler::TryHereOnly!
+        if (!wxPendingDelete.Member(this))
+        {
+            wxPendingDelete.Append(this);
+        }
     }
 
 private:
@@ -760,11 +789,19 @@ private:
 
     void onSliderApplyTimer(wxTimerEvent&)
     {
+        if (m_closing || IsBeingDeleted())
+        {
+            return;
+        }
         // Reserved; heavy workbench relayout is intentionally deferred to drag release for 60-144fps smoothness.
     }
 
     void onLeftDown(wxMouseEvent& aEvt)
     {
+        if (m_closing || IsBeingDeleted())
+        {
+            return;
+        }
         m_mousePressedInside = true;
         const wxPoint pos = aEvt.GetPosition();
         const int sIdx = hitTestSliderRow(pos);
@@ -832,6 +869,10 @@ private:
 
     void onCaptureLost(wxMouseCaptureLostEvent&)
     {
+        if (m_closing || IsBeingDeleted())
+        {
+            return;
+        }
         if (m_draggingSliderRow >= 0 && m_draggingSliderRow < static_cast<int>(m_rows.size()))
         {
             const double val = m_rows[static_cast<size_t>(m_draggingSliderRow)].entry.sliderValue;
@@ -923,6 +964,10 @@ private:
 
     void onMotion(wxMouseEvent& aEvt)
     {
+        if (m_closing || IsBeingDeleted())
+        {
+            return;
+        }
         const wxPoint pos = aEvt.GetPosition();
         if (m_draggingSliderRow >= 0)
         {
@@ -1019,6 +1064,10 @@ private:
 
     void onLeave(wxMouseEvent&)
     {
+        if (m_closing || IsBeingDeleted())
+        {
+            return;
+        }
         if (m_draggingSliderRow >= 0)
         {
             return;
@@ -1064,6 +1113,10 @@ private:
 
     void onHoverTimer(wxTimerEvent&)
     {
+        if (m_closing || IsBeingDeleted())
+        {
+            return;
+        }
         if (m_hoverIndex >= 0)
         {
             openSubmenuForRow(m_hoverIndex);
@@ -1072,6 +1125,10 @@ private:
 
     void onMouseWheel(wxMouseEvent& aEvt)
     {
+        if (m_closing || IsBeingDeleted())
+        {
+            return;
+        }
         const int sIdx = hitTestSliderRow(aEvt.GetPosition());
         if (sIdx >= 0)
         {
@@ -1095,6 +1152,10 @@ private:
 
     void onLeftUp(wxMouseEvent& aEvt)
     {
+        if (m_closing || IsBeingDeleted())
+        {
+            return;
+        }
         if (m_draggingSliderRow >= 0)
         {
             const int    row  = m_draggingSliderRow;
@@ -1157,7 +1218,7 @@ private:
                 }
                 if (rebuildFn)
                 {
-                    if (auto* self = selfWeak.get())
+                    if (auto* self = selfWeak.get(); self && !self->m_closing && !self->IsBeingDeleted())
                     {
                         auto nextEntries = rebuildFn();
                         if (!nextEntries.empty())
@@ -1194,7 +1255,7 @@ private:
                 {
                     actFn();
                 }
-                if (auto* self = selfWeak.get())
+                if (auto* self = selfWeak.get(); self && !self->m_closing && !self->IsBeingDeleted())
                 {
                     auto nextEntries = rebuildFn();
                     if (!nextEntries.empty())
@@ -1238,6 +1299,10 @@ private:
 
     void onPaint(wxPaintEvent&)
     {
+        if (m_closing || IsBeingDeleted())
+        {
+            return;
+        }
         wxAutoBufferedPaintDC dc(this);
         const wxSize          sz = GetClientSize();
         if (sz.x <= 0 || sz.y <= 0)
@@ -1790,6 +1855,7 @@ private:
     int                                      m_pendingSliderRow = -1;
     bool                                     m_mousePressedInside = false;
     bool                                     m_cursorIsHand = false;
+    bool                                     m_closing = false;
     wxTimer                                  m_hoverTimer;
     wxTimer                                  m_sliderApplyTimer;
 };
@@ -1853,10 +1919,31 @@ int LixteenPopupMenuSession::FilterEvent(wxEvent& aEvent)
     else if (t == wxEVT_LEFT_DOWN || t == wxEVT_RIGHT_DOWN || t == wxEVT_MIDDLE_DOWN)
     {
         wxPoint screenPt = ::wxGetMousePosition();
-        bool    inside   = false;
+        auto*   mouseEvt = dynamic_cast<wxMouseEvent*>(&aEvent);
+        auto*   evtWin   = dynamic_cast<wxWindow*>(aEvent.GetEventObject());
+        if (mouseEvt && evtWin && !evtWin->IsBeingDeleted())
+        {
+            screenPt = evtWin->ClientToScreen(mouseEvt->GetPosition());
+        }
+
+        bool inside             = false;
+        bool targetWasPopupCard = false;
+        for (wxWindow* w = evtWin; w != nullptr && !targetWasPopupCard; w = w->GetParent())
+        {
+            for (LixteenPopupMenuCard* card : m_cards)
+            {
+                if (w == card)
+                {
+                    targetWasPopupCard = true;
+                    break;
+                }
+            }
+        }
+
         for (LixteenPopupMenuCard* card : m_cards)
         {
-            if (card && card->IsShown() && card->GetScreenRect().Contains(screenPt))
+            if (card && !card->IsClosing() && card->IsShown() &&
+                card->GetScreenRect().Contains(screenPt))
             {
                 inside = true;
                 break;
@@ -1869,6 +1956,10 @@ int LixteenPopupMenuSession::FilterEvent(wxEvent& aEvent)
             guard.screenPt = screenPt;
             guard.anchor   = m_anchor;
             DismissAll();
+            if (targetWasPopupCard)
+            {
+                return Event_Processed;
+            }
         }
     }
     else if (t == wxEVT_ACTIVATE_APP)
@@ -1943,7 +2034,10 @@ wxWindow* GetActiveLixteenPopupWindow()
 {
     if (auto& cur = ActivePopupSession(); cur && !cur->m_dismissed && !cur->m_cards.empty())
     {
-        return cur->m_cards.front();
+        if (auto* card = cur->m_cards.front(); card && !card->IsClosing())
+        {
+            return card;
+        }
     }
     return nullptr;
 }
@@ -1952,7 +2046,7 @@ bool SetActiveLixteenPopupSliderValue(double aValue)
 {
     if (auto& cur = ActivePopupSession(); cur && !cur->m_dismissed && !cur->m_cards.empty())
     {
-        if (auto* card = cur->m_cards.front())
+        if (auto* card = cur->m_cards.front(); card && !card->IsClosing())
         {
             return card->SetSliderValue(aValue);
         }

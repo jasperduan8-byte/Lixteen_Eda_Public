@@ -72,6 +72,56 @@
 
 namespace
 {
+static std::string WxToUtf8StdString( const wxString& aStr )
+{
+    const wxScopedCharBuffer u = aStr.ToUTF8();
+    return ( u && u.length() > 0 ) ? std::string( u.data(), u.length() ) : std::string();
+}
+
+static bool WriteTextFileAtomicUtf8( const std::filesystem::path& aTargetPath, const std::string& aPayload )
+{
+    if( aTargetPath.empty() || aPayload.empty() )
+        return false;
+
+    std::error_code ec;
+    if( aTargetPath.has_parent_path() )
+        std::filesystem::create_directories( aTargetPath.parent_path(), ec );
+
+    std::filesystem::path tmpPath = aTargetPath;
+    tmpPath += L".tmp";
+
+    {
+        std::ofstream ofs( tmpPath, std::ios::binary | std::ios::trunc );
+        if( !ofs.is_open() )
+            return false;
+
+        ofs.write( aPayload.data(), static_cast<std::streamsize>( aPayload.size() ) );
+        ofs.flush();
+        if( !ofs.good() )
+        {
+            ofs.close();
+            std::filesystem::remove( tmpPath, ec );
+            return false;
+        }
+    }
+
+    std::filesystem::rename( tmpPath, aTargetPath, ec );
+    if( ec )
+    {
+        ec.clear();
+        if( std::filesystem::copy_file( tmpPath, aTargetPath,
+                                        std::filesystem::copy_options::overwrite_existing, ec ) && !ec )
+        {
+            std::filesystem::remove( tmpPath, ec );
+            return true;
+        }
+        std::filesystem::remove( tmpPath, ec );
+        return false;
+    }
+
+    return true;
+}
+
 struct StackupDelayModel
 {
     std::map<PCB_LAYER_ID, double> layerDelayPsPerMm;
@@ -631,7 +681,14 @@ PANEL_SETUP_TUNING_PROFILES::~PANEL_SETUP_TUNING_PROFILES()
 
 wxString PANEL_SETUP_TUNING_PROFILES::resolveXSignalsJsonPath() const
 {
-    if( !m_frame || m_frame->Prj().IsNullProject() )
+    if( m_board && !m_board->GetFileName().IsEmpty() )
+    {
+        wxFileName fn( m_board->GetFileName() );
+        fn.SetExt( wxS( "lixteen_xsignals.json" ) );
+        return fn.GetFullPath();
+    }
+
+    if( !m_frame || m_frame->Prj().IsNullProject() || m_frame->Prj().GetProjectFullName().IsEmpty() )
         return wxEmptyString;
 
     wxFileName fn( m_frame->Prj().GetProjectFullName() );
@@ -1658,13 +1715,21 @@ void PANEL_SETUP_TUNING_PROFILES::autoSyncStackupDelayProfile()
 void PANEL_SETUP_TUNING_PROFILES::loadXSignalGroupsFromDisk()
 {
     m_matchGroups.clear();
-    const wxString path = resolveXSignalsJsonPath();
+    wxString path = resolveXSignalsJsonPath();
+    if( ( path.IsEmpty() || !wxFileName::FileExists( path ) )
+        && m_frame && !m_frame->Prj().IsNullProject() && !m_frame->Prj().GetProjectFullName().IsEmpty() )
+    {
+        wxFileName legacyFn( m_frame->Prj().GetProjectFullName() );
+        legacyFn.SetExt( wxS( "lixteen_xsignals.json" ) );
+        if( wxFileName::FileExists( legacyFn.GetFullPath() ) )
+            path = legacyFn.GetFullPath();
+    }
     if( path.IsEmpty() || !wxFileName::FileExists( path ) )
         return;
 
     try
     {
-        std::ifstream ifs( std::filesystem::path( path.ToStdWstring() ) );
+        std::ifstream ifs( std::filesystem::path( path.ToStdWstring() ), std::ios::binary );
         if( !ifs.is_open() )
             return;
         nlohmann::json root;
@@ -1726,7 +1791,7 @@ void PANEL_SETUP_TUNING_PROFILES::saveXSignalGroupsToDisk() const
         for( const auto& g : m_matchGroups )
         {
             nlohmann::json jg;
-            jg["name"]           = g.groupName.ToStdString();
+            jg["name"]           = WxToUtf8StdString( g.groupName );
             jg["tolerance_mm"]   = g.toleranceMm;
             jg["bridge_passive"] = g.bridgePassive;
             jg["include_via_z"]  = g.includeViaZ;
@@ -1738,17 +1803,19 @@ void PANEL_SETUP_TUNING_PROFILES::saveXSignalGroupsToDisk() const
             for( const auto& m : g.members )
             {
                 nlohmann::json jm;
-                jm["name"]    = m.name.ToStdString();
-                jm["src_ref"] = m.srcRef.ToStdString();
-                jm["src_pad"] = m.srcPad.ToStdString();
-                jm["dst_ref"] = m.dstRef.ToStdString();
-                jm["dst_pad"] = m.dstPad.ToStdString();
+                jm["name"]    = WxToUtf8StdString( m.name );
+                jm["src_ref"] = WxToUtf8StdString( m.srcRef );
+                jm["src_pad"] = WxToUtf8StdString( m.srcPad );
+                jm["dst_ref"] = WxToUtf8StdString( m.dstRef );
+                jm["dst_pad"] = WxToUtf8StdString( m.dstPad );
                 nlohmann::json jp = nlohmann::json::array();
-                for( const auto& s : m.seriesPassives ) jp.push_back( s.ToStdString() );
-                jm["passives"] = jp;
+                for( const auto& s : m.seriesPassives )
+                    jp.push_back( WxToUtf8StdString( s ) );
+                jm["passives"] = std::move( jp );
                 nlohmann::json jn = nlohmann::json::array();
-                for( const auto& s : m.netChain ) jn.push_back( s.ToStdString() );
-                jm["nets"] = jn;
+                for( const auto& s : m.netChain )
+                    jn.push_back( WxToUtf8StdString( s ) );
+                jm["nets"] = std::move( jn );
                 jMembers.push_back( std::move( jm ) );
             }
             jg["members"] = std::move( jMembers );
@@ -1756,9 +1823,10 @@ void PANEL_SETUP_TUNING_PROFILES::saveXSignalGroupsToDisk() const
         }
         root["groups"] = std::move( jGroups );
 
-        std::ofstream ofs( std::filesystem::path( path.ToStdWstring() ), std::ios::trunc );
-        if( ofs.is_open() )
-            ofs << root.dump( 2 );
+        // Serialize to in-memory UTF-8 string FIRST (never throw on invalid bytes, never truncate target early!)
+        const std::string payload = root.dump( 2, ' ', false, nlohmann::json::error_handler_t::replace ) + "\n";
+        if( !payload.empty() )
+            (void)WriteTextFileAtomicUtf8( std::filesystem::path( path.ToStdWstring() ), payload );
     }
     catch( ... )
     {
@@ -1771,11 +1839,11 @@ void PANEL_SETUP_TUNING_PROFILES::syncXSignalsToCustomDru() const
     if( !m_frame || m_frame->Prj().IsNullProject() )
         return;
 
-    wxFileName fn( m_frame->Prj().GetProjectFullName() );
-    fn.SetExt( wxS( "kicad_dru" ) );
-    const wxString druPath = fn.GetFullPath();
+    const wxString druPath = m_frame->GetDesignRulesPath();
     if( druPath.IsEmpty() )
         return;
+
+    const bool boardCountsViaHeight = m_board && m_board->GetDesignSettings().m_UseHeightForLengthCalcs;
 
     std::vector<lixteen::pcb::XSignalGroupDruSpec> specs;
     for( const auto& g : m_matchGroups )
@@ -1791,20 +1859,21 @@ void PANEL_SETUP_TUNING_PROFILES::syncXSignalsToCustomDru() const
                 break;
             }
         }
-        // Only emit pure single-hop groups to .kicad_dru; cross-passive groups are evaluated holistically
-        // by DRC_TEST_PROVIDER_MATCHED_LENGTH::checkLixteenXSignalGroups() to avoid split/duplicate reports.
-        if( hasCrossPassive )
+        // Only emit pure single-hop groups to .kicad_dru when Via-Z semantics match native length calc;
+        // cross-passive groups or Via-Z groups when board height calc is off are evaluated holistically
+        // by DRC_TEST_PROVIDER_MATCHED_LENGTH::checkLixteenXSignalGroups() for 100% 3-way length parity.
+        if( hasCrossPassive || ( g.includeViaZ && !boardCountsViaHeight ) )
             continue;
 
         lixteen::pcb::XSignalGroupDruSpec spec;
-        spec.group_name   = g.groupName.ToUTF8().data();
+        spec.group_name   = WxToUtf8StdString( g.groupName );
         spec.tolerance_mm = g.toleranceMm;
         spec.max_vias     = g.maxVias;
         spec.enable_drc   = g.enableDrc;
         for( const auto& m : g.members )
         {
             if( !m.netChain.empty() )
-                spec.single_hop_nets.push_back( m.netChain.front().ToUTF8().data() );
+                spec.single_hop_nets.push_back( WxToUtf8StdString( m.netChain.front() ) );
         }
         specs.push_back( std::move( spec ) );
     }
@@ -1830,12 +1899,8 @@ void PANEL_SETUP_TUNING_PROFILES::syncXSignalsToCustomDru() const
                 lixteen::pcb::kXSignalEndMarker,
                 block );
 
-        if( updated != existing )
-        {
-            std::ofstream ofs( fsPath, std::ios::binary | std::ios::trunc );
-            if( ofs.is_open() )
-                ofs << updated;
-        }
+        if( updated != existing && !updated.empty() )
+            (void)WriteTextFileAtomicUtf8( fsPath, updated );
     }
     catch( ... )
     {

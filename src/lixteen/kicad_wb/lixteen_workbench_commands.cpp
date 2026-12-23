@@ -2,11 +2,31 @@
 #include "kicad_wb/lixteen_workbench_host_internal.h"
 #include "kicad_wb/lixteen_help_center_dialog.h"
 #include <lixteen/contracts/cross_probe_contract.h>
+#include <font/font.h>
 
 using namespace lixteen::wb::host_detail;
 
 void LIXTEEN_WORKBENCH_HOST::registerBuiltinWorkbenchCommands()
 {
+    // Initialize decoupled PCB silkscreen default font from persisted user preference on startup
+    {
+        std::error_code ec;
+        const std::filesystem::path silkPrefsPath =
+            std::filesystem::path(PATHS::GetUserSettingsPath().wc_str()) / "lixteen_pcb_silk_font.json";
+        std::string configuredSilk = "KiCad Font";
+        if (std::filesystem::exists(silkPrefsPath, ec))
+        {
+            const std::string raw = ReadWholeTextFile(silkPrefsPath);
+            const nlohmann::json j = nlohmann::json::parse(raw, nullptr, false);
+            if (j.is_object() && j.contains("pcb_silk_font") && j["pcb_silk_font"].is_string())
+            {
+                configuredSilk = lixteen::workbench::SanitizePcbSilkscreenDefaultFont(
+                    j["pcb_silk_font"].get<std::string>());
+            }
+        }
+        KIFONT::FONT::SetPreferredPcbSilkFontName(wxString::FromUTF8(configuredSilk));
+    }
+
     m_builtinCommandRegs.clear();
     auto& reg = CommandRegistry();
 
@@ -254,7 +274,9 @@ void LIXTEEN_WORKBENCH_HOST::registerBuiltinWorkbenchCommands()
     }
     addCmd("builtin.open_parts_db", "lixteen.open_parts_db", kDocAll,
            [this](const CommandExecutionContext&) {
-               OpenPartsDatabaseDialog("footprints");
+               const std::string targetTab = lixteen::workbench::ResolveContextualPartsDbTab(
+                   ActiveDocumentKind() == lixteen::workbench::DocumentKind::Pcb);
+               OpenPartsDatabaseDialog(targetTab);
                return true;
            });
     addCmd("builtin.open_param_manager", "lixteen.open_param_manager", kDocAll,
@@ -807,24 +829,17 @@ void LIXTEEN_WORKBENCH_HOST::applyCustomHotkeysToActionList(bool aLoadKifaces,
         if (!norm.empty())
             recordClaim(actName, KeyCodeFromKeyName(wxString::FromUTF8(norm)));
     }
-    // Also reserve active workbench global navigation/jump shortcuts (e.g. F4 for
-    // Schematic <-> PCB cross-probe shuttle, Alt+1/Alt+2 for view switching) so
-    // default KiCad actions like common.Control.zoomCenter (F4) or gridFast1/2
-    // do not collide with or silently swallow them on embedded canvases.
-    static constexpr const char* kWorkbenchReservedCommonIds[] = {
-        "lixteen.cross_probe_shuttle",
-        "lixteen.switch_sch",
-        "lixteen.switch_pcb",
-        "lixteen.quick_find_next",
-        "lixteen.quick_find_prev",
-        "lixteen.run_erc_drc",
-        "lixteen.sync_sch_to_pcb",
-        "lixteen.sync_sch_to_pcb_dialog",
-        "lixteen.toggle_split_view",
-    };
-    for (const char* wbId : kWorkbenchReservedCommonIds)
+    // Reserve active workbench global shortcuts (e.g. F4 cross-probe shuttle, Alt+1/2/3 view
+    // switching, Ctrl+Shift+L parts/footprints DB, Ctrl+Alt+S/M/A) so default KiCad actions
+    // do not collide with or swallow them on embedded canvases.
+    for (const auto& wbDef : lixteen::workbench::BuiltinWorkbenchHotkeys())
     {
-        const std::string wbKey = GetEffectiveShortcut(wbId);
+        if (wbDef.scope != lixteen::workbench::HotkeyScope::Global ||
+            wbDef.id == "lixteen.save_active_doc")
+        {
+            continue;
+        }
+        const std::string wbKey = GetEffectiveShortcut(wbDef.id);
         if (!wbKey.empty())
         {
             const int kc = KeyCodeFromKeyName(wxString::FromUTF8(wbKey));
@@ -1007,17 +1022,23 @@ bool LIXTEEN_WORKBENCH_HOST::SetKicadActionCustomHotkey(const std::string& aActi
         }
     }
 
-    std::string defKey;
+    std::string rawUpDef;
     if (targetAct && targetAct->GetDefaultHotKey() > 0)
     {
-        defKey = lixteen::workbench::NormalizeShortcutString(
+        rawUpDef = lixteen::workbench::NormalizeShortcutString(
             SafeUtf8(KeyNameFromKeyCode(targetAct->GetDefaultHotKey())));
     }
+    const std::string defKey = lixteen::workbench::ResolveProfileDefaultKicadActionHotkey(
+        aActionName, m_uiPrefs.hotkey_profile, rawUpDef);
 
-    if (targetAct && norm == defKey)
+    if (norm == defKey)
     {
         m_customHotkeys.kicad_action_overrides.erase(aActionName);
-        targetAct->SetHotKey(targetAct->GetDefaultHotKey(), targetAct->GetDefaultHotKeyAlt());
+        if (targetAct)
+        {
+            const int defKc = defKey.empty() ? 0 : KeyCodeFromKeyName(wxString::FromUTF8(defKey));
+            targetAct->SetHotKey(defKc, 0);
+        }
     }
     else
     {
@@ -1080,6 +1101,8 @@ void LIXTEEN_WORKBENCH_HOST::ResetAllCustomHotkeys(bool aSyncNow)
             act->SetHotKey(act->GetDefaultHotKey(), act->GetDefaultHotKeyAlt());
         }
     }
+
+    applyCustomHotkeysToActionList(false, aSyncNow);
 
     if (aSyncNow)
     {
