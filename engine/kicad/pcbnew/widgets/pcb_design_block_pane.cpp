@@ -49,20 +49,6 @@ PCB_DESIGN_BLOCK_PANE::PCB_DESIGN_BLOCK_PANE( PCB_EDIT_FRAME* aParent, const LIB
         DESIGN_BLOCK_PANE( aParent, aPreselect, aHistoryList )
 {
     wxBoxSizer* sizer = new wxBoxSizer( wxVERTICAL );
-    m_chooserPanel = new PANEL_DESIGN_BLOCK_CHOOSER( aParent, this, aHistoryList,
-                                                     [aParent]()
-                                                     {
-                                                         aParent->GetToolManager()->RunAction(
-                                                                 PCB_ACTIONS::placeDesignBlock );
-                                                     },
-                                                        aParent->GetToolManager()->GetTool<PCB_DESIGN_BLOCK_CONTROL>()
-                                                     );
-    m_chooserPanel->SetPreviewWidget(new PCB_DESIGN_BLOCK_PREVIEW_WIDGET( m_chooserPanel->GetDetailsPanel(), aParent ) );
-    sizer->Add( m_chooserPanel, 1, wxEXPAND, 5 );
-
-    if( aPreselect && aPreselect->IsValid() )
-        m_chooserPanel->SetPreselect( *aPreselect );
-
     SetName( wxT( "Design Blocks" ) );
 
     wxBoxSizer* cbSizer = new wxBoxSizer( wxVERTICAL );
@@ -85,10 +71,47 @@ PCB_DESIGN_BLOCK_PANE::PCB_DESIGN_BLOCK_PANE( PCB_EDIT_FRAME* aParent, const LIB
     sizer->Add( cbSizer, 0, wxEXPAND, 5 );
     SetSizer( sizer );
 
-    m_chooserPanel->FinishSetup();
-    Layout();
+    // The chooser owns a second board canvas. A hidden workbench pane only
+    // needs it on first show or when a command requests its library tree.
+    // History belongs to the editor frame, while aPreselect can be temporary.
+    m_createChooser = [this, aParent, &aHistoryList, sizer,
+                       preselect = aPreselect ? *aPreselect : LIB_ID()]()
+    {
+        m_chooserPanel = new PANEL_DESIGN_BLOCK_CHOOSER(
+                aParent, this, aHistoryList,
+                [aParent]()
+                {
+                    aParent->GetToolManager()->RunAction( PCB_ACTIONS::placeDesignBlock );
+                },
+                aParent->GetToolManager()->GetTool<PCB_DESIGN_BLOCK_CONTROL>() );
+        m_chooserPanel->SetPreviewWidget( new PCB_DESIGN_BLOCK_PREVIEW_WIDGET(
+                m_chooserPanel->GetDetailsPanel(), aParent ) );
+        sizer->Prepend( m_chooserPanel, 1, wxEXPAND, 5 );
 
-    Bind( wxEVT_CHAR_HOOK, &PANEL_DESIGN_BLOCK_CHOOSER::OnChar, m_chooserPanel );
+        if( preselect.IsValid() )
+            m_chooserPanel->SetPreselect( preselect );
+
+        m_chooserPanel->FinishSetup();
+        Bind( wxEVT_CHAR_HOOK, &PANEL_DESIGN_BLOCK_CHOOSER::OnChar, m_chooserPanel );
+        Layout();
+    };
+
+    if( !aParent->Kiway().GetEmbeddedHost() || aPreselect
+        || aParent->GetPcbNewSettings()->m_AuiPanels.design_blocks_show )
+    {
+        GetDesignBlockPanel();
+    }
+    else
+    {
+        Hide();
+        Bind( wxEVT_SHOW, [this]( wxShowEvent& aEvent )
+              {
+                  if( aEvent.IsShown() )
+                      GetDesignBlockPanel();
+
+                  aEvent.Skip();
+              } );
+    }
 }
 
 

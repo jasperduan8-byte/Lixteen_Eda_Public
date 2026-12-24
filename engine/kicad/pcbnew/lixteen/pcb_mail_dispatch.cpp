@@ -219,6 +219,21 @@ void PCB_EDIT_FRAME::lixteenHandleRunCheckMail( std::string& payload )
                                                                         pcbIUScale.IUTomm( pos.x ),
                                                                         pcbIUScale.IUTomm( pos.y ) );
 
+                                    auto ownerRef = []( BOARD_ITEM* item ) -> wxString {
+                                        if( !item )
+                                            return {};
+                                        FOOTPRINT* fp = item->Type() == PCB_FOOTPRINT_T
+                                                              ? static_cast<FOOTPRINT*>( item )
+                                                              : item->GetParentFootprint();
+                                        return fp ? fp->GetReference() : wxString();
+                                    };
+                                    const auto mainRef = ownerRef( resolved );
+                                    const auto auxRef = ownerRef( auxUuid == niluuid ? nullptr
+                                                                  : board->ResolveItem( auxUuid, true ) );
+                                    if( !mainRef.empty() )
+                                        locStr += " · " + mainRef;
+                                    if( !auxRef.empty() && auxRef != mainRef )
+                                        locStr += " · " + auxRef;
                                     entry.location             = locStr.ToUTF8().data();
                                     entry.target.document      = lixteen::workbench::DocumentKind::Pcb;
                                     entry.target.item_uuid     = ( targetUuid != niluuid ) ? targetUuid.AsString().ToStdString() : std::string();

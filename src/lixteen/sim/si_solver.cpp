@@ -420,6 +420,11 @@ SiAnalysisResult RunSiAnalysis(const SimBoardSnapshot& boardIn, const SiAnalysis
     const auto t0 = std::chrono::steady_clock::now();
     SiAnalysisResult res;
     res.net_name = req.target_net;
+    if (!std::isfinite(req.bit_rate_gbps) || req.bit_rate_gbps < 0.05 || req.bit_rate_gbps > 25.0)
+    {
+        res.error = "速率必须为 0.05 至 25 Gbps 的有限数值。";
+        return res;
+    }
 
     SimBoardSnapshot board = boardIn;
     board.NormalizeStackupAndIndices();

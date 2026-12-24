@@ -1788,7 +1788,10 @@ bool STEP_PCB_MODEL::AddComponent( const wxString& aBaseName, const wxString& aF
         if( errorMessage.IsEmpty() )
             errorMessage.Printf( _( "No model for filename '%s'." ), aFileName );
 
-        m_reporter->Report( errorMessage, vrmlOnlyInNonMesh ? RPT_SEVERITY_WARNING : RPT_SEVERITY_ERROR );
+        if( vrmlOnlyInNonMesh )
+            errorMessage += wxS( " " ) + _( "Component omitted. Use --subst-models only after verifying equivalent STEP models." );
+        m_reporter->Report( aRefDes + wxS( " [" ) + aFileName + wxS( "]: " ) + errorMessage,
+                            vrmlOnlyInNonMesh ? RPT_SEVERITY_WARNING : RPT_SEVERITY_ERROR );
         return false;
     }
 

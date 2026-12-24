@@ -439,6 +439,11 @@ PiAnalysisResult RunPiAnalysis(const SimBoardSnapshot& boardIn, const PiAnalysis
             }
         }
     }
+    if (vrmNodes.empty() && (!vrmRef.empty() || railPads.empty()))
+    {
+        res.error = "目标电源网络缺少可定位的供电端，请核对电源位号和焊盘。";
+        return res;
+    }
     if (vrmNodes.empty())
     {
         // Auto-select power source component: prefer U1/L1/J1 (buck/LDO/connector)
@@ -585,8 +590,8 @@ PiAnalysisResult RunPiAnalysis(const SimBoardSnapshot& boardIn, const PiAnalysis
         }
         else
         {
-            // Fallback: place load at opposite corner of active copper
-            sinks.push_back({"LOAD", maxX - dxMm, maxY - dyMm, activeCuLayers.front(), std::max(0.1, req.total_load_a)});
+            res.error = "未找到独立的负载端，无法评估供电压降。";
+            return res;
         }
     }
 
@@ -594,28 +599,12 @@ PiAnalysisResult RunPiAnalysis(const SimBoardSnapshot& boardIn, const PiAnalysis
     sinkNodes.reserve(sinks.size());
     for (const auto& sk : sinks)
     {
-        int sn = findNearestNode(sk.x_mm, sk.y_mm, sk.cu_layer_idx, &reachable);
-        const bool isVrmNode = std::find(vrmNodes.begin(), vrmNodes.end(), sn) != vrmNodes.end();
-        if (sn < 0 || isVrmNode)
+        const int sn = findNearestNode(sk.x_mm, sk.y_mm, sk.cu_layer_idx);
+        if (sn < 0 || !reachable[static_cast<std::size_t>(sn)] ||
+            std::find(vrmNodes.begin(), vrmNodes.end(), sn) != vrmNodes.end())
         {
-            // Pick another reachable non-VRM node closest to sink
-            int fallback = -1;
-            double bestD = 1e18;
-            for (int ai = 0; ai < nAct; ++ai)
-            {
-                for (int iy = 0; iy < ny; ++iy)
-                {
-                    for (int ix = 0; ix < nx; ++ix)
-                    {
-                        const int u = nodeOfCell[cellIndex(ai, ix, iy)];
-                        if (u < 0 || !reachable[static_cast<std::size_t>(u)]) continue;
-                        if (std::find(vrmNodes.begin(), vrmNodes.end(), u) != vrmNodes.end()) continue;
-                        const double d = std::hypot(cellCenterX(ix) - sk.x_mm, cellCenterY(iy) - sk.y_mm);
-                        if (d < bestD) { bestD = d; fallback = u; }
-                    }
-                }
-            }
-            sn = (fallback >= 0) ? fallback : (vrmNodes.empty() ? 0 : vrmNodes.front());
+            res.error = "负载 " + sk.ref + " 未连接到电源或与电源落在同一网格，请核对连接和网格精度。";
+            return res;
         }
         sys.AddRhs(sn, -std::abs(sk.current_a));  // Outgoing load current
         res.total_current_a += std::abs(sk.current_a);

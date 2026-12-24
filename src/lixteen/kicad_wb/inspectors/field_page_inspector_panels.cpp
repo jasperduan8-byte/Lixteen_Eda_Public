@@ -745,7 +745,7 @@ private:
             dc.SetFont(metaF);
             int tw = 0, th = 0;
             dc.GetTextExtent(r.thickLabel, &tw, &th);
-            const int thickX = std::max(padX + dotSz + FromDIP(60), rowRc.GetRight() - padX - tw);
+            const int thickX = std::max(padX + dotSz, rowRc.GetRight() - padX - tw);
             dc.SetTextForeground(r.isActive ? c.softBlueFg : c.textSecondary);
             dc.DrawText(r.thickLabel, thickX, rowRc.y + (rowH - th) / 2);
 
@@ -803,13 +803,13 @@ public:
                                         wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
         sCardSz->Add(m_sizeSecLbl, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
 
-        auto* szRow = new wxBoxSizer(wxHORIZONTAL);
+        auto* szRow = new wxBoxSizer(wxVERTICAL);
         m_tileSize  = new BoardMetricTile(m_sizeCard, "板框尺寸");
         m_tileThick = new BoardMetricTile(m_sizeCard, "板卡厚度");
         m_metricTiles.push_back(m_tileSize);
         m_metricTiles.push_back(m_tileThick);
-        szRow->Add(m_tileSize, 1, wxRIGHT, FromDIP(6));
-        szRow->Add(m_tileThick, 1);
+        szRow->Add(m_tileSize, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
+        szRow->Add(m_tileThick, 0, wxEXPAND);
         sCardSz->Add(szRow, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
 
         m_activeLayerBar = new BoardActiveLayerBar(m_sizeCard);

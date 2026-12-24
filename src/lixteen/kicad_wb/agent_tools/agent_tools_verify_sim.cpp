@@ -682,7 +682,9 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleSimRunSiAnalysis
     lixteen::sim::SiAnalysisRequest req;
     req.target_net           = argsObj.value("target_net", std::string());
     req.partner_net          = argsObj.value("partner_net", std::string());
-    req.bit_rate_gbps        = std::clamp(argsObj.value("bit_rate_gbps", 1.0), 0.05, 56.0);
+    if (argsObj.contains("bit_rate_gbps") && !argsObj["bit_rate_gbps"].is_number())
+        return {false, R"({"ok":false,"error":"速率必须为数字"})", "速率输入无效"};
+    req.bit_rate_gbps        = argsObj.value("bit_rate_gbps", 1.0);
     req.rise_time_ps         = std::clamp(argsObj.value("rise_time_ps", 150.0), 10.0, 2000.0);
     req.termination_z_ohm    = std::clamp(argsObj.value("termination_z_ohm", 50.0), 10.0, 1000.0);
     req.ibis_file_path       = argsObj.value("ibis_file_path", std::string());
@@ -824,6 +826,9 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleSimRunThermalAna
     req.export_calculix_inp  = argsObj.value("export_calculix_inp", false);
     req.calculix_inp_path    = argsObj.value("calculix_inp_path", std::string());
 
+    if (!argsObj.value("allow_assumed_power", false))
+        return {false, R"({"ok":false,"error":"未指定实测功耗。如仅需估算，请明确启用 allow_assumed_power。","release_ready":false})",
+                "缺少功耗数据，未运行热估算"};
     const auto res = lixteen::sim::RunThermalAnalysis(snap, req);
     bool overlayPushed = false;
     if (res.ok && argsObj.value("apply_pcb_overlay", false))
@@ -852,6 +857,8 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleSimRunThermalAna
             {"avg_board_temp_c", res.avg_board_temp_c},
             {"max_junction_temp_c", res.max_junction_temp_c},
             {"energy_balance_err_pct", res.energy_balance_err_pct},
+            {"uses_assumed_power", res.pcb_overlay.uses_assumed_power},
+            {"release_ready", false},
             {"fvm_nodes", res.fvm_nodes},
             {"fvm_layers", res.fvm_layers},
             {"thermal_vias_modeled", res.thermal_vias_modeled},
@@ -860,7 +867,7 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleSimRunThermalAna
             {"calculix_inp_generated", !res.calculix_inp_excerpt.empty()},
             {"overlay_pushed", overlayPushed},
         }).dump(),
-        res.ok ? ("3D 热仿真完成: 最高板温 " + std::to_string(static_cast<int>(std::round(res.max_board_temp_c))) +
+        res.ok ? ("假设功耗热估算完成，最高板温 " + std::to_string(static_cast<int>(std::round(res.max_board_temp_c))) +
                   "°C, 最高结温 " + std::to_string(static_cast<int>(std::round(res.max_junction_temp_c))) + "°C")
                : ("3D 热仿真失败: " + res.error),
     };
@@ -910,6 +917,10 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleSimRunRfAntennaA
             {"solver_engine", res.solver_engine},
             {"elapsed_ms", res.elapsed_ms},
             {"error", res.error},
+            {"antenna_net", req.antenna_net},
+            {"topology", topo},
+            {"uses_template_geometry", res.pcb_overlay.uses_template_geometry},
+            {"geometry_source", res.pcb_overlay.geometry_source_label},
             {"grid_dims", {res.grid_nx, res.grid_ny, res.grid_nz}},
             {"dt_ps", res.dt_ps},
             {"cfl_ratio", res.cfl_ratio},

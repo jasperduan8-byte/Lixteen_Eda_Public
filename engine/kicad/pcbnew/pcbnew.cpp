@@ -23,6 +23,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  */
 
+#include <lixteen_perf_scope.h>
 #include <pcbnew_scripting_helpers.h>
 #include <pgm_base.h>
 #include <eda_pattern_match.h>
@@ -599,12 +600,14 @@ KIFACE_API KIFACE* KIFACE_GETTER( int* aKIFACEversion, int aKiwayVersion, PGM_BA
 
 bool IFACE::OnKifaceStart( PGM_BASE* aProgram, int aCtlBits, KIWAY* aKiway )
 {
+    LIXTEEN_PERF_SCOPE perf( "board.kiface" );
     if( aProgram )
         aProgram->EnsurePythonScriptingInitialized();
 
     // This is process-level-initialization, not project-level-initialization of the DSO.
     // Do nothing in here pertinent to a project!
     InitSettings( new PCBNEW_SETTINGS );
+    perf.Mark( "python_settings" );
 
     SETTINGS_MANAGER& mgr = aProgram->GetSettingsManager();
 

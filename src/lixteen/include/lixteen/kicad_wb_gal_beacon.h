@@ -27,11 +27,12 @@ class LixteenTargetBeaconOverlay final : public KIGFX::PREVIEW::SIMPLE_OVERLAY_I
 public:
     LixteenTargetBeaconOverlay() = default;
 
-    void SetTarget( const BOX2I& aTargetBox, double aPhase, double aAlpha )
+    void SetTarget( const BOX2I& aTargetBox, double aPhase, double aAlpha, bool aFill = true )
     {
         m_targetBox = aTargetBox;
         m_phase = std::clamp( aPhase, 0.0, 1.0 );
         m_alpha = std::clamp( aAlpha, 0.0, 1.0 );
+        m_fill = aFill;
         m_active = true;
     }
 
@@ -84,11 +85,15 @@ private:
         const VECTOR2D topLeft( center.x - halfW, center.y - halfH );
         const VECTOR2D bottomRight( center.x + halfW, center.y + halfH );
 
-        // 1. Subtle luminous amber-gold fill so pads/traces remain clearly readable inside
-        gal->SetIsStroke( false );
-        gal->SetIsFill( true );
-        gal->SetFillColor( KIGFX::COLOR4D( 1.00, 0.82, 0.08, 0.16 * alpha ) );
-        gal->DrawRectangle( topLeft, bottomRight );
+        // Even a translucent overlay writes depth. Keep the schematic
+        // interior clear for pin names/numbers rendered in the text pass.
+        if( m_fill )
+        {
+            gal->SetIsStroke( false );
+            gal->SetIsFill( true );
+            gal->SetFillColor( KIGFX::COLOR4D( 1.00, 0.82, 0.08, 0.16 * alpha ) );
+            gal->DrawRectangle( topLeft, bottomRight );
+        }
 
         // 2. Narrow dark contrast halo for crisp visibility on both dark PCB & light Schematic
         gal->SetIsFill( false );
@@ -131,6 +136,7 @@ private:
     double m_phase = 0.0;
     double m_alpha = 1.0;
     bool   m_active = false;
+    bool   m_fill = true;
 };
 
 namespace detail
@@ -266,7 +272,7 @@ inline void LixteenTriggerTargetBeacon( EDA_DRAW_FRAME* aFrame, const BOX2I& aTa
     entry.startTime = std::chrono::steady_clock::now();
     entry.durationMs = aDurationMs;
     entry.active = true;
-    entry.overlay->SetTarget( entry.targetBox, 0.0, 1.0 );
+    entry.overlay->SetTarget( entry.targetBox, 0.0, 1.0, aFrame->GetFrameType() != FRAME_SCH );
 
     if( !entry.attachedToView )
     {

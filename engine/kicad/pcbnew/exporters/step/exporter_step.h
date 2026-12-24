@@ -78,6 +78,8 @@ private:
 
 private:
     REPORTER*       m_reporter;
+    unsigned        m_requestedFootprints = 0;
+    unsigned        m_modeledFootprints = 0;
 
     BOARD*          m_board;
     std::unique_ptr<STEP_PCB_MODEL> m_pcbModel;

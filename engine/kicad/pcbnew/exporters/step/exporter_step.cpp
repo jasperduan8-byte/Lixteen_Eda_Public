@@ -579,6 +579,8 @@ bool EXPORTER_STEP::buildFootprint3DShapes( FOOTPRINT* aFootprint, const VECTOR2
 
     VECTOR2D newpos( pcbIUScale.IUTomm( posX ), pcbIUScale.IUTomm( posY ) );
 
+    ++m_requestedFootprints;
+    bool modelAdded = false;
     for( const FP_3DMODEL& fp_model : aFootprint->Models() )
     {
         if( !fp_model.m_Show || fp_model.m_Filename.empty() )
@@ -652,6 +654,7 @@ bool EXPORTER_STEP::buildFootprint3DShapes( FOOTPRINT* aFootprint, const VECTOR2
                         modelRot, fp_model.m_Scale, m_params.m_SubstModels ) )
             {
                 hasdata = true;
+                modelAdded = true;
             }
         }
         catch( const Standard_Failure& e )
@@ -665,6 +668,11 @@ bool EXPORTER_STEP::buildFootprint3DShapes( FOOTPRINT* aFootprint, const VECTOR2
 
     }
 
+    if( modelAdded )
+        ++m_modeledFootprints;
+    else
+        m_reporter->Report( wxString::Format( wxS( "[3D_MODEL_MISSING] %s\n" ),
+                                              aFootprint->GetReference() ), RPT_SEVERITY_WARNING );
     return hasdata;
 }
 
@@ -1192,8 +1200,16 @@ bool EXPORTER_STEP::buildBoard3DShapes()
 
     // For copper layers, only pads and tracks are added, because adding everything on copper
     // generate unreasonable file sizes and take a unreasonable calculation time.
+    m_requestedFootprints = m_modeledFootprints = 0;
     for( FOOTPRINT* fp : m_board->Footprints() )
         buildFootprint3DShapes( fp, origin, &pcbOutlinesNoArcs );
+
+    const bool incomplete = m_modeledFootprints < m_requestedFootprints;
+    const wxString summary = !m_modeledFootprints ? _( "Board only" )
+                              : incomplete ? _( "Partial assembly" ) : _( "Assembly" );
+    m_reporter->Report( wxString::Format( wxS( "[3D_ASSEMBLY] %s (%u/%u)\n" ),
+                                          summary, m_modeledFootprints, m_requestedFootprints ),
+                        incomplete ? RPT_SEVERITY_WARNING : RPT_SEVERITY_INFO );
 
     for( PCB_TRACK* track : m_board->Tracks() )
         buildTrack3DShape( track, origin );

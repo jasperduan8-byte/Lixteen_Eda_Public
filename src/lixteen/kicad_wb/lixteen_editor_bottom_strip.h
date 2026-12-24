@@ -7,6 +7,7 @@
 #include <wx/timer.h>
 
 #include <filesystem>
+#include <nlohmann/json_fwd.hpp>
 #include <string>
 #include <vector>
 
@@ -101,7 +102,7 @@ private:
     };
 
     void rebuildSchematicModel(bool aForce);
-    void rebuildPcbModel(bool aForce);
+    void rebuildPcbModel(bool aForce, const nlohmann::json* aReply = nullptr);
     void refreshStatusReadout(bool aForce = false);
     void recomputeLayout();
     void ensureActiveTabVisible();

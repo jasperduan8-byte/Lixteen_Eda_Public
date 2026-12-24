@@ -336,8 +336,8 @@ LIXTEEN_FOOTPRINT_WIZARD_DIALOG::LIXTEEN_FOOTPRINT_WIZARD_DIALOG(
     auto* body = new wxBoxSizer(wxHORIZONTAL);
 
     // Left scrollable parameter column
-    m_leftScroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxNO_BORDER);
-    m_leftScroll->SetScrollRate(0, FromDIP(14));
+    m_leftScroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxHSCROLL | wxNO_BORDER);
+    m_leftScroll->SetScrollRate(FromDIP(12), FromDIP(14));
     m_leftScroll->SetMinSize(FromDIP(wxSize(468, 480)));
     auto* leftSz = new wxBoxSizer(wxVERTICAL);
 
@@ -373,14 +373,12 @@ LIXTEEN_FOOTPRINT_WIZARD_DIALOG::LIXTEEN_FOOTPRINT_WIZARD_DIALOG(
         cs->Add(sec1, 0, wxBOTTOM, FromDIP(6));
 
         struct ArchDef { library::IpcPackageArchetype a; const char* lbl; };
-        const ArchDef row1Defs[] = {
+        const ArchDef archetypes[] = {
             {library::IpcPackageArchetype::SOP_SOIC, "SOP/SOIC"},
             {library::IpcPackageArchetype::TSSOP,    "TSSOP"},
             {library::IpcPackageArchetype::QFN_DFN,  "QFN/DFN"},
             {library::IpcPackageArchetype::QFP_LQFP, "LQFP"},
             {library::IpcPackageArchetype::BGA,      "BGA"},
-        };
-        const ArchDef row2Defs[] = {
             {library::IpcPackageArchetype::Chip2Pin,     "阻容感 Chip"},
             {library::IpcPackageArchetype::SOT_SOD,      "SOT/SOD"},
             {library::IpcPackageArchetype::ConnectorTht, "THT排针"},
@@ -388,28 +386,24 @@ LIXTEEN_FOOTPRINT_WIZARD_DIALOG::LIXTEEN_FOOTPRINT_WIZARD_DIALOG(
             {library::IpcPackageArchetype::IrregularPad, "异形/邮票孔"},
         };
 
-        auto addArchRow = [&](const ArchDef* defs, size_t count)
+        // Five equal-width buttons forced the entire scroller wider than its
+        // viewport, including every field in the independent dimension grid.
+        auto* archGrid = new wxGridSizer(0, 3, FromDIP(4), FromDIP(4));
+        for (const auto& def : archetypes)
         {
-            auto* r = new wxBoxSizer(wxHORIZONTAL);
-            for (size_t i = 0; i < count; ++i)
-            {
-                auto* b = new MacToolbarButton(m_archCard, wxID_ANY, wxString::FromUTF8(defs[i].lbl),
-                                               MacIconId::None, MacButtonVariant::Capsule);
-                b->SetMinHeightDip(26);
-                const auto arch = defs[i].a;
-                b->Bind(wxEVT_BUTTON, [this, arch](wxCommandEvent&) { SelectArchetype(arch); });
-                r->Add(b, 1, wxRIGHT, i + 1 < count ? FromDIP(4) : 0);
-                m_archBtns.push_back(b);
-            }
-            cs->Add(r, 0, wxEXPAND | wxBOTTOM, FromDIP(5));
-        };
-        addArchRow(row1Defs, std::size(row1Defs));
-        addArchRow(row2Defs, std::size(row2Defs));
+            auto* b = new MacToolbarButton(m_archCard, wxID_ANY, wxString::FromUTF8(def.lbl),
+                                           MacIconId::None, MacButtonVariant::Capsule);
+            b->SetMinHeightDip(26);
+            b->Bind(wxEVT_BUTTON, [this, arch = def.a](wxCommandEvent&) { SelectArchetype(arch); });
+            archGrid->Add(b, 1, wxEXPAND);
+            m_archBtns.push_back(b);
+        }
+        cs->Add(archGrid, 0, wxEXPAND | wxBOTTOM, FromDIP(5));
 
         // Irregular pad sub-style row (shown when IrregularPad is active)
         m_irregRowPanel = new wxPanel(m_archCard, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
         {
-            auto* ir = new wxBoxSizer(wxHORIZONTAL);
+            auto* ir = new wxGridSizer(0, 2, FromDIP(3), FromDIP(3));
             struct IrDef { library::IrregularPadStyle s; const char* lbl; };
             const IrDef irs[] = {
                 {library::IrregularPadStyle::CastellatedModule, "邮票孔模块"},
@@ -428,15 +422,15 @@ LIXTEEN_FOOTPRINT_WIZARD_DIALOG::LIXTEEN_FOOTPRINT_WIZARD_DIALOG(
                     for (size_t k = 0; k < m_irregBtns.size(); ++k) m_irregBtns[k]->SetActive(k == i);
                     recomputeAndRefreshPreview();
                 });
-                ir->Add(b, 1, wxRIGHT, i + 1 < std::size(irs) ? FromDIP(3) : 0);
+                ir->Add(b, 1, wxEXPAND);
                 m_irregBtns.push_back(b);
             }
             m_irregRowPanel->SetSizer(ir);
         }
         cs->Add(m_irregRowPanel, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
 
-        // Density + Revision row
-        auto* denRow = new wxBoxSizer(wxHORIZONTAL);
+        // Keep the density and revision choices readable at larger UI scales.
+        auto* denRow = new wxBoxSizer(wxVERTICAL);
         m_densitySeg = new MacSegmentedControl(
             m_archCard, wxID_ANY,
             {
@@ -450,7 +444,7 @@ LIXTEEN_FOOTPRINT_WIZARD_DIALOG::LIXTEEN_FOOTPRINT_WIZARD_DIALOG(
             SetDensity(idx == 0 ? library::IpcDensityLevel::Least
                                 : (idx == 2 ? library::IpcDensityLevel::Most : library::IpcDensityLevel::Nominal));
         });
-        denRow->Add(m_densitySeg, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+        denRow->Add(m_densitySeg, 0, wxEXPAND | wxBOTTOM, FromDIP(4));
 
         m_revSeg = new MacSegmentedControl(
             m_archCard, wxID_ANY,
@@ -467,7 +461,7 @@ LIXTEEN_FOOTPRINT_WIZARD_DIALOG::LIXTEEN_FOOTPRINT_WIZARD_DIALOG(
                                                        : library::IpcStandardRevision::IPC_7351C);
             recomputeAndRefreshPreview();
         });
-        denRow->Add(m_revSeg, 0, wxALIGN_CENTER_VERTICAL);
+        denRow->Add(m_revSeg, 0, wxEXPAND);
         cs->Add(denRow, 0, wxEXPAND);
 
         auto* wrap = new wxBoxSizer(wxVERTICAL);
@@ -489,10 +483,9 @@ LIXTEEN_FOOTPRINT_WIZARD_DIALOG::LIXTEEN_FOOTPRINT_WIZARD_DIALOG(
         cs->Add(makeInput(m_dimsCard, "自定义封装名（留空按 IPC-7351 自动命名）", m_nameCtrl, 360),
                 0, wxEXPAND | wxBOTTOM, FromDIP(6));
 
-        auto* g = new wxFlexGridSizer(0, 3, FromDIP(6), FromDIP(8));
+        auto* g = new wxFlexGridSizer(0, 2, FromDIP(6), FromDIP(8));
         g->AddGrowableCol(0, 1);
         g->AddGrowableCol(1, 1);
-        g->AddGrowableCol(2, 1);
         g->Add(makeInput(m_dimsCard, "引脚总数", m_pinsCtrl), 1, wxEXPAND);
         g->Add(makeInput(m_dimsCard, "间距 Pitch", m_pitchCtrl), 1, wxEXPAND);
         g->Add(makeInput(m_dimsCard, "阻焊扩展", m_maskMargCtrl), 1, wxEXPAND);
@@ -530,7 +523,7 @@ LIXTEEN_FOOTPRINT_WIZARD_DIALOG::LIXTEEN_FOOTPRINT_WIZARD_DIALOG(
         sec3->SetFont(sf);
         cs->Add(sec3, 0, wxBOTTOM, FromDIP(6));
 
-        auto* togRow = new wxBoxSizer(wxHORIZONTAL);
+        auto* togRow = new wxGridSizer(0, 2, FromDIP(4), FromDIP(5));
         m_epToggleBtn = new MacToolbarButton(m_extraCard, wxID_ANY, wxString::FromUTF8("散热焊盘 EP"),
                                              MacIconId::None, MacButtonVariant::Capsule);
         m_epToggleBtn->SetMinHeightDip(26);
@@ -539,7 +532,7 @@ LIXTEEN_FOOTPRINT_WIZARD_DIALOG::LIXTEEN_FOOTPRINT_WIZARD_DIALOG(
             m_epToggleBtn->SetActive(m_params.has_exposed_pad);
             recomputeAndRefreshPreview();
         });
-        togRow->Add(m_epToggleBtn, 1, wxRIGHT, FromDIP(5));
+        togRow->Add(m_epToggleBtn, 1, wxEXPAND);
 
         m_dualRowBtn = new MacToolbarButton(m_extraCard, wxID_ANY, wxString::FromUTF8("双排连接器 (2xN)"),
                                             MacIconId::None, MacButtonVariant::Capsule);
@@ -549,7 +542,7 @@ LIXTEEN_FOOTPRINT_WIZARD_DIALOG::LIXTEEN_FOOTPRINT_WIZARD_DIALOG(
             m_dualRowBtn->SetActive(m_params.conn_rows == 2);
             recomputeAndRefreshPreview();
         });
-        togRow->Add(m_dualRowBtn, 1, wxRIGHT, FromDIP(5));
+        togRow->Add(m_dualRowBtn, 1, wxEXPAND);
 
         m_shieldPegBtn = new MacToolbarButton(m_extraCard, wxID_ANY, wxString::FromUTF8("定位/屏蔽脚"),
                                               MacIconId::None, MacButtonVariant::Capsule);
@@ -559,7 +552,7 @@ LIXTEEN_FOOTPRINT_WIZARD_DIALOG::LIXTEEN_FOOTPRINT_WIZARD_DIALOG(
             m_shieldPegBtn->SetActive(m_params.add_shield_pegs);
             recomputeAndRefreshPreview();
         });
-        togRow->Add(m_shieldPegBtn, 1);
+        togRow->Add(m_shieldPegBtn, 1, wxEXPAND);
         cs->Add(togRow, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
 
         auto* epRow = new wxBoxSizer(wxHORIZONTAL);
@@ -570,8 +563,8 @@ LIXTEEN_FOOTPRINT_WIZARD_DIALOG::LIXTEEN_FOOTPRINT_WIZARD_DIALOG(
         m_targetSeg = new MacSegmentedControl(
             m_extraCard, wxID_ANY,
             {
-                {MacIconId::PcbBoard, wxString::FromUTF8("写入工程封装库 + SQLite"), wxString::FromUTF8("保存到当前工程 .pretty 并同步注册 fp-lib-table 与本地 SQLite 库")},
-                {MacIconId::PartsDb,  wxString::FromUTF8("写入个人全局库 + SQLite"), wxString::FromUTF8("保存到个人用户全局 .pretty，所有工程均可直接调用")},
+                {MacIconId::PcbBoard, wxString::FromUTF8("工程封装库"), wxString::FromUTF8("保存到当前工程 .pretty 并同步注册 fp-lib-table 与本地 SQLite 库")},
+                {MacIconId::PartsDb,  wxString::FromUTF8("个人全局库"), wxString::FromUTF8("保存到个人全局 .pretty 并同步本地 SQLite 库，所有工程均可直接调用")},
             });
         m_targetSeg->SetSegmentMetricsDip(160, 28);
         m_targetSeg->SetSelectedIndex(0);

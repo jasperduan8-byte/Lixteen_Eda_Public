@@ -1187,14 +1187,16 @@ bool SCH_MOVE_TOOL::doMoveSelection( const TOOL_EVENT& aEvent, SCH_COMMIT* aComm
 
                 if( m_moveInProgress )
                 {
+                    // Revert rebuilds the selection from restored flags. Remove the temporary
+                    // selection first so the view unhides attached wires/labels while they exist.
+                    m_selectionTool->RemoveItemsFromSel( &m_dragAdditions, QUIET_MODE );
+                    m_dragAdditions.clear();
                     clearNewDragLines();
                     for( const HIDDEN_JUNCTION& hidden : m_hiddenJunctions )
                         m_view->Hide( hidden.m_junction, false );
                     m_hiddenJunctions.clear();
 
                     aCommit->Revert();
-                    m_selectionTool->RemoveItemsFromSel( &m_dragAdditions, QUIET_MODE );
-                    m_dragAdditions.clear();
                     m_lineConnectionCache.clear();
                     m_labelBranchDragLines.clear();
                     m_changedDragLines.clear();
@@ -1415,9 +1417,16 @@ bool SCH_MOVE_TOOL::checkMoveInProgress( const TOOL_EVENT& aEvent, SCH_COMMIT* a
         if( sel && !sel->IsNew() )
         {
             // Reset the selected items so we can start again with the current drag mode state
-            aCommit->Revert();
-
             m_selectionTool->RemoveItemsFromSel( &m_dragAdditions, QUIET_MODE );
+            m_dragAdditions.clear();
+            clearNewDragLines();
+            for( const HIDDEN_JUNCTION& hidden : m_hiddenJunctions )
+                m_view->Hide( hidden.m_junction, false );
+            m_hiddenJunctions.clear();
+            aCommit->Revert();
+            m_lineConnectionCache.clear();
+            m_labelBranchDragLines.clear();
+            m_changedDragLines.clear();
             m_anchorPos = m_cursor - m_moveOffset;
             m_moveInProgress = false;
             controls->SetAutoPan( false );

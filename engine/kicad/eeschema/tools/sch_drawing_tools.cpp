@@ -36,6 +36,7 @@
 #include <netclass.h>
 #include <tools/sch_drawing_tools.h>
 #include <tools/sch_lixteen_inline_bars.h>
+#include <lixteen_parts_picker.h>
 #include <tools/sch_lixteen_pro_ui.h>
 #include <lixteen/library/parts_database.h>
 #include <tools/sch_line_wire_bus_tool.h>
@@ -141,11 +142,24 @@ bool SCH_DRAWING_TOOLS::Init()
 }
 
 
+// Preserve an explicit native-library action for the fallback inside the catalog.
+static TOOL_ACTION placeNativeSymbol( TOOL_ACTION_ARGS()
+        .Name( "eeschema.InteractiveDrawing.placeNativeSymbol" )
+        .Scope( AS_GLOBAL )
+        .FriendlyName( "Place Symbol from Native Library" )
+        .Flags( AF_ACTIVATE )
+        .Parameter<SCH_ACTIONS::PLACE_SYMBOL_PARAMS>( {} ) );
+
+
 int SCH_DRAWING_TOOLS::PlaceSymbol( const TOOL_EVENT& aEvent )
 {
     const SCH_ACTIONS::PLACE_SYMBOL_PARAMS& toolParams = aEvent.Parameter<SCH_ACTIONS::PLACE_SYMBOL_PARAMS>();
 
     SCH_SYMBOL* symbol = toolParams.m_Symbol;
+
+    if( !symbol && aEvent.IsAction( &SCH_ACTIONS::placeSymbol )
+        && LixteenInvokePartsPicker( m_frame ) )
+        return 0;
 
     // If we get a parameterised symbol, place either that single unit or step through all units (A->B->C->D)
     // and then exit cleanly rather than popping up KiCad's native symbol chooser afterwards.
@@ -181,7 +195,7 @@ int SCH_DRAWING_TOOLS::PlaceSymbol( const TOOL_EVENT& aEvent )
     hierarchy.GetSymbols( existingRefs, SYMBOL_FILTER_ALL );
     existingRefs.SortByReferenceOnly();
 
-    if( aEvent.IsAction( &SCH_ACTIONS::placeSymbol ) )
+    if( aEvent.IsAction( &SCH_ACTIONS::placeSymbol ) || aEvent.IsAction( &placeNativeSymbol ) )
     {
         historyList = &m_symbolHistoryList;
     }
@@ -5747,6 +5761,7 @@ void SCH_DRAWING_TOOLS::setTransitions()
 {
     // clang-format off
     Go( &SCH_DRAWING_TOOLS::PlaceSymbol,           SCH_ACTIONS::placeSymbol.MakeEvent() );
+    Go( &SCH_DRAWING_TOOLS::PlaceSymbol,           placeNativeSymbol.MakeEvent() );
     Go( &SCH_DRAWING_TOOLS::PlaceDirectPower,      SCH_ACTIONS::placePower.MakeEvent() );
     Go( &SCH_DRAWING_TOOLS::PlaceSymbol,           SCH_ACTIONS::placePowerLibrary.MakeEvent() );
     Go( &SCH_DRAWING_TOOLS::PlaceDirectPower,      SCH_ACTIONS::placePowerGND.MakeEvent() );

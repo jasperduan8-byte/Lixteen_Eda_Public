@@ -35,6 +35,8 @@
 #include <board.h>
 #include <dialogs/dialog_color_picker.h>
 #include <footprint.h>
+#include <pad.h>
+#include <pcb_shape.h>
 #include <layer_range.h>
 #include <3d_math.h>
 #include "3d_fastmath.h"
@@ -354,7 +356,7 @@ void BOARD_ADAPTER::InitSettings( REPORTER* aStatusReporter, REPORTER* aWarningR
 
     if( aWarningReporter )
     {
-        if( !haveOutline )
+        if( !haveOutline || !msg.empty() )
             aWarningReporter->Report( msg, RPT_SEVERITY_WARNING );
         else
             aWarningReporter->Report( wxEmptyString );
@@ -1128,6 +1130,86 @@ bool BOARD_ADAPTER::GetUseBoardEditorCopperLayerColors() const
 }
 
 
+// Older imported libraries can contain a body rectangle on Edge.Cuts.
+// Only repair the *preview* when a hole follows a single footprint's own
+// graphics and would remove at least two of its copper lands. Keep all
+// drill apertures, connectors' real slots and board-level milling paths.
+static wxString repairPreviewBodyHoles( BOARD* aBoard, SHAPE_POLY_SET& aPoly )
+{
+    wxString affected;
+    for( FOOTPRINT* fp : aBoard->Footprints() )
+    {
+        std::vector<PCB_SHAPE*> edges;
+        for( BOARD_ITEM* item : fp->GraphicalItems() )
+        {
+            if( item->Type() == PCB_SHAPE_T && item->GetLayer() == Edge_Cuts )
+                edges.push_back( static_cast<PCB_SHAPE*>( item ) );
+        }
+        if( edges.empty() || fp->Pads().size() < 2 )
+            continue;
+
+        const auto touchesEdge = [&]( const VECTOR2I& p ) {
+            return std::any_of( edges.begin(), edges.end(),
+                                [&]( PCB_SHAPE* s ) { return s->HitTest( p, 2 ); } );
+        };
+        for( int i = 0; i < aPoly.OutlineCount(); ++i )
+        {
+            for( int h = aPoly.HoleCount( i ) - 1; h >= 0; --h )
+            {
+                const auto& contour = aPoly.CHole( i, h );
+                if( contour.PointCount() < 3 || !touchesEdge( contour.CPoint( 0 ) ) )
+                    continue;
+                bool owned = true;
+                for( int j = 0; j < contour.PointCount(); ++j )
+                {
+                    if( !touchesEdge( contour.CPoint( j ) ) )
+                    {
+                        owned = false;
+                        break;
+                    }
+                }
+                if( !owned )
+                    continue;
+                SHAPE_POLY_SET aperture;
+                aperture.AddOutline( contour );
+                unsigned removedLands = 0;
+                for( PAD* pad : fp->Pads() )
+                {
+                    if( pad->GetAttribute() == PAD_ATTRIB::SMD
+                        && aperture.Contains( pad->GetPosition() ) )
+                        ++removedLands;
+                }
+                if( removedLands < 2 )
+                    continue;
+                aPoly.RemoveContour( h + 1, i );
+                if( !affected.empty() )
+                    affected += ", ";
+                affected += fp->GetReference().empty() ? wxString( "?" ) : fp->GetReference();
+            }
+        }
+    }
+    if( !affected.empty() )
+    {
+        // The original boolean subtraction may have merged a real NPTH
+        // into the misclassified hole. Restore those cuts before meshing.
+        for( FOOTPRINT* fp : aBoard->Footprints() )
+        {
+            for( PAD* pad : fp->Pads() )
+            {
+                if( pad->GetAttribute() != PAD_ATTRIB::NPTH )
+                    continue;
+                SHAPE_POLY_SET drill;
+                pad->TransformHoleToPolygon( drill, 0, pad->GetMaxError(), ERROR_INSIDE );
+                if( drill.OutlineCount() )
+                    aPoly.BooleanSubtract( drill );
+            }
+        }
+        aPoly.Simplify();
+    }
+    return affected;
+}
+
+
 bool BOARD_ADAPTER::createBoardPolygon( wxString* aErrorMsg )
 {
     m_board_poly.RemoveAllContours();
@@ -1164,6 +1246,13 @@ bool BOARD_ADAPTER::createBoardPolygon( wxString* aErrorMsg )
     else
     {
         success = m_board->GetBoardPolygonOutlines( m_board_poly, true, nullptr, false, true );
+        if( success )
+        {
+            const wxString refs = repairPreviewBodyHoles( m_board, m_board_poly );
+            if( !refs.empty() && aErrorMsg )
+                *aErrorMsg = refs + wxString::FromUTF8(
+                        " 的 Edge.Cuts 覆盖焊盘，三维预览已忽略该轮廓。制板文件未变，请核实封装。" );
+        }
 
         if( !success && aErrorMsg )
             *aErrorMsg = _( "Board outline is missing or malformed. Run DRC for a full analysis." );

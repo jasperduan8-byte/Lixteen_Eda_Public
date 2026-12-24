@@ -8,6 +8,7 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -219,23 +220,26 @@ LayerCandidateAffinity ClassifyLayerAffinity(const ImportedGraphicPrimitive& pri
         return LayerCandidateAffinity::Excluded;
     }
 
-    // Explicit outline/cutout/milling semantics beat exclusions.
-    if (ContainsAny(comb, {"outline", "board", "milling", "cutout", "slot", "v-cut", "vcut",
-                           "板框", "边框", "外形", "外框", "挖槽", "开槽", "铣", "镂空"}) &&
-        !ContainsAny(comb, {"courtyard", "assembly", "assy", "3d", "step", "silk"}))
-    {
-        return LayerCandidateAffinity::ExplicitOutline;
-    }
-
     // Reject explicit 3D body, courtyard, assembly, fab, or dimension annotation layers.
     if (lowCanon == "f.crtyd" || lowCanon == "b.crtyd" ||
         lowCanon == "f.fab" || lowCanon == "b.fab" ||
         ContainsAny(comb, {"3d", "step", "courtyard", "crtyd", "assy", "assembly",
                            "dimension", "title", "legend", "silk", "paste", "solder", "mask",
-                           "装配", "丝印", "阻焊", "标注", "注释"}))
+                           "package", "component", "footprint", "body", "place_bound", "place bound",
+                           "装配", "丝印", "阻焊", "标注", "注释", "封装", "本体", "器件"}))
     {
         return LayerCandidateAffinity::Excluded;
     }
+
+    // A package outline, including a closed path on a numbered mechanical
+    // layer, carries no routing intent. Native Edge.Cuts bypass inference.
+    if (ContainsAny(comb, {"milling", "cutout", "cut-out", "cut out", "slot", "挖槽", "开槽", "铣", "镂空"}) &&
+        !ContainsAny(comb, {"keepout", "keep-out", "keep out", "禁布"}))
+        return LayerCandidateAffinity::ExplicitOutline;
+
+    if (!prim.is_footprint_child && ContainsAny(comb, {"outline", "board", "v-cut", "vcut",
+                                                       "板框", "边框", "外形", "外框"}))
+        return LayerCandidateAffinity::ExplicitOutline;
 
     if (lowCanon == "user.1" || lowCanon == "margin" ||
         ContainsAny(comb, {"mechanical", "mech", "keepout", "keep-out", "机械", "frame", "border"}))
@@ -732,10 +736,43 @@ ImportedOutlineAnalysisResult AnalyzeImportedOutlinesAndCutouts(const ImportedOu
     // Partition primitives into buckets keyed by (is_edge_cuts, layer_id, is_footprint_child, footprint_uid)
     using BucketKey = std::tuple<bool, int, bool, std::uint64_t>;
     std::map<BucketKey, std::vector<const ImportedGraphicPrimitive*>> buckets;
+    // Some importers emit both the board object's perimeter and an identical
+    // mechanical drawing. Remove coincident board strokes before chaining:
+    // duplicate segments otherwise turn a closed loop into a branching graph.
+    using Stroke = std::tuple<ImportedShapeKind, double, double, double, double>;
+    std::map<Stroke, std::vector<ImportedPointMm>> boardStrokes;
     for (const auto& p : input.primitives)
     {
+        const bool arc = p.kind == ImportedShapeKind::Arc && p.poly_pts.size() == 3;
+        if (p.is_edge_cuts && !p.is_footprint_child && (arc || p.kind == ImportedShapeKind::Segment)
+            && std::isfinite(p.p0.x) && std::isfinite(p.p0.y)
+            && std::isfinite(p.p1.x) && std::isfinite(p.p1.y))
+        {
+            auto a = p.p0, b = p.p1;
+            if (std::tie(b.x, b.y) < std::tie(a.x, a.y))
+                std::swap(a, b);
+            auto& mids = boardStrokes[{p.kind, a.x, a.y, b.x, b.y}];
+            // Endpoints must be exact. Allow 10 nm of conversion noise in
+            // arc midpoints only. Opposite semicircles form a real hole.
+            const auto mid = arc ? p.poly_pts[1] : ImportedPointMm{};
+            const auto side = [&](const auto& pt) {
+                return (b.x - a.x) * (pt.y - a.y) - (b.y - a.y) * (pt.x - a.x);
+            };
+            if (std::any_of(mids.begin(), mids.end(), [&](const auto& prior) {
+                    return !arc || (side(prior) * side(mid) > 0.0 &&
+                                    std::hypot(prior.x - mid.x, prior.y - mid.y) <= 0.000010);
+                }))
+            {
+                result.remove_duplicate_edge_uids.push_back(p.uid);
+                continue;
+            }
+            mids.push_back(mid);
+        }
         buckets[{p.is_edge_cuts, p.layer_id, p.is_footprint_child, p.footprint_uid}].push_back(&p);
     }
+    if (!result.remove_duplicate_edge_uids.empty())
+        result.notes.push_back("已合并重合的板级 Edge.Cuts 线段或圆弧：" +
+                               std::to_string(result.remove_duplicate_edge_uids.size()) + "。");
 
     std::vector<ExtractedLoop> edgeLoops;
     std::vector<ExtractedLoop> candBoardLoops;
@@ -759,7 +796,7 @@ ImportedOutlineAnalysisResult AnalyzeImportedOutlinesAndCutouts(const ImportedOu
     const ExtractedLoop* existingOuter = nullptr;
     for (const auto& lp : edgeLoops)
     {
-        if (!existingOuter || lp.area_mm2 > existingOuter->area_mm2)
+        if (!lp.is_footprint_child && (!existingOuter || lp.area_mm2 > existingOuter->area_mm2))
         {
             existingOuter = &lp;
         }
@@ -923,9 +960,15 @@ ImportedOutlineAnalysisResult AnalyzeImportedOutlinesAndCutouts(const ImportedOu
             }
             if (dupEdge) continue;
 
-            const bool explicitCutoutLayer = (lp.affinity == LayerCandidateAffinity::ExplicitOutline);
+            const bool explicitCutoutLayer = lp.affinity == LayerCandidateAffinity::ExplicitOutline &&
+                    ContainsAny(ToLowerAscii(lp.layer_name), {"milling", "cutout", "cut-out", "cut out",
+                                                             "slot", "挖槽", "开槽", "铣", "镂空"});
             // Cutouts do not enclose SMD/THT component centers inside the hole.
-            if (!explicitCutoutLayer && countCopperStrictlyInside(lp) > 0)
+            if (!explicitCutoutLayer && (countCopperStrictlyInside(lp) > 0 ||
+                std::any_of(input.pad_bounds.begin(), input.pad_bounds.end(), [&](const auto& pad) {
+                    return pad.max_x > lp.bbox.min_x && pad.min_x < lp.bbox.max_x &&
+                           pad.max_y > lp.bbox.min_y && pad.min_y < lp.bbox.max_y;
+                })))
             {
                 continue;
             }
@@ -952,12 +995,17 @@ ImportedOutlineAnalysisResult AnalyzeImportedOutlinesAndCutouts(const ImportedOu
         }
     }
 
-    // Step 3: Footprint-level milled slots / mechanical cutouts (e.g. Type-C shell slots on Mechanical 1 / Milling)
+    // Step 3: Only explicit routing layers qualify within a footprint. A
+    // package body often passes between pad centres or overlaps only their toes.
+    std::size_t retained = 0;
     for (const auto& lp : candFpLoops)
     {
         if (lp.affinity == LayerCandidateAffinity::Excluded) continue;
-        // Require explicit outline/milling OR preferred mechanical closed loop >= 0.20 mm^2
-        if (lp.affinity == LayerCandidateAffinity::GenericUser) continue;
+        if (lp.affinity != LayerCandidateAffinity::ExplicitOutline)
+        {
+            ++retained;
+            continue;
+        }
         if (lp.area_mm2 < 0.20) continue;
 
         bool dupEdge = false;
@@ -988,6 +1036,9 @@ ImportedOutlineAnalysisResult AnalyzeImportedOutlinesAndCutouts(const ImportedOu
         }
     }
 
+    if (retained)
+        result.notes.emplace_back("已保留 " + std::to_string(retained) +
+                                  " 个无明确铣槽标识的封装闭合轮廓在原层。如需开槽，请核对源层。");
     result.source_layers_used.assign(layerNamesUsed.begin(), layerNamesUsed.end());
     return result;
 }

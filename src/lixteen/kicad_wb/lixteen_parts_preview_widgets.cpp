@@ -382,7 +382,8 @@ std::vector<SpecSection> BuildPartStructuredSpecs(const library::PartRecord&    
         addE("标称容值", capVal, true);
         addE("额定耐压", aPart.voltage_rating_v > 0 ? FormatNumClean(aPart.voltage_rating_v, "V") : "-", true);
         std::string diel = !aPart.spec_tag.empty() ? aPart.spec_tag : RegexFirstGroup(specs, R"((C0G|NP0|X7R|X5R|Y5V|钽|电解))");
-        if (diel == "Elec") diel = "铝电解 (有极性)";
+        if (diel == "Elec")
+            diel = aPart.footprint_id.starts_with("CB_Elec_") ? "铝电解 (双极性)" : "铝电解 (有极性)";
         else if (diel == "Tant") diel = "钽电容 (有极性)";
         addE("介质材质", diel);
         const std::string tol = RegexFirstGroup(specs, R"((±[0-9.]+%))");
@@ -680,6 +681,7 @@ void FootprintPreviewCanvas::SetPartContext(const library::PartRecord* aPart)
 {
     m_partCategory = aPart ? aPart->category : std::string();
     m_partValue    = aPart ? aPart->value : std::string();
+    m_partHeightMm = aPart ? aPart->height_mm : 0.0;
     invalidateFrameCache();
 }
 
@@ -764,9 +766,16 @@ void FootprintPreviewCanvas::loadExternal3dMeshIfNeeded()
     double minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9, minZ = 1e9, maxZ = -1e9;
     std::vector<LoadedMeshFace> faces;
     faces.reserve(512);
+    const bool procedural = txt.find("# Lixteen EDA Procedural 3D Model: ") < 64;
+    auto includeVertex = [&](double x, double y, double z) {
+        minX = (std::min)(minX, x); maxX = (std::max)(maxX, x);
+        minY = (std::min)(minY, y); maxY = (std::max)(maxY, y);
+        minZ = (std::min)(minZ, z); maxZ = (std::max)(maxZ, z);
+    };
 
     while ((pos = txt.find("Shape", pos)) != std::string::npos && faces.size() < 2400)
     {
+        const std::size_t shapeStart = pos;
         const std::size_t nextShape = txt.find("Shape", pos + 5);
         const std::string_view chunk = (nextShape == std::string::npos)
                                            ? std::string_view(txt).substr(pos)
@@ -786,6 +795,44 @@ void FootprintPreviewCanvas::loadExternal3dMeshIfNeeded()
             }
         }
 
+        // EmitVrmlBox writes a single translation per box. Its leads, base
+        // and polarity stripe participate in both the mesh and the Z extent.
+        // Do not infer the transform of arbitrary third-party VRML scenes.
+        constexpr std::string_view boxTag = "geometry Box { size ";
+        if (const auto box = chunk.find(boxTag); procedural && box != std::string_view::npos)
+        {
+            const std::size_t begin = shapeStart > 160 ? shapeStart - 160 : 0;
+            const auto prefix = std::string_view(txt).substr(begin, shapeStart - begin);
+            const auto transform = prefix.rfind("Transform {");
+            if (transform == std::string_view::npos) continue;
+            std::istringstream move{std::string(prefix.substr(transform + 11))};
+            std::istringstream size{std::string(chunk.substr(box + boxTag.size(), 96))};
+            std::string translate, children, bracket;
+            double x, y, z, w, h, d;
+            if (!(move >> translate >> x >> y >> z >> children >> bracket) || translate != "translation"
+                || children != "children" || bracket != "[" || !(size >> w >> h >> d)
+                || !(w > 0 && h > 0 && d > 0)
+                || !(std::abs(x) + std::abs(y) + std::abs(z) + w + h + d < 1e6))
+                continue;
+            std::array<std::array<double, 3>, 8> corners;
+            for (int i = 0; i < 8; ++i)
+            {
+                auto& v = corners[i];
+                v = {(x + ((i & 1) ? w : -w) * .5) * 2.54,
+                     (y + ((i & 2) ? h : -h) * .5) * 2.54,
+                     (z + ((i & 4) ? d : -d) * .5) * 2.54};
+                includeVertex(v[0], v[1], v[2]);
+            }
+            constexpr int sides[][4] = {{0,2,3,1}, {4,5,7,6}, {0,1,5,4},
+                                        {2,6,7,3}, {0,4,6,2}, {1,3,7,5}};
+            for (const auto& s : sides)
+            {
+                if (faces.size() + 2 > 2400) break;
+                faces.push_back({corners[s[0]], corners[s[1]], corners[s[2]], matCol});
+                faces.push_back({corners[s[0]], corners[s[2]], corners[s[3]], matCol});
+            }
+            continue;
+        }
         const std::size_t ptPos = chunk.find("point");
         const std::size_t ciPos = chunk.find("coordIndex");
         if (ptPos == std::string_view::npos || ciPos == std::string_view::npos) continue;
@@ -807,9 +854,7 @@ void FootprintPreviewCanvas::loadExternal3dMeshIfNeeded()
             const double my = vy * 2.54;
             const double mz = vz * 2.54;
             if (!std::isfinite(mx) || !std::isfinite(my) || !std::isfinite(mz)) continue;
-            minX = (std::min)(minX, mx); maxX = (std::max)(maxX, mx);
-            minY = (std::min)(minY, my); maxY = (std::max)(maxY, my);
-            minZ = (std::min)(minZ, mz); maxZ = (std::max)(maxZ, mz);
+            includeVertex(mx, my, mz);
             verts.push_back({mx, my, mz});
         }
         if (verts.size() < 3) continue;
@@ -1503,6 +1548,9 @@ void FootprintPreviewCanvas::paint3D(wxGraphicsContext& gc, const wxSize& sz)
     else if (fid.find("usb") != std::string::npos) bz = 3.20;
     else if (fid.find("pinheader") != std::string::npos || fid.find("hdr") != std::string::npos) bz = 2.50;
     else if (fid.find("crystal") != std::string::npos || fid.find("3225") != std::string::npos) bz = 0.80;
+    const bool usePartHeight = std::isfinite(m_partHeightMm) && m_partHeightMm > 0.0;
+    if (usePartHeight)
+        bz = m_partHeightMm;
 
     std::vector<Quad3D> quads;
     quads.reserve(260);
@@ -1885,10 +1933,10 @@ void FootprintPreviewCanvas::paint3D(wxGraphicsContext& gc, const wxSize& sz)
                   wxColour(16, 185, 129, 200), wxColour(52, 211, 153, 140),
                   wxColour(255, 255, 255), FromDIP(6));
 
-    wxFont hintF = GetFont();
-    hintF.SetPointSize(7);
+    const wxFont hintF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
     gc.SetFont(hintF, wxColour(158, 176, 202));
-    const std::string zStr = "H " + FormatMm(bz) + "mm · " +
+    const std::string heightSource = m_loadedMeshValid ? "模型" : (usePartHeight ? "器件" : "估算");
+    const std::string zStr = heightSource + " H " + FormatMm(bz) + " mm · " +
                              std::to_string(static_cast<int>(std::lround(m_zoom3D * 100.0))) + "%";
     gc.DrawText(wxString::FromUTF8(zStr), FromDIP(8), sz.y - FromDIP(18));
 }

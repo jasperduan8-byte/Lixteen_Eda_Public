@@ -2,6 +2,7 @@
 #include "kicad_wb/lixteen_workbench_host_internal.h"
 #include "kicad_wb/lixteen_help_center_dialog.h"
 #include <lixteen_snap_runtime.h>
+#include <lixteen_perf_scope.h>
 #include <lixteen_vector_icons.h>
 #include <wx/dcbuffer.h>
 #include <wx/graphics.h>
@@ -857,6 +858,7 @@ void LIXTEEN_WORKBENCH_HOST::applyPlayerInteractionSettings(KIWAY_PLAYER* aPlaye
 
 void LIXTEEN_WORKBENCH_HOST::syncEmbeddedPlayerChrome(KIWAY_PLAYER* aPlayer)
 {
+    LIXTEEN_PERF_SCOPE perf("workbench.chrome");
     if (!aPlayer)
     {
         return;
@@ -900,7 +902,7 @@ void LIXTEEN_WORKBENCH_HOST::syncEmbeddedPlayerChrome(KIWAY_PLAYER* aPlayer)
     if (wxStatusBar* edSb = aPlayer->GetStatusBar(); edSb && edSb->IsShown())
     {
         edSb->Hide();
-        aPlayer->SendSizeEvent();
+        changed = true;
     }
     if (wxAuiPaneInfo& msgPane = aui.GetPane(wxS("MsgPanel")); msgPane.IsOk() && msgPane.IsShown())
     {
@@ -980,6 +982,7 @@ void LIXTEEN_WORKBENCH_HOST::syncEmbeddedPlayerChrome(KIWAY_PLAYER* aPlayer)
 
     if (aPlayer->GetFrameType() == FRAME_SCH || aPlayer->GetFrameType() == FRAME_PCB_EDITOR)
     {
+        perf.Mark("bars");
         const bool hadHost = (m_propLibDockHosts.find(aPlayer) != m_propLibDockHosts.end());
         if (EnsurePropLibDockHost(aPlayer) != nullptr && !hadHost)
         {
@@ -987,11 +990,15 @@ void LIXTEEN_WORKBENCH_HOST::syncEmbeddedPlayerChrome(KIWAY_PLAYER* aPlayer)
         }
     }
 
+    perf.Mark("host");
     wxAuiPaneInfo& propPane = aui.GetPane(EDA_DRAW_FRAME::PropertiesPaneName());
     if (propPane.IsOk())
     {
         ensureMovableFloatable(propPane);
-        const wxSize slimMin(aPlayer->FromDIP(185), aPlayer->FromDIP(110));
+        // Leave a usable scrolling viewport below the dock title, selection
+        // header and bottom tabs even at the minimum workbench height.
+        const bool pcbStack = aPlayer->GetFrameType() == FRAME_PCB_EDITOR && !hasCustomPcbStack;
+        const wxSize slimMin(aPlayer->FromDIP(185), aPlayer->FromDIP(pcbStack ? 210 : 110));
         if (propPane.min_size != slimMin)
         {
             propPane.MinSize(slimMin);
@@ -999,7 +1006,7 @@ void LIXTEEN_WORKBENCH_HOST::syncEmbeddedPlayerChrome(KIWAY_PLAYER* aPlayer)
         }
         if (aPlayer->GetFrameType() == FRAME_PCB_EDITOR)
         {
-            const wxSize pcbPropBest(aPlayer->FromDIP(208), aPlayer->FromDIP(160));
+            const wxSize pcbPropBest(aPlayer->FromDIP(208), aPlayer->FromDIP(220));
             if (!hasCustomPcbStack &&
                 (propPane.dock_direction != wxAUI_DOCK_RIGHT || propPane.dock_layer != 4 ||
                  propPane.best_size != pcbPropBest || propPane.dock_proportion != 30000))
@@ -1096,6 +1103,7 @@ void LIXTEEN_WORKBENCH_HOST::syncEmbeddedPlayerChrome(KIWAY_PLAYER* aPlayer)
         }
     }
     m_playerCustomLayoutChecked.insert(aPlayer);
+    perf.Mark("panes");
 
     if (changed)
     {
@@ -1107,6 +1115,7 @@ void LIXTEEN_WORKBENCH_HOST::syncEmbeddedPlayerChrome(KIWAY_PLAYER* aPlayer)
         m_dockUxController->SyncAllStackedOrders();
     }
     m_playerChromeCompactSynced[aPlayer] = compact;
+    perf.Mark("update");
 
     if (LIXTEEN_EDITOR_TAB_PANEL* tab = FindTabByFrameType(aPlayer->GetFrameType()))
     {

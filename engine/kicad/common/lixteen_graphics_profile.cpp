@@ -51,8 +51,9 @@ std::string WideToUtf8Simple( const wchar_t* aWide )
     int needed = ::WideCharToMultiByte( CP_UTF8, 0, aWide, -1, nullptr, 0, nullptr, nullptr );
     if( needed <= 1 )
         return {};
-    std::string out( static_cast<size_t>( needed - 1 ), '\0' );
+    std::string out( static_cast<size_t>( needed ), '\0' );
     ::WideCharToMultiByte( CP_UTF8, 0, aWide, -1, out.data(), needed, nullptr, nullptr );
+    out.pop_back();
     return out;
 #else
     return wxString( aWide ).ToUTF8().data();
@@ -244,6 +245,7 @@ LIXTEEN_GPU_TIER LixteenClassifyGpuAdapter( const std::string& aAdapterOrRendere
     // 3. Known integrated GPU models (Intel HD/UHD/Iris/Arc Graphics iGPU, AMD APU Vega/Radeon Graphics, ARM/Qualcomm)
     const bool isKnownIntegratedName = ContainsAny( both, {
             "uhd graphics", "hd graphics", "iris", "intel(r) graphics", "intel(r) arc(tm) graphics",
+            "intel(r) arc(tm) pro graphics", "arc(tm) 130", "arc(tm) 140",
             "intel(r) raptor", "intel(r) alder", "intel(r) meteor", "intel(r) arrow",
             "amd radeon(tm) graphics", "amd radeon graphics", "radeon(tm) vega", "radeon vega",
             "vega 3", "vega 6", "vega 7", "vega 8", "vega 9", "vega 10", "vega 11",
@@ -304,7 +306,7 @@ LIXTEEN_EFFECTIVE_GRAPHICS_PROFILE LixteenResolveEffectiveGraphicsProfile(
         p.aa2dMode          = 0; // AA_NONE
         p.aa3dMode          = 0; // AA_NONE
         p.disable3dAaOnMove = true;
-        p.summaryZh         = "生效：Cairo 软件渲染 · 零独显依赖";
+        p.summaryZh         = "二维使用 Cairo，三维优先使用可用的 OpenGL 驱动，失败时使用 CPU 预览";
         return p;
 
     case LIXTEEN_GRAPHICS_PERF_MODE::CUSTOM:

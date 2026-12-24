@@ -2310,7 +2310,7 @@ void SCH_PAINTER::draw( const SCH_SHAPE* aShape, int aLayer, bool aDimmed )
 
     if( aLayer == LAYER_SELECTION_SHADOWS )
     {
-        if( eeconfig()->m_Selection.fill_shapes )
+        if( eeconfig()->m_Selection.fill_shapes && !m_suppressChildTextShadow )
         {
             // Consider a NAND gate.  We have no idea which side of the arc is "inside"
             // so we can't reliably fill.
@@ -3281,7 +3281,7 @@ void SCH_PAINTER::draw( const SCH_SYMBOL* aSymbol, int aLayer )
     }
 
     // Dual-frame crisp selection highlight overlay on LAYER_DEVICE:
-    //   1) Outer pin-inclusive subtle gray frame + very light translucent wash + 4 golden-yellow L-corner brackets
+    //   1) Outer pin-inclusive subtle gray frame + 4 golden-yellow L-corner brackets
     //   2) Inner body crisp amber-orange frame + 4 solid orange corner handles (no heavy interior wash obscuring text)
     //   3) Combined with the soft sky-blue stroke/pin halo drawn on LAYER_SELECTION_SHADOWS.
     if( symHighlighted && aLayer == LAYER_DEVICE && !m_schSettings.IsPrinting() )
@@ -3316,10 +3316,6 @@ void SCH_PAINTER::draw( const SCH_SYMBOL* aSymbol, int aLayer )
             const VECTOR2I iTR( iBR.x, iTL.y );
             const VECTOR2I iBL( iTL.x, iBR.y );
 
-            const COLOR4D outerWash = brightOnly
-                    ? m_schSettings.GetLayerColor( LAYER_BRIGHTENED ).WithAlpha( isDark ? 0.16 : 0.12 )
-                    : ( isDark ? COLOR4D( 0.98, 0.80, 0.15, 0.05 )
-                               : COLOR4D( 0.99, 0.97, 0.82, 0.15 ) );
             const COLOR4D outerBorder = isDark ? COLOR4D( 0.48, 0.54, 0.64, 0.65 )
                                                : COLOR4D( 0.58, 0.60, 0.63, 0.72 );
             const COLOR4D bracketCol = brightOnly
@@ -3333,13 +3329,7 @@ void SCH_PAINTER::draw( const SCH_SYMBOL* aSymbol, int aLayer )
 
             GAL_SCOPED_ATTRS hlAttrs( *m_gal, GAL_SCOPED_ATTRS::ALL_ATTRS );
 
-            // 1. Subtle translucent outer pin-inclusive wash & ultra-fine gray frame
-            m_gal->AdvanceDepth();
-            m_gal->SetIsFill( true );
-            m_gal->SetIsStroke( false );
-            m_gal->SetFillColor( outerWash );
-            m_gal->DrawRectangle( oTL, oBR );
-
+            // Stroke only. A filled overlay drawn after the pin text can mask it.
             m_gal->AdvanceDepth();
             m_gal->SetIsFill( false );
             m_gal->SetIsStroke( true );

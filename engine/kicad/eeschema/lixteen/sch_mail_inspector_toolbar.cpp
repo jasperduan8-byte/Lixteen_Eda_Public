@@ -459,11 +459,15 @@ void SCH_EDIT_FRAME::lixteenHandleSchInspectorToolbarMail( std::string& payload,
                 if( SCH_SCREEN* screen = GetScreen(); screen && GetCanvas() && GetCanvas()->GetView() )
                 {
                     for( SCH_ITEM* marker : screen->Items().OfType( SCH_MARKER_T ) )
-                        GetCanvas()->GetView()->Remove( marker );
+                    {
+                        auto* erc = static_cast<SCH_MARKER*>( marker );
+                        if( erc->GetMarkerType() == MARKER_BASE::MARKER_ERC && !erc->IsExcluded() )
+                            GetCanvas()->GetView()->Remove( marker );
+                    }
                 }
                 SCH_SCREENS screens( m_schematic->Root() );
+                // These are ephemeral ERC results. Do not mark the drawing edited.
                 screens.DeleteAllMarkers( MARKER_BASE::MARKER_ERC, false );
-                OnModify();
                 if( GetCanvas() )
                     GetCanvas()->Refresh();
             }

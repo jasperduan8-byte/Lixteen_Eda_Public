@@ -47,6 +47,7 @@ public:
 
 private:
     class OccurrenceListBox;
+    void ensureControls();
 
     void applyFilters();
     void updateSummaryBadge();

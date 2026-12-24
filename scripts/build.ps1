@@ -28,12 +28,21 @@ if ($sysProxyUri -and $sysProxyUri.Authority -ne 'github.com') {
 }
 
 function Find-VsDevShell {
-    $editions = @('Community', 'Professional', 'Enterprise', 'BuildTools')
-    foreach ($ed in $editions) {
-        $p = "C:\Program Files\Microsoft Visual Studio\2022\$ed\Common7\Tools\Launch-VsDevShell.ps1"
-        if (Test-Path -LiteralPath $p) { return $p }
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere) {
+        $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($vs) {
+            $devShell = Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1'
+            if (Test-Path -LiteralPath $devShell) { return $devShell }
+        }
     }
-    throw 'Visual Studio 2022 Launch-VsDevShell.ps1 not found under C:\Program Files\Microsoft Visual Studio\2022\'
+    foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        foreach ($ed in @('Community', 'Professional', 'Enterprise', 'BuildTools')) {
+            $p = Join-Path $base "Microsoft Visual Studio\2022\$ed\Common7\Tools\Launch-VsDevShell.ps1"
+            if (Test-Path -LiteralPath $p) { return $p }
+        }
+    }
+    throw 'Visual Studio 2022 C++ workload not found.'
 }
 
 $vsDevShell = Find-VsDevShell

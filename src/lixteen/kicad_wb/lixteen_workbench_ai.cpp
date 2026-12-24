@@ -1441,15 +1441,40 @@ lixteen::agent::AgentToolResult LIXTEEN_WORKBENCH_HOST::dispatchAgentToolThreadS
         return {ok, jsonOut, summary};
     }
 
-    if (wxThread::IsMain())
-    {
-        return executeAgentToolOnMainThread(aToolName, aArgsJson);
-    }
+    if (aToolName == "query_pcb_sync_status")
+        return m_pcbSyncJournal->Query(aArgsJson);
 
     auto aliveCheck = m_aliveFlag;
     if (!aliveCheck || !aliveCheck->load() || !m_managerFrame)
     {
         return {false, R"({"ok":false,"error":"workbench shutting down"})", "关闭中"};
+    }
+
+    const auto journal = aToolName == "pcb_sync_from_schematic" ? m_pcbSyncJournal : nullptr;
+    std::string opId;
+    if (journal)
+    {
+        auto ticket = journal->Begin(aArgsJson);
+        if (ticket.immediate) return *ticket.immediate;
+        opId = std::move(ticket.id);
+    }
+    auto invoke = [this, journal, opId](std::string_view name, std::string_view args) {
+        try
+        {
+            if (journal) journal->Start(opId, SafeUtf8(m_managerFrame->GetProjectFileName()));
+            return executeAgentToolOnMainThread(name, args);
+        }
+        catch (...)
+        {
+            return lixteen::agent::AgentToolResult{
+                false, R"({"ok":false,"error":"editor exception","started":true,"phase":"execution","check_state":true})",
+                "编辑器执行异常，请核对当前文档及撤销记录后再操作"};
+        }
+    };
+    if (wxThread::IsMain())
+    {
+        auto result = invoke(aToolName, aArgsJson);
+        return journal ? journal->Finish(opId, std::move(result)) : result;
     }
 
     struct SyncState
@@ -1458,6 +1483,7 @@ lixteen::agent::AgentToolResult LIXTEEN_WORKBENCH_HOST::dispatchAgentToolThreadS
         std::condition_variable         cv;
         bool                            done      = false;
         bool                            cancelled = false;
+        bool                            started   = false;
         lixteen::agent::AgentToolResult result;
     };
 
@@ -1467,21 +1493,22 @@ lixteen::agent::AgentToolResult LIXTEEN_WORKBENCH_HOST::dispatchAgentToolThreadS
     std::weak_ptr<std::atomic<bool>> aliveWeak = m_aliveFlag;
 
     m_managerFrame->CallAfter(
-        [this, aliveWeak, st, nameCopy = std::move(nameCopy), argsCopy = std::move(argsCopy)]() mutable
+        [this, aliveWeak, st, invoke, opId, journal, nameCopy = std::move(nameCopy), argsCopy = std::move(argsCopy)]() mutable
         {
             {
                 std::lock_guard<std::mutex> lk(st->mtx);
                 if (st->cancelled)
-                {
                     return;
-                }
+                // Once dispatched, cancellation cannot undo a running editor commit.
+                st->started = true;
             }
             lixteen::agent::AgentToolResult res{
                 false, R"({"ok":false,"error":"workbench closed before tool execution"})", "已关闭"};
             if (const auto alive = aliveWeak.lock(); alive && alive->load() && m_managerFrame)
             {
-                res = executeAgentToolOnMainThread(nameCopy, argsCopy);
+                res = invoke(nameCopy, argsCopy);
             }
+            if (journal) res = journal->Finish(opId, std::move(res));
             {
                 std::lock_guard<std::mutex> lk(st->mtx);
                 st->result = std::move(res);
@@ -1497,9 +1524,12 @@ lixteen::agent::AgentToolResult LIXTEEN_WORKBENCH_HOST::dispatchAgentToolThreadS
         if (!aliveCheck->load())
         {
             st->cancelled = true;
-            return {false, R"({"ok":false,"error":"workbench interrupted"})", "已中断"};
+            lixteen::agent::AgentToolResult cancelled{
+                false, R"({"ok":false,"error":"workbench interrupted"})", "已中断"};
+            if (!journal) return cancelled;
+            return st->started ? journal->Pending(opId) : journal->Finish(opId, std::move(cancelled));
         }
-        if (m_agentBatchConfirmModalOpen.load(std::memory_order_relaxed))
+        if (!journal && m_agentBatchConfirmModalOpen.load(std::memory_order_relaxed))
         {
             // Pause watchdog timeout while the user reviews a [确认] mode Sequoia batch prompt.
             deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
@@ -1507,8 +1537,17 @@ lixteen::agent::AgentToolResult LIXTEEN_WORKBENCH_HOST::dispatchAgentToolThreadS
         const auto step = std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(100));
         if (st->cv.wait_until(lk, step) == std::cv_status::timeout)
         {
-            if (m_agentBatchConfirmModalOpen.load(std::memory_order_relaxed))
+            if (st->done) break;
+            if (journal && st->started && std::chrono::steady_clock::now() >= deadline)
+                return journal->Pending(opId);
+            if (!journal && m_agentBatchConfirmModalOpen.load(std::memory_order_relaxed))
             {
+                deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
+                continue;
+            }
+            if (st->started)
+            {
+                if (journal) continue;
                 deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
                 continue;
             }
@@ -1516,7 +1555,9 @@ lixteen::agent::AgentToolResult LIXTEEN_WORKBENCH_HOST::dispatchAgentToolThreadS
             {
                 // Mark cancelled before returning so a late CallAfter execution cannot double-mutate the design.
                 st->cancelled = true;
-                return {false, R"({"ok":false,"error":"tool call timeout on main thread"})", "执行超时"};
+                lixteen::agent::AgentToolResult timeout{
+                    false, R"({"ok":false,"error":"tool call timed out before dispatch","started":false,"committed_steps":0,"phase":"queue"})", "执行超时"};
+                return journal ? journal->Finish(opId, std::move(timeout)) : timeout;
             }
         }
     }
@@ -2058,12 +2099,25 @@ bool LIXTEEN_WORKBENCH_HOST::autoProvisionSymbolsAndFootprints(
         const std::string  item  = (colon == std::string::npos) ? rawId : rawId.substr(colon + 1);
         const std::string  expFp = (i < aExplicitFootprints.size()) ? aExplicitFootprints[i] : "";
 
+        // A qualified user choice is an identity, never a hint for alias resolution.
+        if (const auto sep = expFp.find(':'); sep != std::string::npos)
+        {
+            const auto fpNick = expFp.substr(0, sep);
+            if (fpNick.empty() || sep + 1 == expFp.size() ||
+                (fpNick != nick && !mgr.GetRow(LIBRARY_TABLE_TYPE::FOOTPRINT,
+                                                 wxString::FromUTF8(fpNick)).has_value()))
+            {
+                aOutErr = "指定封装库未配置或标识无效，未自动替换：" + expFp;
+                return false;
+            }
+        }
+
         // Check if caller points to a configured external global/project library that is not agentNick
         if (!libN.empty() && libN != nick &&
             mgr.GetRow(LIBRARY_TABLE_TYPE::SYMBOL, wxString::FromUTF8(libN)).has_value())
         {
             aOutResolvedIds.push_back(rawId);
-            aOutResolvedFps.push_back(expFp.empty() ? std::string() : queueBuiltinFootprint(expFp, 0));
+            aOutResolvedFps.push_back(expFp.find(':') != std::string::npos ? expFp : queueBuiltinFootprint(expFp, 0));
             continue;
         }
 
@@ -2088,7 +2142,7 @@ bool LIXTEEN_WORKBENCH_HOST::autoProvisionSymbolsAndFootprints(
         std::string resolvedFp;
         if (!expFp.empty())
         {
-            resolvedFp = queueBuiltinFootprint(expFp, isBuiltin ? static_cast<int>(builtinSpec.pins.size()) : 0);
+            resolvedFp = expFp.find(':') != std::string::npos ? expFp : queueBuiltinFootprint(expFp, isBuiltin ? static_cast<int>(builtinSpec.pins.size()) : 0);
         }
         else if (isBuiltin && !builtinSpec.default_footprint.empty())
         {

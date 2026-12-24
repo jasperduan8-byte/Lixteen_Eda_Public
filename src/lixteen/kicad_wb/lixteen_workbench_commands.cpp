@@ -383,6 +383,17 @@ bool LIXTEEN_WORKBENCH_HOST::handleWorkbenchGlobalShortcuts(wxKeyEvent& aEvent,
         (m_globalNetPane && IsDescendantOf(focus, m_globalNetPane)) ||
         (m_checkInspectorPane && IsDescendantOf(focus, m_checkInspectorPane));
 
+    if (aEvent.GetModifiers() == wxMOD_CONTROL &&
+        (aEvent.GetKeyCode() == ',' || aEvent.GetUnicodeKey() == ','
+#ifdef __WXMSW__
+         || aEvent.GetRawKeyCode() == 0xBC // VK_OEM_COMMA
+#endif
+        ))
+    {
+        OpenWorkbenchCommonPreferencesDialog();
+        return true;
+    }
+
     const std::string pressed = KeyEventToCanonicalShortcut(aEvent);
     if (pressed.empty())
     {

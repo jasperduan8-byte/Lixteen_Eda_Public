@@ -39,6 +39,9 @@
 #include "eda_3d_canvas.h"
 #include <eda_3d_viewer_frame.h>
 #include <3d_rendering/raytracing/render_3d_raytrace_gl.h>
+#include <3d_rendering/raytracing/render_3d_raytrace_ram.h>
+#include <lixteen_graphics_profile.h>
+#include <wx/sysopt.h>
 #include <3d_rendering/opengl/render_3d_opengl.h>
 #include <3d_viewer_id.h>
 #include <advanced_config.h>
@@ -201,6 +204,13 @@ EDA_3D_CANVAS::~EDA_3D_CANVAS()
 
 void EDA_3D_CANVAS::releaseOpenGL()
 {
+    if( m_cpuPreview )
+    {
+        m_3d_render = nullptr;
+        m_cpuPreview.reset();
+        m_cpuFrame = wxImage();
+    }
+
     if( m_glRC )
     {
         GL_CONTEXT_MANAGER* gl_mgr = Pgm().GetGLContextManager();
@@ -224,6 +234,15 @@ void EDA_3D_CANVAS::releaseOpenGL()
         }
 
         m_glRC = nullptr;
+    }
+    else if( m_3d_render_opengl || m_3d_render_raytracing )
+    {
+        // Context creation itself failed. No GL objects were initialized.
+        delete m_3d_render_raytracing;
+        delete m_3d_render_opengl;
+        m_3d_render_raytracing = nullptr;
+        m_3d_render_opengl = nullptr;
+        m_3d_render = nullptr;
     }
 }
 
@@ -388,6 +407,9 @@ void EDA_3D_CANVAS::OnResize( wxSizeEvent& event )
 
 bool  EDA_3D_CANVAS::initializeOpenGL()
 {
+    // A previous draw failure does not describe a newly bound GL context.
+    m_is_opengl_version_supported = true;
+    m_opengl_supports_raytracing = true;
     wxLogTrace( m_logTrace, wxT( "EDA_3D_CANVAS::initializeOpenGL" ) );
 
     SetOpenGLBackendInfo( GL_UTILS::DetectGLBackend( this ) );
@@ -406,8 +428,13 @@ bool  EDA_3D_CANVAS::initializeOpenGL()
                     From_UTF8( (char*) glGetString( GL_VERSION ) ) );
     }
 
-    SetOpenGLInfo( (const char*) glGetString( GL_VENDOR ), (const char*) glGetString( GL_RENDERER ),
-                   (const char*) glGetString( GL_VERSION ) );
+    const auto* vendor = reinterpret_cast<const char*>( glGetString( GL_VENDOR ) );
+    const auto* renderer = reinterpret_cast<const char*>( glGetString( GL_RENDERER ) );
+    const auto* versionText = reinterpret_cast<const char*>( glGetString( GL_VERSION ) );
+    if( !vendor || !renderer || !versionText )
+        return false;
+    SetOpenGLInfo( vendor, renderer, versionText );
+    LixteenReportOpenGLRenderer( vendor, renderer );
 
     wxString version = From_UTF8( (char *) glGetString( GL_VERSION ) );
 
@@ -472,6 +499,12 @@ bool  EDA_3D_CANVAS::initializeOpenGL()
 
 void EDA_3D_CANVAS::GetScreenshot( wxImage& aDstImage )
 {
+    if( m_cpuPreview )
+    {
+        aDstImage = m_cpuFrame.IsOk() ? m_cpuFrame.Copy() : wxImage();
+        return;
+    }
+
     wxSize sz = GetNativePixelSize();
 
     if( sz.x <= 0 || sz.y <= 0 )
@@ -567,6 +600,11 @@ void EDA_3D_CANVAS::ReloadRequest( BOARD* aBoard , S3D_CACHE* aCachePointer )
 
 void EDA_3D_CANVAS::RenderRaytracingRequest()
 {
+    if( m_cpuPreview )
+    {
+        Request_refresh();
+        return;
+    }
     m_3d_render = m_3d_render_raytracing;
 
     if( m_3d_render )
@@ -597,8 +635,99 @@ void EDA_3D_CANVAS::DisplayStatus()
 }
 
 
+void EDA_3D_CANVAS::enableCpuPreview( const wxString& aReason )
+{
+    if( m_cpuPreview )
+        return;
+
+    m_cpuPreview = std::make_unique<RENDER_3D_RAYTRACE_RAM>( m_boardAdapter, m_camera );
+    m_cpuPreview->ReloadRequest();
+    m_3d_render = m_cpuPreview.get();
+    m_render_raytracing_was_requested = false;
+    m_defer_initial_reload = false;
+    m_deferred_reload_timer.Stop();
+    INFOBAR_REPORTER info( m_parentInfoBar );
+    info.Report( aReason + wxString::FromUTF8( "，已切换到 CPU 三维预览。" ), RPT_SEVERITY_WARNING );
+    info.Finalize();
+    Refresh( false );
+}
+
+
+void EDA_3D_CANVAS::paintCpuPreview( wxDC& aDC )
+{
+    const wxSize size = GetNativePixelSize();
+    if( !m_cpuPreview || !m_boardAdapter.GetBoard() || IsBeingDeleted()
+        || size.x < 64 || size.y < 64 || m_is_currently_painting.test_and_set() )
+        return;
+
+    struct Guard
+    {
+        std::atomic_flag& flag;
+        ~Guard() { flag.clear(); }
+    } guard{ m_is_currently_painting };
+
+    const bool resized = m_camera.SetCurWindowSize( size );
+    if( m_camera_is_moving )
+    {
+        // Finish the requested pose once, instead of raytracing every tween.
+        m_camera.Interpolate( 1.0f );
+        m_camera_is_moving = false;
+        m_render_pivot = false;
+    }
+
+    INFOBAR_REPORTER warnings( m_parentInfoBar );
+    try
+    {
+        const bool pending = m_cpuPreview->IsReloadRequestPending();
+        m_cpuPreview->SetCurWindowSize( size );
+        const bool moving = m_mouse_is_moving || m_mouse_was_moved;
+        const bool more = m_cpuPreview->Redraw( moving || resized || pending, nullptr, &warnings );
+        if( pending )
+        {
+            if( auto* viewer = dynamic_cast<EDA_3D_VIEWER_FRAME*>( GetParent() ) )
+                viewer->MarkBoardSynced( m_boardAdapter.GetBoard() );
+        }
+
+        const wxSize pixels = m_cpuPreview->GetRealBufferSize();
+        const auto* src = m_cpuPreview->GetBuffer();
+        // Redraw() shades the final image in tiles. Keep presenting the last
+        // complete interactive preview until every tile uses the new pose.
+        if( src && pixels.x > 0 && pixels.y > 0 &&
+            ( pending || moving || resized || !more || !m_cpuFrame.IsOk() ) )
+        {
+            m_cpuFrame.Create( pixels.x, pixels.y, false );
+            for( int y = pixels.y - 1; y >= 0; --y )
+            {
+                auto* dst = m_cpuFrame.GetData() + static_cast<size_t>( y ) * pixels.x * 3;
+                for( int x = 0; x < pixels.x; ++x, src += 4, dst += 3 )
+                    std::copy_n( src, 3, dst );
+            }
+
+            if( pixels != GetClientSize() )
+                m_cpuFrame.Rescale( GetClientSize().x, GetClientSize().y, wxIMAGE_QUALITY_NEAREST );
+        }
+        if( m_cpuFrame.IsOk() )
+            aDC.DrawBitmap( wxBitmap( m_cpuFrame ), 0, 0, false );
+        if( ( more || pending || resized ) && !moving )
+            Request_refresh( false );
+    }
+    catch( const std::exception& error )
+    {
+        warnings.Report( wxString::FromUTF8( error.what() ), RPT_SEVERITY_ERROR );
+    }
+    warnings.Finalize();
+}
+
+
 void EDA_3D_CANVAS::OnPaint( wxPaintEvent& aEvent )
 {
+    if( m_cpuPreview )
+    {
+        wxPaintDC dc( this );
+        paintCpuPreview( dc );
+        return;
+    }
+
     if( m_defer_initial_reload && m_3d_render && m_3d_render->IsReloadRequestPending() )
     {
         wxPaintDC dc( this );
@@ -623,6 +752,11 @@ void EDA_3D_CANVAS::OnPaint( wxPaintEvent& aEvent )
 
 void EDA_3D_CANVAS::DoRePaint()
 {
+    if( m_cpuPreview )
+    {
+        Refresh( false );
+        return;
+    }
     if( m_is_currently_painting.test_and_set() )
         return;
 
@@ -657,9 +791,9 @@ void EDA_3D_CANVAS::DoRePaint()
     int64_t             start_time = GetRunningMicroSecs();
     GL_CONTEXT_MANAGER* gl_mgr = Pgm().GetGLContextManager();
 
-    if( !gl_mgr )
+    if( !gl_mgr || wxSystemOptions::GetOptionInt( "lixteen.test.3d.noGL" ) )
     {
-        m_is_currently_painting.clear();
+        enableCpuPreview( wxString::FromUTF8( "OpenGL 上下文不可用" ) );
         return;
     }
 
@@ -674,9 +808,7 @@ void EDA_3D_CANVAS::DoRePaint()
     // CreateCtx could and does fail per sentry crash events, lets be graceful
     if( m_glRC == nullptr )
     {
-        warningReporter.Report( _( "OpenGL context creation error" ), RPT_SEVERITY_ERROR );
-        warningReporter.Finalize();
-        m_is_currently_painting.clear();
+        enableCpuPreview( wxString::FromUTF8( "无法创建 OpenGL 上下文" ) );
         return;
     }
 
@@ -695,34 +827,12 @@ void EDA_3D_CANVAS::DoRePaint()
     // Initialize openGL if need
     if( !m_is_opengl_initialized )
     {
-        if( !initializeOpenGL() )
+        if( !initializeOpenGL() || !m_is_opengl_version_supported || !glBindBuffer )
         {
             gl_mgr->UnlockCtx( m_glRC );
-            m_is_currently_painting.clear();
-
+            enableCpuPreview( wxString::FromUTF8( "当前 OpenGL 驱动缺少所需绘图功能" ) );
             return;
         }
-
-        if( !m_is_opengl_version_supported )
-        {
-            warningReporter.Report( _( "Your OpenGL version is not supported. Minimum required "
-                                       "is 1.5." ), RPT_SEVERITY_ERROR );
-
-            warningReporter.Finalize();
-        }
-    }
-
-    if( !m_is_opengl_version_supported )
-    {
-        glClearColor( 0.0f, 0.0f, 0.0f, 1.0f );
-        glClear( GL_COLOR_BUFFER_BIT );
-
-        SwapBuffers();
-
-        gl_mgr->UnlockCtx( m_glRC );
-        m_is_currently_painting.clear();
-
-        return;
     }
 
     // Don't attempt to ray trace if OpenGL doesn't support it.
@@ -801,13 +911,11 @@ void EDA_3D_CANVAS::DoRePaint()
                     f3d->MarkBoardSynced( m_boardAdapter.GetBoard() );
             }
         }
-        catch( std::runtime_error& )
+        catch( const std::runtime_error& error )
         {
-            m_is_opengl_version_supported = false;
-            m_opengl_supports_raytracing  = false;
-            m_is_opengl_initialized       = false;
             gl_mgr->UnlockCtx( m_glRC );
-            m_is_currently_painting.clear();
+            wxLogDebug( "3D draw failed: %s", wxString::FromUTF8( error.what() ) );
+            enableCpuPreview( wxString::FromUTF8( "OpenGL 绘制失败" ) );
             return;
         }
     }
@@ -897,6 +1005,36 @@ void EDA_3D_CANVAS::RenderToFrameBuffer( unsigned char* buffer, int width, int h
     // Validate input parameters
     if( !buffer || width <= 0 || height <= 0 )
         return;
+
+    if( m_cpuPreview )
+    {
+        // The RAM renderer has no OpenGL framebuffer. Render the requested
+        // camera, never return a stale screenshot for multi-view export.
+        std::fill_n( buffer, size_t( width ) * height * 4, 0 );
+        if( width < 64 || height < 64 || !m_boardAdapter.GetBoard() || IsBeingDeleted() )
+            return;
+        m_camera.SetCurWindowSize( wxSize( width, height ) );
+        m_cpuPreview->SetCurWindowSize( wxSize( width, height ) );
+        m_cpuPreview->Redraw( true, nullptr, nullptr );
+        while( m_cpuPreview->Redraw( false, nullptr, nullptr ) )
+        {}
+        const auto* src = m_cpuPreview->GetBuffer();
+        const wxSize actual = m_cpuPreview->GetRealBufferSize();
+        if( src && actual.x > 0 && actual.y > 0 )
+        {
+            for( int y = 0; y < height; ++y )
+            {
+                for( int x = 0; x < width; ++x )
+                {
+                    const size_t index = size_t( y * actual.y / height ) * actual.x
+                                         + x * actual.x / width;
+                    std::copy_n( src + index * 4, 4, buffer + ( size_t( y ) * width + x ) * 4 );
+                }
+            }
+        }
+        Refresh( false );
+        return;
+    }
 
     if( IsBeingDeleted() || !m_boardAdapter.GetBoard() )
         return;
@@ -1121,10 +1259,9 @@ void EDA_3D_CANVAS::RenderToFrameBuffer( unsigned char* buffer, int width, int h
             if( reloadRaytracingForCalculations && m_3d_render_raytracing )
                 m_3d_render_raytracing->Reload( nullptr, nullptr, true );
         }
-        catch( std::runtime_error& )
+        catch( const std::runtime_error& error )
         {
-            m_is_opengl_version_supported = false;
-            m_opengl_supports_raytracing = false;
+            wxLogDebug( "Offscreen rendering failed: %s", wxString::FromUTF8( error.what() ) );
             m_is_opengl_initialized = false;
             return;
         }
@@ -1834,8 +1971,31 @@ void EDA_3D_CANVAS::move_pivot_based_on_cur_mouse_position()
 }
 
 
+void EDA_3D_CANVAS::ShowIsometricView()
+{
+    // A pending top/bottom animation must not overwrite the preset on the
+    // next paint. No mesh reload is needed for a change to the camera alone.
+    m_camera_is_moving = false;
+    m_render_pivot = false;
+    m_camera.Reset();
+    m_camera.RotateX( -0.66f );
+    m_camera.RotateZ( 0.40f );
+    m_camera.Update();
+    m_camera.SetT0_and_T1_current_T();
+    DisplayStatus();
+    Request_refresh( true );
+}
+
+
 bool EDA_3D_CANVAS::SetView3D( VIEW3D_TYPE aRequestedView )
 {
+    if( m_camera_is_moving && ( aRequestedView == VIEW3D_TYPE::VIEW3D_TOP
+            || aRequestedView == VIEW3D_TYPE::VIEW3D_BOTTOM
+            || aRequestedView == VIEW3D_TYPE::VIEW3D_FRONT
+            || aRequestedView == VIEW3D_TYPE::VIEW3D_BACK
+            || aRequestedView == VIEW3D_TYPE::VIEW3D_LEFT
+            || aRequestedView == VIEW3D_TYPE::VIEW3D_RIGHT ) )
+        m_camera_is_moving = false;
     if( m_camera_is_moving )
         return false;
 
@@ -1984,6 +2144,12 @@ void EDA_3D_CANVAS::EnsureBoardSideVisible( bool aBottomSide, const SFVEC3F* aTa
 
 void EDA_3D_CANVAS::RenderEngineChanged()
 {
+    if( m_cpuPreview )
+    {
+        m_cpuPreview->ReloadRequest();
+        Request_refresh();
+        return;
+    }
     if( EDA_3D_VIEWER_SETTINGS* cfg = GetAppSettings<EDA_3D_VIEWER_SETTINGS>( "3d_viewer" ) )
     {
         switch( cfg->m_Render.engine )

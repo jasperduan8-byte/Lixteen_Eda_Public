@@ -4,6 +4,8 @@
 #include "kicad_wb/lixteen_workbench_host.h"
 
 #include <kiway_player.h>
+#include <lixteen_theme_bridge.h>
+#include <lixteen_ui_fonts.h>
 #include <json_common.h>
 
 #include <wx/app.h>
@@ -301,94 +303,22 @@ LIXTEEN_PROP_LIB_DOCK_HOST::LIXTEEN_PROP_LIB_DOCK_HOST(wxWindow*               a
                                   wxNO_BORDER | wxCLIP_CHILDREN);
     auto* propSz    = new wxBoxSizer(wxVERTICAL);
 
-    if (m_ownerPlayer && m_ownerPlayer->GetFrameType() == FRAME_PCB_EDITOR)
-    {
-        m_routingPanel = CreateRoutingInspectorPanel(m_propContainer, m_host, m_ownerPlayer);
-        m_routingPanel->Hide();
-        propSz->Add(m_routingPanel, 1, wxEXPAND);
-
-        m_meanderPanel = CreateMeanderInspectorPanel(m_propContainer, m_host, m_ownerPlayer);
-        m_meanderPanel->Hide();
-        propSz->Add(m_meanderPanel, 1, wxEXPAND);
-
-        m_textInspector = CreatePcbTextInspectorPanel(
-            m_propContainer, m_host, m_ownerPlayer,
-            [this](bool aWantNative) {
-                m_forceNativeView = aWantNative;
-                syncPropertiesViewMode(true);
-            });
-        m_textInspector->Hide();
-        propSz->Add(m_textInspector, 1, wxEXPAND);
-
-        m_drawPresetPanel = CreateDrawPresetInspectorPanel(m_propContainer, m_host, m_ownerPlayer);
-        m_drawPresetPanel->Hide();
-        propSz->Add(m_drawPresetPanel, 1, wxEXPAND);
-
-        m_zoneInspector = CreateZoneInspectorPanel(
-            m_propContainer, m_host, m_ownerPlayer,
-            [this](bool aWantNative) {
-                m_forceNativeView = aWantNative;
-                syncPropertiesViewMode(true);
-            });
-        m_zoneInspector->Hide();
-        propSz->Add(m_zoneInspector, 1, wxEXPAND);
-    }
-
-    m_measurePanel = CreateMeasureInspectorPanel(m_propContainer, m_host, m_ownerPlayer);
-    m_measurePanel->Hide();
-    propSz->Add(m_measurePanel, 1, wxEXPAND);
-
-    m_dimInspector = CreateDimensionInspectorPanel(
-        m_propContainer, m_host, m_ownerPlayer,
-        [this](bool aWantNative) {
-            m_forceNativeView = aWantNative;
-            syncPropertiesViewMode(true);
-        });
-    m_dimInspector->Hide();
-    propSz->Add(m_dimInspector, 1, wxEXPAND);
-
-    m_compInspector = CreateComponentInspectorPanel(
-        m_propContainer, m_host, m_ownerPlayer,
-        [this](bool aWantNative) {
-            m_forceNativeView = aWantNative;
-            syncPropertiesViewMode(true);
-        });
-    m_compInspector->Hide();
-    propSz->Add(m_compInspector, 1, wxEXPAND);
-
+    // Construct only the default inspector for each editor here. Selection-
+    // specific panels are installed at first use, ahead of native properties.
     if (m_ownerPlayer && m_ownerPlayer->GetFrameType() == FRAME_SCH)
     {
-        m_fieldInspector = CreateFieldInspectorPanel(m_propContainer, m_host, m_ownerPlayer);
-        m_fieldInspector->Hide();
-        propSz->Add(m_fieldInspector, 1, wxEXPAND);
-
-        m_schTextInspector = CreateSchTextInspectorPanel(
-            m_propContainer, m_host, m_ownerPlayer,
-            [this](bool aWantNative) {
-                m_forceNativeView = aWantNative;
-                syncPropertiesViewMode(true);
-            });
-        m_schTextInspector->Hide();
-        propSz->Add(m_schTextInspector, 1, wxEXPAND);
-
         m_schPageInspector = CreateSchPageInspectorPanel(m_propContainer, m_host, m_ownerPlayer);
         m_schPageInspector->Hide();
         propSz->Add(m_schPageInspector, 1, wxEXPAND);
     }
 
-    if (m_ownerPlayer && m_ownerPlayer->GetFrameType() == FRAME_PCB_EDITOR)
-    {
-        m_multiAlignBar = CreateMultiAlignBar(m_propContainer, m_host, m_ownerPlayer);
-        m_multiAlignBar->SetOnToggleNativeRaw([this](bool aWantNative) {
-            m_forceNativeView = aWantNative;
-            syncPropertiesViewMode(true);
-        });
-        m_multiAlignBar->Hide();
-        propSz->Add(m_multiAlignBar, 0, wxEXPAND);
-    }
-
     if (m_propertiesPanel)
     {
+        // AUI may still have an item for the original pane until its next
+        // Update(). Retire that item before the panel joins our sizer. Otherwise
+        // destruction of the old item clears the NEW containing-sizer backlink.
+        if (auto* previous = m_propertiesPanel->GetContainingSizer())
+            previous->Detach(m_propertiesPanel);
         m_propertiesPanel->Reparent(m_propContainer);
         // CRITICAL FIX: Ensure native KiCad PROPERTIES_PANEL is explicitly shown after reparenting!
         m_propertiesPanel->Show(true);
@@ -397,11 +327,6 @@ LIXTEEN_PROP_LIB_DOCK_HOST::LIXTEEN_PROP_LIB_DOCK_HOST(wxWindow*               a
 
     m_propContainer->SetSizer(propSz);
     contentSz->Add(m_propContainer, 1, wxEXPAND);
-
-    // Tab 1: Component Library Sidebar
-    m_libraryPanel = CreatePartsSidebarPanel(m_contentHost, aHost);
-    m_libraryPanel->Hide();
-    contentSz->Add(m_libraryPanel, 1, wxEXPAND);
 
     m_contentHost->SetSizer(contentSz);
     root->Add(m_contentHost, 1, wxEXPAND);
@@ -423,6 +348,25 @@ LIXTEEN_PROP_LIB_DOCK_HOST::LIXTEEN_PROP_LIB_DOCK_HOST(wxWindow*               a
 LIXTEEN_PROP_LIB_DOCK_HOST::~LIXTEEN_PROP_LIB_DOCK_HOST()
 {
     m_selPollTimer.Stop();
+    // Release layout items while their windows are still alive. wxPanel's
+    // base destructor destroys children before disposing of nested layouts.
+    if (m_propContainer && m_propContainer->GetSizer())
+        m_propContainer->GetSizer()->Clear(false);
+}
+
+LIXTEEN_PARTS_SIDEBAR_PANEL* LIXTEEN_PROP_LIB_DOCK_HOST::GetLibraryPanel() const
+{
+    // Creating the library also constructs its preview and starts indexing.
+    // A theme change or a background library refresh alone needs neither.
+    if (!m_libraryPanel)
+    {
+        m_libraryPanel = CreatePartsSidebarPanel(m_contentHost, m_host);
+        m_libraryPanel->Hide();
+        m_contentHost->GetSizer()->Add(m_libraryPanel, 1, wxEXPAND);
+        m_libraryPanel->ApplyTheme(m_dark);
+        LixteenApplyUiFontToWindowTree(m_libraryPanel);
+    }
+    return m_libraryPanel;
 }
 
 void LIXTEEN_PROP_LIB_DOCK_HOST::SetActiveTab(PropLibDockTab aTab, bool aNotify)
@@ -431,6 +375,8 @@ void LIXTEEN_PROP_LIB_DOCK_HOST::SetActiveTab(PropLibDockTab aTab, bool aNotify)
     {
         aTab = PropLibDockTab::Properties;
     }
+    if (aTab == PropLibDockTab::Library)
+        GetLibraryPanel();
     m_activeTab = aTab;
     if (m_propContainer) m_propContainer->Show(aTab == PropLibDockTab::Properties);
     if (m_libraryPanel) m_libraryPanel->Show(!m_libraryDetached && aTab == PropLibDockTab::Library);
@@ -480,7 +426,7 @@ void LIXTEEN_PROP_LIB_DOCK_HOST::SetLibraryDetached(bool aDetached)
 
 void LIXTEEN_PROP_LIB_DOCK_HOST::SetLibraryFilter(const std::string& aCategory, const std::string& aQuery)
 {
-    if (m_libraryPanel) m_libraryPanel->SetFilter(aCategory, aQuery);
+    GetLibraryPanel()->SetFilter(aCategory, aQuery);
 }
 
 void LIXTEEN_PROP_LIB_DOCK_HOST::RefreshLibrary()
@@ -491,7 +437,7 @@ void LIXTEEN_PROP_LIB_DOCK_HOST::RefreshLibrary()
 
 void LIXTEEN_PROP_LIB_DOCK_HOST::SetLibraryView3D(bool aEnable3D)
 {
-    if (m_libraryPanel) m_libraryPanel->SetView3D(aEnable3D);
+    GetLibraryPanel()->SetView3D(aEnable3D);
 }
 
 void LIXTEEN_PROP_LIB_DOCK_HOST::ForceRefreshSelectedFootprintPreview()
@@ -501,6 +447,7 @@ void LIXTEEN_PROP_LIB_DOCK_HOST::ForceRefreshSelectedFootprintPreview()
 
 void LIXTEEN_PROP_LIB_DOCK_HOST::SetPropFootprintPreview3D(bool aEnable3D)
 {
+    ensureInspector(1);
     if (m_compInspector) m_compInspector->SetPreview3D(aEnable3D);
 }
 
@@ -584,6 +531,53 @@ void LIXTEEN_PROP_LIB_DOCK_HOST::onPollSelectionTimer(wxTimerEvent&)
     syncPropertiesViewMode(false);
 }
 
+void LIXTEEN_PROP_LIB_DOCK_HOST::ensureInspector(int aMode)
+{
+    if (!m_ownerPlayer || !m_propContainer || !m_propContainer->GetSizer())
+        return;
+
+    const bool pcb = m_ownerPlayer->GetFrameType() == FRAME_PCB_EDITOR;
+    const bool sch = m_ownerPlayer->GetFrameType() == FRAME_SCH;
+    auto toggleNative = [this](bool aWantNative) {
+        m_forceNativeView = aWantNative;
+        syncPropertiesViewMode(true);
+    };
+    auto attach = [this](auto* panel) {
+        panel->Hide();
+        m_propContainer->GetSizer()->Prepend(panel, 1, wxEXPAND);
+        panel->ApplyTheme(m_dark);
+        LixteenApplyUiFontToWindowTree(panel);
+        LixteenSyncMswControlSubtree(panel);
+    };
+
+    if (aMode == 0 && pcb && !m_multiAlignBar)
+    {
+        attach(m_multiAlignBar = CreateMultiAlignBar(m_propContainer, m_host, m_ownerPlayer));
+        m_multiAlignBar->SetOnToggleNativeRaw(toggleNative);
+    }
+    else if (aMode == 1 && !m_compInspector)
+        attach(m_compInspector = CreateComponentInspectorPanel(m_propContainer, m_host, m_ownerPlayer, toggleNative));
+    else if (aMode == 2 && !m_dimInspector)
+        attach(m_dimInspector = CreateDimensionInspectorPanel(m_propContainer, m_host, m_ownerPlayer, toggleNative));
+    else if (aMode == 3 && !m_measurePanel)
+        attach(m_measurePanel = CreateMeasureInspectorPanel(m_propContainer, m_host, m_ownerPlayer));
+    else if (aMode == 4 && pcb && !m_routingPanel)
+        attach(m_routingPanel = CreateRoutingInspectorPanel(m_propContainer, m_host, m_ownerPlayer));
+    else if (aMode == 5 && sch && !m_fieldInspector)
+        attach(m_fieldInspector = CreateFieldInspectorPanel(m_propContainer, m_host, m_ownerPlayer));
+    else if (aMode == 7 && pcb && !m_textInspector)
+        attach(m_textInspector = CreatePcbTextInspectorPanel(m_propContainer, m_host, m_ownerPlayer, toggleNative));
+    else if (aMode == 8 && pcb && !m_drawPresetPanel)
+        attach(m_drawPresetPanel = CreateDrawPresetInspectorPanel(m_propContainer, m_host, m_ownerPlayer));
+    else if (aMode == 9 && pcb && !m_zoneInspector)
+        attach(m_zoneInspector = CreateZoneInspectorPanel(m_propContainer, m_host, m_ownerPlayer, toggleNative));
+    else if (aMode == 10 && sch && !m_schTextInspector)
+        attach(m_schTextInspector = CreateSchTextInspectorPanel(m_propContainer, m_host, m_ownerPlayer, toggleNative));
+    else if (aMode == 11 && pcb && !m_meanderPanel)
+        attach(m_meanderPanel = CreateMeanderInspectorPanel(m_propContainer, m_host, m_ownerPlayer));
+}
+
+
 void LIXTEEN_PROP_LIB_DOCK_HOST::syncPropertiesViewMode(bool aForce)
 {
     if (!m_propContainer) return;
@@ -591,24 +585,26 @@ void LIXTEEN_PROP_LIB_DOCK_HOST::syncPropertiesViewMode(bool aForce)
     nlohmann::json st;
     const bool     gotState = (m_host && m_ownerPlayer) &&
                           m_host->QueryActiveInspectorStateJson(m_ownerPlayer, st);
-    const bool     routingActive    = gotState && st.value("routing_active", false) && (m_routingPanel != nullptr);
-    const bool     tuningActive     = gotState && !routingActive && st.value("tuning_active", false) && (m_meanderPanel != nullptr);
-    const bool     drawPresetActive = gotState && !routingActive && !tuningActive && st.value("draw_preset_active", false) && (m_drawPresetPanel != nullptr);
+    const bool pcb = m_ownerPlayer && m_ownerPlayer->GetFrameType() == FRAME_PCB_EDITOR;
+    const bool sch = m_ownerPlayer && m_ownerPlayer->GetFrameType() == FRAME_SCH;
+    const bool     routingActive    = gotState && st.value("routing_active", false) && pcb;
+    const bool     tuningActive     = gotState && !routingActive && st.value("tuning_active", false) && pcb;
+    const bool     drawPresetActive = gotState && !routingActive && !tuningActive && st.value("draw_preset_active", false) && pcb;
     const bool     measureActive    = gotState && !routingActive && !tuningActive && !drawPresetActive && st.value("measure_active", false);
     const bool     textActive       = gotState && !routingActive && !tuningActive && !drawPresetActive && !measureActive &&
-                                      st.value("text_active", false) && (m_textInspector != nullptr);
+                                      st.value("text_active", false) && pcb;
     const bool     isSingleText     = gotState && !routingActive && !tuningActive && !drawPresetActive && !measureActive && !textActive &&
-                                      st.value("is_single_text", false) && (m_textInspector != nullptr);
+                                      st.value("is_single_text", false) && pcb;
     const bool     isSingleField    = gotState && !measureActive && !routingActive && !tuningActive && !drawPresetActive && !textActive && !isSingleText &&
-                                      st.value("is_single_field", false) && (m_fieldInspector != nullptr);
+                                      st.value("is_single_field", false) && sch;
     const bool     isSingleSchText  = gotState && !measureActive && !routingActive && !tuningActive && !drawPresetActive && !textActive && !isSingleText && !isSingleField &&
-                                      st.value("is_single_sch_text", false) && (m_schTextInspector != nullptr);
+                                      st.value("is_single_sch_text", false) && sch;
     const bool     isSingleDim      = gotState && !measureActive && !routingActive && !tuningActive && !drawPresetActive && !textActive && !isSingleText && !isSingleField && !isSingleSchText &&
                                       st.value("is_single_dimension", false);
     const bool     isSingleComp     = gotState && !measureActive && !routingActive && !tuningActive && !drawPresetActive && !textActive && !isSingleText && !isSingleField && !isSingleSchText && !isSingleDim &&
                                       st.value("is_single_component", false);
     const bool     isSingleZone     = gotState && !measureActive && !routingActive && !tuningActive && !drawPresetActive && !textActive && !isSingleText && !isSingleField && !isSingleSchText && !isSingleDim && !isSingleComp &&
-                                      st.value("is_single_zone", false) && (m_zoneInspector != nullptr);
+                                      st.value("is_single_zone", false) && pcb;
     const int      selCount         = gotState ? st.value("selection_count", 0) : 0;
     const bool     isSchPageIdle    = gotState && !measureActive && !routingActive && !tuningActive && !drawPresetActive && !textActive && !isSingleText &&
                                       !isSingleField && !isSingleSchText && !isSingleDim && !isSingleComp && !isSingleZone && selCount == 0 &&
@@ -714,7 +710,11 @@ void LIXTEEN_PROP_LIB_DOCK_HOST::syncPropertiesViewMode(bool aForce)
               std::to_string(m_forceNativeView ? 1 : 0) + extra;
     }
 
+    // An embedded narrow layout starts with Properties hidden. Do not
+    // build its board overview (or consume its first refresh) until visible.
+    if (pcb && targetMode == 0 && !m_multiAlignBar && !IsShownOnScreen()) return;
     if (!aForce && sig == m_lastSelStateKey) return;
+    ensureInspector(targetMode);
     const bool switchedMode = (targetMode != m_activePropMode);
     const bool selCountChanged = (targetMode == 0 && selCount != m_lastNativeSelCount);
     m_lastSelStateKey       = sig;
@@ -917,7 +917,7 @@ void LIXTEEN_PROP_LIB_DOCK_HOST::ApplyTheme(bool aDark)
     if (m_multiAlignBar) m_multiAlignBar->ApplyTheme(aDark);
     if (m_libraryPanel) m_libraryPanel->ApplyTheme(aDark);
     if (m_tabStrip) m_tabStrip->ApplyMode(LixteenGetActiveThemeMode());
-    if (m_propertiesPanel && m_propertiesPanel->IsShown())
+    if (m_propertiesPanel && m_propertiesPanel->IsShownOnScreen())
     {
         wxShowEvent se(m_propertiesPanel->GetId(), true);
         se.SetEventObject(m_propertiesPanel);

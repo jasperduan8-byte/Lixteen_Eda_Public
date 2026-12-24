@@ -1,4 +1,5 @@
 #include "kicad_wb/lixteen_global_net_dialog.h"
+#include <lixteen_ui_fonts.h>
 #include "kicad_wb/lixteen_mac_widgets.h"
 #include "kicad_wb/lixteen_workbench_host.h"
 #include "kicad_wb/lixteen_wx_util.h"
@@ -497,7 +498,17 @@ LIXTEEN_GLOBAL_NET_SEARCH_PANE::LIXTEEN_GLOBAL_NET_SEARCH_PANE(
         m_dark(GetMacPalette(m_themeMode).dark)
 {
     SetMinSize(FromDIP(wxSize(180, 200)));
+    Bind(wxEVT_SHOW, [this](wxShowEvent& event) {
+        event.Skip();
+        if (event.IsShown() && !IsBeingDeleted())
+            ensureControls();
+    });
+}
 
+void LIXTEEN_GLOBAL_NET_SEARCH_PANE::ensureControls()
+{
+    if (m_summaryBadge)
+        return;
     auto* root = new wxBoxSizer(wxVERTICAL);
 
     // 1. Compact Sidebar Top Strip (summary badge + dock-side switch + refresh)
@@ -748,11 +759,14 @@ LIXTEEN_GLOBAL_NET_SEARCH_PANE::LIXTEEN_GLOBAL_NET_SEARCH_PANE(
 
     SetSizer(root);
     ApplyTheme();
+    LixteenApplyUiFontToWindowTree(this);
+    Layout();
 }
 
 void LIXTEEN_GLOBAL_NET_SEARCH_PANE::OpenWithQuery(const std::string& aInitialNet,
                                                    bool aPreserveQueryIfEmpty)
 {
+    ensureControls();
     ApplyTheme();
     const std::string trimmed = TrimAsciiStr(aInitialNet);
     if (m_queryCtrl && (!trimmed.empty() || !aPreserveQueryIfEmpty))
@@ -769,6 +783,7 @@ void LIXTEEN_GLOBAL_NET_SEARCH_PANE::OpenWithQuery(const std::string& aInitialNe
 
 void LIXTEEN_GLOBAL_NET_SEARCH_PANE::ReloadOccurrences()
 {
+    ensureControls();
     m_allOccurrences.clear();
     if (m_host)
     {
@@ -789,6 +804,7 @@ void LIXTEEN_GLOBAL_NET_SEARCH_PANE::SyncDockSideButton(bool aDockedLeft)
 
 void LIXTEEN_GLOBAL_NET_SEARCH_PANE::SetFilterForTesting(const std::string& aQuery, bool aExact)
 {
+    ensureControls();
     m_exactMatch = aExact;
     if (m_exactBtn)
     {
@@ -803,6 +819,7 @@ void LIXTEEN_GLOBAL_NET_SEARCH_PANE::SetFilterForTesting(const std::string& aQue
 
 void LIXTEEN_GLOBAL_NET_SEARCH_PANE::SetSmartMergeForTesting(bool aEnable)
 {
+    ensureControls();
     m_smartMerge = aEnable;
     if (m_dedupBtn)
     {

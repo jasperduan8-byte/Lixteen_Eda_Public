@@ -26,6 +26,9 @@
 #define PCB_LAYER_BOX_SELECTOR_H
 
 #include <memory>
+#include <tuple>
+#include <vector>
+#include <gal/color4d.h>
 
 #include <lset.h>
 #include <widgets/layer_box_selector.h>
@@ -83,6 +86,13 @@ private:
                                         // the layer to UNDEFINED_LAYER
 
     std::unique_ptr<PCB_LAYER_PRESENTATION> m_layerPresentation;
+    // Pure presentation values only. Never keep a BOARD or a theme alive.
+    using ROW = std::tuple<int, wxString, KIGFX::COLOR4D>;
+    std::vector<ROW> m_renderedRows;
+    KIGFX::COLOR4D   m_renderedBackground;
+    wxString         m_renderedUndefined;
+    wxFont           m_renderedFont;
+    wxSize           m_renderedDpi;
 };
 
 #endif // PCB_LAYER_BOX_SELECTOR_H

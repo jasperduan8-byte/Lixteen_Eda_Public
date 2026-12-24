@@ -96,6 +96,7 @@ bool RunMcpBridgeSelfTest()
         list_reply.find("sim_run_rf_antenna_analysis") == std::string::npos ||
         list_reply.find("pcb_add_tracks_and_graphics") == std::string::npos ||
         list_reply.find("pcb_sync_from_schematic") == std::string::npos ||
+        list_reply.find("query_pcb_sync_status") == std::string::npos ||
         list_reply.find("pcb_place_footprints") == std::string::npos ||
         list_reply.find("pcb_autoroute_nets") == std::string::npos ||
         list_reply.find("pcb_manage_copper_zones") == std::string::npos ||

@@ -101,10 +101,6 @@ private:
         QuickPower,
         QuickConnector,
         QuickCollapsed,
-        QuickPlaceR,
-        QuickPlaceC,
-        QuickPassivePkg,
-        QuickPassivePkgMenu,
         // Core Schematic authoring & analysis tools (AD Active Bar style)
         SchFilter,
         SchMove,
@@ -253,7 +249,6 @@ private:
     void invokeAction(ActionId aAction, const wxRect& aRect);
     void showQuickCategoryPopup(const std::string& aCategoryId, const wxRect& aRect);
     void showCollapsedQuickPartsPopup(const wxRect& aRect);
-    void showQuickPassivePkgPopup(const wxRect& aRect);
     void placeQuickPassiveByKind(const std::string& aKind);
     void showSchMovePopup(const wxRect& aRect);
     void showSchSelectPopup(const wxRect& aRect);

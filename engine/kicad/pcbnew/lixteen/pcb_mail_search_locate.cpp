@@ -562,10 +562,14 @@ void PCB_EDIT_FRAME::lixteenHandlePcbSearchLocateMail( std::string& payload, boo
                 if( GetCanvas() && GetCanvas()->GetView() )
                 {
                     for( PCB_MARKER* marker : board->Markers() )
-                        GetCanvas()->GetView()->Remove( marker );
+                    {
+                        if( marker->GetSeverity() != RPT_SEVERITY_EXCLUSION )
+                            GetCanvas()->GetView()->Remove( marker );
+                    }
                 }
+                // Clearing transient results must preserve both saved exclusions
+                // and the document's pre-existing dirty state.
                 board->DeleteMARKERs( true, false );
-                OnModify();
                 if( GetCanvas() )
                     GetCanvas()->Refresh();
             }

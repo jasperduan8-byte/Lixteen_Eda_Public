@@ -665,7 +665,11 @@ void LixteenApplyUiFontToWindowTree( wxWindow* aRoot )
     if( !aRoot )
         return;
 
-    wxWindowUpdateLocker freezeGuard( aRoot );
+    // An embedded editor is still hidden on its initial pass. Recursively
+    // sending WM_SETREDRAW to hundreds of invisible HWNDs buys no repaint.
+    wxWindowUpdateLocker freezeGuard;
+    if( aRoot->IsShownOnScreen() && !aRoot->IsFrozen() )
+        freezeGuard.Lock( aRoot );
 
     const double   basePt    = LixteenGetUiBaseFontPt();
     const wxString face      = LixteenGetUiFontFaceName();

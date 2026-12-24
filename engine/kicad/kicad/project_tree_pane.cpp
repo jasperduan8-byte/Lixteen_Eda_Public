@@ -42,6 +42,7 @@
 #include <kiway.h>
 #include <kiway_player.h>
 #include <mail_type.h>
+#include <nlohmann/json.hpp>
 #include <settings/settings_manager.h>
 
 #include <settings/common_settings.h>
@@ -713,12 +714,43 @@ void PROJECT_TREE_PANE::HighlightActiveFile( const wxString& aFullPath )
     const wxString normTarget      = normPathWx( aFullPath );
     const wxString activeOwningKey = m_Parent ? normPathWx( m_Parent->GetProjectFileName() ) : wxString();
 
-    if( normTarget == m_lastHighlightedNormPath
+    // Use the close/save protocol: IsContentModified() alone covers the
+    // entire hierarchy and cannot identify which schematic sheets changed.
+    std::set<wxString> dirty;
+    if( m_Parent )
+    {
+        for( FRAME_T ft : { FRAME_SCH, FRAME_PCB_EDITOR } )
+        {
+            KIWAY_PLAYER* player = m_Parent->Kiway().Player( ft, false );
+            if( !player || !player->HasLoadedProjectDocument() || !player->IsContentModified() )
+                continue;
+
+            std::string query = "LIXTEEN_LIST_MODIFIED_DOCS";
+            m_Parent->Kiway().ExpressMail( ft, MAIL_LIXTEEN_RUN_CHECK, query, m_Parent );
+            const auto reply = nlohmann::json::parse( query, nullptr, false );
+
+            if( reply.is_object() && reply.value( "ok", false ) && reply.contains( "docs" ) )
+            {
+                for( const auto& doc : reply.at( "docs" ) )
+                {
+                    wxFileName file( wxString::FromUTF8( doc.value( "path", std::string() ) ) );
+                    if( !file.IsOk() )
+                        continue;
+                    if( file.IsRelative() )
+                        file.MakeAbsolute( wxFileName( m_Parent->GetProjectFileName() ).GetPath() );
+                    dirty.insert( normPathWx( file.GetFullPath() ) );
+                }
+            }
+        }
+    }
+
+    if( dirty == m_lastDirtyFiles && normTarget == m_lastHighlightedNormPath
         && m_lastHighlightedItemId.IsOk()
         && m_TreeProject->IsSelected( m_lastHighlightedItemId )
         && m_TreeProject->IsBold( m_lastHighlightedItemId ) )
         return;
 
+    m_lastDirtyFiles = std::move( dirty );
     m_lastHighlightedNormPath = normTarget;
     m_lastHighlightedItemId.Unset();
 
@@ -750,6 +782,14 @@ void PROJECT_TREE_PANE::HighlightActiveFile( const wxString& aFullPath )
             const bool     sameOwner = activeOwningKey.IsEmpty() || itemOwner.IsEmpty()
                                        || ( itemOwner == activeOwningKey );
             const bool isMatch = hasTarget && sameOwner && ( normItem == normTarget );
+            wxString label = wxFileNameFromPath( item->GetFileName() );
+            if( ( sameOwner && m_lastDirtyFiles.count( normItem ) )
+                || LixteenHasSessionStageRedirect( item->GetFileName() ) )
+            {
+                label.Prepend( wxS( "* " ) );
+            }
+            if( m_TreeProject->GetItemText( id ) != label )
+                m_TreeProject->SetItemText( id, label );
             if( m_TreeProject->IsBold( id ) != isMatch )
                 boldUpdates.emplace_back( id, isMatch );
 
@@ -1594,8 +1634,9 @@ bool PROJECT_TREE_PANE::trySyncWorkspaceTreeInPlace( const wxFileName& aActiveFn
                         continue;
                     const wxString fullWx = fItem->GetFileName();
                     wxString       wantLbl = wxFileNameFromPath( fullWx );
-                    if( LixteenHasSessionStageRedirect( fullWx ) )
-                        wantLbl += wxS( " *" );
+                    if( LixteenHasSessionStageRedirect( fullWx )
+                        || ( isAct && m_lastDirtyFiles.count( normKeyWx( fullWx ) ) ) )
+                        wantLbl.Prepend( wxS( "* " ) );
                     if( m_TreeProject->GetItemText( fid ) != wantLbl )
                     {
                         m_TreeProject->SetItemText( fid, wantLbl );
@@ -1860,7 +1901,7 @@ void PROJECT_TREE_PANE::ReCreateTreePrj()
                                     : TREE_FILE_TYPE::SEXPR_SCHEMATIC;
                     wxString label = sfn.GetFullName();
                     if( LixteenHasSessionStageRedirect( fullWx ) )
-                        label += wxS( " *" );
+                        label.Prepend( wxS( "* " ) );
                     wxTreeItemId       sid   = m_TreeProject->AppendItem( catSch, label );
                     PROJECT_TREE_ITEM* sdata = new PROJECT_TREE_ITEM( st, fullWx, m_TreeProject );
                     sdata->SetOwningProjectFile( wsProWx );
@@ -1897,7 +1938,7 @@ void PROJECT_TREE_PANE::ReCreateTreePrj()
                                     : TREE_FILE_TYPE::SEXPR_PCB;
                     wxString label = pfn.GetFullName();
                     if( LixteenHasSessionStageRedirect( fullWx ) )
-                        label += wxS( " *" );
+                        label.Prepend( wxS( "* " ) );
                     wxTreeItemId       pid   = m_TreeProject->AppendItem( catPcb, label );
                     PROJECT_TREE_ITEM* pdata = new PROJECT_TREE_ITEM( pt, fullWx, m_TreeProject );
                     pdata->SetOwningProjectFile( wsProWx );
@@ -2671,7 +2712,7 @@ void PROJECT_TREE_PANE::onRenameFile( wxCommandEvent& event )
     if( tree_data.size() != 1 )
         return;
 
-    wxString buffer = m_TreeProject->GetItemText( curr_item );
+    wxString buffer = wxFileNameFromPath( tree_data[0]->GetFileName() );
     wxString msg = wxString::Format( _( "Change filename: '%s'" ),
                                      tree_data[0]->GetFileName() );
     wxTextEntryDialog dlg( wxGetTopLevelParent( this ), msg, _( "Change filename" ), buffer );

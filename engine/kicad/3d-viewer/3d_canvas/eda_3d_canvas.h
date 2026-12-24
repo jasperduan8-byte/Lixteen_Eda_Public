@@ -39,6 +39,7 @@ class WX_INFOBAR;
 class wxStatusBar;
 class BOARD;
 class RENDER_3D_RAYTRACE_GL;
+class RENDER_3D_RAYTRACE_RAM;
 class RENDER_3D_OPENGL;
 
 
@@ -122,6 +123,7 @@ public:
      * @return true if the view request was handled, false if no command found for this view.
      */
     bool SetView3D( VIEW3D_TYPE aRequestedView );
+    void ShowIsometricView();
 
     /**
      * Flip/orient the 3D camera so the requested board side faces the viewer while
@@ -336,6 +338,8 @@ private:
      * @return true if OpenGL initialization succeeded.
      */
     bool initializeOpenGL();
+    void enableCpuPreview( const wxString& aReason );
+    void paintCpuPreview( wxDC& aDC );
 
     /**
      * Free created targets and openGL context.
@@ -374,6 +378,8 @@ private:
     RENDER_3D_BASE*        m_3d_render = nullptr;
     RENDER_3D_RAYTRACE_GL* m_3d_render_raytracing;
     RENDER_3D_OPENGL*      m_3d_render_opengl;
+    std::unique_ptr<RENDER_3D_RAYTRACE_RAM> m_cpuPreview;
+    wxImage                m_cpuFrame;
 
     bool                   m_opengl_supports_raytracing = true;
     bool                   m_render_raytracing_was_requested = false;

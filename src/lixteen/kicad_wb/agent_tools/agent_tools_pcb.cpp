@@ -276,16 +276,22 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandlePcbSyncFromSchem
     self.m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK, payload, self.m_managerFrame);
 
     lixteen::agent::EditorMutationReply reply;
-    if (!lixteen::agent::ParseEditorMutationReplyJson(payload, reply) || !reply.ok)
+    const bool parsed = lixteen::agent::ParseEditorMutationReplyJson(payload, reply);
+    if (parsed && reply.committed_steps > 0)
+        RecordPcbSteps(self, cmd.commit_label, reply.committed_steps);
+    if (!parsed || !reply.ok)
     {
-        return {
-            false,
-            nlohmann::json({{"ok", false}, {"error", reply.error.empty() ? "从原理图同步网表到 PCB 失败" : reply.error}}).dump(),
-            "网表同步失败",
-        };
+        const bool partial = parsed && reply.committed_steps > 0;
+        self.SyncAllPlayerTitles();
+        if (self.m_agentPane) self.m_agentPane->RefreshPaneState();
+        return {false, nlohmann::json({
+            {"ok", false}, {"partial", partial}, {"state_known", parsed},
+            {"committed_steps", reply.committed_steps}, {"undo_stack_depth", reply.undo_stack_depth},
+            {"report_text", reply.report_text},
+            {"error", reply.error.empty() ? "从原理图同步网表到 PCB 失败" : reply.error}
+        }).dump(), partial ? "同步未完成，已登记变更，可撤销" : "网表同步失败"};
     }
 
-    RecordPcbSteps(self, cmd.commit_label, reply.committed_steps);
     self.SyncAllPlayerTitles();
     if (self.m_agentPane) self.m_agentPane->RefreshPaneState();
 
@@ -1295,7 +1301,7 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandlePcbExportManufac
     return {
         true,
         resJson,
-        "已生成 Gerber / Drill / BOM / CPL 制板包 (" + profile + ")",
+        "已导出制造资料，请核对装配报告，尚未投产签核 (" + profile + ")",
     };
 }
 

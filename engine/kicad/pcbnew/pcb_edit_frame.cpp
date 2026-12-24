@@ -20,6 +20,7 @@
  * with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <lixteen_perf_scope.h>
 #include <algorithm>
 #include <type_traits>
 #include <unordered_map>
@@ -129,6 +130,7 @@
 #include <router/router_tool.h>
 #include <autorouter/autoplace_tool.h>
 #include <python/scripting/pcb_scripting_tool.h>
+#include <action_plugin.h>
 #include <netlist_reader/netlist_reader.h>
 #include <dialog_drc.h>     // for DIALOG_DRC_WINDOW_NAME definition
 #include <ratsnest/ratsnest_view_item.h>
@@ -224,6 +226,7 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
     m_importProperties( nullptr ),
     m_eventCounterTimer( nullptr )
 {
+    LIXTEEN_PERF_SCOPE perf( "board.frame" );
     m_maximizeByDefault = true;
     m_showBorderAndTitleBlock = true;   // true to display sheet references
     m_SelTrackWidthBox = nullptr;
@@ -278,6 +281,18 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
     // LoadSettings() *after* creating m_LayersManager, because LoadSettings()
     // initialize parameters in m_LayersManager
     LoadSettings( config() );
+#ifdef __WXMSW__
+    // Standalone window placement may be on a different DPI monitor. Move
+    // the empty frame before adding the hundreds of native child controls,
+    // so SetParent will not have to rescale the whole editor during embedding.
+    if( aKiway->GetEmbeddedHost() && aKiway->GetTop() && !aKiway->GetTop()->IsIconized()
+        && GetDPI() != aKiway->GetTop()->GetDPI() )
+    {
+        Move( aKiway->GetTop()->GetScreenPosition() );
+        perf.Mark( "match_dpi" );
+    }
+#endif
+    perf.Mark( "settings" );
 
     SetScreen( new PCB_SCREEN( GetPageSettings().GetSizeIU( pcbIUScale.IU_PER_MILS ) ) );
 
@@ -285,14 +300,53 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
     GetScreen()->m_Center = false;
 
     setupTools();
+    perf.Mark( "tools" );
     setupUIConditions();
+
+    // Existing action pointers must be refreshed before building toolbar bindings.
+    // On first use we can wait until the embedded canvas is visible and idle.
+    const bool embedded = Kiway().GetEmbeddedHost() != nullptr;
+    const bool discoverOnIdle = embedded && ACTION_PLUGINS::GetActionsCount() == 0;
+    if( embedded )
+    {
+        PythonSyncEnvironmentVariables();
+        PythonSyncProjectName();
+        if( !discoverOnIdle )
+            SCRIPTING_TOOL::ReloadPlugins();
+        perf.Mark( "plugins" );
+    }
 
     m_toolbarSettings = GetToolbarSettings<PCB_EDIT_TOOLBAR_SETTINGS>( "pcbnew-toolbars" );
     configureToolbars();
-    RecreateToolbars();
-    PrepareLayerIndicator( true );
+    if( !embedded )
+    {
+        RecreateToolbars();
+        PrepareLayerIndicator( true );
+    }
+    else
+    {
+        // The workbench decides later whether to use its own compact controls
+        // or the four native toolbars. Keep the real AUI windows and pane names
+        // but don't construct hidden controls and resolve every icon up front.
+        auto makeToolbar = [this]( long style )
+        {
+            auto* bar = new ACTION_TOOLBAR( this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                    KICAD_AUI_TB_STYLE | style | wxAUI_TB_TEXT | wxAUI_TB_OVERFLOW );
+            bar->SetAuiManager( &m_auimgr );
+            bar->Hide();
+            return bar;
+        };
+        m_tbRight = makeToolbar( wxAUI_TB_VERTICAL );
+        m_tbLeft = makeToolbar( wxAUI_TB_VERTICAL );
+        m_tbTopMain = makeToolbar( wxAUI_TB_HORZ_LAYOUT | wxAUI_TB_HORIZONTAL );
+        m_tbTopAux = makeToolbar( wxAUI_TB_HORZ_LAYOUT | wxAUI_TB_HORIZONTAL );
+    }
 
-    ReCreateMenuBar();
+    // EmbedPlayer uses the manager menu and removes the standalone menu
+    // before the PCB frame is ever shown. Avoid building it just to delete it.
+    if( !embedded )
+        ReCreateMenuBar();
+    perf.Mark( "menus" );
 
 #ifdef KICAD_IPC_API
     wxTheApp->Bind( EDA_EVT_PLUGIN_AVAILABILITY_CHANGED,
@@ -307,11 +361,14 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
     m_propertiesPanel->SetSplitterProportion( aui_cfg.properties_splitter );
 
     m_selectionFilterPanel = new PANEL_SELECTION_FILTER( this );
+    perf.Mark( "properties" );
 
     m_appearancePanel = new APPEARANCE_CONTROLS( this, GetCanvas() );
+    perf.Mark( "appearance" );
     m_searchPane = new PCB_SEARCH_PANE( this );
-    m_netInspectorPanel = new PCB_NET_INSPECTOR_PANEL( this, this );
+    perf.Mark( "search" );
     m_designBlocksPane = new PCB_DESIGN_BLOCK_PANE( this, nullptr, m_designBlockHistoryList );
+    perf.Mark( "blocks" );
 
     m_auimgr.SetManagedWindow( this );
 
@@ -400,14 +457,9 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
     m_auimgr.AddPane( GetCanvas(), EDA_PANE().Canvas().Name( wxS( "DrawFrame" ) )
                       .Center() );
 
-    m_auimgr.AddPane( m_netInspectorPanel, EDA_PANE().Name( NetInspectorPanelName() )
-                      .Bottom()
-                      .Caption( _( "Net Inspector" ) )
-                      .PaneBorder( false )
-                      .MinSize( FromDIP( wxSize( 240, 60 ) ) )
-                      .BestSize( FromDIP( wxSize( 300, 200 ) ) )
-                      .FloatingSize( wxSize( 300, 200 ) )
-                      .CloseButton( true ) );
+    if( !embedded || m_ShowNetInspector )
+        m_netInspectorPanel = PCB_NET_INSPECTOR_PANEL::Attach( this );
+    perf.Mark( "net_inspector" );
 
     m_auimgr.AddPane( m_searchPane, EDA_PANE().Name( SearchPaneName() )
                       .Bottom()
@@ -420,27 +472,51 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
 
     RestoreAuiLayout();
 
+    if( embedded )
+    {
+        for( ACTION_TOOLBAR* bar : { m_tbTopMain, m_tbTopAux, m_tbRight, m_tbLeft } )
+            m_auimgr.GetPane( bar ).Hide();
+
+        // The workbench switches all four panes together. Run after the AUI
+        // show transaction so toolbar realization cannot re-enter its layout.
+        m_tbTopMain->Bind( wxEVT_SHOW, [this]( wxShowEvent& event )
+        {
+            event.Skip();
+            if( !event.IsShown() || m_isClosing || IsBeingDeleted() )
+                return;
+
+            CallAfter( [this]()
+            {
+                if( m_isClosing || IsBeingDeleted() || !m_tbTopMain || !m_tbTopMain->IsShown() )
+                    return;
+
+                RecreateToolbars();
+                PrepareLayerIndicator( true );
+                UpdateToolbarControlSizes();
+                m_auimgr.Update();
+            } );
+        } );
+    }
+
     m_auimgr.GetPane( "LayersManager" ).Show( m_ShowLayerManagerTools );
     m_auimgr.GetPane( "SelectionFilter" ).Show( m_ShowLayerManagerTools );
     m_auimgr.GetPane( PropertiesPaneName() ).Right().Show( GetPcbNewSettings()->m_AuiPanels.show_properties );
-    m_auimgr.GetPane( NetInspectorPanelName() ).Show( m_ShowNetInspector );
+    if( m_netInspectorPanel )
+        m_auimgr.GetPane( NetInspectorPanelName() ).Show( m_ShowNetInspector );
     m_auimgr.GetPane( SearchPaneName() ).Show( m_ShowSearch );
     m_auimgr.GetPane( DesignBlocksPaneName() ).Show( GetPcbNewSettings()->m_AuiPanels.design_blocks_show );
 
     // Allow the selection filter pane to be freely resized vertically when docked
     if( m_auimgr.GetPane( "SelectionFilter" ).dock_proportion <= 0 )
         m_auimgr.GetPane( "SelectionFilter" ).dock_proportion = 32000;
-    FinishAUIInitialization();
-
-    // FinishAUIInitialization only hides the primary "InfoBar" pane; the
-    // stacked load-notice bar has to be hidden explicitly.
+    // Hide both bars in the initial layout, before the first AUI update.
 #if !defined( __WXOSX_MAC__ )
     if( wxAuiPaneInfo& pane = m_auimgr.GetPane( wxS( "LoadNoticeInfoBar" ) ); pane.IsOk() )
-    {
         pane.Hide();
-        m_auimgr.Update();
-    }
 #endif
+    perf.Mark( "other_panels" );
+    FinishAUIInitialization();
+    perf.Mark( "layout" );
 
     if( aui_cfg.right_panel_width > 0 )
     {
@@ -574,12 +650,13 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
     {
     }
 
-    // Ensure the Python interpreter is up to date with its environment variables
-    PythonSyncEnvironmentVariables();
-    PythonSyncProjectName();
-
-    // Sync action plugins in case they changed since the last time the frame opened
-    GetToolManager()->RunAction( ACTIONS::pluginsReload );
+    if( !embedded )
+    {
+        PythonSyncEnvironmentVariables();
+        PythonSyncProjectName();
+        GetToolManager()->RunAction( ACTIONS::pluginsReload );
+    }
+    perf.Mark( "panels_and_tools" );
 
 #ifdef KICAD_IPC_API
     m_apiHandler = std::make_unique<API_HANDLER_PCB>( this );
@@ -637,6 +714,35 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
     // Register a call to update the toolbar sizes. It can't be done immediately because
     // it seems to require some sizes calculated that aren't yet (at least on GTK).
     wxWeakRef<PCB_EDIT_FRAME> selfRef( this );
+    if( discoverOnIdle )
+    {
+        // The workbench reparents the editor children and hides their original
+        // frame. Use the canvas for idle delivery and never run Python off-thread.
+        GetCanvas()->Bind( wxEVT_IDLE,
+                [selfRef, pending = true]( wxIdleEvent& event ) mutable
+                {
+                    event.Skip();
+                    if( !pending || !selfRef || selfRef->IsBeingDeleted() || selfRef->m_isClosing
+                        || !selfRef->GetToolManager() || !selfRef->GetCanvas()
+                        || !selfRef->GetCanvas()->IsShownOnScreen() )
+                        return;
+
+                    pending = false;
+                    if( ACTION_PLUGINS::GetActionsCount() )
+                        return; // Explicit reload has already populated the toolbar.
+
+                    LIXTEEN_PERF_SCOPE discovery( "board.plugin_idle" );
+                    SCRIPTING_TOOL::ReloadPlugins();
+                    if( selfRef && !selfRef->IsBeingDeleted() && !selfRef->m_isClosing
+                        && ACTION_PLUGINS::GetActionsCount() )
+                    {
+                        selfRef->ReCreateMenuBar();
+                        selfRef->RecreateToolbars();
+                        selfRef->PostSizeEvent();
+                    }
+                } );
+    }
+
     CallAfter( [selfRef]()
                {
                    if( !selfRef || selfRef->IsBeingDeleted() || selfRef->m_isClosing
@@ -646,7 +752,8 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
                    }
 
                    // Ensure the controls on the toolbars all are correctly sized
-                   selfRef->UpdateToolbarControlSizes();
+                   if( !selfRef->Kiway().GetEmbeddedHost() || selfRef->m_tbTopMain->IsShown() )
+                       selfRef->UpdateToolbarControlSizes();
 
                    // Update the angle snap mode toolbar button to reflect the current preference
                    selfRef->GetToolManager()->RunAction( PCB_ACTIONS::angleSnapModeChanged );
@@ -1628,7 +1735,8 @@ void PCB_EDIT_FRAME::doCloseWindow()
     // Make sure local settings are persisted
     if( Prj().GetLocalSettings().ShouldAutoSave() )
     {
-        m_netInspectorPanel->SaveSettings();
+        if( m_netInspectorPanel )
+            m_netInspectorPanel->SaveSettings();
         SaveProjectLocalSettings();
     }
     else
@@ -1950,6 +2058,7 @@ void PCB_EDIT_FRAME::SetActiveLayer( PCB_LAYER_ID aLayer, bool aForceRedraw )
 
 void PCB_EDIT_FRAME::OnBoardLoaded()
 {
+    LIXTEEN_PERF_SCOPE loadPerf( "board.ready" );
     wxFileName fn( GetBoard()->GetFileName() );
 
     ENUM_MAP<PCB_LAYER_ID>& layerEnum = ENUM_MAP<PCB_LAYER_ID>::Instance();
@@ -2035,7 +2144,10 @@ void PCB_EDIT_FRAME::OnBoardLoaded()
                                 wxICON_WARNING, WX_INFOBAR::MESSAGE_TYPE::OUTDATED_SAVE );
     }
 
-    ReCreateLayerBox();
+    loadPerf.Mark( "model" );
+    if( !Kiway().GetEmbeddedHost() || !m_SelLayerBox || m_SelLayerBox->GetParent()->IsShown() )
+        ReCreateLayerBox();
+    loadPerf.Mark( "layer_box" );
 
     // Sync layer and item visibility
     GetCanvas()->SyncLayersVisibility( m_pcb );
@@ -2043,6 +2155,8 @@ void PCB_EDIT_FRAME::OnBoardLoaded()
     SetElementVisibility( LAYER_RATSNEST, GetPcbNewSettings()->m_Display.m_ShowGlobalRatsnest );
 
     m_appearancePanel->OnBoardChanged();
+
+    loadPerf.Mark( "appearance" );
 
     // Apply saved display state to the appearance panel after it has been set up
     PROJECT_LOCAL_SETTINGS& localSettings = Prj().GetLocalSettings();
@@ -2074,15 +2188,18 @@ void PCB_EDIT_FRAME::OnBoardLoaded()
 
     PROJECT_FILE& projectFile = Prj().GetProjectFile();
 
+    loadPerf.Mark( "layer_preset" );
     m_layerPairSettings->SetLayerPairs( projectFile.m_LayerPairInfos );
     m_layerPairSettings->SetCurrentLayerPair( LAYER_PAIR{ F_Cu, B_Cu } );
 
     // Updates any auto dimensions and the auxiliary toolbar tracks/via sizes
     unitsChangeRefresh();
+    loadPerf.Mark( "units" );
 
     // Sync the net inspector now we have connectivity calculated
     if( m_netInspectorPanel )
         m_netInspectorPanel->OnBoardChanged();
+    loadPerf.Mark( "net_inspector" );
 
     // Lixteen Scheme C1: Always start a freshly loaded / imported board with zero selected items
     // so imported PCBs never flood the Properties panel with full-board selection clutter.
@@ -2168,7 +2285,8 @@ void PCB_EDIT_FRAME::ShowChangedLanguage()
         if( propPane.window == m_propertiesPanel )
             propPane.Caption( _( "Properties" ) );
     }
-    m_auimgr.GetPane( m_netInspectorPanel ).Caption( _( "Net Inspector" ) );
+    if( m_netInspectorPanel )
+        m_auimgr.GetPane( m_netInspectorPanel ).Caption( _( "Net Inspector" ) );
     m_auimgr.Update();
 
     UpdateTitle();
@@ -2315,7 +2433,8 @@ void PCB_EDIT_FRAME::UpdateUserInterface()
 
     // Stackup and/or color theme may have changed
     m_appearancePanel->OnBoardChanged();
-    m_netInspectorPanel->OnParentSetupChanged();
+    if( m_netInspectorPanel )
+        m_netInspectorPanel->OnParentSetupChanged();
 }
 
 
@@ -3382,7 +3501,7 @@ bool PCB_EDIT_FRAME::PropertiesShown()
 
 bool PCB_EDIT_FRAME::NetInspectorShown()
 {
-    return m_auimgr.GetPane( NetInspectorPanelName() ).IsShown();
+    return m_netInspectorPanel && m_auimgr.GetPane( NetInspectorPanelName() ).IsShown();
 }
 
 

@@ -24,6 +24,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  */
 
+#include <lixteen_perf_scope.h>
 #include <string>
 #include <vector>
 
@@ -444,7 +445,16 @@ void LixteenNormalizeImportedBoardLayersAndOutlines( BOARD* aBoard, REPORTER& aR
     for( FOOTPRINT* fp : aBoard->Footprints() )
     {
         if( fp )
+        {
             addCopperBox( fp->GetBoundingBox( false ) );
+            for( PAD* pad : fp->Pads() )
+            {
+                const BOX2I box = pad->GetBoundingBox();
+                input.pad_bounds.push_back( { 0, 0, pcbIUScale.IUTomm( box.GetLeft() ),
+                        pcbIUScale.IUTomm( box.GetTop() ), pcbIUScale.IUTomm( box.GetRight() ),
+                        pcbIUScale.IUTomm( box.GetBottom() ) } );
+            }
+        }
     }
     for( PCB_TRACK* tr : aBoard->Tracks() )
     {
@@ -538,6 +548,8 @@ void LixteenNormalizeImportedBoardLayersAndOutlines( BOARD* aBoard, REPORTER& aR
     }
 
     const auto res = lixteen::import::AnalyzeImportedOutlinesAndCutouts( input );
+    for( const std::string& note : res.notes )
+        aReporter.Report( wxString::FromUTF8( note ), RPT_SEVERITY_INFO );
     const int defaultEdgeW = aBoard->GetDesignSettings().GetLineThickness( Edge_Cuts );
 
     for( std::uint64_t duid : res.remove_duplicate_edge_uids )
@@ -1043,6 +1055,7 @@ int PCB_EDIT_FRAME::inferLegacyEdgeClearance( BOARD* aBoard, bool aShowUserMsg )
 
 bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, int aCtl )
 {
+    LIXTEEN_PERF_SCOPE perf( "board.open" );
     // This is for python:
     if( aFileSet.size() != 1 )
     {
@@ -1175,6 +1188,7 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
 
     // No save prompt (we already prompted above), and only reset to a new blank board if new
     Clear_Pcb( false, !is_new );
+    perf.Mark( "prepare" );
 
     PCB_IO_MGR::PCB_FILE_T pluginType = PCB_IO_MGR::KICAD_SEXP;
 
@@ -1389,6 +1403,7 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
 
             pi->SetProgressReporter( &progressReporter );
             loadedBoard = pi->LoadBoard( fullFileName, nullptr, &props, &Prj() );
+            perf.Mark( "read" );
 
             // grab cached lib footprints while the plugin is alive, for reconciliation below
             if( loadedBoard && ( aCtl & KICTL_IMPORT_LIB ) )
@@ -1495,6 +1510,7 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
 
         PROF_TIMER postLoadTimer;
         SetBoard( loadedBoard, false, &progressReporter );
+        perf.Mark( "attach" );
         wxLogTrace( traceAllegroPerf, wxT( "Post-load SetBoard: %.3f ms" ),
                     postLoadTimer.msecs( true ) );
 
@@ -1614,6 +1630,7 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
     // Rebuild list of nets (full ratsnest rebuild)
     PROF_TIMER connectivityTimer;
     GetBoard()->BuildConnectivity( &progressReporter );
+    perf.Mark( "connectivity" );
     wxLogTrace( traceAllegroPerf, wxT( "Post-load BuildConnectivity: %.3f ms" ),
                 connectivityTimer.msecs( true ) );
 
@@ -1636,6 +1653,7 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
 
     // Syncs the UI (appearance panel, etc) with the loaded board and project
     OnBoardLoaded();
+    perf.Mark( "ui" );
     wxLogTrace( traceAllegroPerf, wxT( "Post-load OnBoardLoaded: %.3f ms" ),
                 connectivityTimer.msecs( true ) );
     wxLogTrace( traceAllegroPerf, wxT( "=== Post-load pipeline total: %.3f ms ===" ),
@@ -2097,10 +2115,14 @@ std::unique_ptr<LIXTEEN_PARKED_DOC_BUNDLE> PCB_EDIT_FRAME::LixteenParkCurrentDoc
 
     BOARD* standby = new BOARD();
     standby->SetFileName( wxEmptyString );
-    standby->SetEnabledLayers( LSET().set() );
-    standby->SetCopperLayerCount( 2 );
-    standby->SetUserDefinedLayerCount( 4 );
-    standby->SetVisibleLayers( LSET().set() );
+    // Mirror just the departing layer descriptors. The empty standby model
+    // must not force the appearance panel through an all-layers configuration.
+    standby->SetCopperLayerCount( m_pcb->GetCopperLayerCount() );
+    standby->SetUserDefinedLayerCount( m_pcb->GetUserDefinedLayerCount() );
+    standby->SetEnabledLayers( m_pcb->GetEnabledLayers() );
+    for( PCB_LAYER_ID layer : m_pcb->GetEnabledLayers().Seq() )
+        standby->SetLayerName( layer, m_pcb->GetLayerName( layer ) );
+    standby->SetVisibleLayers( m_pcb->GetVisibleLayers() );
     standby->SetUserUnits( GetUserUnits() );
     {
         BOARD_DESIGN_SETTINGS& bds = standby->GetDesignSettings();
@@ -2162,6 +2184,7 @@ bool PCB_EDIT_FRAME::LixteenRestoreParkedDocument(
         std::unique_ptr<LIXTEEN_PARKED_DOC_BUNDLE> aBundle,
         const wxString&                            aTargetViewFile )
 {
+    LIXTEEN_PERF_SCOPE perf( "board.restore" );
     auto* pcbBundle = dynamic_cast<LIXTEEN_PARKED_PCB_BUNDLE*>( aBundle.get() );
     if( !pcbBundle || !pcbBundle->board || m_isClosing || IsBeingDeleted() )
         return false;
@@ -2195,11 +2218,14 @@ bool PCB_EDIT_FRAME::LixteenRestoreParkedDocument(
     ClearUndoRedoList();
 
     BOARD* restoredBoard = pcbBundle->board.release();
+    const auto undoCount = pcbBundle->undoCommands.size();
+    const auto redoCount = pcbBundle->redoCommands.size();
     restoredBoard->SetFileName( fullFileName );
 
     // Re-bind to the active PROJECT and mount into GAL VIEW using cached copper triangulation
     // (aBuildConnectivity = false because connectivity & zone fills are already intact in memory!).
     SetBoard( restoredBoard, false, nullptr );
+    perf.Mark( "attach" );
 
     std::swap( m_undoList.m_CommandsList, pcbBundle->undoCommands );
     std::swap( m_redoList.m_CommandsList, pcbBundle->redoCommands );
@@ -2211,6 +2237,7 @@ bool PCB_EDIT_FRAME::LixteenRestoreParkedDocument(
     LoadDrawingSheet();
     ResolveDRCExclusions( false );
     OnBoardLoaded();
+    perf.Mark( "ui" );
 
     const bool dirty = pcbBundle->isModified || LixteenHasSessionStageRedirect( fullFileName );
     if( dirty )
@@ -2242,6 +2269,18 @@ bool PCB_EDIT_FRAME::LixteenRestoreParkedDocument(
 
     ProjectChanged();
     LixteenSyncSchematicDiffPairsToBoard( GetBoard(), Prj(), nullptr );
+
+    if( LIXTEEN_PERF_SCOPE::Enabled() )
+    {
+        auto* view = GetCanvas() ? GetCanvas()->GetView() : nullptr;
+        const bool viewport = pcbBundle->hasSavedViewport && view
+                && view->GetScale() == pcbBundle->viewScale && view->GetCenter() == pcbBundle->viewCenter;
+        const bool history = m_undoList.m_CommandsList.size() == undoCount
+                && m_redoList.m_CommandsList.size() == redoCount;
+        perf.Mark( GetBoard() == restoredBoard ? "same_board" : "board_mismatch" );
+        perf.Mark( viewport ? "same_viewport" : "viewport_mismatch" );
+        perf.Mark( history ? "same_history" : "history_mismatch" );
+    }
 
     if( EDA_3D_VIEWER_FRAME* draw3DFrame = Get3DViewerFrame() )
         draw3DFrame->NewDisplay();

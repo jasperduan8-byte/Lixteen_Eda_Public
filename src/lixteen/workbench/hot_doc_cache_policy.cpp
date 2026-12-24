@@ -828,7 +828,10 @@ bool AtomicReplaceFileFromSource(const std::filesystem::path& aSourcePath,
         (targetAttrs != INVALID_FILE_ATTRIBUTES) && ((targetAttrs & FILE_ATTRIBUTE_DIRECTORY) == 0);
     if (targetExists && (targetAttrs & FILE_ATTRIBUTE_READONLY) != 0)
     {
-        ::SetFileAttributesW(aTargetPath.c_str(), targetAttrs & ~FILE_ATTRIBUTE_READONLY);
+        ::DeleteFileW(tmpTarget.c_str());
+        if (aOutError)
+            *aOutError = "目标文件为只读，请另存或解除只读后再试";
+        return false;
     }
 
     bool replaced = false;
@@ -860,6 +863,17 @@ bool AtomicReplaceFileFromSource(const std::filesystem::path& aSourcePath,
     }
     return true;
 #else
+    using perms = std::filesystem::perms;
+    const auto status = std::filesystem::status(aTargetPath, ec);
+    if ((ec && ec != std::errc::no_such_file_or_directory) ||
+        (std::filesystem::exists(status) &&
+         (status.permissions() & (perms::owner_write | perms::group_write | perms::others_write)) == perms::none))
+    {
+        if (aOutError)
+            *aOutError = "目标文件为只读或无法读取目标权限";
+        return false;
+    }
+    ec.clear();
     const std::filesystem::path tmpTarget =
         parentDir / (aTargetPath.filename().string() + ".lixteen_atomic.tmp");
     std::filesystem::copy_file(aSourcePath, tmpTarget,

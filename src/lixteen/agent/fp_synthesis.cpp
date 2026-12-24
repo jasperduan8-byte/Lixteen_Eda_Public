@@ -1,4 +1,5 @@
 #include "lixteen/agent/sch_synthesis.h"
+#include "lixteen/library/stock_envelopes.h"
 #include "agent/sch_synthesis_internal.h"
 #include "lixteen/util/sexpr.h"
 #include "lixteen/util/str.h"
@@ -305,7 +306,7 @@ bool TryInferFootprintSpecFromName(std::string_view fp_name, SynthFootprintSpec&
           low.find("6.3x5.4") != std::string::npos || low.find("6.3x7.7") != std::string::npos ||
           low.find("8x10.5") != std::string::npos || low.find("10x10.5") != std::string::npos)))
     {
-        out_spec.package_type = "cp_elec_smd";
+        out_spec.package_type = low.starts_with("cb_elec_") ? "cb_elec_smd" : "cp_elec_smd";
         out_spec.pin_count    = 2;
         if (low.find("10x10") != std::string::npos) { out_spec.body_width_mm = 10.30; out_spec.body_height_mm = 10.30; }
         else if (low.find("8x10") != std::string::npos) { out_spec.body_width_mm = 8.30; out_spec.body_height_mm = 8.30; }
@@ -659,6 +660,60 @@ std::string SynthesizeFootprintVrml2Model(const SynthFootprintSpec&         raw_
         << "# Lixteen EDA Procedural 3D Model: " << fp_name << "\n";
 
     const std::string lowName = ToLowerAscii(fp_name);
+    using namespace lixteen::library::stock;
+    if (pkg == "cp_elec_smd" || pkg == "cp_elec_63x54" || pkg == "cb_elec_smd")
+    {
+        // Stock SMD cans use diameter x height, not the square land pattern
+        // or its courtyard. The VRML2 reader ignores Cylinder primitives.
+        struct CanSize { const char* code; double diameter; double height; };
+        const bool bipolar = pkg == "cb_elec_smd";
+        constexpr CanSize sizes[] = {{"4x5.4", 4, 5.4}, {"4x5.8", 4, 5.8}, {"5x5.4", 5, 5.4}, {"6.3x5.4", 6.3, 5.4},
+                                     {"6.3x7.7", 6.3, 7.7}, {"8x10.5", 8, 10.5}, {"10x10.5", 10, 10.5}};
+        for (const auto& can : sizes)
+        {
+            if (lowName != std::string(bipolar ? "cb_elec_" : "cp_elec_") + can.code) continue;
+            if (bipolar)
+                wrl << "# Nominal bipolar can. No polarity stripe.\n";
+            else
+                wrl << "# Nominal envelope only. Pad 1 (+) left, stripe towards pad 2 (-).\n";
+            for (const auto& pad : pads)
+                EmitVrmlBox(wrl, pad.x_mm, pad.y_mm, 0.08, pad.width_mm * 0.85,
+                            pad.height_mm * 0.65, 0.16, 0.82, 0.83, 0.85);
+            const double side = can.diameter + 0.3;
+            EmitVrmlBox(wrl, 0, 0, 0.30, side, side, 0.40, 0.14, 0.15, 0.17);
+            constexpr int n = 40;
+            const double radius = can.diameter / 2.0;
+            // EmitVrmlBox enforces a minimum thickness of 0.05 mm.
+            const double top = bipolar ? can.height : can.height - 0.06;
+            wrl << "Shape {\n appearance Appearance { material Material { diffuseColor 0.79 0.8 0.82 } }\n"
+                   " geometry IndexedFaceSet { coord Coordinate { point [\n";
+            for (double z : {0.50, top})
+            {
+                for (int i = 0; i < n; ++i)
+                {
+                    const double angle = i * 6.283185307179586 / n;
+                    wrl << FormatVrmlFloat(radius * std::cos(angle) / 2.54) << " "
+                        << FormatVrmlFloat(radius * std::sin(angle) / 2.54) << " "
+                        << FormatVrmlFloat(z / 2.54) << ",\n";
+                }
+            }
+            wrl << "] } coordIndex [\n";
+            for (int i = 0; i < n; ++i)
+            {
+                const int next = (i + 1) % n;
+                wrl << i << "," << next << "," << n + next << "," << n + i << ",-1,\n";
+            }
+            for (int i = n - 1; i >= 0; --i) wrl << i << ",";
+            wrl << "-1,\n";
+            for (int i = n; i < 2 * n; ++i) wrl << i << ",";
+            wrl << "-1 ] }\n}\n";
+            if (bipolar) return wrl.str();
+            const double markZ = can.height - 0.04;
+            EmitVrmlBox(wrl, radius * 0.65, 0, markZ, radius * 0.30, radius * 1.18, 0.05, 0.1, 0.1, 0.1);
+            EmitVrmlBox(wrl, radius * 0.65, 0, markZ + 0.015, radius * 0.19, 0.09, 0.05, 0.96, 0.96, 0.96);
+            return wrl.str();
+        }
+    }
     if (pkg == "crystal_3225" || pkg == "sw_smd_2p" ||
         pkg == "chip_0201" || pkg == "chip_0402" || pkg == "chip_0603" ||
         pkg == "chip_0805" || pkg == "chip_1206" || pkg == "chip_1210" ||
@@ -710,12 +765,15 @@ std::string SynthesizeFootprintVrml2Model(const SynthFootprintSpec&         raw_
             bodyR = 0.14; bodyG = 0.15; bodyB = 0.18;
         }
 
+        const bool ceramic = lowName == "c_0603" || lowName == "c_0603_hd";
+        if (ceramic)
+            bodyH = ceramic0603;
         const double spanW = std::max(0.4, fab_w * 0.62);
         EmitVrmlBox(wrl, 0.0, 0.0, bodyH * 0.5, spanW, fab_h, bodyH, bodyR, bodyG, bodyB, 0.25, 0.35, transp);
         for (const auto& p : pads)
         {
             EmitVrmlBox(wrl, (p.x_mm > 0 ? fab_w * 0.39 : -fab_w * 0.39), p.y_mm, bodyH * 0.5,
-                        capW, fab_h * 1.02, bodyH * 1.04, 0.82, 0.84, 0.87, 0.85, 0.75);
+                        capW, fab_h * 1.02, ceramic ? bodyH : bodyH * 1.04, 0.82, 0.84, 0.87, 0.85, 0.75);
         }
         return wrl.str();
     }
@@ -723,7 +781,7 @@ std::string SynthesizeFootprintVrml2Model(const SynthFootprintSpec&         raw_
     if (pkg == "usb_c_power")
     {
         // Horizontal brushed stainless-steel USB-C receptacle shell + dark recessed port opening + rear leads
-        EmitVrmlBox(wrl, 0.0, 0.0, 1.58, fab_w, fab_h, 3.16, 0.78, 0.80, 0.84, 0.90, 0.82);
+        EmitVrmlBox(wrl, 0.0, 0.0, usbShell * 0.5, fab_w, fab_h, usbShell, 0.78, 0.80, 0.84, 0.90, 0.82);
         EmitVrmlBox(wrl, 0.0, fab_h * 0.48, 1.58, fab_w * 0.86, 0.35, 2.40, 0.08, 0.09, 0.11, 0.10, 0.15);
         for (const auto& p : pads)
         {
@@ -740,11 +798,12 @@ std::string SynthesizeFootprintVrml2Model(const SynthFootprintSpec&         raw_
         const double pitch = raw_spec.pitch_mm > 0.1 ? raw_spec.pitch_mm : 2.54;
         const int    n     = static_cast<int>(pads.size());
         const double bodyLen = std::max(fab_h, static_cast<double>(std::max(1, n)) * pitch);
-        EmitVrmlBox(wrl, 0.0, 0.0, 1.27, 2.54, bodyLen, 2.54, 0.13, 0.14, 0.16, 0.22, 0.25);
+        EmitVrmlBox(wrl, 0.0, 0.0, headerBase * 0.5, 2.54, bodyLen, headerBase, 0.13, 0.14, 0.16, 0.22, 0.25);
         for (const auto& p : pads)
         {
             // Gold square header pin extending both above housing and through PCB
-            EmitVrmlBox(wrl, p.x_mm, p.y_mm, 1.9, 0.64, 0.64, 8.6, 0.88, 0.71, 0.24, 0.92, 0.85);
+            EmitVrmlBox(wrl, p.x_mm, p.y_mm, (postTop + postBottom) * 0.5, postWidth,
+                        postWidth, postTop - postBottom, 0.88, 0.71, 0.24, 0.92, 0.85);
         }
         return wrl.str();
     }
@@ -823,12 +882,13 @@ std::string SynthesizeFootprintVrml2Model(const SynthFootprintSpec&         raw_
     return wrl.str();
 }
 
-std::string SynthesizeKiCadFootprintMod(
+// The model needs the pads and courtyard of the emitted footprint. Keep the
+// generated body until the WRL write succeeds, instead of building it twice.
+static std::string synthesizeFootprintBody(
     const SynthFootprintSpec& raw_spec,
     std::vector<SynthFootprintPadInfo>* out_pads,
     double* out_crtyd_w_mm,
-    double* out_crtyd_h_mm,
-    std::string_view model_3d_path)
+    double* out_crtyd_h_mm)
 {
     if (out_pads) out_pads->clear();
 
@@ -1101,7 +1161,7 @@ std::string SynthesizeKiCadFootprintMod(
         pads.push_back({pin_num(2), "smd", "roundrect",  1.10, -0.85, 1.20, 0.95, 0.0});
         pads.push_back({pin_num(3), "smd", "roundrect", -1.10, -0.85, 1.20, 0.95, 0.0});
     }
-    else if (pkg == "cp_elec_smd" || pkg == "cp_elec_63x54")
+    else if (pkg == "cp_elec_smd" || pkg == "cp_elec_63x54" || pkg == "cb_elec_smd")
     {
         // Parameterized JEDEC/Panasonic/JIERR/ROQANG SMD Aluminum Electrolytic (D4, D5, D6.3, D8, D10; Pin 1 = + left)
         const double base = raw_spec.body_width_mm > 3.5 ? raw_spec.body_width_mm : 6.60;
@@ -1468,7 +1528,7 @@ std::string SynthesizeKiCadFootprintMod(
         ss << "\t(fp_circle (center 0 0) (end " << FormatCoordMm(fab_w * 0.5)
            << " 0) (stroke (width 0.08) (type solid)) (fill no) (layer \"F.Fab\"))\n";
     }
-    else if (pkg == "cp_elec_smd" || pkg == "cp_elec_63x54")
+    else if (pkg == "cp_elec_smd" || pkg == "cp_elec_63x54" || pkg == "cb_elec_smd")
     {
         // Parameterized SMD Aluminum Electrolytic: chamfered square base + cylinder on F.Fab,
         // clean chamfered silkscreen strictly outside pads + explicit '+' polarity cross on Pin 1 (-X) side.
@@ -1514,16 +1574,19 @@ std::string SynthesizeKiCadFootprintMod(
            << "\t(fp_line (start " << FormatCoordMm(s) << " " << FormatCoordMm(gapY)
            << ") (end " << FormatCoordMm(s) << " " << FormatCoordMm(s)
            << ") (stroke (width 0.10) (type solid)) (layer \"F.SilkS\"))\n";
-        // Explicit '+' polarity cross cleanly outside Pin 1 (-X) pad & chamfer wall
-        const double pad1Left = pads.empty() ? -s : (pads[0].x_mm - pads[0].width_mm * 0.5);
-        const double plusX    = std::min(-s - 0.52, pad1Left - 0.45);
-        const double plusY    = -(padH * 0.5 + 0.55);
-        ss << "\t(fp_line (start " << FormatCoordMm(plusX - 0.28) << " " << FormatCoordMm(plusY)
-           << ") (end " << FormatCoordMm(plusX + 0.28) << " " << FormatCoordMm(plusY)
-           << ") (stroke (width 0.14) (type solid)) (layer \"F.SilkS\"))\n"
-           << "\t(fp_line (start " << FormatCoordMm(plusX) << " " << FormatCoordMm(plusY - 0.28)
-           << ") (end " << FormatCoordMm(plusX) << " " << FormatCoordMm(plusY + 0.28)
-           << ") (stroke (width 0.14) (type solid)) (layer \"F.SilkS\"))\n";
+        if (pkg != "cb_elec_smd")
+        {
+            // Explicit '+' polarity cross cleanly outside Pin 1 (-X) pad & chamfer wall
+            const double pad1Left = pads.empty() ? -s : (pads[0].x_mm - pads[0].width_mm * 0.5);
+            const double plusX    = std::min(-s - 0.52, pad1Left - 0.45);
+            const double plusY    = -(padH * 0.5 + 0.55);
+            ss << "\t(fp_line (start " << FormatCoordMm(plusX - 0.28) << " " << FormatCoordMm(plusY)
+               << ") (end " << FormatCoordMm(plusX + 0.28) << " " << FormatCoordMm(plusY)
+               << ") (stroke (width 0.14) (type solid)) (layer \"F.SilkS\"))\n"
+               << "\t(fp_line (start " << FormatCoordMm(plusX) << " " << FormatCoordMm(plusY - 0.28)
+               << ") (end " << FormatCoordMm(plusX) << " " << FormatCoordMm(plusY + 0.28)
+               << ") (stroke (width 0.14) (type solid)) (layer \"F.SilkS\"))\n";
+        }
     }
     else if (pkg == "cp_tant_smd" || pkg == "cp_tant_a")
     {
@@ -1685,17 +1748,32 @@ std::string SynthesizeKiCadFootprintMod(
         if (pad.pad_type == "thru_hole" || pad.pad_type == "np_thru_hole") EmitThtPad(ss, pad);
         else EmitSmdPad(ss, pad);
     }
+    return ss.str();
+}
+
+static void finishFootprint(std::string& text, std::string_view model_3d_path)
+{
     if (!model_3d_path.empty())
     {
-        ss << "\t(model \"" << EscapeSexprString(model_3d_path) << "\"\n"
-           << "\t\t(offset (xyz 0 0 0))\n"
-           << "\t\t(scale (xyz 1 1 1))\n"
-           << "\t\t(rotate (xyz 0 0 0))\n"
-           << "\t)\n";
+        text += "\t(model \"" + EscapeSexprString(model_3d_path) + "\"\n"
+                "\t\t(offset (xyz 0 0 0))\n"
+                "\t\t(scale (xyz 1 1 1))\n"
+                "\t\t(rotate (xyz 0 0 0))\n"
+                "\t)\n";
     }
-    ss << "\t(embedded_fonts no)\n"
-       << ")\n";
-    return ss.str();
+    text += "\t(embedded_fonts no)\n)\n";
+}
+
+std::string SynthesizeKiCadFootprintMod(
+    const SynthFootprintSpec& raw_spec,
+    std::vector<SynthFootprintPadInfo>* out_pads,
+    double* out_crtyd_w_mm,
+    double* out_crtyd_h_mm,
+    std::string_view model_3d_path)
+{
+    std::string text = synthesizeFootprintBody(raw_spec, out_pads, out_crtyd_w_mm, out_crtyd_h_mm);
+    finishFootprint(text, model_3d_path);
+    return text;
 }
 
 bool WriteFootprintModFileWithModelDir(
@@ -1736,8 +1814,7 @@ bool WriteFootprintModFileWithModelDir(
 
     std::vector<SynthFootprintPadInfo> pads;
     double                             cw = 0.0, ch = 0.0;
-    const std::string                  probeMod = SynthesizeKiCadFootprintMod(resolvedSpec, &pads, &cw, &ch);
-    (void)probeMod;
+    std::string text = synthesizeFootprintBody(resolvedSpec, &pads, &cw, &ch);
 
     const std::string pkgLow = ToLowerAscii(resolvedSpec.package_type);
     const double fabW = std::max(0.8, cw - 1.2);
@@ -1779,7 +1856,7 @@ bool WriteFootprintModFileWithModelDir(
     }
 
     const std::filesystem::path out_file = pretty_dir / (item_name + ".kicad_mod");
-    const std::string           text     = SynthesizeKiCadFootprintMod(resolvedSpec, nullptr, nullptr, nullptr, relModelPath);
+    finishFootprint(text, relModelPath);
 
     std::ofstream ofs(out_file, std::ios::binary | std::ios::trunc);
     if (!ofs.is_open())

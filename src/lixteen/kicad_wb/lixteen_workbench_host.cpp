@@ -1,4 +1,6 @@
 #include "kicad_wb/lixteen_workbench_host_internal.h"
+#include <lixteen_perf_scope.h>
+#include <lixteen_parts_picker.h>
 #include "kicad_wb/lixteen_dock_ux_controller.h"
 #include "kicad_wb/lixteen_dynamic_command_bridge.h"
 #include "kicad_wb/lixteen_sequoia_confirm.h"
@@ -191,6 +193,18 @@ void LibrarySavedBridgeThunk(const std::string& aLibNickUtf8,
     });
 }
 
+bool PartsPickerBridgeThunk(wxWindow* editor)
+{
+    auto* host = g_activeHostForLibraryBridge;
+    if (!host || !wxTheApp || host->LoadedPlayer(FRAME_SCH) != editor) return false;
+    wxWindowRef frame(editor);
+    wxTheApp->CallAfter([host, frame]() {
+        if (frame.get() && g_activeHostForLibraryBridge == host && host->ActivePlayer() == frame.get())
+            host->OpenPartsDatabaseDialog("parts");
+    });
+    return true;
+}
+
 bool FocusInspectorBridgeThunk(wxWindow* aFrame, bool aFocusValueInput)
 {
     if (!g_activeHostForLibraryBridge || !wxTheApp) return false;
@@ -332,6 +346,12 @@ void LIXTEEN_EDITOR_TAB_PANEL::PauseCanvasDrawing()
 
 void LIXTEEN_EDITOR_TAB_PANEL::SyncPlayerBounds(bool aForce)
 {
+    // Returning a split player resizes the notebook synchronously. Once the
+    // close has been accepted there is no next frame to draw, and AUI can be
+    // tearing down its pane list already. A veto clears the closing flag.
+    if (!m_host || m_host->IsAppClosing() || IsBeingDeleted())
+        return;
+
     const wxSize clientSize = GetClientSize();
     if (clientSize.x <= 0 || clientSize.y <= 0)
     {
@@ -443,7 +463,7 @@ void LIXTEEN_EDITOR_TAB_PANEL::onSize(wxSizeEvent& aEvent)
 
 void LIXTEEN_EDITOR_TAB_PANEL::onShow(wxShowEvent& aEvent)
 {
-    if (m_splitBorrowed)
+    if (m_splitBorrowed || !m_host || m_host->IsAppClosing() || IsBeingDeleted())
     {
         aEvent.Skip();
         return;
@@ -651,6 +671,7 @@ LIXTEEN_WORKBENCH_HOST::LIXTEEN_WORKBENCH_HOST(KICAD_MANAGER_FRAME* aManagerFram
     LixteenRegisterPinStubWizard(&PinStubWizardBridgeThunk);
     LixteenRegisterDxfOutlineDialog(&DxfOutlineDialogBridgeThunk);
     LixteenRegisterLibrarySavedCallback(&LibrarySavedBridgeThunk);
+    LixteenRegisterPartsPicker(&PartsPickerBridgeThunk);
     LixteenRegisterFocusInspector(&FocusInspectorBridgeThunk);
     LixteenRegisterFpArrayDialog(&lixteen::wb::ShowLixteenFpArrayDialog);
     LixteenRegisterFpPadstackDialog(&lixteen::wb::ShowLixteenFpPadstackDialog);
@@ -862,10 +883,6 @@ LIXTEEN_WORKBENCH_HOST::~LIXTEEN_WORKBENCH_HOST()
     m_propLibDockHosts.clear();
     CleanupSessionStagingDir();
     lixteen::wb::ResetSharedLixteenWebView2Config();
-    if (m_splitMode != lixteen::wb::WorkbenchSplitMode::Single)
-    {
-        SetSplitMode(lixteen::wb::WorkbenchSplitMode::Single);
-    }
     if (g_activeHostForLibraryBridge == this)
     {
         LixteenRegisterFootprintPicker(nullptr);
@@ -876,6 +893,7 @@ LIXTEEN_WORKBENCH_HOST::~LIXTEEN_WORKBENCH_HOST()
         LixteenRegisterPinStubWizard(nullptr);
         LixteenRegisterDxfOutlineDialog(nullptr);
         LixteenRegisterLibrarySavedCallback(nullptr);
+        LixteenRegisterPartsPicker(nullptr);
         LixteenRegisterFocusInspector(nullptr);
         LixteenRegisterFpArrayDialog(nullptr);
         LixteenRegisterFpPadstackDialog(nullptr);
@@ -1255,6 +1273,8 @@ bool LIXTEEN_WORKBENCH_HOST::SetSplitMode(lixteen::wb::WorkbenchSplitMode aMode,
         restoreBorrowedPcb();
         restoreSplitPaneSnapshot();
         m_workspaceStage->SetSplitMode(aMode);
+        if (m_appClosing)
+            return true;
         syncNotebookPageVisibility();
         syncLeftDockDocumentScopes(ActiveDocumentKind());
         SyncToolbarChromeState();
@@ -1262,24 +1282,31 @@ bool LIXTEEN_WORKBENCH_HOST::SetSplitMode(lixteen::wb::WorkbenchSplitMode aMode,
         return true;
     }
 
-    // Ensure primary schematic is opened and selected on the left notebook pane
-    if (!openOrEnsurePlayer(FRAME_SCH, true))
+    // Opening players here pumps events while the notebook is still being populated.
+    // Require both tabs to have completed a normal activation before reparenting either.
+    if (m_appClosing || IsProjectSwitchInProgress() || !m_managerFrame->IsProjectActive())
+        return false;
+    auto ready = [this](FRAME_T type) {
+        auto* tab = FindTabByFrameType(type);
+        auto* pl = LoadedPlayer(type);
+        return tab && tab->IsReadyToShow() && !tab->IsBeingDeleted() && pl && !pl->IsBeingDeleted();
+    };
+    if (!ready(FRAME_SCH) || (wantPcbSide && !ready(FRAME_PCB_EDITOR)))
     {
+        lixteen::wb::ShowSequoiaNotice(m_managerFrame, "分屏前请先打开图纸",
+            wantPcbSide ? "请分别打开当前工程的原理图和 PCB，待两个画布加载完成后再分屏。"
+                        : "请打开当前工程的原理图，待画布加载完成后再分屏。",
+            lixteen::wb::SequoiaDialogIcon::Info);
         return false;
     }
-
+    if (!openOrEnsurePlayer(FRAME_SCH, true) || !ready(FRAME_SCH))
+        return false;
     if (wantPcbSide)
     {
-        if (!openOrEnsurePlayer(FRAME_PCB_EDITOR, false))
-        {
+        if (!ready(FRAME_PCB_EDITOR))
             return false;
-        }
-        KIWAY_PLAYER*             pcbPl  = m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, false);
+        KIWAY_PLAYER*             pcbPl  = LoadedPlayer(FRAME_PCB_EDITOR);
         LIXTEEN_EDITOR_TAB_PANEL* pcbTab = FindTabByFrameType(FRAME_PCB_EDITOR);
-        if (!pcbPl || !pcbTab)
-        {
-            return false;
-        }
         m_splitMode = aMode;
         pcbTab->SetSplitBorrowed(true);
         flushPlayerThemeIfNeeded(pcbPl);
@@ -1450,10 +1477,7 @@ void LIXTEEN_WORKBENCH_HOST::ToggleQuickSplitView()
 {
     if (m_splitMode == lixteen::wb::WorkbenchSplitMode::Single)
     {
-        if (!SetSplitMode(lixteen::wb::WorkbenchSplitMode::SchPcbHorizontal))
-        {
-            SetSplitMode(lixteen::wb::WorkbenchSplitMode::DualSchematic);
-        }
+        SetSplitMode(lixteen::wb::WorkbenchSplitMode::SchPcbHorizontal);
     }
     else
     {
@@ -1637,12 +1661,8 @@ void LIXTEEN_WORKBENCH_HOST::AttachNotebookAndUi(
     ApplyUiPreferences(false);
     if (m_managerFrame)
     {
-        LixteenApplyUiFontToWindowTree(m_managerFrame);
+        // ApplyUiPreferences already themed the agent and applied the full font tree.
         HandleDpiChanged(0, m_managerFrame->FromDIP(96));
-        if (m_agentPane)
-        {
-            m_agentPane->ApplyTheme(m_uiPrefs.dark_ui);
-        }
     }
     m_suppressLayoutSave  = false;
     m_uiLayoutInitialized = true;
@@ -1655,6 +1675,7 @@ bool LIXTEEN_WORKBENCH_HOST::ShouldEmbedFrame(FRAME_T aFrameType) const
 
 void LIXTEEN_WORKBENCH_HOST::EmbedPlayer(KIWAY_PLAYER* aPlayer, FRAME_T aFrameType)
 {
+    LIXTEEN_PERF_SCOPE perf("workbench.embed");
     if (!aPlayer || !m_notebook || !ShouldEmbedFrame(aFrameType))
     {
         return;
@@ -1711,6 +1732,7 @@ void LIXTEEN_WORKBENCH_HOST::EmbedPlayer(KIWAY_PLAYER* aPlayer, FRAME_T aFrameTy
 #endif
 
     tab->Show(false);
+    perf.Mark("parent");
     m_notebook->AddPage(tab, computeTabLabel(aPlayer, aFrameType), false);
     m_notebook->SetTabCtrlHeight(0);
     StripNotebookBordersAndSyncTheme(m_notebook, m_uiPrefs.dark_ui);
@@ -1728,17 +1750,21 @@ void LIXTEEN_WORKBENCH_HOST::EmbedPlayer(KIWAY_PLAYER* aPlayer, FRAME_T aFrameTy
         cfg->m_ColorTheme = wxString::FromUTF8(m_uiPrefs.color_theme);
     }
     applyPlayerInteractionSettings(aPlayer);
+    perf.Mark("interactions");
     applyCustomHotkeysToActionList(false, false);
     if (TOOL_MANAGER* tm = aPlayer->GetToolManager(); tm && tm->GetActionManager())
     {
         tm->GetActionManager()->UpdateHotKeys(false);
     }
-    ApplyWorkbenchAuiDockTheme(aPlayer->GetAuiManager(), m_uiPrefs.dark_ui);
+    perf.Mark("mount");
     syncEmbeddedPlayerChrome(aPlayer);
+    perf.Mark("layout");
+    // The first theme pass applies AUI and window chrome. The final tab HWND
+    // traversal below includes the embedded player and its descendants.
     flushPlayerThemeIfNeeded(aPlayer);
+    perf.Mark("theme");
     LixteenApplyUiFontToWindowTree(aPlayer);
-    LixteenApplyWindowChromeTheme(aPlayer);
-    LixteenSyncMswControlSubtree(aPlayer);
+    perf.Mark("fonts");
 
     aPlayer->Bind(wxEVT_AUI_PANE_CLOSE, [this, aPlayer](wxAuiManagerEvent& aEvt)
     {
@@ -2089,8 +2115,11 @@ void LIXTEEN_WORKBENCH_HOST::UpdatePlayerTitle(KIWAY_PLAYER* aPlayer, FRAME_T aF
         m_workspaceStage->UpdateLivePcbTitle(aPlayer->GetActiveViewFileName());
     }
 
-    SyncWorkbenchTitle();
-    refreshLinkBarChrome();
+    if (!m_collectingPlayerTitles)
+    {
+        SyncWorkbenchTitle();
+        refreshLinkBarChrome();
+    }
 }
 
 void LIXTEEN_WORKBENCH_HOST::syncNotebookPageVisibility()
@@ -2953,6 +2982,8 @@ KIWAY_PLAYER* LIXTEEN_WORKBENCH_HOST::LoadedPlayer(FRAME_T aFrameType) const
 
 bool LIXTEEN_WORKBENCH_HOST::SwitchToOrOpenPlayer(FRAME_T aFrameType)
 {
+    if (aFrameType == FRAME_PCB_EDITOR && m_openingWorkspacePcb)
+        return false;
     if (aFrameType == FRAME_PCB_EDITOR &&
         m_splitMode != lixteen::wb::WorkbenchSplitMode::Single)
     {
@@ -3101,7 +3132,11 @@ bool LIXTEEN_WORKBENCH_HOST::openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusT
         return it != m_pendingCrossProbe.end() && !it->second.empty();
     }();
 
-    FlushUiBeforeBlockingLoad();
+    std::optional<PcbStartupStatus> startupStatus;
+    if (aFrameType == FRAME_PCB_EDITOR && aFocusTab)
+        startupStatus.emplace(wxFileName(m_managerFrame->PcbFileName()).GetFullName());
+    else
+        FlushUiBeforeBlockingLoad();
 
     KIWAY_PLAYER* created = nullptr;
     {
@@ -3554,18 +3589,24 @@ void LIXTEEN_WORKBENCH_HOST::SyncToolbarChromeState()
 
 void LIXTEEN_WORKBENCH_HOST::SyncAllPlayerTitles()
 {
-    if (!m_managerFrame)
-    {
+    if (!m_managerFrame || m_collectingPlayerTitles || m_appClosing)
         return;
-    }
 
-    for (FRAME_T ft : {FRAME_SCH, FRAME_PCB_EDITOR})
+    // Both players feed the same toolbar, tree and layer strip. Synchronize
+    // shared views once after all tab labels and dirty flags have been read.
     {
-        if (KIWAY_PLAYER* player = m_managerFrame->Kiway().Player(ft, false))
+        struct Guard
         {
-            UpdatePlayerTitle(player, ft, player->GetTitle());
-        }
+            bool& flag;
+            explicit Guard(bool& value) : flag(value) { flag = true; }
+            ~Guard() { flag = false; }
+        } guard(m_collectingPlayerTitles);
+        for (FRAME_T ft : {FRAME_SCH, FRAME_PCB_EDITOR})
+            if (KIWAY_PLAYER* player = LoadedPlayer(ft))
+                UpdatePlayerTitle(player, ft, player->GetTitle());
     }
+    SyncWorkbenchTitle();
+    refreshLinkBarChrome();
 }
 
 bool LIXTEEN_WORKBENCH_HOST::IsAgentPaneShown() const
@@ -3824,14 +3865,14 @@ void LIXTEEN_WORKBENCH_HOST::RefreshEditorBottomStrips(bool aRefreshPcbLayers)
 {
     if (LIXTEEN_EDITOR_TAB_PANEL* schTab = FindTabByFrameType(FRAME_SCH))
     {
-        if (auto* strip = schTab->GetBottomStrip())
+        if (auto* strip = schTab->GetBottomStrip(); strip && strip->IsShownOnScreen())
             strip->RefreshContent(false);
     }
     if (aRefreshPcbLayers)
     {
         if (LIXTEEN_EDITOR_TAB_PANEL* pcbTab = FindTabByFrameType(FRAME_PCB_EDITOR))
         {
-            if (auto* strip = pcbTab->GetBottomStrip(); strip && strip->IsShown())
+            if (auto* strip = pcbTab->GetBottomStrip(); strip && strip->IsShownOnScreen())
                 strip->RefreshContent(false);
         }
     }
@@ -3867,7 +3908,7 @@ bool LIXTEEN_WORKBENCH_HOST::SetPcbActiveLayerById(int aLayerId, nlohmann::json*
     const bool ok = parsed.is_object() && parsed.value("ok", false);
     if (ok && aOutState)
         *aOutState = parsed;
-    return ok;
+    return ok && parsed.value("active_layer_id", -1) == aLayerId;
 }
 
 bool LIXTEEN_WORKBENCH_HOST::TogglePcbLayerVisibleById(int aLayerId, nlohmann::json* aOutState)

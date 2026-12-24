@@ -1,4 +1,5 @@
 #include "kicad_wb/lixteen_check_inspector_pane.h"
+#include <lixteen_ui_fonts.h>
 #include "kicad_wb/lixteen_mac_widgets.h"
 #include "kicad_wb/lixteen_sequoia_confirm.h"
 #include "kicad_wb/lixteen_workbench_host.h"
@@ -327,37 +328,12 @@ private:
             fgCol     = pal.accentVioletSoftFg;
             text      = wxString::FromUTF8("已检查 · " + std::to_string(m_counts.info) + " 条审查提示");
         }
-        else if (m_hasRunOnce)
+        else if (m_hasRunOnce || !m_drcCoverageNote.IsEmpty())
         {
-            if (!m_drcCoverageNote.IsEmpty() && m_drcMissingParity)
-            {
-                bgCol     = pal.accentAmberSoftBg;
-                borderCol = pal.accentAmber;
-                dotCol    = pal.accentAmber;
-                fgCol     = pal.accentAmberSoftFg;
-                text      = wxString::FromUTF8("0 错误 0 警告 · ") + m_drcCoverageNote;
-            }
-            else if (!m_drcCoverageNote.IsEmpty())
-            {
-                bgCol     = pal.accentGreenSoftBg;
-                borderCol = pal.accentGreen;
-                dotCol    = pal.accentGreen;
-                fgCol     = pal.accentGreenSoftFg;
-                text      = wxString::FromUTF8("0 错误 0 警告 · ") + m_drcCoverageNote;
-            }
-            else
-            {
-                bgCol     = pal.accentGreenSoftBg;
-                borderCol = pal.accentGreen;
-                dotCol    = pal.accentGreen;
-                fgCol     = pal.accentGreenSoftFg;
-                text      = wxString::FromUTF8(
-                    m_editorContext == EditorCheckContext::SchematicErc
-                        ? "原理图 ERC 通过 · 0 错误 0 警告"
-                        : (m_editorContext == EditorCheckContext::PcbDrc
-                               ? "PCB DRC 通过 · 0 错误 0 警告"
-                               : "全部规范通过 · 0 错误 0 警告"));
-            }
+            // A filtered/cleared list carries no proof that an inspection succeeded.
+            text = wxString::FromUTF8("当前列表为空，未确认检查结论");
+            if (!m_drcCoverageNote.IsEmpty())
+                text += wxString::FromUTF8(" · ") + m_drcCoverageNote;
         }
 
         const double r = static_cast<double>(FromDIP(8));
@@ -934,6 +910,17 @@ LIXTEEN_CHECK_INSPECTOR_PANE::LIXTEEN_CHECK_INSPECTOR_PANE(
         m_host(aHost)
 {
     SetMinSize(FromDIP(wxSize(188, 200)));
+    Bind(wxEVT_SHOW, [this](wxShowEvent& event) {
+        event.Skip();
+        if (event.IsShown() && !IsBeingDeleted())
+            ensureControls();
+    });
+}
+
+void LIXTEEN_CHECK_INSPECTOR_PANE::ensureControls()
+{
+    if (m_alertBanner)
+        return;
 
     auto* root = new wxBoxSizer(wxVERTICAL);
 
@@ -1256,6 +1243,9 @@ LIXTEEN_CHECK_INSPECTOR_PANE::LIXTEEN_CHECK_INSPECTOR_PANE(
         updateResponsiveWidthLayout(GetClientSize().x, true);
     });
     ApplyTheme(m_host ? m_host->IsDarkWorkbenchTheme() : true);
+    LixteenApplyUiFontToWindowTree(this);
+    applyEditorContext(m_editorContext);
+    SetAiReviewRunning(m_aiRunning, m_aiBannerText);
 }
 
 void LIXTEEN_CHECK_INSPECTOR_PANE::updateResponsiveWidthLayout(int aWidthPx, bool aForce)
@@ -1424,10 +1414,6 @@ void LIXTEEN_CHECK_INSPECTOR_PANE::SetAiReviewRunning(bool aRunning, const wxStr
 {
     m_aiRunning    = aRunning;
     m_aiBannerText = aBannerText;
-    if (aRunning)
-    {
-        m_hasRunOnce = true;
-    }
     if (m_aiCheckBtn)
     {
         m_aiCheckBtn->SetVariant(aRunning ? MacButtonVariant::DangerSoft
@@ -1447,7 +1433,12 @@ void LIXTEEN_CHECK_INSPECTOR_PANE::SetEditorCheckContext(EditorCheckContext aCon
         return;
     }
     m_editorContext = aContext;
+    if (m_sourceSeg)
+        applyEditorContext(aContext);
+}
 
+void LIXTEEN_CHECK_INSPECTOR_PANE::applyEditorContext(EditorCheckContext aContext)
+{
     const bool isSch = (aContext == EditorCheckContext::SchematicErc);
     const bool isPcb = (aContext == EditorCheckContext::PcbDrc);
     const bool isAll = (aContext == EditorCheckContext::All);
@@ -1590,6 +1581,7 @@ lixteen::workbench::DiagnosticCounts LIXTEEN_CHECK_INSPECTOR_PANE::ScopedCounts(
 
 void LIXTEEN_CHECK_INSPECTOR_PANE::SetSourceFilterSelection(int aSelection)
 {
+    ensureControls();
     if (!m_sourceSeg || aSelection < 0)
     {
         return;
@@ -1626,6 +1618,8 @@ void LIXTEEN_CHECK_INSPECTOR_PANE::SetSourceFilterSelection(int aSelection)
 
 void LIXTEEN_CHECK_INSPECTOR_PANE::RefreshFromBoard()
 {
+    if (!m_alertBanner && IsShownOnScreen())
+        ensureControls();
     if (!m_host)
     {
         return;
@@ -1762,7 +1756,7 @@ std::string LIXTEEN_CHECK_INSPECTOR_PANE::buildCompactDrcCoverageNote() const
     const size_t en    = lixteen::pcb::CountEnabledDrcItems(prof);
     if (en >= total)
     {
-        return "已检 " + std::to_string(en) + "/" + std::to_string(total) + " 项";
+        return "已选 " + std::to_string(en) + "/" + std::to_string(total) + " 项";
     }
 
     std::vector<std::string> unchecked;
@@ -1777,7 +1771,7 @@ std::string LIXTEEN_CHECK_INSPECTOR_PANE::buildCompactDrcCoverageNote() const
             unchecked.push_back(it.label_zh);
     }
 
-    std::string note = "已检 " + std::to_string(en) + "/" + std::to_string(total) + " 项（未检：";
+    std::string note = "已选 " + std::to_string(en) + "/" + std::to_string(total) + " 项（未选：";
     const size_t showCnt = std::min<size_t>(2, unchecked.size());
     for (size_t i = 0; i < showCnt; ++i)
     {
@@ -1796,10 +1790,6 @@ std::string LIXTEEN_CHECK_INSPECTOR_PANE::buildCompactDrcCoverageNote() const
 void LIXTEEN_CHECK_INSPECTOR_PANE::updateActionStates()
 {
     const auto allCounts = ScopedCounts();
-    if (allCounts.total > 0)
-    {
-        m_hasRunOnce = true;
-    }
 
     const bool        drcScope         = (m_host != nullptr) && isDrcScopeActive();
     const std::string compactDrcCov    = drcScope ? buildCompactDrcCoverageNote() : std::string();

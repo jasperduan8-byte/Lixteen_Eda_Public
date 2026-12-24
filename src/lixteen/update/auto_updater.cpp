@@ -1599,17 +1599,18 @@ DownloadVerifyResult DownloadAndVerifyInstaller(
         return out;
     }
 
+    // Network-delivered updates cannot opt out via a missing/false manifest field.
+    // Legacy manifests remain readable for version display, never for execution.
+    if (aManifest.publisher_thumbprint.size() != 64 ||
+        !std::all_of(aManifest.publisher_thumbprint.begin(), aManifest.publisher_thumbprint.end(),
+                     [](unsigned char ch) { return std::isxdigit(ch) != 0; }))
+    {
+        out.signature_status = "missing_or_invalid_publisher_sha256";
+        out.error_message = "更新清单缺少有效的发布者证书 SHA-256 指纹，已阻止自动下载安装。";
+        return out;
+    }
     auto verifyAuthenticodeIfRequired = [&](const std::filesystem::path& candidatePath) -> bool
     {
-        const bool mustRequireSig =
-            aManifest.require_authenticode || !aManifest.publisher_thumbprint.empty();
-        if (!mustRequireSig)
-        {
-            out.signature_checked  = false;
-            out.signature_verified = false;
-            out.signature_status   = "not_required";
-            return true;
-        }
         const AuthenticodeVerifyResult sigRes =
             VerifyPeAuthenticodeSignature(candidatePath, aManifest.publisher_thumbprint);
         out.signature_checked  = true;

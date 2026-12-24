@@ -61,7 +61,7 @@ private:
 };
 
 /// Canonical count of dual-channel MCP + built-in Agent tools (15 M5.1 + 8 M5.2 + 9 M5.3 + 4 M6.3/M8 + 2 M9.3 + 4 M9.4 = 42).
-inline constexpr int kCanonicalM5ToolCount = 42;
+inline constexpr int kCanonicalM5ToolCount = 43;
 
 /// Registers all canonical M5 tools (6 M3/M4 read-only query/calculation tools +
 /// 9 M5.1 project/batch/undo/schematic/PCB/verify tools + 8 M5.2 part library & schematic

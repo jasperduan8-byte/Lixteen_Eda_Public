@@ -55,24 +55,25 @@ bool LIXTEEN_WORKBENCH_HOST::restoreLeftHostedExtraPane(const std::string& aKey)
     wxWindow* win        = rec.window.get();
     wxWindow* origParent = rec.originalParent.get();
     wxWindow* placeholder = rec.placeholder.get();
-    if (!m_appClosing && win && !win->IsBeingDeleted() &&
-        origParent && !origParent->IsBeingDeleted() &&
-        win->GetParent() != origParent)
-    {
-        win->Reparent(origParent);
-    }
-    if (!m_appClosing && rec.originalAui && win && !win->IsBeingDeleted() &&
-        origParent && !origParent->IsBeingDeleted())
+    // AUI still consults the pane on Update() and UnInit() while the
+    // application is closing. Return its actual window before destroying the
+    // temporary slot. If the owner is already tearing down, leave that child
+    // under its parent instead of invalidating an outstanding pane pointer.
+    if (origParent && !origParent->IsBeingDeleted() && rec.originalAui)
     {
         wxAuiPaneInfo& pane = rec.originalAui->GetPane(rec.originalPaneName);
-        if (pane.IsOk())
+        if (win && !win->IsBeingDeleted() && win->GetParent() != origParent)
+            win->Reparent(origParent);
+
+        if (pane.IsOk() && pane.window == placeholder)
         {
+            if (!win || win->IsBeingDeleted() || win->GetParent() != origParent)
+                return false;
             pane.window = win;
         }
-    }
-    if (placeholder && !placeholder->IsBeingDeleted())
-    {
-        placeholder->Destroy();
+
+        if (placeholder && !placeholder->IsBeingDeleted())
+            placeholder->Destroy();
     }
     return true;
 }
@@ -634,6 +635,7 @@ bool LIXTEEN_WORKBENCH_HOST::MovePaneToLeftSingleTab(const std::string& aKey, bo
         return false;
     }
 
+    const bool restoring = m_suppressLayoutSave;
     ScopedLayoutSaveSuppress guard(m_suppressLayoutSave);
     LeftHostedExtraPane rec;
     rec.storageKey       = resolved.storageKey;
@@ -675,6 +677,11 @@ bool LIXTEEN_WORKBENCH_HOST::MovePaneToLeftSingleTab(const std::string& aKey, bo
     }
     m_managerFrame->SyncLeftDockCaption();
     m_managerFrame->GetAuiManager().Update();
+
+    // The outer restore will sync all docks. Do not rewrite saved layout
+    // preferences from the partially attached editor during that operation.
+    if (restoring)
+        return true;
 
     if (m_dockUxController)
     {

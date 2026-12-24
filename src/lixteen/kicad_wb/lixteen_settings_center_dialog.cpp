@@ -32,6 +32,7 @@
 #include <settings/settings_manager.h>
 
 #include <wx/app.h>
+#include <wx/weakref.h>
 #include <wx/dialog.h>
 #include <wx/dirdlg.h>
 #include <wx/wupdlock.h>
@@ -2144,7 +2145,7 @@ private:
             gfxRow->Add(m_rendererSeg, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
             gfxRow->Add(m_aaSeg, 0, wxALIGN_CENTER_VERTICAL);
             AddSettingRowWithSizer(c2, c2s, wxString::FromUTF8("画布渲染引擎与抗锯齿"),
-                                   wxString::FromUTF8("OpenGL 硬件加速最流畅；软件兼容适配无独显或远程桌面环境"), gfxRow);
+                                   wxString::FromUTF8("集成显卡建议开启硬件加速，驱动异常时可选软件兼容"), gfxRow);
 
             auto* dimRow = new wxBoxSizer(wxHORIZONTAL);
             const int dimPct = cfg ? static_cast<int>(std::lround(cfg->m_Appearance.hicontrast_dimming_factor * 100.0)) : 80;
@@ -3890,7 +3891,7 @@ private:
             registerTab(2, sb, sbSz, "显示与全局透明度", MacIconId::Appearance, page);
         }
 
-        // --- Tab 2.5: 栅格、原点与单位 ---
+        // --- Tab 2.5: 栅格、原点与轴向 ---
         {
             wxBoxSizer* body = nullptr;
             auto* page = MakeSettingsScrollPage(
@@ -3951,7 +3952,7 @@ private:
             AddSettingRowWithSizer(c2, c2s, wxString::FromUTF8("坐标轴向与极坐标显示"), wxEmptyString, axRow);
 
             page->FitInside();
-            registerTab(2, sb, sbSz, "栅格、原点与单位", MacIconId::GridUnit, page);
+            registerTab(2, sb, sbSz, "栅格、原点与轴向", MacIconId::GridUnit, page);
         }
 
         // --- Tab 2.6: 图层配色方案 ---
@@ -3985,13 +3986,13 @@ private:
             registerTab(2, sb, sbSz, "图层配色方案", MacIconId::LayersStack, page);
         }
 
-        addSidebarGroupLabel(sb, sbSz, "封装与 3D", true);
+        addSidebarGroupLabel(sb, sbSz, "3D 视图", true);
 
-        // --- Tab 2.7: 封装默认与 3D 渲染 ---
+        // --- Tab 2.7: 3D 视图与渲染 ---
         {
             wxBoxSizer* body = nullptr;
             auto* page = MakeSettingsScrollPage(
-                m_pageBook, wxString::FromUTF8("封装默认值与 3D 视图渲染"),
+                m_pageBook, wxString::FromUTF8("3D 视图性能与交互"),
                 wxString::FromUTF8("3D 显存自动挂起、左键自由视角旋转与实时 3D 联动"),
                 body);
 
@@ -4007,7 +4008,7 @@ private:
                           wxString::FromUTF8("滚轮平滑缩放，中键/右键平移板卡"), m_swPcb3dOrbit);
 
             page->FitInside();
-            registerTab(2, sb, sbSz, "封装默认与 3D 渲染", MacIconId::View3D, page);
+            registerTab(2, sb, sbSz, "3D 视图与渲染", MacIconId::View3D, page);
         }
     }
 
@@ -4409,6 +4410,22 @@ private:
                     {"meander_diff", packMeander(m_meander[1])},
                     {"meander_skew", packMeander(m_meander[2])},
                 };
+                // Grid and 3D preferences must not round-trip unrelated board
+                // defaults through display precision or a clamped input field.
+                for (auto [key, input] : std::initializer_list<std::pair<const char*, wxTextCtrl*>>{
+                         {"spoke_width_mm", m_pcbSpokeWInput}, {"thermal_gap_mm", m_pcbThermalGapInput},
+                         {"min_width_mm", m_pcbMinWidthInput}, {"clearance_mm", m_pcbClearanceInput},
+                         {"min_island_mm2", m_pcbIslandAreaInput}, {"corner_radius_mm", m_pcbCornerRadInput}})
+                {
+                    if (input && !input->IsModified())
+                        pcbReq.erase(key);
+                }
+                for (const char* key : {"pad_connection", "island_mode", "corner_style",
+                                        "meander_single", "meander_diff", "meander_skew"})
+                {
+                    if (m_pcbSnap.contains(key) && m_pcbSnap.at(key) == pcbReq.at(key))
+                        pcbReq.erase(key);
+                }
                 std::string mail = "LIXTEEN_APPLY_PCB_PREFS:" + pcbReq.dump();
                 m_host->ManagerFrame()->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK, mail,
                                                             m_host->ManagerFrame());
@@ -4619,8 +4636,18 @@ bool ShowLixteenSettingsCenterDialog(wxWindow* aParent,
                                      SettingsCenterScope aInitialScope,
                                      const std::string& aInitialPage)
 {
-    LixteenSettingsCenterDialog dlg(aParent, aHost, aInitialScope, aInitialPage);
-    return dlg.ShowModal() == wxID_OK;
+    wxWeakRef<wxWindow> previous(wxWindow::FindFocus());
+    bool accepted = false;
+    {
+        LixteenSettingsCenterDialog dlg(aParent, aHost, aInitialScope, aInitialPage);
+        accepted = dlg.ShowModal() == wxID_OK;
+    }
+    // A modal invoked by a shortcut may have no button to restore focus to.
+    // Never retain a pointer to a control rebuilt by a settings change.
+    if (!accepted && previous && !previous->IsBeingDeleted() && previous->IsEnabled()
+        && previous->IsShownOnScreen() && previous->CanAcceptFocus())
+        previous->SetFocus();
+    return accepted;
 }
 
 }  // namespace lixteen::wb

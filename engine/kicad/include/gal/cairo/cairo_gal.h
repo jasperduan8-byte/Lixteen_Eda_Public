@@ -293,7 +293,7 @@ protected:
     /**
      * Blit cursor into the current screen.
      */
-    void blitCursor( wxMemoryDC& clientDC );
+    void blitCursor( wxDC& clientDC );
 
     /// Drawing polygons & polylines is the same in Cairo, so here is the common code
     void drawPoly( const std::deque<VECTOR2D>& aPointList );
@@ -396,6 +396,19 @@ public:
                const wxString& aName = wxT( "CairoCanvas" ) );
 
     ~CAIRO_GAL();
+
+    /// Present the last composited frame with a new cursor, or request a full draw.
+    bool PresentCursorOnly( const VECTOR2D& aPosition );
+    bool PresentPanPreview( const VECTOR2D& aPosition );
+    bool GetScreenshot( wxImage& aDstImage );
+
+private:
+    MATRIX3x3D m_presentedTransform;
+    bool       m_hasPresentedFrame = false;
+    bool presentBitmap();
+    wxImage bitmapImage();
+
+public:
 
     ///< @copydoc GAL::IsVisible()
     bool IsVisible() const override

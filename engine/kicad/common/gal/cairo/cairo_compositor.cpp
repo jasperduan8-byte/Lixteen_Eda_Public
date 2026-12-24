@@ -64,7 +64,7 @@ void CAIRO_COMPOSITOR::SetAntialiasingMode( GAL_ANTIALIASING_MODE aMode )
 {
     switch( aMode )
     {
-    case GAL_ANTIALIASING_MODE::AA_FAST:        m_currentAntialiasingMode = CAIRO_ANTIALIAS_GOOD; break;
+    case GAL_ANTIALIASING_MODE::AA_FAST:        m_currentAntialiasingMode = CAIRO_ANTIALIAS_FAST; break;
     case GAL_ANTIALIASING_MODE::AA_HIGHQUALITY: m_currentAntialiasingMode = CAIRO_ANTIALIAS_BEST; break;
     default:                                    m_currentAntialiasingMode = CAIRO_ANTIALIAS_NONE; break;
     }
@@ -137,8 +137,14 @@ void CAIRO_COMPOSITOR::Begin()
 
 void CAIRO_COMPOSITOR::ClearBuffer( const COLOR4D& aColor )
 {
-    // Clear the pixel storage
-    memset( m_buffers[m_current].bitmap, 0x00, m_bufferSize );
+    // NONCACHED and CACHED share a surface. Let Cairo track a full clear
+    // so a second clear can be elided and an empty overlay stays transparent.
+    cairo_t* context = m_buffers[m_current].context;
+    cairo_save( context );
+    cairo_reset_clip( context );
+    cairo_set_operator( context, CAIRO_OPERATOR_CLEAR );
+    cairo_paint( context );
+    cairo_restore( context );
 }
 
 

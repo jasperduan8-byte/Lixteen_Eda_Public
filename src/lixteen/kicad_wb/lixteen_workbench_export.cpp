@@ -2,6 +2,9 @@
 #include "kicad_wb/lixteen_pdf_export_dialog.h"
 #include "kicad_wb/lixteen_sequoia_confirm.h"
 #include "kicad_wb/lixteen_settings_widgets.h"
+#include "lixteen/agent/agent_core.h"
+#include "kicad_wb/assembly_save_path.h"
+#include "lixteen/fab/assembly_tables.h"
 #include "lixteen/fab/pdf_merger.h"
 #include "lixteen/fab/smt_rotation_db.h"
 #include "lixteen/library/naming_standard.h"
@@ -45,7 +48,8 @@ void AppendFabComponentsFromJsonArray(const nlohmann::json& aArr,
         item.is_tht           = c.value("is_tht", false);
         item.dnp              = c.value("dnp", false) || lixteen::pcb::IsComponentValueMarkedNc(item.value);
         item.exclude_from_bom = c.value("exclude_from_bom", false) || item.dnp;
-        item.exclude_from_pos = c.value("exclude_from_pos", false) || item.dnp;
+        item.exclude_from_board = c.value("exclude_from_board", false);
+        item.exclude_from_pos = c.value("exclude_from_pos", false);
         aOutComps.push_back(std::move(item));
     }
 }
@@ -115,7 +119,7 @@ void MergeSchematicBomAttrsIntoFabComponents(
         const bool schDnp     = s.value("dnp", false) || schValNc;
         comp.dnp              = schDnp;
         comp.exclude_from_bom = s.value("exclude_from_bom", false) || schDnp;
-        comp.exclude_from_pos = schDnp || (comp.exclude_from_pos && !comp.is_smd && comp.is_tht);
+        comp.exclude_from_pos = schDnp || comp.exclude_from_pos;
     }
 }
 
@@ -165,10 +169,13 @@ bool LIXTEEN_WORKBENCH_HOST::ExportManufacturingPackage(
         outDir = rawOut.is_absolute() ? rawOut : (projDir / rawOut);
     }
 
-    const std::filesystem::path gerberDir = outDir / "gerbers";
+    // Keep stale drills and optional documents from previous exports out of this run.
     std::error_code ec;
-    std::filesystem::create_directories(gerberDir, ec);
-    if (ec)
+    std::filesystem::create_directories(outDir, ec);
+    outDir /= "fab-" + slug + "-" + lixteen::agent::GenerateSessionTokenHex(6);
+    const std::filesystem::path gerberDir = outDir / "gerbers";
+    if (ec || !std::filesystem::create_directory(outDir, ec) ||
+        !std::filesystem::create_directory(gerberDir, ec))
     {
         aOutError = "无法创建输出目录: " + PathToUtf8(gerberDir);
         return false;
@@ -198,39 +205,33 @@ bool LIXTEEN_WORKBENCH_HOST::ExportManufacturingPackage(
     int gerberCount = 0;
     int drillCount  = 0;
 
-    if (pcbReply.contains("gerber_files") && pcbReply["gerber_files"].is_array())
+    auto collectFiles = [&](const char* key, bool drill)
     {
-        for (const auto& entry : pcbReply["gerber_files"])
+        if (!pcbReply.contains(key) || !pcbReply[key].is_array())
+            return false;
+        for (const auto& entry : pcbReply[key])
         {
             if (!entry.is_string())
-            {
-                continue;
-            }
-            const std::filesystem::path p(wxString::FromUTF8(entry.get<std::string>()).wc_str());
-            const std::string bytes = ReadWholeTextFile(p);
-            if (!bytes.empty())
-            {
-                archiveEntries.emplace_back(PathToUtf8(p.filename()), bytes);
+                return false;
+            const auto path = PathFromUtf8(entry.get<std::string>());
+            const auto size = std::filesystem::file_size(path, ec);
+            if (ec || !size)
+                return false;
+            auto bytes = ReadWholeTextFile(path);
+            if (bytes.size() != size)
+                return false;
+            archiveEntries.emplace_back(PathToUtf8(path.filename()), std::move(bytes));
+            if (!drill)
                 ++gerberCount;
-            }
-        }
-    }
-    if (pcbReply.contains("drill_files") && pcbReply["drill_files"].is_array())
-    {
-        for (const auto& entry : pcbReply["drill_files"])
-        {
-            if (!entry.is_string())
-            {
-                continue;
-            }
-            const std::filesystem::path p(wxString::FromUTF8(entry.get<std::string>()).wc_str());
-            const std::string bytes = ReadWholeTextFile(p);
-            if (!bytes.empty())
-            {
-                archiveEntries.emplace_back(PathToUtf8(p.filename()), bytes);
+            else if (path.extension() == ".drl" || path.extension() == ".DRL")
                 ++drillCount;
-            }
         }
+        return true;
+    };
+    if (!collectFiles("gerber_files", false) || !gerberCount || !collectFiles("drill_files", true))
+    {
+        aOutError = "Gerber 或钻孔文件清单缺失、文件为空或未能完整回读，已停止打包。";
+        return false;
     }
 
     const std::filesystem::path zipPath = outDir / PathFromUtf8(projStem + "_Gerber_Drill.zip");
@@ -247,12 +248,20 @@ bool LIXTEEN_WORKBENCH_HOST::ExportManufacturingPackage(
         AppendFabComponentsFromJsonArray(pcbReply["components"], comps);
     }
 
+    std::vector<lixteen::fab::FabComponentInput> expected;
+    bool schematicAvailable = false;
     // Merge latest schematic BOM attributes so parameter edits reflect even before ECO re-sync
-    if (LoadedPlayer(FRAME_SCH))
+    // Restoring a PCB session does not instantiate the schematic player.
+    // Resolve the active project's actual schematic before comparing sets.
+    // Never create an empty schematic for a board-only project.
+    const wxString sourceSch = m_managerFrame->SchFileName();
+    if (LoadedPlayer(FRAME_SCH) || (!sourceSch.empty() && wxFileExists(sourceSch)))
     {
         nlohmann::json schArr;
-        if (ListActiveSchematicComponentsJson(schArr))
+        if (ListActiveSchematicComponentsJson(schArr) && schArr.is_array())
         {
+            schematicAvailable = true;
+            AppendFabComponentsFromJsonArray(schArr, expected);
             MergeSchematicBomAttrsIntoFabComponents(schArr, comps);
         }
     }
@@ -311,9 +320,25 @@ bool LIXTEEN_WORKBENCH_HOST::ExportManufacturingPackage(
     std::error_code szEc;
     const auto zipSize = std::filesystem::file_size(zipPath, szEc);
 
+    const auto check = schematicAvailable
+        ? lixteen::fab::CheckAssembly(expected, comps, bomRows, aSmdOnlyCpl, aExcludeDnp)
+        : lixteen::fab::AssemblyCheck{};
+    const bool assemblyOk = schematicAvailable && check.verified && mismatchArr.empty() &&
+                            check.review_refs.empty();
+    const auto reviewPath = outDir / PathFromUtf8(projStem + "_assembly_check_" + slug + ".json");
     const nlohmann::json resultObj = {
         {"ok", true},
         {"profile", slug},
+        {"release_ready", false}, // File export is not electrical or DFM sign-off.
+        {"assembly_check_passed", assemblyOk},
+        {"schematic_available", schematicAvailable},
+        {"assembly_check_status", !schematicAvailable ? "not_checked" : assemblyOk ? "verified" : "needs_review"},
+        {"missing_refs", check.missing_refs}, {"extra_refs", check.extra_refs},
+        {"duplicate_refs", check.duplicate_refs}, {"missing_bom_refs", check.missing_bom},
+        {"extra_bom_refs", check.extra_bom}, {"invalid_quantity_rows", check.invalid_quantity_rows},
+        {"missing_cpl_refs", check.missing_cpl}, {"excluded_refs", check.excluded_refs},
+        {"manual_refs", check.manual_refs}, {"review_refs", check.review_refs},
+        {"assembly_check_path", PathToUtf8(reviewPath)},
         {"output_dir", PathToUtf8(outDir)},
         {"gerber_dir", PathToUtf8(gerberDir)},
         {"zip_path", PathToUtf8(zipPath)},
@@ -333,6 +358,14 @@ bool LIXTEEN_WORKBENCH_HOST::ExportManufacturingPackage(
         {"board_height_mm", pcbReply.value("board_height_mm", 0.0)},
         {"copper_layers", pcbReply.value("copper_layers", 2)},
     };
+    const std::string reviewText = resultObj.dump(2);
+    WriteWholeTextFile(reviewPath, reviewText);
+    if (ReadWholeTextFile(reviewPath) != reviewText || ReadWholeTextFile(bomPath) != bomCsv ||
+        ReadWholeTextFile(cplPath) != cplCsv)
+    {
+        aOutError = "制造清单写入或回读校验失败，请检查目录权限与剩余空间。";
+        return false;
+    }
     aOutResultJson = resultObj.dump();
 
     lixteen::workbench::FocusTarget fabTarget;
@@ -340,7 +373,8 @@ bool LIXTEEN_WORKBENCH_HOST::ExportManufacturingPackage(
     AppendSystemConsoleMessage(
         lixteen::workbench::DiagnosticSeverity::Info,
         "fab_package_exported",
-        "制板与贴片包已导出 (" + slug + ")",
+        (!schematicAvailable ? "仅导出草稿，原理图不可用，装配未核对 (" :
+            assemblyOk ? "制板与贴片包已导出 (" : "仅导出草稿，装配核对未通过 (") + slug + ")",
         "Gerber+Drill ZIP (" + std::to_string(gerberCount + drillCount) +
             " 文件): " + PathToUtf8(zipPath) +
             " | BOM (" + std::to_string(bomRows.size()) + " 组 / " +
@@ -698,8 +732,8 @@ bool LIXTEEN_WORKBENCH_HOST::ShowManufacturingExportModal(bool aAutoCancelForTes
 
     if (skuMismatchCount > 0)
     {
-        smtGuardSummary += "\nBOM 料号防错门禁：拦截并自动重匹配 " +
-                           std::to_string(skuMismatchCount) + " 项陈旧 LCSC 料号冲突";
+        smtGuardSummary += "\nBOM 料号防错门禁：检测到 " +
+                           std::to_string(skuMismatchCount) + " 项采购信息冲突";
         if (res.contains("sku_mismatch_warnings") && res["sku_mismatch_warnings"].is_array())
         {
             const auto& arr = res["sku_mismatch_warnings"];
@@ -722,9 +756,13 @@ bool LIXTEEN_WORKBENCH_HOST::ShowManufacturingExportModal(bool aAutoCancelForTes
         smtGuardSummary += "\nBOM 料号防错核查：0 项料号与数值/封装冲突";
     }
 
+    const bool assemblyOk = res.value("assembly_check_passed", false);
     const std::string msg =
-        "制造生产包导出成功！\n\n"
-        "规范：" + res.value("profile", prof) + "\n"
+        std::string(assemblyOk ? "已导出资料，仍需完成电气与工艺复核。\n"
+                               : "仅供草稿核对，请勿投产。请检查原理图、位号与采购信息。\n") +
+        "板上缺失：" + res.at("missing_refs").dump() +
+        "\n装配核对表：" + res.value("assembly_check_path", std::string()) +
+        "\n规范：" + res.value("profile", prof) + "\n"
         "Gerber/钻孔 ZIP：" + res.value("zip_path", std::string()) + "\n"
         "BOM 清单：" + res.value("bom_csv_path", std::string()) +
         " (" + std::to_string(res.value("bom_group_count", 0)) + " 组 / " +
@@ -736,7 +774,7 @@ bool LIXTEEN_WORKBENCH_HOST::ShowManufacturingExportModal(bool aAutoCancelForTes
         m_managerFrame,
         "一键制板包导出完成",
         msg,
-        skuMismatchCount > 0 ? lixteen::wb::SequoiaDialogIcon::Warning
+        !assemblyOk ? lixteen::wb::SequoiaDialogIcon::Warning
                              : lixteen::wb::SequoiaDialogIcon::Info);
     return true;
 }
@@ -1043,30 +1081,15 @@ bool LIXTEEN_WORKBENCH_HOST::ExportStandaloneBomCsv(const std::filesystem::path&
     }
 
     nlohmann::json schArr;
+    std::vector<lixteen::fab::FabComponentInput> expected;
+    const bool fromBoard = !comps.empty();
     if (ListActiveSchematicComponentsJson(schArr))
     {
-        if (comps.empty())
-        {
-            for (const auto& s : schArr)
-            {
-                if (!s.is_object()) continue;
-                lixteen::fab::FabComponentInput item;
-                item.ref              = s.value("ref", std::string());
-                item.value            = s.value("value", std::string());
-                item.footprint        = s.value("footprint", std::string());
-                item.lcsc_part        = s.value("lcsc_part", std::string());
-                item.mpn              = s.value("mpn", std::string());
-                item.manufacturer     = s.value("manufacturer", std::string());
-                item.specs            = s.value("specs", std::string());
-                item.dnp              = s.value("dnp", false);
-                item.exclude_from_bom = s.value("exclude_from_bom", false);
-                comps.push_back(std::move(item));
-            }
-        }
-        else
-        {
+        AppendFabComponentsFromJsonArray(schArr, expected);
+        if (fromBoard)
             MergeSchematicBomAttrsIntoFabComponents(schArr, comps);
-        }
+        else
+            comps = expected;
     }
 
     if (comps.empty())
@@ -1075,14 +1098,43 @@ bool LIXTEEN_WORKBENCH_HOST::ExportStandaloneBomCsv(const std::filesystem::path&
         return false;
     }
 
-    (void)lixteen::fab::EnrichBomInputsFromDatabase(comps, GetPartsDatabase(), false);
+    lixteen::fab::FabBomEnrichReport report;
+    (void)lixteen::fab::EnrichBomInputsFromDatabase(comps, GetPartsDatabase(), false, &report);
+    if (!report.sku_mismatch_warnings.empty())
+    {
+        aOutError = "采购信息冲突，已停止导出。请核对：" + report.sku_mismatch_warnings.front().message;
+        return false;
+    }
     const auto        profile = lixteen::fab::ParseVendorProfile(aProfile);
     const auto        bomRows = lixteen::fab::BuildNormalizedBomRows(comps, profile, true);
-    const std::string csv     = lixteen::fab::FormatBomCsvUtf8Bom(bomRows, profile);
-    std::error_code   ec;
-    if (aOutCsv.has_parent_path())
-        std::filesystem::create_directories(aOutCsv.parent_path(), ec);
-    WriteWholeTextFile(aOutCsv, csv);
+    if (fromBoard && !expected.empty())
+    {
+        const auto check = lixteen::fab::CheckAssembly(expected, comps, bomRows, false, true);
+        if (!check.verified)
+        {
+            aOutError = "原理图、板上位号与 BOM 不一致，已停止单独导出。请在制造包中查看装配核对表。";
+            return false;
+        }
+    }
+    const bool excel = wxString(aOutCsv.extension().wstring()).CmpNoCase(".xlsx") == 0;
+    if (excel)
+    {
+        if (!lixteen::fab::WriteBomXlsx(aOutCsv, bomRows, profile, &aOutError))
+            return false;
+    }
+    else
+    {
+        const std::string csv = lixteen::fab::FormatBomCsvUtf8Bom(bomRows, profile);
+        std::error_code ec;
+        if (aOutCsv.has_parent_path())
+            std::filesystem::create_directories(aOutCsv.parent_path(), ec);
+        WriteWholeTextFile(aOutCsv, csv);
+        if (ec || ReadWholeTextFile(aOutCsv) != csv)
+        {
+            aOutError = "BOM 文件写入或回读失败。";
+            return false;
+        }
+    }
 
     int totalParts = 0;
     for (const auto& r : bomRows) totalParts += r.quantity;
@@ -1093,7 +1145,7 @@ bool LIXTEEN_WORKBENCH_HOST::ExportStandaloneBomCsv(const std::filesystem::path&
     t.document = lixteen::workbench::DocumentKind::Schematic;
     AppendSystemConsoleMessage(
         lixteen::workbench::DiagnosticSeverity::Info,
-        "bom_csv_exported",
+        excel ? "bom_xlsx_exported" : "bom_csv_exported",
         "标准化 BOM 物料表已导出",
         PathToUtf8(aOutCsv) + "（" + std::to_string(bomRows.size()) + " 组 / " +
             std::to_string(totalParts) + " 颗器件）",
@@ -1131,21 +1183,33 @@ bool LIXTEEN_WORKBENCH_HOST::ExportStandaloneCplCsv(const std::filesystem::path&
 
     std::vector<lixteen::fab::FabComponentInput> comps;
     AppendFabComponentsFromJsonArray(reply["components"], comps);
-    if (LoadedPlayer(FRAME_SCH))
+    const auto profile = lixteen::fab::ParseVendorProfile(aProfile);
+    nlohmann::json schArr;
+    if (ListActiveSchematicComponentsJson(schArr) && !schArr.empty())
     {
-        nlohmann::json schArr;
-        if (ListActiveSchematicComponentsJson(schArr))
+        std::vector<lixteen::fab::FabComponentInput> expected;
+        AppendFabComponentsFromJsonArray(schArr, expected);
+        MergeSchematicBomAttrsIntoFabComponents(schArr, comps);
+        const auto bom = lixteen::fab::BuildNormalizedBomRows(comps, profile, true);
+        const auto check = lixteen::fab::CheckAssembly(expected, comps, bom, false, true);
+        if (!check.verified)
         {
-            MergeSchematicBomAttrsIntoFabComponents(schArr, comps);
+            aOutError = "原理图与 PCB 装配位号不一致，已停止单独导出 CPL。请在制造包中查看装配核对表。";
+            return false;
         }
     }
-
-    const auto        profile = lixteen::fab::ParseVendorProfile(aProfile);
-    const std::string cplCsv  = lixteen::fab::FormatCplCsvUtf8Bom(comps, profile, false, true);
+    const bool txt = wxString(aOutCsv.extension().wstring()).CmpNoCase(".txt") == 0;
+    const std::string cplCsv = txt ? lixteen::fab::FormatCplTxt(comps, profile)
+                                   : lixteen::fab::FormatCplCsvUtf8Bom(comps, profile, false, true);
     std::error_code   ec;
     if (aOutCsv.has_parent_path())
         std::filesystem::create_directories(aOutCsv.parent_path(), ec);
     WriteWholeTextFile(aOutCsv, cplCsv);
+    if (ec || ReadWholeTextFile(aOutCsv) != cplCsv)
+    {
+        aOutError = "CPL 文件写入或回读失败。";
+        return false;
+    }
 
     int rowCount = 0;
     for (char ch : cplCsv)
@@ -1159,7 +1223,7 @@ bool LIXTEEN_WORKBENCH_HOST::ExportStandaloneCplCsv(const std::filesystem::path&
     t.document = lixteen::workbench::DocumentKind::Pcb;
     AppendSystemConsoleMessage(
         lixteen::workbench::DiagnosticSeverity::Info,
-        "cpl_csv_exported",
+        txt ? "cpl_txt_exported" : "cpl_csv_exported",
         "SMT 贴片坐标表 (CPL) 已导出",
         PathToUtf8(aOutCsv) + "（" + std::to_string(rowCount) + " 颗器件）",
         t);
@@ -1641,15 +1705,17 @@ void LIXTEEN_WORKBENCH_HOST::PromptExportStandaloneBomCsv()
     std::string stem = SafeUtf8(m_managerFrame->Prj().GetProjectName());
     if (stem.empty()) stem = "project";
 
-    wxFileDialog dlg(m_managerFrame, wxString::FromUTF8("导出标准化物料清单 (BOM CSV)"),
-                     PathToWx(defDir), wxString::FromUTF8(stem + "_BOM.csv"),
-                     wxString::FromUTF8("嘉立创 SMT 格式 BOM (*.csv)|*.csv|通用 PCBA BOM (*.csv)|*.csv"),
+    wxFileDialog dlg(m_managerFrame, wxString::FromUTF8("导出 BOM 物料清单"),
+                     PathToWx(defDir), wxString::FromUTF8(stem + "_BOM"),
+                     wxString::FromUTF8("嘉立创 SMT BOM (*.csv)|*.csv|通用 BOM (*.csv)|*.csv|"
+                                        "嘉立创 SMT BOM Excel (*.xlsx)|*.xlsx|通用 BOM Excel (*.xlsx)|*.xlsx"),
                      wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
     if (dlg.ShowModal() != wxID_OK) return;
 
-    std::filesystem::path outPath(dlg.GetPath().wc_str());
-    if (!outPath.has_extension()) outPath += L".csv";
-    const std::string profile = (dlg.GetFilterIndex() == 1) ? "generic" : "jlcpcb";
+    const auto outPath = lixteen::wb::AssemblySavePath(m_managerFrame, dlg,
+                                                        dlg.GetFilterIndex() >= 2 ? L".xlsx" : L".csv");
+    if (outPath.empty()) return;
+    const std::string profile = (dlg.GetFilterIndex() % 2 == 1) ? "generic" : "jlcpcb";
 
     wxBusyCursor wait;
     std::string  err;
@@ -1681,15 +1747,17 @@ void LIXTEEN_WORKBENCH_HOST::PromptExportStandaloneCplCsv()
     std::string stem = SafeUtf8(m_managerFrame->Prj().GetProjectName());
     if (stem.empty()) stem = "project";
 
-    wxFileDialog dlg(m_managerFrame, wxString::FromUTF8("导出 SMT 贴片坐标表 (CPL CSV)"),
-                     PathToWx(defDir), wxString::FromUTF8(stem + "_CPL.csv"),
-                     wxString::FromUTF8("嘉立创 SMT 贴片坐标 (*.csv)|*.csv|通用 PCBA 贴片坐标 (*.csv)|*.csv"),
+    wxFileDialog dlg(m_managerFrame, wxString::FromUTF8("导出 SMT 贴片坐标表"),
+                     PathToWx(defDir), wxString::FromUTF8(stem + "_CPL"),
+                     wxString::FromUTF8("嘉立创 SMT 贴片坐标 (*.csv)|*.csv|通用 贴片坐标 (*.csv)|*.csv|"
+                                        "嘉立创 SMT 贴片坐标 TXT (*.txt)|*.txt|通用 贴片坐标 TXT (*.txt)|*.txt"),
                      wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
     if (dlg.ShowModal() != wxID_OK) return;
 
-    std::filesystem::path outPath(dlg.GetPath().wc_str());
-    if (!outPath.has_extension()) outPath += L".csv";
-    const std::string profile = (dlg.GetFilterIndex() == 1) ? "generic" : "jlcpcb";
+    const auto outPath = lixteen::wb::AssemblySavePath(m_managerFrame, dlg,
+                                                        dlg.GetFilterIndex() >= 2 ? L".txt" : L".csv");
+    if (outPath.empty()) return;
+    const std::string profile = (dlg.GetFilterIndex() % 2 == 1) ? "generic" : "jlcpcb";
 
     wxBusyCursor wait;
     std::string  err;

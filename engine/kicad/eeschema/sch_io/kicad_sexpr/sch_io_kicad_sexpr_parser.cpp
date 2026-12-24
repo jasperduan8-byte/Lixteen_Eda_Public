@@ -4664,6 +4664,7 @@ SCH_TEXT* SCH_IO_KICAD_SEXPR_PARSER::parseSchText()
 {
     T                         token;
     std::unique_ptr<SCH_TEXT> text;
+    SPIN_STYLE                globalSpin = SPIN_STYLE::RIGHT;
 
     switch( CurTok() )
     {
@@ -4699,12 +4700,16 @@ SCH_TEXT* SCH_IO_KICAD_SEXPR_PARSER::parseSchText()
             break;
 
         case T_at:
+        {
             text->SetPosition( parseXY() );
-            text->SetTextAngle( EDA_ANGLE( parseDouble( "text angle" ), DEGREES_T ).KeepUpright() );
+            EDA_ANGLE direction( parseDouble( "text angle" ), DEGREES_T );
+            direction.Normalize();
+            text->SetTextAngle( direction.KeepUpright() );
 
             if( SCH_LABEL_BASE* label = dynamic_cast<SCH_LABEL_BASE*>( text.get() ) )
             {
-                switch( static_cast<int>( label->GetTextAngle().AsDegrees() ) )
+                const EDA_ANGLE spin = text->Type() == SCH_GLOBAL_LABEL_T ? direction : label->GetTextAngle();
+                switch( static_cast<int>( spin.AsDegrees() ) )
                 {
                 case 0:   label->SetSpinStyle( SPIN_STYLE::RIGHT );         break;
                 case 90:  label->SetSpinStyle( SPIN_STYLE::UP );            break;
@@ -4712,10 +4717,12 @@ SCH_TEXT* SCH_IO_KICAD_SEXPR_PARSER::parseSchText()
                 case 270: label->SetSpinStyle( SPIN_STYLE::BOTTOM );        break;
                 default:  wxFAIL; label->SetSpinStyle( SPIN_STYLE::RIGHT ); break;
                 }
+                globalSpin = label->GetSpinStyle();
             }
 
             NeedRIGHT();
             break;
+        }
 
         case T_shape:
         {
@@ -4821,6 +4828,12 @@ SCH_TEXT* SCH_IO_KICAD_SEXPR_PARSER::parseSchText()
 
     if( label )
     {
+        // A generic effects block defaults to centred text. A global label
+        // starts at its arrow, so recover the direction when justification is
+        // omitted. Preserve explicit left/right justification in legacy files.
+        if( label->Type() == SCH_GLOBAL_LABEL_T && label->GetHorizJustify() == GR_TEXT_H_ALIGN_CENTER )
+            label->SetSpinStyle( globalSpin );
+
         HealSchematicTextSizeInMemory( static_cast<EDA_TEXT*>( label ) );
 
         if( label->GetFields().empty() )

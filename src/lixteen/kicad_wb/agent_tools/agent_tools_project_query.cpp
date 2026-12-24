@@ -236,6 +236,14 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleProjectCreateOrO
         }
     }
 
+    if (action == "open" && self.m_managerFrame->IsProjectActive())
+    {
+        const std::filesystem::path active(self.m_managerFrame->GetProjectFileName().wc_str());
+        std::error_code ec;
+        if (std::filesystem::equivalent(projPath, active, ec) && !ec)
+            return {true, nlohmann::json({{"ok", true}, {"project_path", pathU8},
+                                          {"already_active", true}}).dump(), "工程已打开，保留当前批次"};
+    }
     const bool isAutoTestActive = self.isAutoTestModeActive();
     const bool keepWorkspace = argsObj.value("keep_workspace", !isAutoTestActive);
 

@@ -1,4 +1,5 @@
 #include "lixteen/library/ipc7351_wizard.h"
+#include "lixteen/library/stock_envelopes.h"
 #include <lixteen/contracts/library_contract.h>
 #include "lixteen/util/fs.h"
 #include "lixteen/util/sexpr.h"
@@ -1823,6 +1824,32 @@ std::string FormatIpc7351KiCadMod(const IpcFootprintParams& params,
     }
     ss << "\t(embedded_fonts no)\n)\n";
     return ss.str();
+}
+
+// Keep catalog-specific geometry out of the user-configurable IPC wizard.
+std::string stock::ConnectorStep(std::string_view stem, bool usb, int pins, double pitch)
+{
+    StepAp214Builder b(stem);
+    if (usb)
+    {
+        b.AddBox(-4.47, -3.65, 0, 4.47, 3.65, usbShell, 0.78, 0.80, 0.84, "SHELL");
+        for (double x : {-4.32, 4.32})
+            for (double y : {2.05, -1.65})
+                b.AddBox(x - 0.25, y - 0.50, -1.60, x + 0.25, y + 0.50, 0,
+                         0.78, 0.80, 0.84, "SHIELD_TAB");
+    }
+    else
+    {
+        const double half = 0.5 * std::max(2, pins) * pitch;
+        const double r = postWidth / 2;
+        b.AddBox(-1.27, -half, 0, 1.27, half, headerBase, 0.13, 0.14, 0.16, "HOUSING");
+        for (int pin = 0; pin < pins; ++pin)
+        {
+            const double y = (pins * 0.5 - 0.5 - pin) * pitch;
+            b.AddBox(-r, y - r, postBottom, r, y + r, postTop, 0.88, 0.71, 0.24, "PIN_POST");
+        }
+    }
+    return b.Finish();
 }
 
 std::string SynthesizeIpc7351StepAp214(const IpcFootprintParams& params,

@@ -99,6 +99,7 @@
 #include <settings/settings_manager.h>
 
 #include <json_common.h>
+#include <lixteen_load_status_bridge.h>
 #include <cstdio>
 #include <ctime>
 #include <wx/app.h>
@@ -183,6 +184,24 @@ using lixteen::util::PathFromUtf8;
 using lixteen::util::PathToUtf8;
 using lixteen::wb::PathToWx;
 using lixteen::wb::SafeUtf8;
+
+// The native reporter starts only after the editor DLL and canvas are ready.
+// Never clear a newer reporter's status when this early phase leaves scope.
+struct PcbStartupStatus
+{
+    explicit PcbStartupStatus(const wxString& file)
+    {
+        LixteenPublishBottomLoadStatus(LIXTEEN_BOTTOM_LOAD_PHASE::Loading, file,
+                                        wxString::FromUTF8("正在打开 PCB 编辑器"));
+        seq = LixteenGetBottomLoadStatusSnapshot().seq;
+    }
+    ~PcbStartupStatus()
+    {
+        if (LixteenGetBottomLoadStatusSnapshot().seq == seq)
+            LixteenClearBottomLoadStatus();
+    }
+    std::uint64_t seq;
+};
 
 struct FileDigest
 {

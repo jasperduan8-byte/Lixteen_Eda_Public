@@ -1140,7 +1140,8 @@ void LIXTEEN_CONTEXT_TOOLBAR::updateResponsiveCompactMode(int aAvailWidthPx, boo
         if (m_viewSegmented)
         {
             const int prevSel = m_viewSegmented->GetSelectedIndex();
-            const bool iconOnlySeg = (aTier >= 3);
+            // Keep the primary destinations at fixed positions across editor scopes.
+            const bool iconOnlySeg = GetClientSize().x < FromDIP(LixteenScaleUiDip(1120));
             std::vector<MacSegmentedControl::SegmentItem> segs = {
                 {MacIconId::HomeWelcome, iconOnlySeg ? wxString() : wxString::FromUTF8("欢迎"),
                  wxString::FromUTF8("切换到工程欢迎主页")},
@@ -1151,7 +1152,7 @@ void LIXTEEN_CONTEXT_TOOLBAR::updateResponsiveCompactMode(int aAvailWidthPx, boo
             };
             m_viewSegmented->SetSegments(std::move(segs), prevSel);
             m_viewSegmented->SetSegmentMetricsDip(
-                aTier >= 3 ? 28 : (aTier >= 2 ? 32 : (aTier == 1 ? 36 : 40)), 28);
+                iconOnlySeg ? 32 : 40, 28);
         }
 
         setBtnLbl(m_syncEcoBtn, aTier >= 1 ? "" : "同步");
@@ -2212,8 +2213,8 @@ void LIXTEEN_CONTEXT_TOOLBAR::showQuickCategoryMenu(MacToolbarButton* aAnchor,
                                    [host = m_host]() { host->OpenPartsDatabaseDialog("parts"); },
                                    MacIconId::PartsDb, MacSemanticTint::Violet));
     }
-    items.push_back(MakeAction("从完整符号库检索更多器件 (A)...",
-                               [host = m_host]() { host->RunEditorAction(FRAME_SCH, "eeschema.InteractiveDrawing.placeSymbol", true); },
+    items.push_back(MakeAction("从原生符号库检索更多器件...",
+                               [host = m_host]() { host->RunEditorAction(FRAME_SCH, "eeschema.InteractiveDrawing.placeNativeSymbol", true); },
                                MacIconId::PlaceComponent, MacSemanticTint::Blue));
     ShowLixteenPopupMenu(aAnchor, items);
 }
@@ -2468,15 +2469,24 @@ void LIXTEEN_CONTEXT_TOOLBAR::showFabExportMenu(MacToolbarButton* aAnchor)
     const bool isPcb = (m_currentKind == lixteen::workbench::DocumentKind::Pcb);
 
     std::vector<LixteenMenuEntry> items;
+    auto appendBoardExports = [&]() {
+        items.push_back(MakeAction("导出 BOM 物料清单 (Excel / CSV)...", [h = m_host]() { h->PromptExportStandaloneBomCsv(); },
+                                   MacIconId::PartsDb, MacSemanticTint::Teal));
+        items.push_back(MakeAction("导出贴片坐标 (TXT / CSV)...", [h = m_host]() { h->PromptExportStandaloneCplCsv(); },
+                                   MacIconId::PlaceComponent, MacSemanticTint::Blue));
+        items.push_back(MakeAction("导出 Gerber 光绘文件...", [h = m_host]() { h->RunEditorAction(FRAME_PCB_EDITOR, "common.Control.plot", true); },
+                                   MacIconId::LayersStack, MacSemanticTint::Copper));
+        items.push_back(MakeAction("导出钻孔文件 (Excellon / Gerber)...", [h = m_host]() { h->RunEditorAction(FRAME_PCB_EDITOR, "pcbnew.EditorControl.generateDrillFiles", true); },
+                                   MacIconId::PlaceVia, MacSemanticTint::None));
+    };
     if (isSch)
     {
-        items.push_back(MakeHeader("原理图文档与 BOM 导出", MacSemanticTint::Teal));
+        items.push_back(MakeHeader("原理图文档与制板导出", MacSemanticTint::Teal));
         items.push_back(MakeAction("导出原理图 / 工程 PDF...", [h = m_host]() { h->OpenProjectPdfExportDialog(true, false, 0); },
                                    MacIconId::DocumentSheet, MacSemanticTint::Blue));
         items.push_back(MakeAction("全套原理图 PDF (快捷全页导出)...", [h = m_host]() { h->PromptQuickExportAllSchematicPdf(); },
                                    MacIconId::DocumentSheet, MacSemanticTint::Teal));
-        items.push_back(MakeAction("导出标准化 BOM 物料清单 (.csv)...", [h = m_host]() { h->PromptExportStandaloneBomCsv(); },
-                                   MacIconId::FabPackage, MacSemanticTint::Teal));
+        appendBoardExports();
         items.push_back(MakeAction("一键导出 Altium Designer 工程 (.PrjPcb / .SchDoc / .PcbDoc)...",
                                    [h = m_host]() { h->PromptExportAltiumProject(); },
                                    MacIconId::SmartImport, MacSemanticTint::Amber));
@@ -2528,18 +2538,7 @@ void LIXTEEN_CONTEXT_TOOLBAR::showFabExportMenu(MacToolbarButton* aAnchor)
                                              MacIconId::LayersStack, MacSemanticTint::None));
         items.push_back(std::move(pdfSub));
 
-        LixteenMenuEntry bomSub;
-        bomSub.kind     = LixteenMenuEntry::Kind::Submenu;
-        bomSub.label    = wxString::FromUTF8("BOM 与贴片坐标 (.csv)");
-        bomSub.icon     = MacIconId::PartsDb;
-        bomSub.tint     = MacSemanticTint::Teal;
-        bomSub.children = {
-            MakeAction("标准化 BOM 物料清单 (.csv)...", [h = m_host]() { h->PromptExportStandaloneBomCsv(); },
-                       MacIconId::PartsDb, MacSemanticTint::Teal),
-            MakeAction("SMT 贴片坐标清单 (.csv)...", [h = m_host]() { h->PromptExportStandaloneCplCsv(); },
-                       MacIconId::PlaceComponent, MacSemanticTint::None),
-        };
-        items.push_back(std::move(bomSub));
+        appendBoardExports();
 
         LixteenMenuEntry mechSub;
         mechSub.kind     = LixteenMenuEntry::Kind::Submenu;
@@ -2556,14 +2555,10 @@ void LIXTEEN_CONTEXT_TOOLBAR::showFabExportMenu(MacToolbarButton* aAnchor)
 
         LixteenMenuEntry advSub;
         advSub.kind     = LixteenMenuEntry::Kind::Submenu;
-        advSub.label    = wxString::FromUTF8("高级光绘 / 钻孔 / 原生设置");
+        advSub.label    = wxString::FromUTF8("高级导出设置");
         advSub.icon     = MacIconId::LayersStack;
         advSub.tint     = MacSemanticTint::Copper;
         advSub.children = {
-            MakeAction("PCB 光绘 / Gerber 自定义设置...", [h = m_host]() { h->RunEditorAction(FRAME_PCB_EDITOR, "common.Control.plot", true); },
-                       MacIconId::LayersStack, MacSemanticTint::Copper),
-            MakeAction("单独导出钻孔文件...", [h = m_host]() { h->RunEditorAction(FRAME_PCB_EDITOR, "pcbnew.EditorControl.generateDrillFiles", true); },
-                       MacIconId::PlaceVia, MacSemanticTint::None),
             MakeAction("PCB 贴片坐标自定义设置...", [h = m_host]() { h->RunEditorAction(FRAME_PCB_EDITOR, "pcbnew.EditorControl.generatePosFile", true); },
                        MacIconId::PlaceComponent, MacSemanticTint::None),
             MakeAction("PCB 3D 导出高级设置 (STEP / VRML)...", [h = m_host]() { h->RunEditorAction(FRAME_PCB_EDITOR, "pcbnew.EditorControl.exportSTEP", true); },

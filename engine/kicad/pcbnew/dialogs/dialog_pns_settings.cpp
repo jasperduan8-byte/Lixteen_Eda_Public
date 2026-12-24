@@ -30,7 +30,7 @@ DIALOG_PNS_SETTINGS::DIALOG_PNS_SETTINGS( wxWindow* aParent, PNS::ROUTING_SETTIN
         DIALOG_PNS_SETTINGS_BASE( aParent ),
         m_settings( aSettings )
 {
-    // Load widgets' values from settings
+    SetGeometryOnlyPersistence( true );
     switch( m_settings.Mode() )
     {
     case PNS::RM_MarkObstacles: m_rbMarkObstacles->SetValue( true ); break;

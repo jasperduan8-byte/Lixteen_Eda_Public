@@ -1,3 +1,4 @@
+#include <lixteen_perf_scope.h>
 #include "kicad_wb/lixteen_workbench_host_internal.h"
 #include "kicad_wb/lixteen_editor_bottom_strip.h"
 #include "kicad_wb/lixteen_sequoia_confirm.h"
@@ -1148,90 +1149,22 @@ void LIXTEEN_WORKBENCH_HOST::OnActiveProjectClosed(const std::filesystem::path& 
     RefreshWelcomePanel();
 }
 
-bool LIXTEEN_WORKBENCH_HOST::hasFreshHotCachedDocForSwitch(
-    const std::filesystem::path& aProjectFile,
-    std::optional<FRAME_T>       aFrameHint) const
+// A visual hint only. Never authorize a restore from this predicate. The actual
+// restore checks target identity, all external locks and the full content hashes.
+// Reading every sheet here would block the first paint and repeat those checks.
+bool LIXTEEN_WORKBENCH_HOST::hasParkedDocForCurtain(
+    const std::filesystem::path& aProjectFile, std::optional<FRAME_T> aFrameHint) const
 {
-    if (aProjectFile.empty())
-    {
+    if (m_seamlessCurtainDepth != 0 || m_parkedHotDocs.empty() || aProjectFile.empty())
         return false;
-    }
-    const std::string projKey = NormalizeWorkspacePathKey(aProjectFile);
-    if (projKey.empty())
-    {
-        return false;
-    }
 
-    auto resolveExpectedDefaultDoc = [&](FRAME_T aFt) -> std::filesystem::path
+    const std::string key = NormalizeWorkspacePathKey(aProjectFile);
+    const auto present = [&](FRAME_T ft)
     {
-        const int wsIdx = findWorkspaceProjectIndex(aProjectFile);
-        if (wsIdx >= 0 && wsIdx < static_cast<int>(m_workspaceProjects.size()))
-        {
-            const auto& wsEntry = m_workspaceProjects[static_cast<std::size_t>(wsIdx)];
-            if (aFt == FRAME_SCH && !wsEntry.last_active_sch_file.empty())
-            {
-                return wsEntry.last_active_sch_file;
-            }
-            if (aFt == FRAME_PCB_EDITOR && !wsEntry.pcb_files.empty())
-            {
-                return wsEntry.pcb_files.front();
-            }
-        }
-        std::filesystem::path fallback = aProjectFile;
-        fallback.replace_extension(aFt == FRAME_PCB_EDITOR ? ".kicad_pcb" : ".kicad_sch");
-        return fallback;
+        const auto it = m_parkedHotDocs.find(key + (ft == FRAME_PCB_EDITOR ? "|pcb" : "|sch"));
+        return it != m_parkedHotDocs.end() && it->second.bundle != nullptr;
     };
-
-    auto checkSlot = [&](FRAME_T aFt) -> bool
-    {
-        const std::string key = projKey + (aFt == FRAME_PCB_EDITOR ? "|pcb" : "|sch");
-        const auto        it  = m_parkedHotDocs.find(key);
-        if (it == m_parkedHotDocs.end() || it->second.bundle == nullptr)
-        {
-            return false;
-        }
-
-        const wxString                     primaryWx = it->second.bundle->GetPrimaryFilePath();
-        const std::filesystem::path        primaryPath =
-            primaryWx.IsEmpty() ? std::filesystem::path() : std::filesystem::path(primaryWx.wc_str());
-        std::vector<std::filesystem::path> trackedPaths;
-        for (const wxString& wfp : it->second.bundle->GetTrackedFilePaths())
-        {
-            if (!wfp.IsEmpty())
-            {
-                trackedPaths.emplace_back(wfp.wc_str());
-            }
-        }
-
-        const std::filesystem::path targetDoc = resolveExpectedDefaultDoc(aFt);
-        const std::filesystem::path expectedRoot =
-            (aFt == FRAME_PCB_EDITOR) ? targetDoc : std::filesystem::path();
-        if (!lixteen::workbench::DoesHotDocBundleMatchTargetPath(
-                primaryPath, trackedPaths, expectedRoot, targetDoc))
-        {
-            return false;
-        }
-
-        if (!primaryPath.empty() && lixteen::workbench::HasForeignLockFile(primaryPath))
-        {
-            return false;
-        }
-        for (const auto& tp : trackedPaths)
-        {
-            if (lixteen::workbench::HasForeignLockFile(tp))
-            {
-                return false;
-            }
-        }
-
-        return lixteen::workbench::AreHotDocFileStampsFresh(it->second.file_stamps);
-    };
-
-    if (aFrameHint.has_value())
-    {
-        return checkSlot(*aFrameHint);
-    }
-    return checkSlot(FRAME_SCH) || checkSlot(FRAME_PCB_EDITOR);
+    return aFrameHint ? present(*aFrameHint) : present(FRAME_SCH) || present(FRAME_PCB_EDITOR);
 }
 
 void LIXTEEN_WORKBENCH_HOST::beginSeamlessSwitchCurtain(const std::string& aTargetLabelUtf8)
@@ -1733,6 +1666,7 @@ void LIXTEEN_WORKBENCH_HOST::syncSplitCounterpartAfterProjectSwitch()
 bool LIXTEEN_WORKBENCH_HOST::SwitchToWorkspaceProject(const std::filesystem::path& aProjectFile,
                                                       bool aRestoreLastDoc)
 {
+    LIXTEEN_PERF_SCOPE perf( "workspace.switch" );
     if (!m_managerFrame || aProjectFile.empty())
     {
         return false;
@@ -1791,10 +1725,20 @@ bool LIXTEEN_WORKBENCH_HOST::SwitchToWorkspaceProject(const std::filesystem::pat
         return true;
     }
 
+    // LoadProject snapshots the outgoing workspace immediately before staging it.
     const auto prevDocKind = ActiveDocumentKind();
-    SnapshotActiveWorkspaceProject();
 
-    const bool hotFast = hasFreshHotCachedDocForSwitch(aProjectFile);
+    const bool hotFast = hasParkedDocForCurtain(aProjectFile);
+    std::optional<PcbStartupStatus> hotStatus;
+    if (hotFast && aRestoreLastDoc)
+    {
+        const int idx = findWorkspaceProjectIndex(aProjectFile);
+        if (idx >= 0 && m_workspaceProjects[idx].last_doc_kind == lixteen::workbench::DocumentKind::Pcb)
+        {
+            hotStatus.emplace(PathToWx(aProjectFile.stem()));
+            perf.Mark("feedback");
+        }
+    }
     struct ScopedSeamlessGuard
     {
         LIXTEEN_WORKBENCH_HOST* host = nullptr;
@@ -1814,6 +1758,7 @@ bool LIXTEEN_WORKBENCH_HOST::SwitchToWorkspaceProject(const std::filesystem::pat
         return false;
     }
     m_managerFrame->SuppressOpenSavedWindows();
+    perf.Mark( "project" );
 
     const int newIdx = findWorkspaceProjectIndex(aProjectFile);
     if (aRestoreLastDoc && newIdx >= 0)
@@ -1878,8 +1823,8 @@ bool LIXTEEN_WORKBENCH_HOST::SwitchToWorkspaceProject(const std::filesystem::pat
     if (aRestoreLastDoc)
     {
         syncSplitCounterpartAfterProjectSwitch();
+        perf.Mark( "restored" );
         SyncWorkbenchTitle();
-        SyncToolbarChromeState();
         refreshLinkBarChrome();
         RefreshWelcomePanel();
     }
@@ -1911,7 +1856,7 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspaceSchematicSheet(const std::filesystem::
     const bool        crossProj = !curActive || !m_managerFrame->IsProjectActive() ||
                                   NormalizeWorkspacePathKey(curActive->project_file) != targetKey;
 
-    const bool hotSchFast = hasFreshHotCachedDocForSwitch(aProjectFile, FRAME_SCH);
+    const bool hotSchFast = crossProj && hasParkedDocForCurtain(aProjectFile, FRAME_SCH);
     struct ScopedSeamlessGuard
     {
         LIXTEEN_WORKBENCH_HOST* host = nullptr;
@@ -1980,7 +1925,6 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspaceSchematicSheet(const std::filesystem::
     {
         syncSplitCounterpartAfterProjectSwitch();
         SyncWorkbenchTitle();
-        SyncToolbarChromeState();
         refreshLinkBarChrome();
     }
     return ok;
@@ -1989,11 +1933,20 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspaceSchematicSheet(const std::filesystem::
 bool LIXTEEN_WORKBENCH_HOST::OpenWorkspacePcb(const std::filesystem::path& aProjectFile,
                                               const std::filesystem::path& aPcbPath)
 {
-    if (!m_managerFrame || aProjectFile.empty())
+    LIXTEEN_PERF_SCOPE perf( "workspace.pcb" );
+    if (!m_managerFrame || aProjectFile.empty() || m_appClosing || m_openingWorkspacePcb)
     {
         return false;
     }
 
+    // Progress updates can pump a nested UI event. Never create a second
+    // player or open another file on the same frame while loading.
+    struct OpenGuard
+    {
+        bool& active;
+        explicit OpenGuard(bool& value) : active(value) { active = true; }
+        ~OpenGuard() { active = false; }
+    } openGuard(m_openingWorkspacePcb);
     const std::string targetKey = NormalizeWorkspacePathKey(aProjectFile);
     const auto*       curActive = ActiveWorkspaceProject();
     const bool        crossProj = !curActive || !m_managerFrame->IsProjectActive() ||
@@ -2001,7 +1954,7 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspacePcb(const std::filesystem::path& aProj
     const std::string targetLbl =
         PathToUtf8((aPcbPath.empty() ? aProjectFile : aPcbPath).filename());
 
-    const bool hotPcbFast = hasFreshHotCachedDocForSwitch(aProjectFile, FRAME_PCB_EDITOR);
+    const bool hotPcbFast = crossProj && hasParkedDocForCurtain(aProjectFile, FRAME_PCB_EDITOR);
     struct ScopedSeamlessGuard
     {
         LIXTEEN_WORKBENCH_HOST* host = nullptr;
@@ -2068,12 +2021,19 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspacePcb(const std::filesystem::path& aProj
 
     if (!ok && !effectivePcb.empty() && std::filesystem::exists(effectivePcb, ec))
     {
-        FlushUiBeforeBlockingLoad();
+        PcbStartupStatus startupStatus(PathToWx(effectivePcb.filename()));
+        // The load-status sink updates the visible strip or floating pill
+        // synchronously. Only the separate switch curtain needs a flush.
+        if (IsProjectSwitchInProgress())
+            FlushUiBeforeBlockingLoad();
+        perf.Mark("feedback");
         if (KIWAY_PLAYER* pcbPl = m_managerFrame->Kiway().Player(FRAME_PCB_EDITOR, true))
         {
+            perf.Mark("player");
             std::vector<wxString> files{PathToWx(effectivePcb)};
             if (pcbPl->OpenProjectFiles(files))
             {
+                perf.Mark("document");
                 EnforceHotDocMemoryPolicy();
                 ActivatePlayer(pcbPl, FRAME_PCB_EDITOR);
                 pcbPl->Raise();
@@ -2083,23 +2043,16 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspacePcb(const std::filesystem::path& aProj
     }
     else if (!ok)
     {
-        ok = SwitchToOrOpenPlayer(FRAME_PCB_EDITOR);
+        ok = openOrEnsurePlayer(FRAME_PCB_EDITOR, true);
     }
 
     if (ok)
     {
-        RecordOpenPcb();
-        if (KIWAY_PLAYER* pcbPl = LoadedPlayer(FRAME_PCB_EDITOR))
-        {
-            if (PROJECT_TREE_PANE* treePane = m_managerFrame->GetProjectTreePane())
-            {
-                treePane->HighlightActiveFile(pcbPl->GetActiveViewFileName());
-            }
-        }
-        SyncWorkbenchTitle();
+        // UpdatePlayerTitle records the open board, highlights the active file,
+        // and synchronizes the workbench after the two labels are ready.
+        perf.Mark("activate");
         SyncAllPlayerTitles();
-        SyncToolbarChromeState();
-        refreshLinkBarChrome();
+        perf.Mark("titles");
     }
     return ok;
 }

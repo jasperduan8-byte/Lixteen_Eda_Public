@@ -62,6 +62,8 @@ public:
     void RestoreClearedSnapshot();
 
 private:
+    void ensureControls();
+    void applyEditorContext(EditorCheckContext aContext);
     struct VisibleRow
     {
         bool   is_group  = false;

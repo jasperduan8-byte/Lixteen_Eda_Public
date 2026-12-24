@@ -116,6 +116,7 @@ private:
     library::FootprintPreviewGeometry m_geom;
     std::string                       m_partCategory;
     std::string                       m_partValue;
+    double                            m_partHeightMm = 0.0;
     std::string                       m_highlightPadNum;
 
     // 2D interactive zoom & pan state

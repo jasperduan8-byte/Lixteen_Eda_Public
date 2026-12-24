@@ -1105,18 +1105,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int nShowCmd)
     int     argc = 0;
     LPWSTR* argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
 
-    bool waitForChild =
-        HasNonEmptyEnvVar(L"LIXTEEN_AUTOTEST_M1_REPORT") ||
-        HasNonEmptyEnvVar(L"LIXTEEN_AUTOTEST_M2_REPORT") ||
-        HasNonEmptyEnvVar(L"LIXTEEN_AUTOTEST_M3_REPORT") ||
-        HasNonEmptyEnvVar(L"LIXTEEN_AUTOTEST_M4_REPORT") ||
-        HasNonEmptyEnvVar(L"LIXTEEN_AUTOTEST_M5_1_REPORT") ||
-        HasNonEmptyEnvVar(L"LIXTEEN_AUTOTEST_M5_2_REPORT") ||
-        HasNonEmptyEnvVar(L"LIXTEEN_AUTOTEST_M5_3_REPORT") ||
-        HasNonEmptyEnvVar(L"LIXTEEN_AUTOTEST_M6_1_REPORT") ||
-        HasNonEmptyEnvVar(L"LIXTEEN_AUTOTEST_M6_2_REPORT") ||
-        HasNonEmptyEnvVar(L"LIXTEEN_AUTOTEST_M6_3_REPORT") ||
-        HasNonEmptyEnvVar(L"LIXTEEN_AUTOTEST_CLEAN_PC_REPORT");
+    bool waitForChild = false;
 
     std::vector<std::wstring> forwardedArgs;
     if (argv)
@@ -1139,10 +1128,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int nShowCmd)
             {
                 waitForChild = true;
                 continue;
-            }
-            if (arg == L"--autotest-clean-pc" || arg == L"--autotest-m6-3")
-            {
-                waitForChild = true;
             }
             forwardedArgs.push_back(arg);
         }

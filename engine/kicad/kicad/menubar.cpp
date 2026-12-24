@@ -250,18 +250,18 @@ void populateMenuBarColumns( const std::function<void( ACTION_MENU* )>& aAddLang
     }
     exportMenu->Add( pdfOutMenu );
 
-    ACTION_MENU* bomMenu = new ACTION_MENU( false, aControlTool );
-    bomMenu->SetTitle( wxString::FromUTF8( "装配清单 (BOM / 坐标)" ) );
-    bomMenu->SetIcon( BITMAPS::file_bom );
-    bomMenu->Add( wxString::FromUTF8( "导出标准 BOM 清单 (.csv)..." ),
-                  wxString::FromUTF8( "导出标准化物料清单 BOM" ),
-                  ID_LIXTEEN_EXPORT_BOM_CSV,
-                  BITMAPS::file_bom );
-    bomMenu->Add( wxString::FromUTF8( "导出 SMT 贴片坐标 (.csv)..." ),
-                  wxString::FromUTF8( "导出标准 XY 贴片坐标 (CPL)" ),
-                  ID_LIXTEEN_EXPORT_CPL_CSV,
-                  BITMAPS::export_file );
-    exportMenu->Add( bomMenu );
+    exportMenu->Add( wxString::FromUTF8( "导出 BOM 物料清单 (Excel / CSV)..." ),
+                     wxString::FromUTF8( "导出嘉立创或通用物料清单" ),
+                     ID_LIXTEEN_EXPORT_BOM_CSV, BITMAPS::file_bom );
+    exportMenu->Add( wxString::FromUTF8( "导出贴片坐标 (TXT / CSV)..." ),
+                     wxString::FromUTF8( "导出 SMT 贴片坐标表" ),
+                     ID_LIXTEEN_EXPORT_CPL_CSV, BITMAPS::export_file );
+    exportMenu->Add( wxString::FromUTF8( "导出 Gerber 光绘文件..." ),
+                     wxString::FromUTF8( "打开 PCB 光绘设置，选择输出层和目录" ),
+                     ID_LIXTEEN_PCB_PLOT, BITMAPS::plot );
+    exportMenu->Add( wxString::FromUTF8( "导出钻孔文件 (Excellon / Gerber)..." ),
+                     wxString::FromUTF8( "生成钻孔文件与钻孔表" ),
+                     ID_LIXTEEN_PCB_DRILL, BITMAPS::gerber_file );
 
     if( isPcb || isWelcome )
     {
@@ -307,14 +307,6 @@ void populateMenuBarColumns( const std::function<void( ACTION_MENU* )>& aAddLang
         subExportMenu->AppendSeparator();
     if( isPcb || isWelcome )
     {
-        subExportMenu->Add( wxString::FromUTF8( "PCB 光绘 / Gerber 设置..." ),
-                            wxString::FromUTF8( "自定义各层 Gerber / PDF / DXF 光绘" ),
-                            ID_LIXTEEN_PCB_PLOT,
-                            BITMAPS::plot );
-        subExportMenu->Add( wxString::FromUTF8( "钻孔文件与钻孔表..." ),
-                            wxString::FromUTF8( "导出通孔/盲埋孔钻孔文件" ),
-                            ID_LIXTEEN_PCB_DRILL,
-                            BITMAPS::gerber_file );
         subExportMenu->Add( wxString::FromUTF8( "贴片坐标高级设置..." ),
                             wxString::FromUTF8( "自定义 POS 坐标格式" ),
                             ID_LIXTEEN_PCB_POS,
@@ -985,8 +977,6 @@ void populateMenuBarColumns( const std::function<void( ACTION_MENU* )>& aAddLang
         settingsMenu->AppendSeparator();
         settingsMenu->AppendCheckItem( ID_LIXTEEN_TOGGLE_FP_BADGE,
                                        wxString::FromUTF8( "显示器件封装角标" ) );
-        settingsMenu->AppendCheckItem( ID_LIXTEEN_TOGGLE_QUICK_PARTS_BAR,
-                                       wxString::FromUTF8( "显示快捷器件条" ) );
     }
 
     settingsMenu->AppendSeparator();

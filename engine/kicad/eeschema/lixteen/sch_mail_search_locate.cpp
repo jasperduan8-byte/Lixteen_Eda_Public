@@ -1198,6 +1198,7 @@ void SCH_EDIT_FRAME::lixteenHandleSchSearchLocateMail( std::string& payload, boo
                             { "part_id", partIdStr },
                             { "dnp", sym->GetDNP( &sheetPath ) },
                             { "exclude_from_bom", sym->GetExcludedFromBOM( &sheetPath ) },
+                            { "exclude_from_board", sym->GetExcludedFromBoard( &sheetPath ) },
                         } );
                     }
                 }

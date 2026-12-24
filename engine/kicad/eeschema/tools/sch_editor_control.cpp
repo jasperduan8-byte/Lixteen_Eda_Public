@@ -2174,6 +2174,78 @@ int SCH_EDITOR_CONTROL::HighlightNetCursor( const TOOL_EVENT& aEvent )
 }
 
 
+bool SCH_EDITOR_CONTROL::snapshotSheets( SAVED_SHEETS& aSheets )
+{
+    try
+    {
+        SCHEMATIC& schematic = m_frame->Schematic();
+        SCH_IO_KICAD_SEXPR writer;
+        std::set<SCH_SCREEN*> seen;
+
+        for( const SCH_SHEET_PATH& path : schematic.Hierarchy() )
+        {
+            SCH_SCREEN* screen = path.LastScreen();
+            if( !screen || !path.Last() || screen->GetFileName().empty() )
+                return false;
+
+            if( !seen.insert( screen ).second )
+                continue; // Repeated sheet instance, same backing file.
+
+            STRING_FORMATTER text;
+            writer.FormatSchematicToFormatter( &text, path.Last(), &schematic, nullptr, false );
+            if( text.GetString().empty()
+                || !aSheets.emplace( screen->GetFileName(), std::move( text.MutableString() ) ).second )
+                return false;
+        }
+
+        return !aSheets.empty();
+    }
+    catch( const std::exception& )
+    {
+        // A failed comparison must never suppress the save prompt.
+        return false;
+    }
+}
+
+
+void SCH_EDITOR_CONTROL::ForgetUndoSavepoint()
+{
+    m_savedUndoDepth = -1;
+    m_savedSheets.clear();
+}
+
+
+void SCH_EDITOR_CONTROL::RecordUndoSavepoint()
+{
+    ForgetUndoSavepoint();
+    if( !m_frame || !m_frame->Kiway().GetEmbeddedHost() || m_frame->IsContentModified() )
+        return;
+
+    if( snapshotSheets( m_savedSheets ) )
+        m_savedUndoDepth = m_frame->GetUndoCommandCount();
+    else
+        ForgetUndoSavepoint();
+}
+
+
+void SCH_EDITOR_CONTROL::reconcileUndoSavepoint()
+{
+    // Depth is only a cheap filter. A different edit branch or an untracked
+    // edit can have exactly the same depth as the saved revision.
+    if( m_frame->GetUndoCommandCount() != m_savedUndoDepth )
+        return;
+
+    SAVED_SHEETS current;
+    if( !snapshotSheets( current ) || current != m_savedSheets )
+        return;
+
+    m_frame->Schematic().Hierarchy().ClearModifyStatus();
+    wxString title;
+    if( m_frame->GetTitle().StartsWith( wxS( "*" ), &title ) )
+        m_frame->SetTitle( title );
+}
+
+
 int SCH_EDITOR_CONTROL::Undo( const TOOL_EVENT& aEvent )
 {
     wxCHECK( m_frame, 0 );
@@ -2199,6 +2271,7 @@ int SCH_EDITOR_CONTROL::Undo( const TOOL_EVENT& aEvent )
 
     m_frame->GetCanvas()->Refresh();
     m_frame->OnModify();
+    reconcileUndoSavepoint();
 
     return 0;
 }
@@ -2230,6 +2303,7 @@ int SCH_EDITOR_CONTROL::Redo( const TOOL_EVENT& aEvent )
 
     m_frame->GetCanvas()->Refresh();
     m_frame->OnModify();
+    reconcileUndoSavepoint();
 
     return 0;
 }

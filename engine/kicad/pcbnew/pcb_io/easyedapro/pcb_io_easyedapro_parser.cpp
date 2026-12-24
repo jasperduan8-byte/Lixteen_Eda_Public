@@ -798,6 +798,10 @@ FOOTPRINT* PCB_IO_EASYEDAPRO_PARSER::ParseFootprint( const nlohmann::json&      
 
             if( type == wxS( "POLY" ) )
             {
+                // Layer 12 is Multi, not the board-outline layer (11).
+                // Do not turn component body graphics into milling paths.
+                if( layer == 12 )
+                    klayer = F_Fab;
                 double         thickness = ( line.at( 5 ) );
                 nlohmann::json polyData = line.at( 6 );
 
@@ -821,7 +825,7 @@ FOOTPRINT* PCB_IO_EASYEDAPRO_PARSER::ParseFootprint( const nlohmann::json&      
             else if( type == wxS( "FILL" ) )
             {
                 int          fillLayer = line.at( 4 ).get<int>();
-                PCB_LAYER_ID fillKlayer = LayerToKi( fillLayer );
+                PCB_LAYER_ID fillKlayer = fillLayer == 12 ? F_Fab : LayerToKi( fillLayer );
 
                 nlohmann::json polyDataList = line.at( 7 );
 

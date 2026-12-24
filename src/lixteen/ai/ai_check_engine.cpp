@@ -2716,6 +2716,12 @@ AiReviewSessionResult RunAiDesignReviewSession(
                                 ? RunCodexCliPrompt(cliReq, cancel_flag, streamHandler)
                                 : RunAntigravityCliPrompt(cliReq, cancel_flag, streamHandler);
         result.rounds_used = 1;
+        if (cancel_flag && cancel_flag->load())
+        {
+            result.cancelled = true;
+            result.error_message = "用户已取消本次 AI 审查。";
+            return result;
+        }
         if (!cliRes.ok)
         {
             result.error_message =
@@ -2870,7 +2876,7 @@ AiReviewSessionResult RunAiDesignReviewSession(
 
         const AiHttpResponse http_resp = active_transport(http_req, cancel_flag);
         result.http_status             = http_resp.status_code;
-        if (http_resp.cancelled)
+        if (http_resp.cancelled || (cancel_flag && cancel_flag->load()))
         {
             result.cancelled     = true;
             result.error_message = "用户已取消本次 AI 审查。";
@@ -3076,6 +3082,13 @@ AiReviewSessionResult RunAiDesignReviewSession(
     summary_entry.location = cfg.model;
     result.diagnostic_entries.push_back(std::move(summary_entry));
 
+    if (cancel_flag && cancel_flag->load())
+    {
+        result = {};
+        result.cancelled = true;
+        result.error_message = "用户已取消本次 AI 审查。";
+        return result;
+    }
     result.ok = true;
     return result;
 }

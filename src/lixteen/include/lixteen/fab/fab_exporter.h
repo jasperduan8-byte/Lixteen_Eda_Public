@@ -44,6 +44,7 @@ struct FabComponentInput
     int         lcsc_stock     = -1;   ///< <0 = unknown
     std::string datasheet_url;
     std::string purchase_url;
+    bool exclude_from_board = false;
 };
 
 struct FabBomGroupRow
@@ -90,6 +91,21 @@ struct FabBomEnrichReport
     int                                enriched_count = 0;
     std::vector<FabSkuMismatchWarning> sku_mismatch_warnings;
 };
+
+struct AssemblyCheck
+{
+    std::vector<std::string> missing_refs, extra_refs, duplicate_refs, missing_bom, missing_cpl;
+    std::vector<std::string> excluded_refs, manual_refs, review_refs;
+    bool verified = false;
+    std::vector<std::string> extra_bom;
+    std::vector<int> invalid_quantity_rows; // 1-based BOM groups, excluding the header
+};
+
+// The schematic list is de-duplicated per physical component by the editor.
+AssemblyCheck CheckAssembly(const std::vector<FabComponentInput>& schematic,
+                            const std::vector<FabComponentInput>& board,
+                            const std::vector<FabBomGroupRow>& bom,
+                            bool smdOnly, bool excludeDnp);
 
 /// Enriches missing LCSC/MPN/Manufacturer/Specs and canonical footprint from unified PartsDatabase.
 /// Also enforces a BOM mismatch gate: if `c.lcsc_part` conflicts with `c.value` or `c.footprint`,

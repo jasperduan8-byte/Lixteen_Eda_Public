@@ -78,6 +78,7 @@ add_library(lixteen_core STATIC
     ai/prompt_merge.cpp
     ai/review_prompt_catalog.cpp
     agent/agent_core.cpp
+    agent/pcb_sync_journal.cpp
     agent/agent_mutation_codec.cpp
     agent/agent_mcp_ipc.cpp
     agent/agent_chat_stream.cpp

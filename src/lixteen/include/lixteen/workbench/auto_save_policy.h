@@ -14,7 +14,11 @@ std::string SanitizeAutoSaveProjectFolderName(std::string_view aProjectName);
 /// Computes the snapshot directory `<aCustomRoot>/<sanitized_project>/<aTimestampStamp>`.
 std::filesystem::path BuildAutoSaveSnapshotDir(const std::filesystem::path& aCustomRoot,
                                                std::string_view aProjectName,
-                                               std::string_view aTimestampStamp);
+                                               std::string_view aTimestampStamp,
+                                               const std::filesystem::path& aProjectFile = {});
+
+/// Seal a fresh, successfully written staging directory. Unsealed backups are never rotated.
+bool MarkAutoSaveSnapshotComplete(const std::filesystem::path& aSnapshot);
 
 /// Formats a filesystem-safe local timestamp stamp like `20261220_124530`.
 std::string FormatAutoSaveTimestampNow();

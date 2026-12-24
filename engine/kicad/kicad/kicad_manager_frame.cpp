@@ -23,6 +23,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  */
 
+#include <lixteen_perf_scope.h>
 #include "kicad_id.h"
 #include "pcm.h"
 #include "pgm_kicad.h"
@@ -252,6 +253,7 @@ KICAD_MANAGER_FRAME::KICAD_MANAGER_FRAME( wxWindow* parent, const wxString& titl
         m_pcmButton( nullptr ),
         m_pcmUpdateCount( 0 )
 {
+    LIXTEEN_PERF_SCOPE startup( "app.manager" );
     const int defaultLeftWinWidth = FromDIP( 215 );
 
     m_leftWinWidth = defaultLeftWinWidth; // Default value
@@ -292,6 +294,7 @@ KICAD_MANAGER_FRAME::KICAD_MANAGER_FRAME( wxWindow* parent, const wxString& titl
 
     // Left window: is the box which display tree project
     m_projectTreePane = new PROJECT_TREE_PANE( this );
+    startup.Mark( "tree" );
 
     setupTools();
     setupUIConditions();
@@ -309,9 +312,11 @@ KICAD_MANAGER_FRAME::KICAD_MANAGER_FRAME( wxWindow* parent, const wxString& titl
         m_tbLeft->Hide();
 
     m_lixteenHost = std::make_unique<LIXTEEN_WORKBENCH_HOST>( this, nullptr );
+    startup.Mark( "host" );
     Kiway().SetEmbeddedHost( m_lixteenHost.get() );
 
     m_lixteenToolbar = new LIXTEEN_CONTEXT_TOOLBAR( this, m_lixteenHost.get() );
+    startup.Mark( "toolbar" );
     m_auimgr.AddPane( m_lixteenToolbar,
                       EDA_PANE().HToolbar().Name( "LixteenContextToolbar" ).Top().Layer( 3 )
                                 .Gripper( false ).PaneBorder( false ).CaptionVisible( false )
@@ -357,6 +362,7 @@ KICAD_MANAGER_FRAME::KICAD_MANAGER_FRAME( wxWindow* parent, const wxString& titl
     m_notebook->Bind( wxEVT_AUINOTEBOOK_PAGE_CLOSED, &KICAD_MANAGER_FRAME::onNotebookPageCountChanged, this );
     m_notebook->Bind( wxEVT_AUINOTEBOOK_PAGE_CHANGED, &KICAD_MANAGER_FRAME::onNotebookPageChanged, this );
     wxWindow* welcomePage = m_lixteenHost->CreateWelcomePanel( m_notebook );
+    startup.Mark( "notebook" );
 
     m_notebook->Freeze();
     m_notebook->AddPage( welcomePage, wxString::FromUTF8( "欢迎页" ), false );
@@ -421,6 +427,7 @@ KICAD_MANAGER_FRAME::KICAD_MANAGER_FRAME( wxWindow* parent, const wxString& titl
         } );
 
     m_lixteenAgentPane = new LIXTEEN_AGENT_PANE( this, m_lixteenHost.get() );
+    startup.Mark( "panes" );
     m_auimgr.AddPane( m_lixteenAgentPane,
                       EDA_PANE().Palette().Name( "LixteenAgentPane" ).Right().Layer( 1 ).Position( 0 )
                                 .Caption( wxString::FromUTF8( "AI 设计助手 (Agent)" ) )
@@ -530,6 +537,7 @@ KICAD_MANAGER_FRAME::KICAD_MANAGER_FRAME( wxWindow* parent, const wxString& titl
               aEvent.Skip();
           } );
 
+    startup.Mark( "attach" );
     m_auimgr.Update();
 
     // Now the actual left dock size is set, keep flexible min width (200 DIP) for user resizing
@@ -554,14 +562,6 @@ KICAD_MANAGER_FRAME::KICAD_MANAGER_FRAME( wxWindow* parent, const wxString& titl
         const bool   outOfBounds = ( curSz.x < FromDIP( 920 ) || curSz.y < FromDIP( 560 )
                                      || ( workArea.width > 0 && curSz.x > workArea.width )
                                      || ( workArea.height > 0 && curSz.y > workArea.height ) );
-        const bool isAutoTest = wxGetEnv( wxS( "LIXTEEN_AUTOTEST_M6_1_REPORT" ), nullptr )
-                                || wxGetEnv( wxS( "LIXTEEN_AUTOTEST_M6_2_REPORT" ), nullptr )
-                                || wxGetEnv( wxS( "LIXTEEN_AUTOTEST_M6_3_REPORT" ), nullptr )
-                                || wxGetEnv( wxS( "LIXTEEN_AUTOTEST_CLEAN_PC_REPORT" ), nullptr )
-                                || wxGetEnv( wxS( "LIXTEEN_M6_1_AUTOTEST_OUT" ), nullptr )
-                                || wxGetEnv( wxS( "LIXTEEN_M6_2_AUTOTEST_OUT" ), nullptr )
-                                || wxGetEnv( wxS( "LIXTEEN_M6_3_AUTOTEST_OUT" ), nullptr );
-
         if( !hasSavedSize || ( !config()->m_Window.state.maximized && outOfBounds ) )
         {
             const int maxW = std::max( 640, workArea.width > 0 ? workArea.width : FromDIP( 1440 ) );
@@ -574,7 +574,7 @@ KICAD_MANAGER_FRAME::KICAD_MANAGER_FRAME( wxWindow* parent, const wxString& titl
                 Layout();
             Center();
 
-            if( !hasSavedSize && !isAutoTest
+            if( !hasSavedSize
                 && ( maxW <= FromDIP( 1380 ) || maxH <= FromDIP( 780 ) ) )
             {
                 Maximize( true );
@@ -602,6 +602,7 @@ KICAD_MANAGER_FRAME::KICAD_MANAGER_FRAME( wxWindow* parent, const wxString& titl
         m_workspaceStage->SyncChildBounds();
 
     m_lixteenHost->SyncWorkbenchTitle();
+    startup.Mark( "layout" );
 
     // Do not let the messages window have initial focus (only focus when window is actually active)
     if( IsShown() && IsActive() )
@@ -912,6 +913,25 @@ void KICAD_MANAGER_FRAME::PreloadAllLibraries()
                 // On-demand preload: avoid eagerly loading _pcbnew.kiface (~40MB DLL + Python +
                 // footprint libraries) when opening a schematic-first project. PCB libraries will
                 // preload automatically once the user switches to PCB or opens a board-only project.
+                // A parked editor is a live window, not an open document.
+                // Do not cold-start an unrelated KIFACE when switching boards.
+                if( m_lixteenHost )
+                {
+                    if( KIWAY_PLAYER* sch = Kiway().Player( FRAME_SCH, false );
+                        sch && sch->HasLoadedProjectDocument() )
+                    {
+                        if( KIFACE* face = Kiway().KiFACE( KIWAY::FACE_SCH ) )
+                            face->PreloadLibraries( &Kiway() );
+                    }
+                    if( KIWAY_PLAYER* pcb = Kiway().Player( FRAME_PCB_EDITOR, false );
+                        pcb && pcb->HasLoadedProjectDocument() )
+                    {
+                        if( KIFACE* face = Kiway().KiFACE( KIWAY::FACE_PCB ) )
+                            face->PreloadLibraries( &Kiway() );
+                    }
+                    return;
+                }
+
                 if( hasSch || schOpen )
                 {
                     if( KIFACE* schface = Kiway().KiFACE( KIWAY::FACE_SCH ) )
@@ -1147,6 +1167,7 @@ bool KICAD_MANAGER_FRAME::canCloseWindow( wxCloseEvent& aEvent )
     {
         m_lixteenHost->SetAppClosing( true );
         m_lixteenHost->SaveResumeSessionSnapshot( false, true );
+        m_lixteenHost->SetSplitMode( lixteen::wb::WorkbenchSplitMode::Single );
         m_lixteenHost->ClearAllParkedHotDocuments();
         Kiway().PlayersClose( true );
         aEvent.StopPropagation();
@@ -1325,18 +1346,26 @@ void KICAD_MANAGER_FRAME::SaveOpenJobSetsToLocalSettings( bool aIsExplicitUserSa
 
 void KICAD_MANAGER_FRAME::OnExit( wxCommandEvent& event )
 {
-    Close( true );
+    // Menu/accelerator exit must honor Cancel in the unified save dialog,
+    // just like the window close button.
+    Close( false );
 }
 
 
 bool KICAD_MANAGER_FRAME::CloseProject( bool aSave )
 {
+    LIXTEEN_PERF_SCOPE perf( "project.close" );
     m_openSavedWindows          = false;
     m_lixteenAutoOpenNewProject = false;
 
     const bool isSwitching = ( m_lixteenHost && m_lixteenHost->IsProjectSwitchInProgress() );
     const bool appClosing  = m_isClosing || Pgm().m_Quitting
                              || ( m_lixteenHost && m_lixteenHost->IsAppClosing() );
+
+    // Return the reparented live player while the notebook, tabs and AUI panes
+    // are all alive. This also covers project switching and a vetoed close.
+    if( m_lixteenHost && m_lixteenHost->GetSplitMode() != lixteen::wb::WorkbenchSplitMode::Single )
+        m_lixteenHost->SetSplitMode( lixteen::wb::WorkbenchSplitMode::Single );
 
     // Quiesce background Git workers, timers, and file watchers on the project tree BEFORE
     // touching editor frames or unloading PROJECT, preventing concurrent off-thread Prj() access.
@@ -1349,6 +1378,7 @@ bool KICAD_MANAGER_FRAME::CloseProject( bool aSave )
     if( m_lixteenHost && m_active_project && !appClosing )
     {
         m_lixteenHost->StageActiveProjectModifiedDocuments();
+        perf.Mark( "snapshot" );
     }
 
     const wxString closedProjectFile = m_active_project ? Prj().GetProjectFullName() : wxString();
@@ -1374,6 +1404,7 @@ bool KICAD_MANAGER_FRAME::CloseProject( bool aSave )
         if( isSwitching )
         {
             m_lixteenHost->ParkActiveProjectDocumentsForSwitch();
+            perf.Mark( "park" );
         }
         else
         {
@@ -1418,6 +1449,7 @@ bool KICAD_MANAGER_FRAME::CloseProject( bool aSave )
 
     Pgm().CancelPreloadDesignBlockLibraries( true );
     Pgm().GetLibraryManager().AbortAsyncLoads();
+    perf.Mark( "stop_background" );
 
     // Save the project file for the currently loaded project.
     if( m_active_project )
@@ -1440,6 +1472,7 @@ bool KICAD_MANAGER_FRAME::CloseProject( bool aSave )
 
         // Wait for any in-flight autosave so the HEAD check below isn't racing it.
         Kiway().LocalHistory().WaitForPendingSave();
+        perf.Mark( "wait_save" );
 
         if( Pgm().GetCommonSettings()->AutosaveUsesLocalHistory()
                 && !projPath.IsEmpty() && Kiway().LocalHistory().HistoryExists( projPath ) )
@@ -1489,6 +1522,7 @@ bool KICAD_MANAGER_FRAME::CloseProject( bool aSave )
         Kiway().LocalHistory().UnregisterSaver( &Prj() );
 
         mgr.UnloadProject( &Prj() );
+        perf.Mark( "unload" );
     }
 
     SetStatusText( "" );
@@ -1571,6 +1605,7 @@ void KICAD_MANAGER_FRAME::OpenJobsFile( const wxFileName& aFileName, bool aCreat
 
 bool KICAD_MANAGER_FRAME::LoadProject( const wxFileName& aProjectFileName )
 {
+    LIXTEEN_PERF_SCOPE perf( "project.load" );
     // The project file should be valid by the time we get here or something has gone wrong.
     if( !aProjectFileName.Exists() )
         return false;
@@ -1628,7 +1663,7 @@ bool KICAD_MANAGER_FRAME::LoadProject( const wxFileName& aProjectFileName )
     if( m_lixteenHost )
     {
         m_lixteenHost->SnapshotActiveWorkspaceProject();
-        m_lixteenHost->StageActiveProjectModifiedDocuments();
+        // CloseProject stages dirty documents before detaching the editors.
         m_lixteenHost->SetProjectSwitchInProgress( true );
     }
 
@@ -1641,12 +1676,14 @@ bool KICAD_MANAGER_FRAME::LoadProject( const wxFileName& aProjectFileName )
     }
 
     m_active_project = true;
+    perf.Mark( "previous_closed" );
 
     // NB: when loading a legacy project SETTINGS_MANAGER::LoadProject() will convert it to
     // current extension. Be very careful with aProjectFileName vs. Prj().GetProjectPath()
     // from here on out.
 
     Pgm().GetSettingsManager().LoadProject( fullPath );
+    perf.Mark( "settings" );
 
     // Propagate lock override decision to the loaded project
     if( lockOverrideGranted )
@@ -1704,6 +1741,7 @@ bool KICAD_MANAGER_FRAME::LoadProject( const wxFileName& aProjectFileName )
     }
 
     m_projectTreePane->ReCreateTreePrj();
+    perf.Mark( "tree" );
     if( !m_lixteenHost || HistoryPanelShown() )
         m_historyPane->RefreshHistory( Prj().GetProjectPath() );
 
@@ -2683,6 +2721,9 @@ void KICAD_MANAGER_FRAME::ToggleLocalHistory()
 
 void KICAD_MANAGER_FRAME::RestoreCommitFromHistory( const wxString& aHash )
 {
+    if( m_lixteenHost )
+        m_lixteenHost->SetSplitMode( lixteen::wb::WorkbenchSplitMode::Single );
+
     if( !Kiway().PlayersClose( true ) )
         return;
 
@@ -3607,7 +3648,6 @@ void KICAD_MANAGER_FRAME::FinalizeInitialWorkbenchLayout()
             Refresh( true );
             if( m_lixteenHost )
             {
-                m_lixteenHost->FlushUiBeforeBlockingLoad();
                 m_lixteenHost->MaybeRestoreResumeSessionOnStartup();
                 m_lixteenHost->StartStartupUpdateCheck();
             }

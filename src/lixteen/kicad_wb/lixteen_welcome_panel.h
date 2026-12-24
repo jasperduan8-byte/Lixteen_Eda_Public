@@ -42,6 +42,8 @@ public:
     bool VerifyResponsiveBounds(std::string* aOutDiag = nullptr) const;
 
 private:
+    void buildContents();
+    void onFirstVisibleIdle(wxIdleEvent& event);
     void reflowResponsiveLayout(bool aForce = false);
     void openSelectedRecentProject();
     void showRecentContextMenu(const wxPoint& aPos);

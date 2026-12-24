@@ -58,7 +58,7 @@ class APPEARANCE_CONTROLS_BASE : public WX_PANEL
 		wxStaticText* m_staticTextNets;
 		wxTextCtrl* m_txtNetFilter;
 		BITMAP_BUTTON* m_btnNetInspector;
-		WX_GRID* m_netsGrid;
+		WX_GRID* m_netsGrid = nullptr;
 		wxPanel* m_panelNetclasses;
 		wxStaticText* m_staticTextNetClasses;
 		BITMAP_BUTTON* m_btnConfigureNetClasses;
@@ -82,7 +82,7 @@ class APPEARANCE_CONTROLS_BASE : public WX_PANEL
 
 	public:
 
-		APPEARANCE_CONTROLS_BASE( wxWindow* parent, wxWindowID id = wxID_ANY, const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxSize( -1,-1 ), long style = wxTAB_TRAVERSAL, const wxString& name = wxEmptyString );
+		APPEARANCE_CONTROLS_BASE( wxWindow* parent, wxWindowID id = wxID_ANY, const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxSize( -1,-1 ), long style = wxTAB_TRAVERSAL, const wxString& name = wxEmptyString, bool aLegacyNetGrid = true );
 
 		~APPEARANCE_CONTROLS_BASE();
 

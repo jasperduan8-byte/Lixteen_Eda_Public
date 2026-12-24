@@ -1,4 +1,5 @@
 #include "library/parts_database_internal.h"
+#include "lixteen/library/stock_envelopes.h"
 #include "lixteen/agent/sch_synthesis.h"
 #include "lixteen/fab/fab_exporter.h"
 #include "lixteen/library/ipc7351_wizard.h"
@@ -269,6 +270,10 @@ const std::vector<FootprintRecord>& BuiltinFootprintCatalog()
             {"R_Jumper_0402_0603", "JMP-0402/0603", "多封装跳线跨接 0402/0603 (近距 0.18mm 通用)", "chip", "SMD", 2, 1.24, 1.60, 0.80, "N", "0402 0603 jumper combo 0r bridge 多封装 兼容 跳线 跨接 短接", "单焊盘同时兼容 0402 与 0603 贴片 0R 电阻，内距 0.18mm 亦可一触焊锡直连", "LX_FP_Chip:R_Jumper_0402_0603", "builtin", {}},
             {"R_Jumper_0603_0805", "JMP-0603/0805", "多封装跳线跨接 0603/0805 (近距 0.20mm 通用)", "chip", "SMD", 2, 1.54, 2.00, 1.25, "N", "0603 0805 jumper combo 0r bridge 多封装 兼容 跳线 跨接 短接", "单焊盘同时兼容 0603 与 0805 贴片 0R 电阻，内距 0.20mm 亦可一触焊锡直连", "LX_FP_Chip:R_Jumper_0603_0805", "builtin", {}},
             {"R_Jumper_0805_1206", "JMP-0805/1206", "多封装跳线跨接 0805/1206 (近距 0.22mm 通用)", "chip", "SMD", 2, 2.16, 3.20, 1.60, "N", "0805 1206 jumper combo 0r bridge 多封装 兼容 跳线 跨接 短接", "单焊盘同时兼容 0805 与 1206 贴片 0R 电阻，内距 0.22mm 亦可一触焊锡直连", "LX_FP_Chip:R_Jumper_0805_1206", "builtin", {}},
+            // Panasonic S / HB bipolar cans have no +/- marking. Keep their
+            // models separate from polarized capacitors with the same diameter.
+            {"CB_Elec_4x5.4", "4x5.4", "双极性贴片铝电解电容 Ø4×5.4mm", "chip", "SMD", 2, 3.40, 4.30, 4.30, "N", "bipolar aluminum 电解电容 双极性", "松下 S 系列 B 型双极性电容", "LX_FP_Chip:CB_Elec_4x5.4", "builtin", {}},
+            {"CB_Elec_4x5.8", "4x5.8", "双极性贴片铝电解电容 Ø4×5.8mm", "chip", "SMD", 2, 3.40, 4.30, 4.30, "N", "bipolar aluminum 电解电容 双极性", "松下 HB 系列 B 型双极性电容", "LX_FP_Chip:CB_Elec_4x5.8", "builtin", {}},
             // Polarized SMD Aluminum Electrolytic Capacitors (6 standard JEDEC cans)
             {"CP_Elec_4x5.4", "4x5.4", "贴片铝电解电容 Ø4×5.4mm (有极性)", "chip", "SMD", 2, 3.40, 4.30, 4.30, "N", "electrolytic cap cp 4x5.4 d4 电解电容 铝电解 有极性 正负极", "微型贴片 Ø4×5.4mm 有极性铝电解电容封装 (1=正极+, 2=负极-)", "LX_FP_Chip:CP_Elec_4x5.4", "builtin", {}},
             {"CP_Elec_5x5.4", "5x5.4", "贴片铝电解电容 Ø5×5.4mm (有极性)", "chip", "SMD", 2, 3.80, 5.30, 5.30, "N", "electrolytic cap cp 5x5.4 d5 电解电容 铝电解 有极性 正负极", "常用贴片 Ø5×5.4mm 有极性铝电解电容封装 (1=正极+, 2=负极-)", "LX_FP_Chip:CP_Elec_5x5.4", "builtin", {}},
@@ -378,7 +383,11 @@ const std::vector<FootprintRecord>& BuiltinFootprintCatalog()
             fp.silk_width_mm     = 0.10;
             if (fp.body_z_mm <= 0.0)
             {
-                if (fp.footprint_id == "CP_Elec_4x5.4" || fp.footprint_id == "CP_Elec_5x5.4" || fp.footprint_id == "CP_Elec_6.3x5.4") fp.body_z_mm = 5.40;
+                if (fp.footprint_id == "CB_Elec_4x5.8") fp.body_z_mm = 5.80;
+                else if (fp.footprint_id == "C_0603") fp.body_z_mm = stock::ceramic0603;
+                else if (fp.footprint_id == "USB_C_Receptacle_PowerOnly") fp.body_z_mm = stock::usbShell;
+                else if (fp.footprint_id.starts_with("PinHeader_1x")) fp.body_z_mm = stock::postTop;
+                else if (fp.footprint_id == "CB_Elec_4x5.4" || fp.footprint_id == "CP_Elec_4x5.4" || fp.footprint_id == "CP_Elec_5x5.4" || fp.footprint_id == "CP_Elec_6.3x5.4") fp.body_z_mm = 5.40;
                 else if (fp.footprint_id == "CP_Elec_6.3x7.7") fp.body_z_mm = 7.70;
                 else if (fp.footprint_id == "CP_Elec_8x10.5" || fp.footprint_id == "CP_Elec_10x10.5") fp.body_z_mm = 10.50;
                 else if (fp.footprint_id == "CP_Tant_CaseA_3216") fp.body_z_mm = 1.60;

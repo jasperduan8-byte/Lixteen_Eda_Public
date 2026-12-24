@@ -41,14 +41,17 @@ const wxGLAttributes OGL_ATT_LIST::GetAttributesList( ANTIALIASING_MODE aAntiAli
     {
         wxGLAttributes dispAttrs;
 
-        dispAttrs.RGBA()
-                .DoubleBuffer()
-                .Depth( 16 )
-                .Stencil( 8 )
-                .Samplers( aSamplers )
-                .SampleBuffers( aSamplers >= 0 ? 1 : -1 )
-                .MinRGBA( 8, 8, 8, aAlpha ? 8 : -1 )
-                .EndList();
+#ifdef __WXMSW__
+        // Ask WGL for a window-capable ICD format even when 2D uses Cairo.
+        // A legacy 16-bit depth format can select Microsoft's GL 1.1 GDI path.
+        dispAttrs.PlatformDefaults().Depth( 24 );
+#else
+        dispAttrs.Depth( 16 );
+#endif
+        dispAttrs.RGBA().DoubleBuffer().Stencil( 8 ).MinRGBA( 8, 8, 8, aAlpha ? 8 : -1 );
+        if( aSamplers >= 0 )
+            dispAttrs.SampleBuffers( 1 ).Samplers( aSamplers );
+        dispAttrs.EndList();
 
         return dispAttrs;
     };

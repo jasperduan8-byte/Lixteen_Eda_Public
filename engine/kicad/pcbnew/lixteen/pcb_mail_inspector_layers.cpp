@@ -238,7 +238,7 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                                                   ? m_toolManager->GetTool<ROUTER_TOOL>()
                                                   : nullptr;
                             if( !rt || !rt->IsToolActive() || !rt->RequestLiveLayerSwitch( lid ) )
-                                SetActiveLayer( lid, true );
+                                SetActiveLayer( lid, false );  // coalesce repaint, preserve each layer action
                         }
                     }
                 }
@@ -4377,12 +4377,22 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                         zs.SetCornerSmoothingType( std::clamp( req["corner_style"].get<int>(), 0, 2 ) );
                     if( req.contains( "corner_radius_mm" ) )
                         zs.SetCornerRadius( pcbIUScale.mmToIU( std::max( 0.0, req["corner_radius_mm"].get<double>() ) ) );
-                    bds.SetDefaultZoneSettings( zs );
+                    bool boardChanged = zs != bds.GetDefaultZoneSettings();
+                    if( boardChanged )
+                        bds.SetDefaultZoneSettings( zs );
 
                     auto applyMeander = [&]( const char* aKey, PNS::MEANDER_SETTINGS& aDst )
                     {
                         if( !req.contains( aKey ) || !req[aKey].is_object() )
                             return;
+                        auto values = [&]()
+                        {
+                            return std::make_tuple( aDst.m_minAmplitude, aDst.m_maxAmplitude,
+                                                    aDst.m_spacing, aDst.m_step,
+                                                    aDst.m_cornerRadiusPercentage,
+                                                    aDst.m_cornerStyle, aDst.m_singleSided );
+                        };
+                        const auto before = values();
                         const auto& j = req[aKey];
                         if( j.contains( "min_a_mm" ) )
                             aDst.m_minAmplitude = pcbIUScale.mmToIU( std::max( 0.05, j["min_a_mm"].get<double>() ) );
@@ -4398,6 +4408,7 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                             aDst.m_cornerStyle = j["rounded"].get<bool>() ? PNS::MEANDER_STYLE_ROUND : PNS::MEANDER_STYLE_CHAMFER;
                         if( j.contains( "single_sided" ) )
                             aDst.m_singleSided = j["single_sided"].get<bool>();
+                        boardChanged |= before != values();
                     };
                     applyMeander( "meander_single", bds.m_SingleTrackMeanderSettings );
                     applyMeander( "meander_diff",   bds.m_DiffPairMeanderSettings );
@@ -4415,7 +4426,8 @@ void PCB_EDIT_FRAME::lixteenHandlePcbInspectorLayersMail( std::string& payload, 
                         Prj().GetLocalSettings().m_HasCustomOpacity = false;
                         SetDisplayOptions( opts );
                     }
-                    OnModify();
+                    if( boardChanged )
+                        OnModify();
                 }
 
                 if( TOOL_MANAGER* tm = GetToolManager() )

@@ -451,18 +451,16 @@ void EDA_DRAW_FRAME::UpdateGridSelectBox()
         return;
 
     // Update grid values with the current units setting.
-    m_gridSelectBox->Clear();
     wxArrayString gridsList;
 
     wxCHECK( config(), /* void */ );
 
     GRID_MENU::BuildChoiceList( &gridsList, GetWindowSettings( config() ), this );
 
-    for( const wxString& grid : gridsList )
-        m_gridSelectBox->Append( grid );
-
-    m_gridSelectBox->Append( wxT( "---" ) );
-    m_gridSelectBox->Append( _( "Edit Grids..." ) );
+    gridsList.Add( wxT( "---" ) );
+    gridsList.Add( _( "Edit Grids..." ) );
+    if( m_gridSelectBox->GetStrings() != gridsList )
+        m_gridSelectBox->Set( gridsList );
 
     m_gridSelectBox->SetSelection( GetWindowSettings( config() )->grid.last_size_idx );
 }

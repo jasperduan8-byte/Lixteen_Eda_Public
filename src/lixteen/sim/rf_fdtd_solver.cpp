@@ -110,9 +110,17 @@ RfAntennaResult RunRfAntennaFdtd(const SimBoardSnapshot& boardIn, const RfAntenn
     std::vector<const SimTrackSeg*> antTracks;
     for (const auto& tr : board.tracks)
     {
-        if (NetMatch(tr.net_name, req.antenna_net)) antTracks.push_back(&tr);
+        if (!req.antenna_net.empty() && tr.net_name == req.antenna_net &&
+            tr.width_mm > 0 && std::hypot(tr.x2_mm - tr.x1_mm, tr.y2_mm - tr.y1_mm) > 0)
+            antTracks.push_back(&tr);
     }
     const bool useBoardTracks = (req.topology == RfAntennaTopology::AutoFromBoard && !antTracks.empty());
+
+    if (req.topology == RfAntennaTopology::AutoFromBoard && !useBoardTracks)
+    {
+        res.error = "天线网络 " + req.antenna_net + " 缺少有效走线，请检查网名或明确选择参考模板。";
+        return res;
+    }
 
     // Compact, accurate 3D Yee grid (uniform cubic cell dM in XY & Z with air padding around radiator)
     const double lambdaMinSubMm = (kC0 / (fMaxHz * std::sqrt(subEr))) * 1e3;
@@ -865,11 +873,11 @@ RfAntennaResult RunRfAntennaFdtd(const SimBoardSnapshot& boardIn, const RfAntenn
     res.pcb_overlay.geometry_source_label  =
         useBoardTracks
             ? ("实板铜箔提取 (" + req.antenna_net + " · " + std::to_string(antTracks.size()) + " 段走线)")
-            : "[模板参考几何 · 未检出实板馈线，结果仅供选型参考]";
+            : "[模板参考几何 · 仅供选型参考]";
     res.pcb_overlay.title =
         useBoardTracks
             ? ("RF 3D FDTD 电场云图 (" + req.antenna_net + " · 实板走线)")
-            : ("RF 3D FDTD 电场云图 (" + req.antenna_net + ") [模板参考几何 · 未检出实板馈线，结果仅供选型参考]");
+            : ("RF 3D FDTD 电场云图 (" + req.antenna_net + ") [模板参考几何 · 仅供选型参考]");
     res.pcb_overlay.opacity     = 0.54;
     res.pcb_overlay.has_heatmap = true;
     res.pcb_overlay.heatmap     = res.efield_heatmap_vm;

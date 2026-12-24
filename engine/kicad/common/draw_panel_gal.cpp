@@ -409,6 +409,40 @@ bool EDA_DRAW_PANEL_GAL::DoRePaint( bool aAllowSkip )
 
         m_lastCursorPosition = cursorPos;
 
+#ifdef __WXMSW__
+        // Pure hand panning can present the last exact Cairo raster while
+        // dragging. Keep every target dirty until release. Never substitute a
+        // preview for a forced paint, object edit, auto-pan or tool overlay.
+        if( aAllowSkip && viewDirty && !hasPendingItemUpdates && freeIdleCursor
+            && m_viewControls->IsDragPanning() )
+        {
+            if( auto* cairo = dynamic_cast<KIGFX::CAIRO_GAL*>( m_gal );
+                cairo && cairo->PresentPanPreview( cursorPos ) )
+            {
+                m_lastRepaintEnd = std::chrono::steady_clock::now();
+                return true;
+            }
+        }
+
+        // A cursor is drawn onto the window DC, never into Cairo's bitmap.
+        // Do not reuse that bitmap for a native paint or a forced refresh.
+        if( aAllowSkip && !viewDirty && cursorMoved && !hasPendingItemUpdates && cursorInteracted )
+        {
+            if( auto* cairo = dynamic_cast<KIGFX::CAIRO_GAL*>( m_gal ) )
+            {
+                cairo->SetCursorColor( settings->GetCursorColor() );
+                if( cairo->PresentCursorOnly( cursorPos ) )
+                {
+                    m_lastRepaintEnd = std::chrono::steady_clock::now();
+                    return true;
+                }
+            }
+        }
+#endif
+
+        // Cairo clears the display surface inside BeginDrawing().
+        m_gal->SetClearColor( settings->GetBackgroundColor() );
+
         // GAL_DRAWING_CONTEXT can throw in the dtor, so we need to scope
         // the full lifetime inside the try block
         {
@@ -422,7 +456,6 @@ bool EDA_DRAW_PANEL_GAL::DoRePaint( bool aAllowSkip )
                 m_view->MarkDirty();
             }
 
-            m_gal->SetClearColor( settings->GetBackgroundColor() );
             m_gal->SetGridColor( settings->GetGridColor() );
             m_gal->SetCursorColor( settings->GetCursorColor() );
 
@@ -434,12 +467,6 @@ bool EDA_DRAW_PANEL_GAL::DoRePaint( bool aAllowSkip )
 
             if( m_view->IsDirty() )
             {
-                if( m_backend != GAL_TYPE_OPENGL  // Already called in opengl
-                        && m_view->IsTargetDirty( KIGFX::TARGET_NONCACHED ) )
-                {
-                    m_gal->ClearScreen();
-                }
-
                 m_view->ClearTargets();
 
                 // Grid has to be redrawn only when the NONCACHED target is redrawn
@@ -556,6 +583,25 @@ void EDA_DRAW_PANEL_GAL::RequestRefresh()
 void EDA_DRAW_PANEL_GAL::Refresh( bool aEraseBackground, const wxRect* aRect )
 {
     auto now = std::chrono::steady_clock::now();
+    // A CPU frame can take longer than the normal refresh interval. In a
+    // burst, give the event queue time to consume the remaining input before
+    // painting the latest state. Never restart the pending timer on each move.
+    if( m_backend == GAL_TYPE_CAIRO && m_drawingEnabled )
+    {
+        // A slow frame used up its budget. Queue one paint of the latest
+        // view instead of blocking the next input event for another frame.
+        // A pending timer owns the entire burst, even across scheduler stalls.
+        if( m_refreshTimer.IsRunning() )
+            return;
+
+        const bool slow = m_lastRepaintEnd - m_lastRepaintStart >= std::chrono::milliseconds( 16 );
+        if( slow || now - m_lastRepaintEnd < std::chrono::milliseconds( 3 ) )
+        {
+            m_refreshTimer.StartOnce( 1 );
+            return;
+        }
+    }
+
     auto delta = std::chrono::duration_cast<std::chrono::milliseconds>( now - m_lastRepaintStart ).count();
 
     // Never lock FPS or block on VSync: keep only a tiny 3 ms burst-coalescing guard so
@@ -602,12 +648,17 @@ void EDA_DRAW_PANEL_GAL::ForceRefresh()
 
 bool EDA_DRAW_PANEL_GAL::GetScreenshot( wxImage& aDstImage )
 {
-    if( m_backend != GAL_TYPE_OPENGL || !m_gal )
+    if( !m_gal || ( m_backend != GAL_TYPE_OPENGL && m_backend != GAL_TYPE_CAIRO ) )
         return false;
 
-    DoRePaint( false );
+    if( !DoRePaint( false ) )
+        return false;
 
-    return static_cast<KIGFX::OPENGL_GAL*>( m_gal )->GetScreenshot( aDstImage );
+    if( m_backend == GAL_TYPE_CAIRO )
+        return static_cast<KIGFX::CAIRO_GAL*>( m_gal )->GetScreenshot( aDstImage );
+
+    return m_backend == GAL_TYPE_OPENGL
+           && static_cast<KIGFX::OPENGL_GAL*>( m_gal )->GetScreenshot( aDstImage );
 }
 
 
@@ -839,6 +890,13 @@ void EDA_DRAW_PANEL_GAL::onIdle( wxIdleEvent& aEvent )
 
 void EDA_DRAW_PANEL_GAL::onRefreshTimer( wxTimerEvent& aEvent )
 {
+    if( m_backend == GAL_TYPE_CAIRO && m_drawingEnabled )
+    {
+        if( !DoRePaint() )
+            RequestRefresh();
+        return;
+    }
+
     ForceRefresh();
 }
 

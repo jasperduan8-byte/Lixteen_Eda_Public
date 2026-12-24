@@ -306,7 +306,10 @@ std::vector<DiagnosticEntry> MessagesBoard::Filter(
             const bool matched = ContainsCaseInsensitive(entry.code, search_query) ||
                                  ContainsCaseInsensitive(entry.title, search_query) ||
                                  ContainsCaseInsensitive(entry.detail, search_query) ||
-                                 ContainsCaseInsensitive(entry.location, search_query);
+                                 ContainsCaseInsensitive(entry.location, search_query) ||
+                                 ContainsCaseInsensitive(entry.target.item_uuid, search_query) ||
+                                 ContainsCaseInsensitive(entry.target.aux_item_uuid, search_query) ||
+                                 ContainsCaseInsensitive(entry.target.sheet_path, search_query);
             if (!matched)
             {
                 continue;

@@ -106,6 +106,7 @@ public:
 
     /// End any mouse drag action still in progress.
     void CancelDrag();
+    bool IsDragPanning() const { return m_state == DRAG_PANNING; }
 
     void ForceCursorPosition( bool aEnabled, const VECTOR2D& aPosition = VECTOR2D( 0, 0 ) ) override;
 

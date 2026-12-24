@@ -1653,26 +1653,11 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
         // fixed (modified).
         if( sheetList.IsModified() || repairedPageNumbers )
         {
-            wxString m1Report;
-            wxString m2Report;
-            const bool underAutoTest =
-                    ( wxGetEnv( wxS( "LIXTEEN_AUTOTEST_M1_REPORT" ), &m1Report ) && !m1Report.IsEmpty() )
-                    || ( wxGetEnv( wxS( "LIXTEEN_AUTOTEST_M2_REPORT" ), &m2Report ) && !m2Report.IsEmpty() );
-
-            if( underAutoTest )
-            {
-                loadReporter.Report(
-                        _( "An error was found when loading the schematic that has been automatically fixed." ),
-                        RPT_SEVERITY_WARNING );
-            }
-            else
-            {
-                DisplayInfoMessage( this,
-                                    _( "An error was found when loading the schematic that has "
-                                       "been automatically fixed.  Please save the schematic to "
-                                       "repair the broken file or it may not be usable with other "
-                                       "versions of KiCad." ) );
-            }
+            DisplayInfoMessage( this,
+                                _( "An error was found when loading the schematic that has "
+                                   "been automatically fixed.  Please save the schematic to "
+                                   "repair the broken file or it may not be usable with other "
+                                   "versions of KiCad." ) );
         }
 
         UpdateFileHistory( fullFileName );
@@ -2120,6 +2105,8 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
     m_remoteSymbolPane->BindWebViewLoaded();
 
     EnsureMultiSheetHierarchyVisible();
+    if( auto* control = m_toolManager->GetTool<SCH_EDITOR_CONTROL>() )
+        control->RecordUndoSavepoint();
 
     return true;
 }
@@ -2759,6 +2746,14 @@ bool SCH_EDIT_FRAME::SaveProject( bool aSaveAs )
 
     updateTitle();
 
+    if( auto* control = m_toolManager->GetTool<SCH_EDITOR_CONTROL>() )
+    {
+        if( success && !saveCopy )
+            control->RecordUndoSavepoint();
+        else
+            control->ForgetUndoSavepoint();
+    }
+
     if( m_infoBar->GetMessageType() == WX_INFOBAR::MESSAGE_TYPE::OUTDATED_SAVE )
         m_infoBar->Dismiss();
 
@@ -3221,6 +3216,9 @@ std::uint64_t EstimateParkedSchematicBytes( SCHEMATIC*                          
 
 void SCH_EDIT_FRAME::LixteenEnterEmptyStandby()
 {
+    if( auto* control = m_toolManager->GetTool<SCH_EDITOR_CONTROL>() )
+        control->ForgetUndoSavepoint();
+
     if( m_isClosing || IsBeingDeleted() )
         return;
 
@@ -3636,6 +3634,8 @@ bool SCH_EDIT_FRAME::LixteenRestoreParkedDocument(
     }
 
     updateTitle();
+    if( auto* control = m_toolManager->GetTool<SCH_EDITOR_CONTROL>() )
+        control->RecordUndoSavepoint();
     if( GetCanvas() )
         GetCanvas()->Refresh( false );
 

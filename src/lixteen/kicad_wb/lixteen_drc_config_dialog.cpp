@@ -648,6 +648,7 @@ void LixteenDrcConfigDialog::syncGroupsScrollLayout()
         return;
 
     wxWindowUpdateLocker lock(m_groupsScroll);
+    const auto view = m_groupsScroll->GetViewStart();
     const wxSize csz = m_groupsScroll->GetClientSize();
     if (csz.x <= 32)
     {
@@ -673,6 +674,7 @@ void LixteenDrcConfigDialog::syncGroupsScrollLayout()
         }
     }
     m_groupsScroll->Layout();
+    m_groupsScroll->Scroll(view.x, view.y);
 }
 
 void LixteenDrcConfigDialog::applyPreset(int aPresetIdx)

@@ -678,10 +678,16 @@ void RegisterCanonicalM51Tools(AgentToolRegistry& reg, AgentToolDispatcher dispa
     };
 
     register_m53_tool(
+        "query_pcb_sync_status",
+        "只读查询本次工作台会话的原理图同步记录，核对原工程、执行阶段、提交步数和报告。未知结果禁止重试。",
+        false,
+        R"json({"type":"object","required":["operation_id"],"properties":{"operation_id":{"type":"string","minLength":1,"maxLength":96}}})json");
+
+    register_m53_tool(
         "pcb_sync_from_schematic",
         "无弹窗同步当前原理图网表、封装关联、网络分类与符号属性到 PCB 编辑器（支持一键 Ctrl+Z 撤回）。",
         true,
-        R"json({"type":"object","properties":{"delete_unused_footprints":{"type":"boolean","description":"是否删除原理图已移除的多余 PCB 封装，默认 false"},"update_footprint_links":{"type":"boolean","description":"是否按时间戳关联并更新既有封装与网络，默认 true"},"replace_footprints":{"type":"boolean","description":"若封装名变化是否替换已有封装，默认 false"},"commit_label":{"type":"string"}}})json");
+        R"json({"type":"object","properties":{"operation_id":{"type":"string","minLength":1,"maxLength":96,"pattern":"^[A-Za-z0-9_.-]+$","description":"客户端为本次操作生成的唯一编号。连接中断请查询原编号，禁止自动重试。"},"delete_unused_footprints":{"type":"boolean","description":"是否删除原理图已移除的多余 PCB 封装，默认 false"},"update_footprint_links":{"type":"boolean","description":"是否按时间戳关联并更新既有封装与网络，默认 true"},"replace_footprints":{"type":"boolean","description":"若封装名变化是否替换已有封装，默认 false"},"commit_label":{"type":"string"}}})json");
 
     register_m53_tool(
         "pcb_set_board_outline",
@@ -785,7 +791,7 @@ void RegisterCanonicalM51Tools(AgentToolRegistry& reg, AgentToolDispatcher dispa
         "sim_run_thermal_analysis",
         "执行 2–32 层三维各向异性有限体积法（3D FVM）PCB 热仿真：结合各铜层局部铺铜率、通孔/盲埋孔/微孔热过孔铜柱导热、自然/强制对流与热辐射，输出稳态与可选瞬态升温温度场、能量守恒校验、各器件结温 Tj 与热安全裕量告警，支持导出 CalculiX .inp 与 PCB 热力图叠加。",
         false,
-        R"json({"type":"object","properties":{"ambient_temp_c":{"type":"number","description":"环境温度 (°C)，默认 25"},"h_conv_top_w_m2k":{"type":"number","description":"顶面自然/强制对流系数 W/(m²·K)，默认 10"},"h_conv_bot_w_m2k":{"type":"number","description":"底面对流系数 W/(m²·K)，默认 6"},"run_transient":{"type":"boolean","description":"是否运行瞬态热升温仿真，默认 true"},"transient_duration_s":{"type":"number","description":"瞬态仿真时长 (s)，默认 60"},"export_calculix_inp":{"type":"boolean","description":"是否生成 CalculiX .inp 求解 deck，默认 false"},"calculix_inp_path":{"type":"string","description":"可选 .inp 输出文件路径"},"apply_pcb_overlay":{"type":"boolean","description":"是否将板面温度热图与过温器件热点叠加到 PCB GAL 画布，默认 false"}}})json");
+        R"json({"type":"object","properties":{"ambient_temp_c":{"type":"number","description":"环境温度 (°C)，默认 25"},"h_conv_top_w_m2k":{"type":"number","description":"顶面自然/强制对流系数 W/(m²·K)，默认 10"},"h_conv_bot_w_m2k":{"type":"number","description":"底面对流系数 W/(m²·K)，默认 6"},"run_transient":{"type":"boolean","description":"是否运行瞬态热升温仿真，默认 true"},"transient_duration_s":{"type":"number","description":"瞬态仿真时长 (s)，默认 60"},"allow_assumed_power":{"type":"boolean","description":"明确接受以假设功耗进行估算，默认 false，结果不可用于签核"},"export_calculix_inp":{"type":"boolean","description":"是否生成 CalculiX .inp 求解 deck，默认 false"},"calculix_inp_path":{"type":"string","description":"可选 .inp 输出文件路径"},"apply_pcb_overlay":{"type":"boolean","description":"是否将板面温度热图与过温器件热点叠加到 PCB GAL 画布，默认 false"}}})json");
 
     register_m53_tool(
         "sim_run_rf_antenna_analysis",

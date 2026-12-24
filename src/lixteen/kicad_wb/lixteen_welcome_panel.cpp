@@ -11,6 +11,8 @@
 
 #include <file_history.h>
 #include <frame_type.h>
+#include <paths.h>
+#include <lixteen_ui_fonts.h>
 #include <wx/control.h>
 #include <wx/dcbuffer.h>
 #include <wx/dnd.h>
@@ -333,12 +335,18 @@ protected:
         const wxRect card = aRect.Deflate(FromDIP(4), FromDIP(3));
         const int leftPad = card.x + FromDIP(14);
         const int rightPad = card.GetRight() - FromDIP(12);
-        const int availW = std::max(FromDIP(60), rightPad - leftPad - FromDIP(46));
+        const wxString hint = wxString::FromUTF8("双击打开 ▸");
+        const wxFont hintF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_SEMIBOLD);
+        aDc.SetFont(hintF);
+        int hw = 0, hh = 0;
+        aDc.GetTextExtent(hint, &hw, &hh);
+        const bool showAction = (selected || hovered) && rightPad - leftPad >= hw + FromDIP(96);
+        const int availW = std::max(0, rightPad - leftPad - (showAction ? hw + FromDIP(10) : 0));
 
         const wxFont titleF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_PRIMARY, wxFONTWEIGHT_BOLD);
         aDc.SetFont(titleF);
         aDc.SetTextForeground(selected ? pal.accentBlue : pal.textPrimary);
-        const wxString titleClip = wxControl::Ellipsize(projName, aDc, wxELLIPSIZE_END, availW);
+        const wxString titleClip = wxControl::Ellipsize(projName, aDc, wxELLIPSIZE_MIDDLE, availW);
         int tw1 = 0, th1 = 0;
         aDc.GetTextExtent(titleClip, &tw1, &th1);
         const int y1 = card.y + FromDIP(6);
@@ -351,14 +359,10 @@ protected:
                                                        std::max(FromDIP(60), rightPad - leftPad));
         aDc.DrawText(pathClip, leftPad, y1 + th1 + FromDIP(4));
 
-        if (selected || hovered)
+        if (showAction)
         {
-            const wxFont hintF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_SEMIBOLD);
             aDc.SetFont(hintF);
             aDc.SetTextForeground(selected ? pal.accentBlue : pal.textSecondary);
-            const wxString hint = wxString::FromUTF8("双击打开 ▸");
-            int hw = 0, hh = 0;
-            aDc.GetTextExtent(hint, &hw, &hh);
             aDc.DrawText(hint, rightPad - hw, card.y + FromDIP(8));
         }
 
@@ -424,6 +428,33 @@ LIXTEEN_WELCOME_PANEL::LIXTEEN_WELCOME_PANEL(wxWindow* aParent, LIXTEEN_WORKBENC
 {
     SetClosable(false);
     SetProjectTied(false);
+
+    // Restoring a document needs a notebook page, not the welcome controls,
+    // recent-file list or account state. Invalid snapshots fall back to home.
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(std::filesystem::path(PATHS::GetUserSettingsPath().wc_str())
+                                        / "lixteen_resume_session.json", ec))
+    {
+        Bind(wxEVT_IDLE, &LIXTEEN_WELCOME_PANEL::onFirstVisibleIdle, this);
+        return;
+    }
+    buildContents();
+}
+
+void LIXTEEN_WELCOME_PANEL::onFirstVisibleIdle(wxIdleEvent& event)
+{
+    event.Skip();
+    if (!IsShownOnScreen() || IsBeingDeleted())
+        return;
+    Unbind(wxEVT_IDLE, &LIXTEEN_WELCOME_PANEL::onFirstVisibleIdle, this);
+    buildContents();
+    LixteenApplyUiFontToWindowTree(this);
+    Layout();
+    reflowResponsiveLayout(true);
+}
+
+void LIXTEEN_WELCOME_PANEL::buildContents()
+{
 
     auto* outerSizer = new wxBoxSizer(wxVERTICAL);
     m_scroll         = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
@@ -1064,7 +1095,7 @@ void LIXTEEN_WELCOME_PANEL::ApplyTheme(bool aDark)
 
 void LIXTEEN_WELCOME_PANEL::RefreshWelcomeState()
 {
-    if (!m_host)
+    if (!m_host || !m_scroll)
     {
         return;
     }

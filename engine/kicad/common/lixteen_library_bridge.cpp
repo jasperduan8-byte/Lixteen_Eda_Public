@@ -1,9 +1,11 @@
 #include <lixteen_library_bridge.h>
 
 #include <atomic>
+#include <lixteen_parts_picker.h>
 
 namespace
 {
+std::atomic<LixteenPartsPickerFn> g_partsPicker{ nullptr };
 std::atomic<LixteenFootprintPickerFn>  g_lixteenFootprintPicker{ nullptr };
 std::atomic<LixteenFootprintWizardFn>  g_lixteenFootprintWizard{ nullptr };
 std::atomic<LixteenSymbolWizardFn>     g_lixteenSymbolWizard{ nullptr };
@@ -16,6 +18,17 @@ std::atomic<LixteenFocusInspectorFn>    g_lixteenFocusInspector{ nullptr };
 std::atomic<LixteenStudioJsonDialogFn>  g_lixteenFpArrayDialog{ nullptr };
 std::atomic<LixteenStudioJsonDialogFn>  g_lixteenFpPadstackDialog{ nullptr };
 std::atomic<LixteenStudioJsonDialogFn>  g_lixteenSymBatchExcelDialog{ nullptr };
+}
+
+void LixteenRegisterPartsPicker( LixteenPartsPickerFn aFn )
+{
+    g_partsPicker.store( aFn, std::memory_order_release );
+}
+
+bool LixteenInvokePartsPicker( wxWindow* aEditor )
+{
+    const auto fn = g_partsPicker.load( std::memory_order_acquire );
+    return fn && fn( aEditor );
 }
 
 void LixteenRegisterFootprintPicker( LixteenFootprintPickerFn aFn )

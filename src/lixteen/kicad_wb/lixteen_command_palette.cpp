@@ -1153,7 +1153,7 @@ std::vector<SpotlightCommandItem> BuildSpotlightCommandCatalog(
     });
     items.push_back({
         "wb.prefs", "全局设置", "工作台通用与全局偏好设置...",
-        "workbench common preferences settings 通用 全局 设置 偏好", "", MacIconId::SettingsGear,
+        "workbench common preferences settings 通用设置 通用 全局 设置 偏好", "Ctrl+,", MacIconId::SettingsGear,
         [aHost]() { aHost->OpenWorkbenchCommonPreferencesDialog(); }
     });
     items.push_back({
@@ -1408,11 +1408,6 @@ std::vector<SpotlightCommandItem> BuildSpotlightCommandCatalog(
         "pref.cross_probe", "交互设置", "切换原理图 ⇄ PCB 交叉高亮定位联动",
         "cross probe sync highlight 交叉 联动", "", MacIconId::CrossProbe,
         [aHost]() { aHost->SetCrossProbingEnabled(!aHost->GetUiPreferences().cross_probing_enabled); }
-    });
-    items.push_back({
-        "pref.quick_bar", "交互设置", "显示 / 隐藏原理图高频基础器件快捷条",
-        "quick parts bar 快捷器件 放置条", "", MacIconId::PlaceComponent,
-        [aHost]() { aHost->SetShowQuickPartsBar(!aHost->GetUiPreferences().show_quick_parts_bar); }
     });
     items.push_back({
         "pref.fp_badge", "交互设置", "开启 / 关闭原理图封装角标 ([0603])",

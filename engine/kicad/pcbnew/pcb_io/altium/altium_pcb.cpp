@@ -168,6 +168,23 @@ void HelperShapeLineChainFromAltiumVertices( SHAPE_LINE_CHAIN& aLine,
 }
 
 
+// Mech 1 can contain both a board profile and component bodies. A layer-wide
+// BOARD/BOARD_SHAPE mapping is not a cutout attribute on a component drawing.
+// Preserve ordinary mechanical mappings, and keep explicit BOARD_CUTOUT
+// regions on their separate conversion path.
+static PCB_LAYER_ID footprintDrawingLayer( const FOOTPRINT* aParent, ALTIUM_LAYER aSource,
+                                           PCB_LAYER_ID aMapped )
+{
+    if( aMapped == Edge_Cuts
+        && ( ( aSource >= ALTIUM_LAYER::MECHANICAL_1 && aSource <= ALTIUM_LAYER::MECHANICAL_16 )
+             || ( aSource >= ALTIUM_LAYER::V7_MECHANICAL_1
+                  && aSource <= ALTIUM_LAYER::V7_MECHANICAL_LAST ) ) )
+        return aParent->IsFlipped() ? B_Fab : F_Fab;
+
+    return aMapped;
+}
+
+
 PCB_LAYER_ID ALTIUM_PCB::GetKicadLayer( ALTIUM_LAYER aAltiumLayer ) const
 {
     auto override = m_layermap.find( aAltiumLayer );
@@ -175,6 +192,22 @@ PCB_LAYER_ID ALTIUM_PCB::GetKicadLayer( ALTIUM_LAYER aAltiumLayer ) const
     if( override != m_layermap.end() )
     {
         return override->second;
+    }
+
+    if( IsAltiumLayerAPlane( aAltiumLayer ) && m_reporter )
+    {
+        // A primitive refers to an otherwise disconnected plane. Do not
+        // silently drop it or guess another copper layer. Report once.
+        auto plane = m_unreferencedPlanes.extract( aAltiumLayer );
+
+        if( !plane.empty() )
+        {
+            m_reporter->Report( wxS( "[ALTIUM_LAYER_SKIPPED] " ) +
+                                 wxString::Format( _( "Layer '%s' could not be mapped and "
+                                                      "will be skipped." ),
+                                                    plane.mapped() ),
+                                 RPT_SEVERITY_WARNING );
+        }
     }
 
     if( aAltiumLayer >= ALTIUM_LAYER::V7_MECHANICAL_17 && aAltiumLayer <= ALTIUM_LAYER::V7_MECHANICAL_LAST )
@@ -1224,7 +1257,7 @@ static bool IsLayerNameTopSide( const wxString& aName )
 }
 
 
-void ALTIUM_PCB::remapUnsureLayers( std::vector<ABOARD6_LAYER_STACKUP>& aStackup )
+void ALTIUM_PCB::remapUnsureLayers( const std::vector<ABOARD6_LAYER_STACKUP>& aStackup )
 {
     LSET enabledLayers        = m_board->GetEnabledLayers();
     LSET validRemappingLayers = enabledLayers    | LSET::AllBoardTechMask() |
@@ -1236,18 +1269,14 @@ void ALTIUM_PCB::remapUnsureLayers( std::vector<ABOARD6_LAYER_STACKUP>& aStackup
     std::vector<INPUT_LAYER_DESC> inputLayers;
     std::map<wxString, ALTIUM_LAYER>  altiumLayerNameMap;
 
-    ABOARD6_LAYER_STACKUP& curLayer = aStackup[0];
-    ALTIUM_LAYER           layer_num;
-    INPUT_LAYER_DESC       iLdesc;
-
     // Track which courtyard layers we've mapped to avoid duplicates
     bool frontCourtyardMapped = false;
     bool backCourtyardMapped = false;
 
-    for( size_t ii = 0; ii < aStackup.size(); ii++ )
+    for( const ABOARD6_LAYER_STACKUP& curLayer : aStackup )
     {
-        curLayer = aStackup[ii];
-        layer_num = static_cast<ALTIUM_LAYER>( curLayer.layerId );
+        const ALTIUM_LAYER layer_num = static_cast<ALTIUM_LAYER>( curLayer.layerId );
+        INPUT_LAYER_DESC   iLdesc;
 
         // Skip UI-only layers and pseudo-layers that have no physical representation
         if( layer_num == ALTIUM_LAYER::MULTI_LAYER
@@ -1270,6 +1299,15 @@ void ALTIUM_PCB::remapUnsureLayers( std::vector<ABOARD6_LAYER_STACKUP>& aStackup
         if( existingMapping != m_layermap.end()
             && existingMapping->second == PCB_LAYER_ID::UNDEFINED_LAYER )
         {
+            continue;
+        }
+
+        // Board6 also declares unused Internal Plane slots. A mapped plane
+        // always wins, and a broken stack link must still be diagnosed.
+        if( IsAltiumLayerAPlane( layer_num ) && existingMapping == m_layermap.end()
+            && curLayer.prevId == 0 && curLayer.nextId == 0 )
+        {
+            m_unreferencedPlanes.emplace( layer_num, curLayer.name );
             continue;
         }
 
@@ -1352,7 +1390,8 @@ void ALTIUM_PCB::remapUnsureLayers( std::vector<ABOARD6_LAYER_STACKUP>& aStackup
             // This can happen for layers that don't have a KiCad equivalent
             if( m_reporter )
             {
-                m_reporter->Report( wxString::Format( _( "Layer '%s' could not be mapped and "
+                m_reporter->Report( wxS( "[ALTIUM_LAYER_SKIPPED] " ) +
+                                    wxString::Format( _( "Layer '%s' could not be mapped and "
                                                          "will be skipped." ),
                                                       layerPair.first ),
                                     RPT_SEVERITY_WARNING );
@@ -3716,7 +3755,8 @@ void ALTIUM_PCB::ConvertShapeBasedRegions6ToFootprintItem( FOOTPRINT*      aFoot
     {
         PCB_LAYER_ID klayer = aElem.kind == ALTIUM_REGION_KIND::BOARD_CUTOUT
                                       ? Edge_Cuts
-                                      : GetKicadLayer( aElem.layer );
+                                      : footprintDrawingLayer( aFootprint, aElem.layer,
+                                                               GetKicadLayer( aElem.layer ) );
 
         if( klayer == UNDEFINED_LAYER )
         {
@@ -3938,7 +3978,7 @@ void ALTIUM_PCB::ConvertShapeBasedRegions6ToFootprintItemOnLayer( FOOTPRINT*    
 
         shape->SetPolyShape( polySet );
         shape->SetFilled( true );
-        shape->SetLayer( aLayer );
+        shape->SetLayer( footprintDrawingLayer( aFootprint, aElem.layer, aLayer ) );
         shape->SetStroke( STROKE_PARAMS( 0 ) );
 
         aFootprint->Add( shape.release(), ADD_MODE::APPEND );
@@ -4283,7 +4323,7 @@ void ALTIUM_PCB::ConvertArcs6ToFootprintItemOnLayer( FOOTPRINT* aFootprint, cons
 
     ConvertArcs6ToPcbShape( aElem, arc.get() );
     arc->SetStroke( STROKE_PARAMS( aElem.width, LINE_STYLE::SOLID ) );
-    arc->SetLayer( aLayer );
+    arc->SetLayer( footprintDrawingLayer( aFootprint, aElem.layer, aLayer ) );
 
     aFootprint->Add( arc.release(), ADD_MODE::APPEND );
 }
@@ -5375,7 +5415,7 @@ void ALTIUM_PCB::ConvertTracks6ToFootprintItemOnLayer( FOOTPRINT* aFootprint, co
     seg->SetStart( aElem.start );
     seg->SetEnd( aElem.end );
     seg->SetStroke( STROKE_PARAMS( aElem.width, LINE_STYLE::SOLID ) );
-    seg->SetLayer( aLayer );
+    seg->SetLayer( footprintDrawingLayer( aFootprint, aElem.layer, aLayer ) );
 
     aFootprint->Add( seg.release(), ADD_MODE::APPEND );
 }
@@ -6200,7 +6240,7 @@ void ALTIUM_PCB::ConvertFills6ToFootprintItemOnLayer( FOOTPRINT* aFootprint, con
                 std::make_unique<PCB_SHAPE>( aFootprint, SHAPE_T::RECTANGLE );
 
         fill->SetFilled( true );
-        fill->SetLayer( aLayer );
+        fill->SetLayer( footprintDrawingLayer( aFootprint, aElem.layer, aLayer ) );
         fill->SetStroke( STROKE_PARAMS( 0 ) );
 
         fill->SetStart( aElem.pos1 );

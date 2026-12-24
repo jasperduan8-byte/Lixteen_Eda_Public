@@ -151,10 +151,22 @@ void CategoryTreeListBox::OnDrawItem(wxDC& aDc, const wxRect& aRect, size_t aN) 
 
     if (row.has_children)
     {
-        const wxFont chevF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION);
-        aDc.SetFont(chevF);
-        aDc.SetTextForeground(pal.textSecondary);
-        aDc.DrawText(Wx(row.expanded ? "▾" : "▸"), aRect.x + indent, aRect.y + FromDIP(6));
+        // Geometric disclosure marks work with fonts missing triangle glyphs.
+        const int cx = aRect.x + indent + FromDIP(5);
+        const int cy = aRect.y + aRect.height / 2;
+        const int r = FromDIP(3);
+        const int h = FromDIP(2);
+        const wxDCPenChanger pen(aDc, wxPen(sel ? pal.accent : pal.textSecondary, FromDIP(2)));
+        if (row.expanded)
+        {
+            const wxPoint down[] = {{cx - r, cy - h}, {cx, cy + h}, {cx + r, cy - h}};
+            aDc.DrawLines(3, down);
+        }
+        else
+        {
+            const wxPoint right[] = {{cx - h, cy - r}, {cx + h, cy}, {cx - h, cy + r}};
+            aDc.DrawLines(3, right);
+        }
     }
 
     // Count pill on right

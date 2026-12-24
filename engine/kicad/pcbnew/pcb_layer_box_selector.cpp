@@ -56,11 +56,9 @@ void PCB_LAYER_BOX_SELECTOR::SetBoardFrame( PCB_BASE_FRAME* aFrame )
 // Reload the Layers
 void PCB_LAYER_BOX_SELECTOR::Resync()
 {
-    wxWindowUpdateLocker updateLock( this );
-
-    Clear();
-
     const int size = 14;
+    std::vector<ROW> rows;
+    const auto background = m_layerPresentation->getLayerColor( LAYER_PCB_BACKGROUND );
 
     LSET show = ( LSET::AllCuMask() | LSET::AllNonCuMask() ) & ~m_layerMaskDisable;
     LSET activated = getEnabledLayers() & ~m_layerMaskDisable;
@@ -75,18 +73,6 @@ void PCB_LAYER_BOX_SELECTOR::Resync()
         else
             layerstatus.Empty();
 
-        wxVector<wxBitmap> bitmaps;
-
-        for( int scale = 1; scale <= 3; scale++ )
-        {
-            wxBitmap bmp( size * scale, size * scale );
-
-            m_layerPresentation->DrawColorSwatch( bmp, layerid );
-
-            bmp.SetScaleFactor( scale );
-            bitmaps.push_back( bmp );
-        }
-
         wxString layername = m_layerPresentation->getLayerName( layerid ) + layerstatus;
 
         if( m_layerhotkeys )
@@ -97,6 +83,35 @@ void PCB_LAYER_BOX_SELECTOR::Resync()
                 layername = AddHotkeyName( layername, action->GetHotKey(), IS_COMMENT );
         }
 
+        rows.emplace_back( layerid, layername, m_layerPresentation->getLayerColor( layerid ) );
+    }
+
+    if( !rows.empty() && rows == m_renderedRows && background == m_renderedBackground
+        && m_undefinedLayerName == m_renderedUndefined && m_renderedFont == GetFont()
+        && m_renderedDpi == GetDPI() && GetCount() == rows.size() + !m_undefinedLayerName.empty() )
+    {
+        SetSelection( wxNOT_FOUND );
+        return;
+    }
+
+    wxWindowUpdateLocker updateLock( this );
+    Clear();
+    m_renderedRows = std::move( rows );
+    m_renderedBackground = background;
+    m_renderedUndefined = m_undefinedLayerName;
+    m_renderedFont = GetFont();
+    m_renderedDpi = GetDPI();
+
+    for( const auto& [layerid, layername, color] : m_renderedRows )
+    {
+        wxVector<wxBitmap> bitmaps;
+        for( int scale = 1; scale <= 3; scale++ )
+        {
+            wxBitmap bmp( size * scale, size * scale );
+            LAYER_PRESENTATION::DrawColorSwatch( bmp, background, color );
+            bmp.SetScaleFactor( scale );
+            bitmaps.push_back( bmp );
+        }
         Append( layername, wxBitmapBundle::FromBitmaps( bitmaps ), (void*) (intptr_t) layerid );
     }
 

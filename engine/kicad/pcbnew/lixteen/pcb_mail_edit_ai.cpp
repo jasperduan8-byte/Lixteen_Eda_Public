@@ -74,6 +74,7 @@
 #include <zones.h>
 #include <kiplatform/ui.h>
 #include <lixteen_theme_bridge.h>
+#include <lixteen_ui_fonts.h>
 #include <tool/action_menu.h>
 #include <tool/tool_menu.h>
 #include <netclass.h>
@@ -700,6 +701,26 @@ void PCB_EDIT_FRAME::lixteenHandlePcbEditAiMail( std::string& payload, bool& aHa
                     }
                 }
 
+                // Use the native updater with the exact same matching options. In dry run
+                // missing libraries, footprints and pad mismatches are reported before a commit.
+                if( fetched )
+                {
+                    WX_STRING_REPORTER preview;
+                    BOARD_NETLIST_UPDATER preflight( this, board );
+                    preflight.SetReporter( &preview );
+                    preflight.SetIsDryRun( true );
+                    preflight.SetLookupByTimestamp( cmd.update_footprint_links );
+                    preflight.SetDeleteUnusedFootprints( cmd.delete_unused_footprints );
+                    preflight.SetReplaceFootprints( cmd.replace_footprints );
+                    if( !preflight.UpdateNetlist( netlist ) ||
+                        preview.HasMessageOfSeverity( RPT_SEVERITY_ERROR ) )
+                    {
+                        fetched = false;
+                        reply.report_text = toUtf8( preview.GetMessages() );
+                        fetchErr = wxS( "同步预检失败，未提交更改。" ) + preview.GetMessages();
+                        reply.undo_stack_depth = GetUndoCommandCount();
+                    }
+                }
                 if( !fetched )
                 {
                     reply.error = fetchErr.IsEmpty() ? "从原理图提取网表失败" : toUtf8( fetchErr );
@@ -1944,14 +1965,6 @@ void PCB_EDIT_FRAME::lixteenHandlePcbEditAiMail( std::string& payload, bool& aHa
                                 }
                             }
 
-                            if( fp->Reference().IsVisible() )
-                            {
-                                wxPoint2DDouble rp = toPx( pcbIUScale.IUTomm( fp->Reference().GetPosition().x ),
-                                                           pcbIUScale.IUTomm( fp->Reference().GetPosition().y ) );
-                                gc->SetFont( wxFont( 9, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD ),
-                                             wxColour( 235, 240, 245 ) );
-                                gc->DrawText( fp->GetReference(), rp.m_x - 8.0, rp.m_y - 6.0 );
-                            }
                         }
 
                         // 4. Vias (color-coded for Through / Blind / Buried / Microvia)
@@ -1975,6 +1988,30 @@ void PCB_EDIT_FRAME::lixteenHandlePcbEditAiMail( std::string& payload, bool& aHa
                             gc->DrawEllipse( vc.m_x - vr, vc.m_y - vr, 2.0 * vr, 2.0 * vr );
                             gc->SetBrush( wxBrush( wxColour( 18, 24, 31 ) ) );
                             gc->DrawEllipse( vc.m_x - dr, vc.m_y - dr, 2.0 * dr, 2.0 * dr );
+                        }
+
+                        // Render references above all pads/vias, still anchored to the
+                        // actual silk coordinates. The contrast stroke is preview-only.
+                        const wxFont referenceFont = LixteenScaleFontForMemoryDC(
+                                this, mdc, LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_BOLD ) );
+                        for( FOOTPRINT* fp : board->Footprints() )
+                        {
+                            if( !fp || !fp->Reference().IsVisible() )
+                                continue;
+                            const auto pos = fp->Reference().GetPosition();
+                            const auto point = toPx( pcbIUScale.IUTomm( pos.x ), pcbIUScale.IUTomm( pos.y ) );
+                            const auto ref = fp->GetReference();
+                            gc->SetFont( referenceFont, wxColour( 18, 24, 31 ) );
+                            double width = 0, height = 0;
+                            gc->GetTextExtent( ref, &width, &height );
+                            const double x = point.m_x - width * 0.5;
+                            const double y = point.m_y - height * 0.5;
+                            for( int dx = -1; dx <= 1; ++dx )
+                                for( int dy = -1; dy <= 1; ++dy )
+                                    if( dx || dy )
+                                        gc->DrawText( ref, x + dx, y + dy );
+                            gc->SetFont( referenceFont, wxColour( 235, 240, 245 ) );
+                            gc->DrawText( ref, x, y );
                         }
 
                         // 5. Edge.Cuts segments & arcs

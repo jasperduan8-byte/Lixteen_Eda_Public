@@ -868,6 +868,18 @@ private:
         commitPatch({{"x_mm", xMm}, {"y_mm", yMm}});
     }
 
+    void addPositionRows(wxWindow* locCard, wxBoxSizer* locSz)
+    {
+        for (auto* shell : {m_xInput.shell, m_yInput.shell})
+        {
+            auto* axis = new wxBoxSizer(wxHORIZONTAL);
+            axis->Add(makeFormLabel(locCard, shell == m_xInput.shell ? "X" : "Y", 22),
+                      0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+            axis->Add(shell, 1, wxALIGN_CENTER_VERTICAL);
+            locSz->Add(axis, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
+        }
+    }
+
     void buildPcbSections(wxBoxSizer* aScrollSz)
     {
         m_generalPanel = new wxPanel(m_scroll, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER | wxCLIP_CHILDREN);
@@ -940,15 +952,15 @@ private:
         m_yInput = MakeRoundedInput(locCard, m_dark, "Y", [this]() { commitPositionInputs(); }, 34, false, true);
         m_allInputs.push_back(m_xInput);
         m_allInputs.push_back(m_yInput);
-        xyRow->Add(m_xInput.shell, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
-        xyRow->Add(m_yInput.shell, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+        xyRow->AddStretchSpacer();
         m_pcbLockIcon = new MiniVectorToggleIcon(
             locCard, MiniVectorToggleIcon::Kind::Lock, m_dark, false,
             "锁定 / 解锁器件位置",
             [this](bool aLocked) { commitPatch({{"locked", aLocked}}); });
         m_iconToggles.push_back(m_pcbLockIcon);
         xyRow->Add(m_pcbLockIcon, 0, wxALIGN_CENTER_VERTICAL);
-        locSz->Add(xyRow, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
+        locSz->Add(xyRow, 0, wxEXPAND | wxBOTTOM, FromDIP(4));
+        addPositionRows(locCard, locSz);
 
         auto* rotRow = new wxBoxSizer(wxHORIZONTAL);
         rotRow->Add(makeFormLabel(locCard, "旋转角度", 52), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
@@ -992,7 +1004,7 @@ private:
 
         // Mount State: Two-state colored buttons ("正常贴装" emerald green / "不贴装" crimson red)
         auto* dnpRow = new wxBoxSizer(wxHORIZONTAL);
-        dnpRow->Add(makeFormLabel(locCard, "贴装状态", 52), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+        locSz->Add(makeFormLabel(locCard, "贴装状态", 72), 0, wxBOTTOM, FromDIP(4));
         m_mountNormalBtn = new MountStateToggleBtn(
             locCard, "正常贴装", MountStateToggleBtn::Tone::NormalGreen, m_dark, true,
             [this]() {
@@ -1299,9 +1311,8 @@ private:
         m_yInput = MakeRoundedInput(locCard, m_dark, "Y", [this]() { commitPositionInputs(); }, 34, false, true);
         m_allInputs.push_back(m_xInput);
         m_allInputs.push_back(m_yInput);
-        xyRow->Add(m_xInput.shell, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
-        xyRow->Add(m_yInput.shell, 1, wxALIGN_CENTER_VERTICAL);
-        locSz->Add(xyRow, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
+        locSz->Add(xyRow, 0, wxEXPAND | wxBOTTOM, FromDIP(4));
+        addPositionRows(locCard, locSz);
 
         auto* rotRow = new wxBoxSizer(wxHORIZONTAL);
         rotRow->Add(makeFormLabel(locCard, "旋转角度", 52), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
@@ -1329,7 +1340,7 @@ private:
 
         // Mount State: Two-state colored buttons ("正常贴装" emerald green / "不贴装" crimson red)
         auto* schDnpRow = new wxBoxSizer(wxHORIZONTAL);
-        schDnpRow->Add(makeFormLabel(locCard, "贴装状态", 52), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+        locSz->Add(makeFormLabel(locCard, "贴装状态", 72), 0, wxBOTTOM, FromDIP(4));
         m_mountNormalBtn = new MountStateToggleBtn(
             locCard, "正常贴装", MountStateToggleBtn::Tone::NormalGreen, m_dark, true,
             [this]() {

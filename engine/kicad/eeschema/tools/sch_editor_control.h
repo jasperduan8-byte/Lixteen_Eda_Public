@@ -50,6 +50,9 @@ public:
 
     ~SCH_EDITOR_CONTROL() { }
 
+    void RecordUndoSavepoint();
+    void ForgetUndoSavepoint();
+
     int New( const TOOL_EVENT& aEvent );
     int Open( const TOOL_EVENT& aEvent );
     int Save( const TOOL_EVENT& aEvent );
@@ -265,6 +268,13 @@ private:
     void setTransitions() override;
 
 private:
+    using SAVED_SHEETS = std::map<wxString, std::string>;
+    bool snapshotSheets( SAVED_SHEETS& aSheets );
+    void reconcileUndoSavepoint();
+
+    SAVED_SHEETS m_savedSheets;
+    int          m_savedUndoDepth = -1;
+
     bool        m_probingPcbToSch;          // Recursion guard for PCB to schematic cross-probing
     EDA_ITEM*   m_pickerItem;               // Current item for picker highlighting.
 

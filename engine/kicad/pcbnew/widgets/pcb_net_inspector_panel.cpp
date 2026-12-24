@@ -30,6 +30,7 @@
 #include <length_delay_calculation/length_delay_calculation.h>
 #include <length_delay_calculation/length_delay_calculation_item.h>
 #include <pad.h>
+#include <kiway.h>
 #include <pcb_edit_frame.h>
 #include <pcb_painter.h>
 #include <pgm_base.h>
@@ -842,10 +843,21 @@ void PCB_NET_INSPECTOR_PANEL::OnBoardChanged()
     {
         const PROJECT_LOCAL_SETTINGS& localSettings = Pgm().GetSettingsManager().Prj().GetLocalSettings();
         auto&                         cfg           = localSettings.m_NetInspectorPanel;
-        m_searchCtrl->SetValue( cfg.filter_text );
+        m_searchCtrl->ChangeValue( cfg.filter_text );
     }
 
-    buildNetsList( true );
+    if( !IsShown() && m_frame->Kiway().GetEmbeddedHost() )
+    {
+        // Drop every reference to the previous board immediately. A hidden
+        // inspector need not rebuild columns or compute lengths twice while
+        // switching through the empty parking board.
+        m_netsList->UnselectAll();
+        m_dataModel->deleteAllItems();
+        m_custom_group_rules.clear();
+        m_boardLoaded = false;
+    }
+    else
+        buildNetsList( true );
 
     m_boardLoading = false;
 }
@@ -1071,7 +1083,13 @@ void PCB_NET_INSPECTOR_PANEL::OnBoardHighlightNetChanged( BOARD& aBoard )
 
 void PCB_NET_INSPECTOR_PANEL::OnShowPanel()
 {
-    buildNetsList();
+    if( !m_board )
+        return;
+
+    m_boardLoading = !m_boardLoaded;
+    m_boardLoaded = true;
+    buildNetsList( m_boardLoading );
+    m_boardLoading = false;
     OnBoardHighlightNetChanged( *m_board );
 }
 

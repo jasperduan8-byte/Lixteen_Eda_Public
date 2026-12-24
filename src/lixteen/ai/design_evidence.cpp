@@ -679,12 +679,28 @@ std::string HandleQuerySimilarNetsAndParity(const DesignEvidenceSnapshot& snap, 
     }
 
     json single_node_nets = json::array();
+    json powerSourceReview = json::array();
+    json signalDriverReview = json::array();
     json i2c_candidates   = json::array();
     for (const auto& net : snap.sch_nets)
     {
         if (net.net_name.empty())
         {
             continue;
+        }
+        // Preserve the compiled identity. Name heuristics only select candidates
+        // for review; no virtual net joins or inferred external supply/drive.
+        const bool powerCandidate = net.is_power_rail || LooksLikePowerNetName(net.net_name);
+        if (net.driver_count == 0 && (powerCandidate || net.pin_count > 1))
+        {
+            json refs = json::array();
+            for (const auto& node : net.nodes)
+                refs.push_back({{"ref", node.ref_des}, {"pin", node.pin_number},
+                                {"sheet", node.sheet_path}, {"type", node.electrical_type}});
+            auto& entries = powerCandidate ? powerSourceReview : signalDriverReview;
+            entries.push_back({{"net_name", net.net_name}, {"net_code", net.net_code},
+                               {"pins", refs}, {"pin_count", net.pin_count}, {"driver_count", net.driver_count},
+                               {"status", "needs_review"}});
         }
         if (net.pin_count == 1 && !net.nodes.empty())
         {
@@ -925,6 +941,8 @@ std::string HandleQuerySimilarNetsAndParity(const DesignEvidenceSnapshot& snap, 
 
     const json paged_similar   = SliceJsonArray(similar_pairs, page.offset, page.limit);
     const json paged_single    = SliceJsonArray(single_node_nets, page.offset, page.limit);
+    const auto pagedPower  = SliceJsonArray(powerSourceReview, page.offset, page.limit);
+    const auto pagedSignal = SliceJsonArray(signalDriverReview, page.offset, page.limit);
     const json paged_i2c       = SliceJsonArray(i2c_candidates, page.offset, page.limit);
     const json paged_missing   = SliceJsonArray(missing_on_pcb, page.offset, page.limit);
     const json paged_extra     = SliceJsonArray(extra_on_pcb, page.offset, page.limit);
@@ -935,6 +953,8 @@ std::string HandleQuerySimilarNetsAndParity(const DesignEvidenceSnapshot& snap, 
     const bool has_more =
         (page.offset + paged_similar.size() < similar_pairs.size()) ||
         (page.offset + paged_single.size() < single_node_nets.size()) ||
+        (page.offset + pagedPower.size() < powerSourceReview.size()) ||
+        (page.offset + pagedSignal.size() < signalDriverReview.size()) ||
         (page.offset + paged_i2c.size() < i2c_candidates.size()) ||
         (page.offset + paged_missing.size() < missing_on_pcb.size()) ||
         (page.offset + paged_extra.size() < extra_on_pcb.size()) ||
@@ -945,6 +965,10 @@ std::string HandleQuerySimilarNetsAndParity(const DesignEvidenceSnapshot& snap, 
     json result = {
         {"similar_split_net_candidates", paged_similar},
         {"single_node_nets", paged_single},
+        {"power_source_review", pagedPower},
+        {"signal_driver_review", pagedSignal},
+        {"connectivity_scope", {{"net_count", snap.sch_nets.size()}, {"schematic_present", snap.schematic_present},
+            {"limitations", "仅按当前网表筛查候选。需核对实装、使能、接插件、开漏、双向、偏置和合法 NC。未验证铜连接或实测。"}}},
         {"dangling_pins", paged_dangling},
         {"i2c_pullup_candidates", paged_i2c},
         {"footprint_anomalies", paged_anomalies},
@@ -963,6 +987,8 @@ std::string HandleQuerySimilarNetsAndParity(const DesignEvidenceSnapshot& snap, 
             {"totals", {
                 {"similar_split_net_candidates", similar_pairs.size()},
                 {"single_node_nets", single_node_nets.size()},
+                {"power_source_review", powerSourceReview.size()},
+                {"signal_driver_review", signalDriverReview.size()},
                 {"dangling_pins", dangling_pins.size()},
                 {"i2c_pullup_candidates", i2c_candidates.size()},
                 {"footprint_anomalies", footprint_anomalies.size()},
@@ -1061,6 +1087,7 @@ std::string HandleQueryNetTopology(const DesignEvidenceSnapshot& snap, const jso
                 {"net_name", net.net_name},
                 {"net_code", net.net_code},
                 {"is_power_rail", net.is_power_rail},
+                {"power_name_candidate", LooksLikePowerNetName(net.net_name)},
                 {"pin_count", net.pin_count},
                 {"driver_count", net.driver_count},
                 {"sheets", net.sheets},
@@ -2399,20 +2426,19 @@ bool MergePcbEvidenceJson(std::string_view json_str, DesignEvidenceSnapshot& out
 std::string BuildCompactDesignOverviewJson(const DesignEvidenceSnapshot& snap)
 {
     json power_rails = json::array();
+    std::size_t reviewPower = 0, reviewSignals = 0;
     for (const auto& net : snap.sch_nets)
     {
-        if (power_rails.size() >= 24)
-        {
-            break;
-        }
+        if (net.net_name.empty()) continue;
         if (net.is_power_rail || LooksLikePowerNetName(net.net_name))
         {
-            power_rails.push_back({
-                {"net_name", net.net_name},
-                {"net_code", net.net_code},
-                {"pin_count", net.pin_count},
-            });
+            if (net.driver_count == 0) ++reviewPower;
+            if (power_rails.size() < 24)
+                power_rails.push_back({{"net_name", net.net_name}, {"net_code", net.net_code},
+                                       {"pin_count", net.pin_count}, {"driver_count", net.driver_count}});
         }
+        else if (net.pin_count > 1 && net.driver_count == 0)
+            ++reviewSignals;
     }
 
     json key_components = json::array();
@@ -2526,6 +2552,8 @@ std::string BuildCompactDesignOverviewJson(const DesignEvidenceSnapshot& snap)
         {"drc_diagnostic_count", static_cast<int>(snap.drc_entries.size())},
         {"import_diagnostic_count", static_cast<int>(snap.import_entries.size())},
         {"power_rail_candidates", power_rails},
+        {"power_source_review_count", reviewPower},
+        {"signal_driver_review_count", reviewSignals},
         {"key_components_sample", key_components},
         {"component_datasheets", component_datasheets},
         {"project_reference_subdirs", project_ref_subdirs},

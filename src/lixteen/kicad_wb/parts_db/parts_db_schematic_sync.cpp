@@ -1,5 +1,8 @@
 #include "kicad_wb/parts_db/parts_db_internal.h"
 
+#include "kicad_wb/assembly_save_path.h"
+#include "lixteen/fab/assembly_tables.h"
+
 namespace lixteen::wb
 {
 using namespace lixteen::wb::parts_db_detail;
@@ -612,6 +615,8 @@ bool LIXTEEN_PARTS_DB_DIALOG::ExportVerifiedSchematicBomCsv(const std::filesyste
     (void)fab::EnrichBomInputsFromDatabase(inputs, m_host->GetPartsDatabase(), true);
     const auto        prof     = aJlcpcbFormat ? fab::FabVendorProfile::Jlcpcb : fab::FabVendorProfile::Generic;
     const auto        rows     = fab::BuildNormalizedBomRows(inputs, prof, true);
+    if (wxString(aCsvPath.extension().wstring()).CmpNoCase(".xlsx") == 0)
+        return fab::WriteBomXlsx(aCsvPath, rows, prof);
     const std::string csvBytes = fab::FormatBomCsvUtf8Bom(rows, prof);
 
     std::error_code ec;
@@ -626,16 +631,18 @@ void LIXTEEN_PARTS_DB_DIALOG::promptExportPrecisionBom()
 {
     if (!m_host || !m_exportBomBtn) return;
     auto doExport = [this](bool isJlc) {
-        wxFileDialog dlg(this, Wx(isJlc ? "保存嘉立创 BOM CSV" : "保存通用采购 BOM CSV"),
+        wxFileDialog dlg(this, Wx(isJlc ? "保存嘉立创 BOM" : "保存通用采购 BOM"),
                          wxEmptyString,
-                         Wx(isJlc ? "Lixteen_BOM_JLCPCB.csv" : "Lixteen_BOM_Detail.csv"),
-                         Wx("CSV 文件 (*.csv)|*.csv"),
+                         Wx(isJlc ? "Lixteen_BOM_JLCPCB" : "Lixteen_BOM_Detail"),
+                         Wx("CSV 文件 (*.csv)|*.csv|Excel 工作簿 (*.xlsx)|*.xlsx"),
                          wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
-        if (dlg.ShowModal() == wxID_OK)
-        {
-            if (ExportVerifiedSchematicBomCsv(std::filesystem::path(dlg.GetPath().wc_str()), isJlc))
-                setStatusMessage(Wx("已导出 BOM: " + SafeUtf8(dlg.GetFilename())));
-        }
+        if (dlg.ShowModal() != wxID_OK) return;
+        const auto path = AssemblySavePath(this, dlg, dlg.GetFilterIndex() == 1 ? L".xlsx" : L".csv");
+        if (path.empty()) return;
+        if (ExportVerifiedSchematicBomCsv(path, isJlc))
+            setStatusMessage(Wx("已导出 BOM 文件 ") + wxString(path.filename().wstring()));
+        else
+            setStatusMessage(Wx("BOM 导出失败，请检查保存路径或文件占用情况。"));
     };
     std::vector<LixteenMenuEntry> items;
     {

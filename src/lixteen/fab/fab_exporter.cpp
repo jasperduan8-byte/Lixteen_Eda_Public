@@ -1,4 +1,4 @@
-#include "lixteen/fab/fab_exporter.h"
+#include "lixteen/fab/assembly_tables.h"
 #include "lixteen/fab/smt_rotation_db.h"
 #include "lixteen/agent/sch_synthesis.h"
 #include "lixteen/library/naming_standard.h"
@@ -8,12 +8,14 @@
 #include "lixteen/util/str.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <limits>
 #include <map>
+#include <set>
 #include <sstream>
 #include <tuple>
 
@@ -369,80 +371,214 @@ std::vector<FabBomGroupRow> BuildNormalizedBomRows(
     return out;
 }
 
-std::string FormatBomCsvUtf8Bom(
-    const std::vector<FabBomGroupRow>& rows,
-    FabVendorProfile profile)
+namespace
 {
-    std::ostringstream oss;
-    oss << "\xEF\xBB\xBF";
-    bool includeCommercialCols = false;
-    if (profile != FabVendorProfile::Jlcpcb)
-    {
-        for (const auto& row : rows)
-        {
-            if (row.unit_price_cny > 0.0 || row.lcsc_stock >= 0 ||
-                !row.datasheet_url.empty() || !row.purchase_url.empty())
-            {
-                includeCommercialCols = true;
-                break;
-            }
-        }
-    }
+using Table = std::vector<std::vector<std::string>>;
 
-    if (profile == FabVendorProfile::Jlcpcb)
-    {
-        oss << "Comment,Designator,Footprint,LCSC Part #,Quantity\n";
-    }
-    else if (includeCommercialCols)
-    {
-        oss << "Reference,Quantity,Value,Footprint,MPN,LCSC,Manufacturer,Specs,UnitPrice(CNY),Stock,Datasheet,PurchaseLink\n";
-    }
+Table BomTable(const std::vector<FabBomGroupRow>& rows, FabVendorProfile profile)
+{
+    const bool jlc = profile == FabVendorProfile::Jlcpcb;
+    const bool prices = !jlc && std::any_of(rows.begin(), rows.end(), [](const auto& r) {
+        return r.unit_price_cny > 0 || r.lcsc_stock >= 0 ||
+               !r.datasheet_url.empty() || !r.purchase_url.empty();
+    });
+    Table table;
+    table.reserve(rows.size() + 1);
+    if (jlc)
+        table.push_back({"Comment", "Designator", "Footprint", "LCSC Part #", "Quantity"});
     else
-    {
-        oss << "Reference,Quantity,Value,Footprint,MPN,LCSC,Manufacturer,Specs\n";
-    }
+        table.push_back({"Reference", "Quantity", "Value", "Footprint", "MPN", "LCSC", "Manufacturer", "Specs"});
+    if (prices)
+        table.front().insert(table.front().end(), {"UnitPrice(CNY)", "Stock", "Datasheet", "PurchaseLink"});
 
     for (const auto& row : rows)
     {
-        std::string desig;
+        std::string refs;
         for (std::size_t i = 0; i < row.designators.size(); ++i)
         {
-            if (i > 0)
-            {
-                desig += (profile == FabVendorProfile::Jlcpcb) ? "," : ", ";
-            }
-            desig += row.designators[i];
+            if (i) refs += jlc ? "," : ", ";
+            refs += row.designators[i];
         }
-
-        if (profile == FabVendorProfile::Jlcpcb)
-        {
-            oss << EscapeCsvCell(row.value) << ','
-                << EscapeCsvCell(desig) << ','
-                << EscapeCsvCell(row.footprint_display) << ','
-                << EscapeCsvCell(row.lcsc_part) << ','
-                << row.quantity << '\n';
-        }
+        const auto qty = std::to_string(row.quantity);
+        if (jlc)
+            table.push_back({row.value, refs, row.footprint_display, row.lcsc_part, qty});
         else
+            table.push_back({refs, qty, row.value, row.footprint_display, row.mpn, row.lcsc_part,
+                             row.manufacturer, row.specs});
+        if (prices)
+            table.back().insert(table.back().end(), {
+                row.unit_price_cny > 0 ? FormatFixed(row.unit_price_cny, 4) : "",
+                row.lcsc_stock >= 0 ? std::to_string(row.lcsc_stock) : "",
+                row.datasheet_url, row.purchase_url});
+    }
+    return table;
+}
+
+std::string SheetText(std::string_view s)
+{
+    std::string out;
+    for (std::size_t i = 0; i < s.size(); ++i)
+    {
+        const unsigned char c = s[i];
+        // Protect literal Excel escape sequences in part numbers.
+        if (c == '_' && i + 6 < s.size() && s[i + 1] == 'x' && s[i + 6] == '_' &&
+            s.substr(i + 2, 4).find_first_not_of("0123456789abcdefABCDEF") == std::string_view::npos)
+            out += "_x005F_";
+        else if (c == '&') out += "&amp;";
+        else if (c == '<') out += "&lt;";
+        else if (c == '>') out += "&gt;";
+        else if (c == '\r') out += "&#13;";
+        else if (c >= 32 || c == '\n' || c == '\t') out += static_cast<char>(c);
+    }
+    return out;
+}
+} // namespace
+
+std::string FormatBomCsvUtf8Bom(const std::vector<FabBomGroupRow>& rows, FabVendorProfile profile)
+{
+    std::string out = "\xEF\xBB\xBF";
+    for (const auto& row : BomTable(rows, profile))
+    {
+        for (std::size_t col = 0; col < row.size(); ++col)
         {
-            oss << EscapeCsvCell(desig) << ','
-                << row.quantity << ','
-                << EscapeCsvCell(row.value) << ','
-                << EscapeCsvCell(row.footprint_display) << ','
-                << EscapeCsvCell(row.mpn) << ','
-                << EscapeCsvCell(row.lcsc_part) << ','
-                << EscapeCsvCell(row.manufacturer) << ','
-                << EscapeCsvCell(row.specs);
-            if (includeCommercialCols)
+            if (col) out += ',';
+            out += EscapeCsvCell(row[col]);
+        }
+        out += '\n';
+    }
+    return out;
+}
+
+bool WriteBomXlsx(const std::filesystem::path& path, const std::vector<FabBomGroupRow>& rows,
+                  FabVendorProfile profile, std::string* error)
+{
+    const Table table = BomTable(rows, profile);
+    std::ostringstream sheet;
+    sheet << R"xml(<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+<cols>)xml";
+    for (std::size_t i = 0; i < table.front().size(); ++i)
+    {
+        const auto& title = table.front()[i];
+        const int width = title == "Quantity" || title == "Stock" ? 12 :
+                          title == "Reference" || title == "Designator" ? 42 : 26;
+        sheet << "<col min=\"" << i + 1 << "\" max=\"" << i + 1 << "\" width=\"" << width
+              << "\" customWidth=\"1\"/>";
+    }
+    sheet << "</cols><sheetData>";
+    for (std::size_t r = 0; r < table.size(); ++r)
+    {
+        sheet << "<row r=\"" << r + 1 << "\">";
+        for (std::size_t c = 0; c < table[r].size(); ++c)
+        {
+            const auto& title = table[0][c];
+            const auto& value = table[r][c];
+            if (r >= 1048576 || std::count_if(value.begin(), value.end(),
+                    [](unsigned char ch) { return (ch & 0xc0) != 0x80; }) > 32767)
             {
-                oss << ',' << (row.unit_price_cny > 0.0 ? FormatFixed(row.unit_price_cny, 4) : std::string())
-                    << ',' << (row.lcsc_stock >= 0 ? std::to_string(row.lcsc_stock) : std::string())
-                    << ',' << EscapeCsvCell(row.datasheet_url)
-                    << ',' << EscapeCsvCell(row.purchase_url);
+                if (error) *error = "物料表超过 Excel 行数或单元格长度限制，请使用 CSV。";
+                return false;
             }
-            oss << '\n';
+            sheet << "<c r=\"" << char('A' + c) << r + 1 << "\"";
+            if (r && (title == "Quantity" || title == "Stock" || title == "UnitPrice(CNY)") &&
+                lixteen::util::IsPlainCsvNumber(value))
+                sheet << "><v>" << value << "</v></c>";
+            else
+                sheet << " t=\"inlineStr\"" << (r ? "" : " s=\"1\"")
+                      << "><is><t xml:space=\"preserve\">" << SheetText(value) << "</t></is></c>";
+        }
+        sheet << "</row>";
+    }
+    sheet << "</sheetData><autoFilter ref=\"A1:" << char('A' + table[0].size() - 1)
+          << table.size() << "\"/></worksheet>";
+    return WriteZipArchive(path, {
+        {"[Content_Types].xml", R"xml(<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>)xml"},
+        {"_rels/.rels", R"xml(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>)xml"},
+        {"xl/workbook.xml", R"xml(<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheets><sheet name="BOM" sheetId="1" r:id="rId1"/></sheets></workbook>)xml"},
+        {"xl/_rels/workbook.xml.rels", R"xml(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>)xml"},
+        {"xl/styles.xml", R"xml(<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1B547A"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFill="1" applyFont="1"/></cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>)xml"},
+        {"xl/worksheets/sheet1.xml", sheet.str()}}, error);
+}
+
+AssemblyCheck CheckAssembly(const std::vector<FabComponentInput>& schematic,
+                            const std::vector<FabComponentInput>& board,
+                            const std::vector<FabBomGroupRow>& bom,
+                            bool smdOnly, bool excludeDnp)
+{
+    AssemblyCheck result;
+    std::set<std::string> expected, ignored, seen, ordered, placed;
+    for (const auto& part : schematic)
+    {
+        const auto ref = TrimAscii(part.ref);
+        if (part.exclude_from_board || ShouldExcludeComponentFromBom(part, true))
+            ignored.insert(ref);
+        else if (!expected.insert(ref).second || ref.find('?') != std::string::npos)
+            result.duplicate_refs.push_back(ref);
+    }
+    int groupNumber = 0;
+    for (const auto& group : bom)
+    {
+        ++groupNumber;
+        if (group.quantity <= 0 || static_cast<std::size_t>(group.quantity) != group.designators.size())
+            result.invalid_quantity_rows.push_back(groupNumber);
+        for (const auto& designator : group.designators)
+        {
+            const auto ref = TrimAscii(designator);
+            if (!ordered.insert(ref).second)
+                result.duplicate_refs.push_back(ref);
+            if (!expected.count(ref))
+                result.extra_bom.push_back(ref);
         }
     }
-    return oss.str();
+
+    for (const auto& part : board)
+    {
+        const auto ref = TrimAscii(part.ref);
+        if (ref.empty() || ref.front() == '#') continue;
+        if (!seen.insert(ref).second)
+            result.duplicate_refs.push_back(ref);
+        if (!expected.count(ref))
+        {
+            if (!ShouldExcludeComponentFromBom(part, excludeDnp))
+                result.extra_refs.push_back(ref);
+            continue;
+        }
+        if (!ShouldExcludeComponentFromCpl(part, smdOnly, excludeDnp))
+            placed.insert(ref);
+        else if ((part.exclude_from_pos || (smdOnly && part.is_tht)) &&
+                 !ShouldExcludeComponentFromBom(part, excludeDnp))
+            result.manual_refs.push_back(ref);
+        else
+            result.missing_cpl.push_back(ref);
+        if (part.specs.find("[自动匹配·请核耐压]") != std::string::npos)
+            result.review_refs.push_back(ref);
+    }
+    result.excluded_refs.assign(ignored.begin(), ignored.end());
+    for (const auto& ref : expected)
+    {
+        if (!seen.count(ref)) result.missing_refs.push_back(ref);
+        if (!ordered.count(ref)) result.missing_bom.push_back(ref);
+        if (!seen.count(ref) && !placed.count(ref)) result.missing_cpl.push_back(ref);
+    }
+    result.verified = !expected.empty() && result.missing_refs.empty() && result.extra_refs.empty() &&
+        result.duplicate_refs.empty() && result.missing_bom.empty() && result.missing_cpl.empty() &&
+        result.extra_bom.empty() && result.invalid_quantity_rows.empty();
+    return result;
 }
 
 int EnrichBomInputsFromDatabase(
@@ -555,6 +691,39 @@ int EnrichBomInputsFromDatabase(
             continue;
         }
 
+        // An explicit MPN/brand cannot be combined with another supplier's candidate.
+        // Keep the original design untouched and suppress the conflicting ordering code
+        // in both export profiles, even if the caller did not request a report.
+        auto brand = [](std::string_view name) {
+            auto key = ToLowerAscii(TrimAscii(name));
+            const auto suffix = key.find('(');
+            return TrimAscii(key.substr(0, suffix));
+        };
+        auto differs = [](const std::string& a, const std::string& b) {
+            return !a.empty() && !b.empty() && ToLowerAscii(a) != ToLowerAscii(b);
+        };
+        if (!hadStaleConflict &&
+            (differs(origLcsc, TrimAscii(matched->lcsc_part)) ||
+             differs(origMpn, TrimAscii(matched->mpn)) ||
+             differs(brand(c.manufacturer), brand(matched->manufacturer))))
+        {
+            if (out_report)
+            {
+                const auto message = ref + " 采购信息不一致，已移除导出料号。原值 " + origLcsc +
+                    " / " + c.manufacturer + " / " + origMpn + "，候选 " + matched->lcsc_part +
+                    " / " + matched->manufacturer + " / " + matched->mpn;
+                out_report->sku_mismatch_warnings.push_back(
+                    {ref, c.value, c.footprint, origLcsc, {}, message});
+            }
+            c.lcsc_part.clear();
+            c.purchase_url.clear();
+            c.unit_price_cny = 0;
+            c.lcsc_stock = -1;
+            c.specs += " [采购信息冲突·请核对]";
+            ++enriched;
+            continue;
+        }
+
         bool changed = hadStaleConflict;
         if (TrimAscii(c.lcsc_part).empty() && !matched->lcsc_part.empty())
         {
@@ -648,11 +817,8 @@ int CountJlcpcbRotationCompensatedComponents(
     return compensated;
 }
 
-std::string FormatCplCsvUtf8Bom(
-    const std::vector<FabComponentInput>& comps,
-    FabVendorProfile profile,
-    bool smd_only,
-    bool exclude_dnp)
+static std::string FormatCpl(const std::vector<FabComponentInput>& comps,
+                             FabVendorProfile profile, bool smd_only, bool exclude_dnp, char sep)
 {
     std::vector<const FabComponentInput*> filtered;
     filtered.reserve(comps.size());
@@ -679,14 +845,23 @@ std::string FormatCplCsvUtf8Bom(
 
     std::ostringstream oss;
     oss << "\xEF\xBB\xBF";
+    auto writeRow = [&](std::initializer_list<std::string> cells) {
+        bool first = true;
+        for (const auto& cell : cells)
+        {
+            if (!first) oss << sep;
+            first = false;
+            std::string escaped = EscapeCsvCell(cell);
+            if (sep == '\t' && cell.find('\t') != std::string::npos && !escaped.starts_with('"'))
+                escaped = '"' + escaped + '"';
+            oss << escaped;
+        }
+        oss << '\n';
+    };
     if (profile == FabVendorProfile::Jlcpcb)
-    {
-        oss << "Designator,Mid X,Mid Y,Layer,Rotation\n";
-    }
+        writeRow({"Designator", "Mid X", "Mid Y", "Layer", "Rotation"});
     else
-    {
-        oss << "Ref,Val,Package,PosX,PosY,Rot,Side\n";
-    }
+        writeRow({"Ref", "Val", "Package", "PosX", "PosY", "Rot", "Side"});
 
     for (const FabComponentInput* c : filtered)
     {
@@ -700,25 +875,32 @@ std::string FormatCplCsvUtf8Bom(
 
         if (profile == FabVendorProfile::Jlcpcb)
         {
-            oss << EscapeCsvCell(TrimAscii(c->ref)) << ','
-                << FormatFixed(mid_x, 4) << "mm,"
-                << FormatFixed(mid_y, 4) << "mm,"
-                << (is_back ? "Bottom" : "Top") << ','
-                << FormatFixed(rot, 1) << '\n';
+            // These values are generated numbers. Escaping the "mm" suffix as
+            // user text would turn a negative Y coordinate into '-25.4000mm.
+            oss << EscapeCsvCell(TrimAscii(c->ref)) << sep << FormatFixed(mid_x, 4) << "mm"
+                << sep << FormatFixed(mid_y, 4) << "mm" << sep << (is_back ? "Bottom" : "Top")
+                << sep << FormatFixed(rot, 1) << '\n';
         }
         else
         {
-            const std::string pkg = StripFootprintLibraryPrefix(c->footprint);
-            oss << EscapeCsvCell(TrimAscii(c->ref)) << ','
-                << EscapeCsvCell(TrimAscii(c->value)) << ','
-                << EscapeCsvCell(pkg) << ','
-                << FormatFixed(mid_x, 4) << ','
-                << FormatFixed(mid_y, 4) << ','
-                << FormatFixed(rot, 1) << ','
-                << (is_back ? "bottom" : "top") << '\n';
+            writeRow({TrimAscii(c->ref), TrimAscii(c->value), StripFootprintLibraryPrefix(c->footprint),
+                      FormatFixed(mid_x, 4), FormatFixed(mid_y, 4), FormatFixed(rot, 1),
+                      is_back ? "bottom" : "top"});
         }
     }
     return oss.str();
+}
+
+std::string FormatCplCsvUtf8Bom(const std::vector<FabComponentInput>& comps, FabVendorProfile profile,
+                                bool smdOnly, bool excludeDnp)
+{
+    return FormatCpl(comps, profile, smdOnly, excludeDnp, ',');
+}
+
+std::string FormatCplTxt(const std::vector<FabComponentInput>& comps, FabVendorProfile profile,
+                         bool smdOnly, bool excludeDnp)
+{
+    return FormatCpl(comps, profile, smdOnly, excludeDnp, '\t');
 }
 
 std::uint32_t ComputeCrc32(std::string_view data) noexcept
@@ -885,13 +1067,32 @@ bool WriteZipArchive(
         return false;
     }
     ofs.write(out.data(), static_cast<std::streamsize>(out.size()));
-    ofs.flush();
+    ofs.close();
     if (!ofs.good())
     {
         if (out_err)
         {
             *out_err = "写入 ZIP 文件失败: " + zip_path.string();
         }
+        return false;
+    }
+    // Validate the actual bytes without allocating a second copy of the archive.
+    std::ifstream input(zip_path, std::ios::binary);
+    std::array<char, 32768> block;
+    for (std::size_t pos = 0; pos < out.size();)
+    {
+        const auto length = (std::min)(block.size(), out.size() - pos);
+        if (!input.read(block.data(), static_cast<std::streamsize>(length)) ||
+            out.compare(pos, length, block.data(), length) != 0)
+        {
+            if (out_err) *out_err = "ZIP 文件回读校验失败。";
+            return false;
+        }
+        pos += length;
+    }
+    if (input.peek() != std::char_traits<char>::eof() || input.bad())
+    {
+        if (out_err) *out_err = "ZIP 文件长度校验失败。";
         return false;
     }
     return true;

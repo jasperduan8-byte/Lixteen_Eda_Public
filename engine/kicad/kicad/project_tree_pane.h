@@ -32,6 +32,7 @@
 
 #include <atomic>
 #include <map>
+#include <set>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -430,6 +431,7 @@ private:
     bool                                             m_gitIconsInitialized;
     mutable std::vector<wxString>                    m_cachedSchematicFiles;
     mutable bool                                     m_schematicFilesCacheValid;
+    std::set<wxString>                               m_lastDirtyFiles;
     wxString                                         m_lastHighlightedNormPath;
     wxTreeItemId                                     m_lastHighlightedItemId;
     wxTreeItemId                                     m_pressedTreeItemId;

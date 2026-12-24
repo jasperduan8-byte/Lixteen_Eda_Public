@@ -30,6 +30,7 @@
 #include <wx/checkbox.h>
 #include <wx/filedlgcustomize.h>
 #include <eda_draw_frame.h>
+#include <functional>
 
 
 class DESIGN_BLOCK;
@@ -87,7 +88,13 @@ public:
 
     bool EditDesignBlockProperties( const LIB_ID& aLibId );
 
-    PANEL_DESIGN_BLOCK_CHOOSER* GetDesignBlockPanel() const { return m_chooserPanel; }
+    PANEL_DESIGN_BLOCK_CHOOSER* GetDesignBlockPanel() const
+    {
+        if( !m_chooserPanel && m_createChooser )
+            m_createChooser();
+
+        return m_chooserPanel;
+    }
 
 protected:
     virtual void setLabelsAndTooltips() = 0;
@@ -97,6 +104,7 @@ protected:
 
     EDA_DRAW_FRAME*             m_frame = nullptr;
     PANEL_DESIGN_BLOCK_CHOOSER* m_chooserPanel = nullptr;
+    std::function<void()>       m_createChooser;
 
 private:
     bool checkOverwrite( wxWindow* aFrame, wxString& libname, wxString& newName );

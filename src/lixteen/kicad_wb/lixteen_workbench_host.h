@@ -7,6 +7,7 @@
 #include "kicad_wb/lixteen_global_net_dialog.h"
 #include "kicad_wb/lixteen_split_workspace.h"
 #include "lixteen/agent/agent_core.h"
+#include "lixteen/agent/pcb_sync_journal.h"
 #include "lixteen/agent/pcb_synthesis.h"
 #include "lixteen/agent/sch_synthesis.h"
 #include "lixteen/ai/ai_check_engine.h"
@@ -716,7 +717,6 @@ public:
     /// Returns true to proceed closing (after saving checked docs / discarding unchecked ones),
     /// or false if the user cancelled.
     bool ConfirmSaveModifiedDocumentsBeforeClose();
-    bool CaptureSaveModifiedDocsDialogPreview(const std::filesystem::path& aOutPngPath);
     bool IsMessagesPaneShown() const;
     void SetMessagesPaneShown(bool aShow);
     void ToggleMessagesPane();
@@ -1097,6 +1097,8 @@ private:
     std::filesystem::path                          m_mcpSessionFilePath;
     std::string                                    m_mcpSessionToken;
     bool                                           m_externalMcpEnabled = false;
+    std::shared_ptr<lixteen::agent::PcbSyncJournal> m_pcbSyncJournal =
+        std::make_shared<lixteen::agent::PcbSyncJournal>();
     std::atomic<bool>                              m_agentBatchConfirmModalOpen{false};
     std::optional<AgentBatchLedger>                m_activeAgentBatch;
     std::vector<AgentBatchLedger>                  m_completedAgentBatches;
@@ -1155,12 +1157,15 @@ private:
     };
 
     bool                                           m_inTabSwitch = false;
+    bool                                           m_collectingPlayerTitles = false;
+    bool                                           m_openingWorkspacePcb = false;
     wxSize                                         m_lastAuiClientSize{-1, -1};
     TabSwitchProfile*                              m_tabSwitchProfile = nullptr;
     std::string                                    m_lastWorkbenchTitle;
     bool                                           m_welcomeStateDirty = true;
     std::optional<LIXTEEN_THEME_MODE>              m_welcomeSyncedTheme;
     wxTimer*                                       m_commonSaveTimer = nullptr;
+    bool                                           m_autoSaveRunning = false;
     wxTimer*                                       m_autoSaveTimer = nullptr;
     wxTimer*                                       m_menubarIconRefreshTimer = nullptr;
     bool                                           m_pendingCommonSave = false;
@@ -1236,7 +1241,7 @@ private:
     wxWeakRef<wxWindow>                                         m_switchCurtainPanel;
     wxWeakRef<wxWindow>                                         m_floatingLoadPill;
     std::unique_ptr<wxTimer>                                    m_loadStatusClearTimer;
-    bool hasFreshHotCachedDocForSwitch(const std::filesystem::path& aProjectFile,
+    bool hasParkedDocForCurtain(const std::filesystem::path& aProjectFile,
                                        std::optional<FRAME_T>       aFrameHint = std::nullopt) const;
     void handleBottomLoadStatusSnapshot(const LIXTEEN_BOTTOM_LOAD_SNAPSHOT& aSnap);
     void syncFloatingBottomLoadPill(const LIXTEEN_BOTTOM_LOAD_SNAPSHOT& aSnap,

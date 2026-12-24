@@ -68,6 +68,8 @@ struct ImportedOutlineInput
     double                                   copper_min_y      = 0.0;
     double                                   copper_max_x      = 0.0;
     double                                   copper_max_y      = 0.0;
+    // Separate from component/track centres used to score the outer outline.
+    std::vector<ImportedCopperFootprintBounds> pad_bounds;
 };
 
 struct ImportedOutlineAnalysisResult

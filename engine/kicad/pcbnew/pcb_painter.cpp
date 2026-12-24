@@ -1625,6 +1625,16 @@ void PCB_PAINTER::draw( const PAD* aPad, int aLayer )
         // Xscale_for_stroked_font adjust the text X size for cairo (stroke fonts) engine
         const double Xscale_for_stroked_font = 0.9;
 
+        // Suppress only unreadable on-screen annotations in the software
+        // editor. Judge each line separately after fitting to the actual pad.
+        // Zoom, selected pads and print/export retain the detailed labels.
+        const bool detail = m_gal->IsOpenGlEngine() || m_pcbSettings.IsPrinting()
+                            || m_frameType != FRAME_PCB_EDITOR || aPad->IsSelected();
+        const auto readable = [&]( double aHeight )
+        {
+            return detail || aHeight * m_gal->GetWorldScale() >= 5.0;
+        };
+
         if( !netname.IsEmpty() )
         {
             // approximate the size of net name text:
@@ -1650,7 +1660,8 @@ void PCB_PAINTER::draw( const PAD* aPad, int aLayer )
             m_gal->SetGlyphSize( namesize );
             m_gal->SetLineWidth( namesize.x / 6.0 );
             m_gal->SetFontBold( true );
-            m_gal->BitmapText( netname, textpos, ANGLE_HORIZONTAL );
+            if( readable( tsize ) )
+                m_gal->BitmapText( netname, textpos, ANGLE_HORIZONTAL );
         }
 
         if( !padNumber.IsEmpty() )
@@ -1669,7 +1680,8 @@ void PCB_PAINTER::draw( const PAD* aPad, int aLayer )
             m_gal->SetGlyphSize( numsize );
             m_gal->SetLineWidth( numsize.x / 6.0 );
             m_gal->SetFontBold( true );
-            m_gal->BitmapText( padNumber, textpos, ANGLE_HORIZONTAL );
+            if( readable( tsize ) )
+                m_gal->BitmapText( padNumber, textpos, ANGLE_HORIZONTAL );
         }
 
         m_gal->Restore();
@@ -2603,9 +2615,28 @@ void PCB_PAINTER::draw( const PCB_TEXT* aText, int aLayer )
         m_gal->SetStrokeColor( color );
         m_gal->SetLineWidth( m_lockedShadowMargin );
 
-        SHAPE_POLY_SET poly;
-        aText->TransformShapeToPolygon( poly, aText->GetLayer(), 0, m_maxError, ERROR_OUTSIDE );
-        m_gal->DrawPolygon( poly );
+        if( !m_gal->IsOpenGlEngine() && !m_pcbSettings.IsPrinting()
+            && m_frameType == FRAME_PCB_EDITOR && !aText->IsKnockout() )
+        {
+            // The lock halo is an oriented rectangle. Avoid re-tessellating
+            // all glyphs just to recover the rectangle on every pan.
+            const BOX2I box = aText->GetTextBox( &m_pcbSettings );
+            std::deque<VECTOR2D> corners;
+            for( VECTOR2I pt : { box.GetOrigin(), VECTOR2I( box.GetRight(), box.GetTop() ),
+                                 box.GetEnd(), VECTOR2I( box.GetLeft(), box.GetBottom() ) } )
+            {
+                RotatePoint( pt, aText->GetDrawPos(), aText->GetDrawRotation() );
+                corners.emplace_back( pt );
+            }
+            corners.push_back( corners.front() );
+            m_gal->DrawPolygon( corners );
+        }
+        else
+        {
+            SHAPE_POLY_SET poly;
+            aText->TransformShapeToPolygon( poly, aText->GetLayer(), 0, m_maxError, ERROR_OUTSIDE );
+            m_gal->DrawPolygon( poly );
+        }
 
         return;
     }

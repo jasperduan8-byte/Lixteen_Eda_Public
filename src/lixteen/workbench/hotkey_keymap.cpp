@@ -957,7 +957,7 @@ const WorkbenchHotkeyDef* FindWorkbenchHotkeyDef(std::string_view aId)
 const std::vector<CuratedKicadActionMeta>& CuratedCoreKicadActions()
 {
     static const std::vector<CuratedKicadActionMeta> metas = {
-        {"eeschema.InteractiveDrawing.placeSymbol", HotkeyScope::Schematic, "放置原理图器件符号", "打开符号库选择并放置原理图器件", "place symbol component 放置 器件 符号 原理图"},
+        {"eeschema.InteractiveDrawing.placeSymbol", HotkeyScope::Schematic, "放置原理图器件符号", "打开器件库选择并放置原理图器件", "place symbol component 放置 器件 符号 原理图"},
         {"eeschema.InteractiveDrawingLineWireBus.drawWires", HotkeyScope::Schematic, "绘制原理图电气连线", "开始绘制原理图节点之间的电气连接导线", "draw wire net 连线 导线 原理图"},
         {"eeschema.InteractiveDrawing.placePowerSymbol", HotkeyScope::Schematic, "放置电源 / GND 符号", "放置 VCC / 3V3 / GND 等电源地符号", "power gnd vcc 电源 地 符号"},
         {"eeschema.InteractiveDrawing.placeLabel", HotkeyScope::Schematic, "放置网络标号（全局直连）", "在原理图放置全局直连网络标号 (快捷键 N / L)", "label net 网络 标签 标号"},

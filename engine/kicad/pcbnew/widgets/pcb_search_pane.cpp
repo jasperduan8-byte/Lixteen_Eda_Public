@@ -17,6 +17,7 @@
  * with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <kiway.h>
 #include <pcb_edit_frame.h>
 #include "pcb_search_pane.h"
 #include "search_handlers.h"
@@ -39,13 +40,33 @@ PCB_SEARCH_PANE::PCB_SEARCH_PANE( PCB_EDIT_FRAME* aFrame ) :
     SetFont( infoFont );
     m_notebook->SetFont( infoFont );
 
-    AddSearcher( std::make_shared<FOOTPRINT_SEARCH_HANDLER>( aFrame ) );
-    AddSearcher( std::make_shared<ZONE_SEARCH_HANDLER>( aFrame ) );
-    AddSearcher( std::make_shared<NETS_SEARCH_HANDLER>( aFrame ) );
-    AddSearcher( std::make_shared<RATSNEST_SEARCH_HANDLER>( aFrame ) );
-    AddSearcher( std::make_shared<TEXT_SEARCH_HANDLER>( aFrame ) );
-    AddSearcher( std::make_shared<GROUP_SEARCH_HANDLER>( aFrame ) );
-    AddSearcher( std::make_shared<DRILL_SEARCH_HANDLER>( aFrame ) );
+    auto populate = [this, aFrame]()
+    {
+        if( m_notebook->GetPageCount() )
+            return;
+
+        AddSearcher( std::make_shared<FOOTPRINT_SEARCH_HANDLER>( aFrame ) );
+        AddSearcher( std::make_shared<ZONE_SEARCH_HANDLER>( aFrame ) );
+        AddSearcher( std::make_shared<NETS_SEARCH_HANDLER>( aFrame ) );
+        AddSearcher( std::make_shared<RATSNEST_SEARCH_HANDLER>( aFrame ) );
+        AddSearcher( std::make_shared<TEXT_SEARCH_HANDLER>( aFrame ) );
+        AddSearcher( std::make_shared<GROUP_SEARCH_HANDLER>( aFrame ) );
+        AddSearcher( std::make_shared<DRILL_SEARCH_HANDLER>( aFrame ) );
+    };
+
+    if( aFrame->Kiway().GetEmbeddedHost() )
+    {
+        Hide();
+        Bind( wxEVT_SHOW, [populate]( wxShowEvent& aEvent )
+              {
+                  if( aEvent.IsShown() )
+                      populate();
+
+                  aEvent.Skip();
+              } );
+    }
+    else
+        populate();
 }
 
 

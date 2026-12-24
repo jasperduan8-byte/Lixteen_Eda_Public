@@ -21,6 +21,7 @@
 #include <wx/crt.h>
 #include <wx/dir.h>
 #include <wx/zipstrm.h>
+#include <wx/file.h>
 #include <wx/filename.h>
 #include <wx/tokenzr.h>
 #include <wx/wfstream.h>
@@ -2795,13 +2796,95 @@ int PCBNEW_JOBS_HANDLER::JobImport( JOB* aJob )
     if( !job )
         return CLI::EXIT_CODES::ERR_UNKNOWN;
 
-    // Map job format to PCB_IO file type
+    class IMPORT_REPORTER final : public REPORTER
+    {
+    public:
+        explicit IMPORT_REPORTER( REPORTER& aSink ) : m_sink( aSink ) {}
+        REPORTER& Report( const wxString& aText, SEVERITY aSeverity ) override
+        {
+            REPORTER::Report( aText, aSeverity );
+            if( aSeverity == RPT_SEVERITY_WARNING )
+                warnings.push_back( aText );
+            if( aSeverity == RPT_SEVERITY_ERROR )
+                errors.push_back( aText.ToStdString( wxConvUTF8 ) );
+            m_sink.Report( aText, aSeverity );
+            return *this;
+        }
+
+        REPORTER&             m_sink;
+        std::vector<wxString> warnings;
+        std::vector<std::string> errors;
+    } reporter( *m_reporter );
+    const auto& warnings = reporter.warnings;
+
+    wxString outputPath = job->GetConfiguredOutputPath();
+    if( outputPath.IsEmpty() )
+    {
+        wxFileName fn( job->m_inputFile );
+        fn.SetExt( FILEEXT::KiCadPcbFileExtension );
+        outputPath = fn.GetFullPath();
+    }
+    const wxFileName source( job->m_inputFile );
+    const wxFileName destination( outputPath );
+    const wxFileName reportFile( job->m_reportFile );
+    if( source.SameAs( destination ) || ( !job->m_reportFile.empty()
+            && ( reportFile.SameAs( source ) || reportFile.SameAs( destination ) ) ) )
+    {
+        // Do not write even a failure report over the source or the destination.
+        m_reporter->Report( _( "Input, board and report must use different paths." ), RPT_SEVERITY_ERROR );
+        return CLI::EXIT_CODES::ERR_INVALID_OUTPUT_CONFLICT;
+    }
+
+    auto writeReport = [&]( const wxString& body ) {
+        if( job->m_reportFile.IsEmpty() )
+        {
+            m_reporter->Report( body + "\n", RPT_SEVERITY_INFO );
+            return true;
+        }
+        wxTempFile file;
+        if( file.Open( job->m_reportFile ) && file.Write( body, wxConvUTF8 ) && file.Commit() )
+            return true;
+        m_reporter->Report( _( "Cannot write import report." ), RPT_SEVERITY_ERROR );
+        return false;
+    };
+
+    auto failure = [&]( const wxString& message ) {
+        reporter.Report( message, RPT_SEVERITY_ERROR );
+        if( job->m_reportFormat == JOB_PCB_IMPORT::REPORT_FORMAT::JSON )
+        {
+            nlohmann::json doc = { { "source_file", wxFileName( job->m_inputFile ).GetFullName().ToStdString( wxConvUTF8 ) },
+                                   { "errors", reporter.errors }, { "warnings", nlohmann::json::array() } };
+            for( const auto& warning : warnings )
+                doc["warnings"].push_back( warning.ToStdString( wxConvUTF8 ) );
+            writeReport( wxString::FromUTF8( doc.dump( 2 ) ) );
+        }
+        return CLI::EXIT_CODES::ERR_INVALID_INPUT_FILE;
+    };
+    // Probe only a bounded prefix; do not treat an arbitrary XML document or
+    // EAGLE library/schematic as a board merely because it ends in .brd.
+    wxFile input( job->m_inputFile, wxFile::read );
+    if( !input.IsOpened() )
+        return failure( _( "Cannot read input file." ) );
+    std::string prefix( 65536, '\0' );
+    const auto count = input.Read( prefix.data(), prefix.size() );
+    input.Close();
+    if( count <= 0 )
+        return failure( _( "Cannot read input header." ) );
+    prefix.resize( count );
+    if( prefix.rfind( "\xEF\xBB\xBF", 0 ) == 0 )
+        prefix.erase( 0, 3 );
+    const bool pads = prefix.rfind( "!PADS-POWERPCB-", 0 ) == 0 || prefix.rfind( "!PADS-PCB-", 0 ) == 0;
+    const bool eagle = prefix.find( "<eagle" ) != std::string::npos
+                       && ( prefix.find( "<board>" ) != std::string::npos
+                            || prefix.find( "<board " ) != std::string::npos );
+
     PCB_IO_MGR::PCB_FILE_T fileType = PCB_IO_MGR::PCB_FILE_UNKNOWN;
 
     switch( job->m_format )
     {
     case JOB_PCB_IMPORT::FORMAT::AUTO:
-        fileType = PCB_IO_MGR::FindPluginTypeFromBoardPath( job->m_inputFile );
+        fileType = pads ? PCB_IO_MGR::PADS : eagle ? PCB_IO_MGR::EAGLE
+                                                  : PCB_IO_MGR::FindPluginTypeFromBoardPath( job->m_inputFile );
         break;
 
     case JOB_PCB_IMPORT::FORMAT::PADS_ASCII:
@@ -2833,64 +2916,33 @@ int PCBNEW_JOBS_HANDLER::JobImport( JOB* aJob )
         break;
     }
 
-    if( fileType == PCB_IO_MGR::PCB_FILE_UNKNOWN )
-    {
-        m_reporter->Report( wxString::Format( _( "Unable to determine file format for '%s'\n" ),
-                                              job->m_inputFile ),
-                            RPT_SEVERITY_ERROR );
-        return CLI::EXIT_CODES::ERR_INVALID_INPUT_FILE;
-    }
+    if( fileType == PCB_IO_MGR::PCB_FILE_UNKNOWN || fileType == PCB_IO_MGR::FILE_TYPE_NONE
+        || ( fileType == PCB_IO_MGR::PADS && !pads )
+        || ( fileType == PCB_IO_MGR::EAGLE && prefix.find( "<eagle" ) == std::string::npos ) )
+        return failure( wxString::Format( _( "Unable to determine file format for '%s'\n" ),
+                                          job->m_inputFile ) );
 
-    // Check that input file exists
-    if( !wxFile::Exists( job->m_inputFile ) )
-    {
-        m_reporter->Report( wxString::Format( _( "Input file not found: '%s'\n" ),
-                                              job->m_inputFile ),
-                            RPT_SEVERITY_ERROR );
-        return CLI::EXIT_CODES::ERR_INVALID_INPUT_FILE;
-    }
-
-    // Determine output path
-    wxString outputPath = job->GetConfiguredOutputPath();
-
-    if( outputPath.IsEmpty() )
-    {
-        wxFileName fn( job->m_inputFile );
-        fn.SetExt( FILEEXT::KiCadPcbFileExtension );
-        outputPath = fn.GetFullPath();
-    }
-
-    BOARD* board = nullptr;
+    std::unique_ptr<BOARD> board;
     wxString formatName = PCB_IO_MGR::ShowType( fileType );
-    std::vector<wxString> warnings;
 
     try
     {
         IO_RELEASER<PCB_IO> pi( PCB_IO_MGR::FindPlugin( fileType ) );
 
         if( !pi )
-        {
-            m_reporter->Report( wxString::Format( _( "No plugin found for file type '%s'\n" ),
-                                                  formatName ),
-                                RPT_SEVERITY_ERROR );
-            return CLI::EXIT_CODES::ERR_UNKNOWN;
-        }
-
+            return failure( wxString::Format( _( "No plugin found for file type '%s'\n" ), formatName ) );
+        pi->SetReporter( &reporter );
         m_reporter->Report( wxString::Format( _( "Importing '%s' using %s format...\n" ),
-                                              job->m_inputFile, formatName ),
-                            RPT_SEVERITY_INFO );
-
-        board = pi->LoadBoard( job->m_inputFile, nullptr, nullptr, nullptr );
-
-        if( !board )
-        {
-            m_reporter->Report( _( "Failed to load board\n" ), RPT_SEVERITY_ERROR );
-            return CLI::EXIT_CODES::ERR_INVALID_INPUT_FILE;
-        }
+                                              job->m_inputFile, formatName ), RPT_SEVERITY_INFO );
+        board.reset( pi->LoadBoard( job->m_inputFile, nullptr, nullptr, nullptr ) );
+        if( !board || !reporter.errors.empty()
+            || ( board->Footprints().empty() && board->Tracks().empty()
+                 && board->Zones().empty() && board->Drawings().empty() ) )
+            return failure( _( "Import failed or returned an empty board." ) );
 
         // Save as KiCad format
         IO_RELEASER<PCB_IO> kicadPlugin( PCB_IO_MGR::FindPlugin( PCB_IO_MGR::KICAD_SEXP ) );
-        kicadPlugin->SaveBoard( outputPath, board );
+        kicadPlugin->SaveBoard( outputPath, board.get() );
 
         m_reporter->Report( wxString::Format( _( "Successfully saved imported board to '%s'\n" ),
                                               outputPath ),
@@ -2924,8 +2976,8 @@ int PCBNEW_JOBS_HANDLER::JobImport( JOB* aJob )
             {
                 wxString layerName = board->GetLayerName( layer );
 
-                layerMappings[layerName.ToStdString()] = {
-                    { "kicad_layer", LSET::Name( layer ).ToStdString() },
+                layerMappings[layerName.ToStdString( wxConvUTF8 )] = {
+                    { "kicad_layer", LSET::Name( layer ).ToStdString( wxConvUTF8 ) },
                     { "method", "auto" }
                 };
             }
@@ -2934,9 +2986,9 @@ int PCBNEW_JOBS_HANDLER::JobImport( JOB* aJob )
             {
                 nlohmann::json report;
 
-                report["source_file"] = inputFn.GetFullName().ToStdString();
-                report["source_format"] = formatName.ToStdString();
-                report["output_file"] = outputFn.GetFullName().ToStdString();
+                report["source_file"] = inputFn.GetFullName().ToStdString( wxConvUTF8 );
+                report["source_format"] = formatName.ToStdString( wxConvUTF8 );
+                report["output_file"] = outputFn.GetFullName().ToStdString( wxConvUTF8 );
                 report["layer_mapping"] = layerMappings;
                 report["statistics"] = {
                     { "footprints", footprintCount },
@@ -2948,27 +3000,13 @@ int PCBNEW_JOBS_HANDLER::JobImport( JOB* aJob )
                 nlohmann::json warningsJson = nlohmann::json::array();
 
                 for( const wxString& warning : warnings )
-                    warningsJson.push_back( warning.ToStdString() );
+                    warningsJson.push_back( warning.ToStdString( wxConvUTF8 ) );
 
                 report["warnings"] = warningsJson;
                 report["errors"] = nlohmann::json::array();
 
-                wxString reportOutput = wxString::FromUTF8( report.dump( 2 ) );
-
-                if( !job->m_reportFile.IsEmpty() )
-                {
-                    wxFile file( job->m_reportFile, wxFile::write );
-
-                    if( file.IsOpened() )
-                    {
-                        file.Write( reportOutput );
-                        file.Close();
-                    }
-                }
-                else
-                {
-                    m_reporter->Report( reportOutput + wxS( "\n" ), RPT_SEVERITY_INFO );
-                }
+                if( !writeReport( wxString::FromUTF8( report.dump( 2 ) ) ) )
+                    return CLI::EXIT_CODES::ERR_INVALID_OUTPUT_CONFLICT;
             }
             else if( job->m_reportFormat == JOB_PCB_IMPORT::REPORT_FORMAT::TEXT )
             {
@@ -2993,32 +3031,19 @@ int PCBNEW_JOBS_HANDLER::JobImport( JOB* aJob )
                         text += wxString::Format( wxS( "  - %s\n" ), warning );
                 }
 
-                if( !job->m_reportFile.IsEmpty() )
-                {
-                    wxFile file( job->m_reportFile, wxFile::write );
-
-                    if( file.IsOpened() )
-                    {
-                        file.Write( text );
-                        file.Close();
-                    }
-                }
-                else
-                {
-                    m_reporter->Report( text, RPT_SEVERITY_INFO );
-                }
+                if( !writeReport( text ) )
+                    return CLI::EXIT_CODES::ERR_INVALID_OUTPUT_CONFLICT;
             }
         }
 
-        delete board;
     }
     catch( const IO_ERROR& ioe )
     {
-        m_reporter->Report( wxString::Format( _( "Error during import: %s\n" ), ioe.What() ),
-                            RPT_SEVERITY_ERROR );
-
-        delete board;
-        return CLI::EXIT_CODES::ERR_UNKNOWN;
+        return failure( wxString::Format( _( "Error during import: %s\n" ), ioe.What() ) );
+    }
+    catch( const std::exception& e )
+    {
+        return failure( wxString::Format( _( "Error during import: %s\n" ), wxString::FromUTF8( e.what() ) ) );
     }
 
     return CLI::EXIT_CODES::SUCCESS;

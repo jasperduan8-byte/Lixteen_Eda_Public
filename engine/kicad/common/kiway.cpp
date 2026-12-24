@@ -742,44 +742,35 @@ bool KIWAY::ProcessEvent( wxEvent& aEvent )
 {
     KIWAY_MAIL_EVENT* mail = dynamic_cast<KIWAY_MAIL_EVENT*>( &aEvent );
 
-    if( mail )
-    {
-        FRAME_T dest = mail->Dest();
+    if( !mail )
+        return wxEvtHandler::ProcessEvent( aEvent );
 
-        // see if recipient is alive
-        KIWAY_PLAYER* alive = Player( dest, false );
-
-        if( alive )
-        {
-#if 1
-            return alive->ProcessEvent( aEvent );
-#else
-            alive->KiwayMailIn( *mail );
-            return true;
-#endif
-        }
-    }
-
-    return false;
+    KIWAY_PLAYER* alive = Player( mail->Dest(), false );
+    return alive && alive->ProcessEvent( aEvent );
 }
 
 
 void KIWAY::QueueEvent( wxEvent* aEvent )
 {
-    KIWAY_MAIL_EVENT* mail = dynamic_cast<KIWAY_MAIL_EVENT*>( aEvent );
-
-    if( mail )
+    if( auto* mail = dynamic_cast<KIWAY_MAIL_EVENT*>( aEvent ) )
     {
-        FRAME_T dest = mail->Dest();
-
-        // see if recipient is alive
-        KIWAY_PLAYER* alive = Player( dest, false );
-
-        if( alive )
-        {
-            alive->GetEventHandler()->QueueEvent( aEvent );
-        }
+        // Queued events take ownership. KIWAY_MAIL_EVENT normally references
+        // the caller's string for synchronous request/reply. A worker's local
+        // string may already be gone by the time the GUI consumes the event.
+        std::unique_ptr<KIWAY_MAIL_EVENT> owned( mail );
+        CallAfter( [this, dest = mail->Dest(), command = mail->Command(),
+                    payload = mail->GetPayload(), source = mail->GetEventObject()]() mutable
+                   {
+                       KIWAY_MAIL_EVENT delivery( dest, command, payload );
+                       delivery.SetEventObject( source );
+                       ProcessEvent( delivery );
+                   } );
+        return;
     }
+
+    // CallAfter belongs to the KIWAY handler. Resolve the recipient on the GUI
+    // thread and let wx discard pending callbacks if that handler is destroyed.
+    wxEvtHandler::QueueEvent( aEvent );
 }
 
 

@@ -23,6 +23,8 @@
 
 #include <bitmaps.h>
 #include <board.h>
+#include <lixteen_perf_scope.h>
+#include <kiway.h>
 #include <board_design_settings.h>
 #include <base_units.h>
 #include <pcb_board_outline.h>
@@ -1149,7 +1151,9 @@ LAYER_PRESET APPEARANCE_CONTROLS::m_lastBuiltinPreset;
 
 
 APPEARANCE_CONTROLS::APPEARANCE_CONTROLS( PCB_BASE_FRAME* aParent, wxWindow* aFocusOwner, bool aFpEditorMode ) :
-        APPEARANCE_CONTROLS_BASE( aParent ),
+        APPEARANCE_CONTROLS_BASE( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                  wxTAB_TRAVERSAL, wxEmptyString,
+                                  aFpEditorMode || !aParent->Kiway().GetEmbeddedHost() ),
         m_frame( aParent ),
         m_focusOwner( aFocusOwner ),
         m_board( nullptr ),
@@ -1160,6 +1164,7 @@ APPEARANCE_CONTROLS::APPEARANCE_CONTROLS( PCB_BASE_FRAME* aParent, wxWindow* aFo
         m_togglingNetclassRatsnestVisibility( false )
 {
     // Correct the min size from wxformbuilder not using fromdip
+    LIXTEEN_PERF_SCOPE setupPerf( "board.appearance_setup" );
     SetMinSize( FromDIP( GetMinSize() ) );
 
     // We pregenerate the visibility bundles to reuse to reduce gdi exhaustion on windows
@@ -1177,6 +1182,36 @@ APPEARANCE_CONTROLS::APPEARANCE_CONTROLS( PCB_BASE_FRAME* aParent, wxWindow* aFo
     m_layersOuterSizer = new wxBoxSizer( wxVERTICAL );
     m_windowLayers->SetSizer( m_layersOuterSizer );
     m_windowLayers->SetScrollRate( 0, 5 );
+    // A hidden workbench dock still needs layer IDs, colours and presets,
+    // but no native row controls. Populate the expanded groups on reveal.
+    if( !m_isFpEditor && m_frame->Kiway().GetEmbeddedHost() )
+    {
+        m_windowLayers->Bind( wxEVT_IDLE, [this]( wxIdleEvent& event )
+        {
+            event.Skip();
+            if( !m_board || IsBeingDeleted() || !m_windowLayers->IsShownOnScreen() )
+                return;
+
+            bool added = false;
+            for( const auto& group : m_layerCategoryGroups )
+            {
+                if( group.bodySizer->IsEmpty() && !group.layers.empty()
+                    && IsLayerCategoryExpanded( group.category ) )
+                {
+                    populateLayerRows( group );
+                    added = true;
+                }
+            }
+            if( added )
+            {
+                syncColorsAndVisibility();
+                OnLayerChanged();
+                m_windowLayers->Layout();
+                m_windowLayers->FitInside();
+                m_windowLayers->Refresh( false );
+            }
+        } );
+    }
     m_windowLayers->Bind( wxEVT_SET_FOCUS, &APPEARANCE_CONTROLS::OnSetFocus, this );
     m_windowLayers->Bind( wxEVT_RIGHT_DOWN, &APPEARANCE_CONTROLS::rightClickHandler, this );
 
@@ -1227,7 +1262,9 @@ APPEARANCE_CONTROLS::APPEARANCE_CONTROLS( PCB_BASE_FRAME* aParent, wxWindow* aFo
                                                  KeyNameFromKeyCode( VIEWPORT_SWITCH_KEY ),
                                                  KeyNameFromKeyCode( VIEWPORT_SWITCH_KEY ) ) );
 
+    setupPerf.Mark( "style" );
     createControls();
+    setupPerf.Mark( "options" );
 
     m_btnNetInspector->SetBitmap( KiBitmapBundle( BITMAPS::list_nets_16 ) );
     m_btnNetInspector->SetPadding( 2 );
@@ -1258,7 +1295,8 @@ APPEARANCE_CONTROLS::APPEARANCE_CONTROLS( PCB_BASE_FRAME* aParent, wxWindow* aFo
     }
 
     setupCompactFooterPresetsUi();
-    if( !m_isFpEditor )
+    setupPerf.Mark( "presets" );
+    if( !m_isFpEditor && !m_frame->Kiway().GetEmbeddedHost() )
         setupModernNetsUi();
 
     LixteenRegisterFloatingOverlayDismisser(
@@ -1290,6 +1328,7 @@ APPEARANCE_CONTROLS::APPEARANCE_CONTROLS( PCB_BASE_FRAME* aParent, wxWindow* aFo
                     selectTabInternal( aIdx );
                     passOnFocus();
                 } );
+        m_tabBar->SetName( wxS( "LixteenAppearanceTabs" ) );
 
         m_pagesHost = new wxPanel( this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                                    wxBORDER_NONE | wxCLIP_CHILDREN );
@@ -1387,45 +1426,55 @@ APPEARANCE_CONTROLS::APPEARANCE_CONTROLS( PCB_BASE_FRAME* aParent, wxWindow* aFo
                 syncLayerPresetSelection();
             } );
 
-    m_toggleGridRenderer = new GRID_BITMAP_TOGGLE_RENDERER( m_visibleBitmapBundle,
-                                                            m_notVisibileBitmapBundle );
+    setupPerf.Mark( "pages" );
+    if( m_netsGrid )
+    {
+        m_toggleGridRenderer = new GRID_BITMAP_TOGGLE_RENDERER( m_visibleBitmapBundle,
+                                                                m_notVisibileBitmapBundle );
 
-    m_netsGrid->RegisterDataType( wxT( "bool" ), m_toggleGridRenderer, new wxGridCellBoolEditor );
+        m_netsGrid->RegisterDataType( wxT( "bool" ), m_toggleGridRenderer, new wxGridCellBoolEditor );
 
-    m_netsGrid->RegisterDataType( wxT( "COLOR4D" ),
-                                  new GRID_CELL_COLOR_RENDERER( m_frame, SWATCH_SMALL ),
-                                  new GRID_CELL_COLOR_SELECTOR( m_frame, m_netsGrid ) );
+        m_netsGrid->RegisterDataType( wxT( "COLOR4D" ),
+                                      new GRID_CELL_COLOR_RENDERER( m_frame, SWATCH_SMALL ),
+                                      new GRID_CELL_COLOR_SELECTOR( m_frame, m_netsGrid ) );
 
-    m_netsTable = new NET_GRID_TABLE( m_frame, m_panelNets->GetBackgroundColour() );
-    m_netsGrid->SetTable( m_netsTable, true );
-    m_netsGrid->SetColLabelSize( 0 );
+        m_netsTable = new NET_GRID_TABLE( m_frame, m_panelNets->GetBackgroundColour() );
+        m_netsGrid->SetTable( m_netsTable, true );
+        m_netsGrid->SetColLabelSize( 0 );
 
-    m_netsGrid->SetSelectionMode( wxGrid::wxGridSelectRows );
-    m_netsGrid->SetSelectionForeground( m_netsGrid->GetDefaultCellTextColour() );
-    m_netsGrid->SetSelectionBackground( m_panelNets->GetBackgroundColour() );
+        m_netsGrid->SetSelectionMode( wxGrid::wxGridSelectRows );
+        m_netsGrid->SetSelectionForeground( m_netsGrid->GetDefaultCellTextColour() );
+        m_netsGrid->SetSelectionBackground( m_panelNets->GetBackgroundColour() );
 
-    const int cellPadding      = 6;
+        const int cellPadding      = 6;
 #ifdef __WXMAC__
-    const int rowHeightPadding = 5;
+        const int rowHeightPadding = 5;
 #else
-    const int rowHeightPadding = 3;
+        const int rowHeightPadding = 3;
 #endif
 
-    wxSize size = ConvertDialogToPixels( SWATCH_SIZE_SMALL_DU );
-    m_netsGrid->SetColSize( NET_GRID_TABLE::COL_COLOR, size.x + cellPadding );
+        wxSize size = ConvertDialogToPixels( SWATCH_SIZE_SMALL_DU );
+        m_netsGrid->SetColSize( NET_GRID_TABLE::COL_COLOR, size.x + cellPadding );
 
-    size = FromDIP( wxSize( 18, 18 ) );
-    m_netsGrid->SetColSize( NET_GRID_TABLE::COL_VISIBILITY, size.x + cellPadding );
+        size = FromDIP( wxSize( 18, 18 ) );
+        m_netsGrid->SetColSize( NET_GRID_TABLE::COL_VISIBILITY, size.x + cellPadding );
 
-    m_netsGrid->SetDefaultCellFont( m_rowFont );
-    m_netsGrid->SetDefaultRowSize( m_rowFont.GetPixelSize().y + FromDIP( rowHeightPadding * 2 ) );
+        m_netsGrid->SetDefaultCellFont( m_rowFont );
+        m_netsGrid->SetDefaultRowSize( m_rowFont.GetPixelSize().y + FromDIP( rowHeightPadding * 2 ) );
 
-    m_netsGrid->GetGridWindow()->Bind( wxEVT_MOTION, &APPEARANCE_CONTROLS::OnNetGridMouseEvent, this );
+        m_netsGrid->GetGridWindow()->Bind( wxEVT_MOTION, &APPEARANCE_CONTROLS::OnNetGridMouseEvent, this );
 
-    // To handle middle click on color swatches
-    m_netsGrid->GetGridWindow()->Bind( wxEVT_MIDDLE_UP, &APPEARANCE_CONTROLS::OnNetGridMouseEvent, this );
+        // To handle middle click on color swatches
+        m_netsGrid->GetGridWindow()->Bind( wxEVT_MIDDLE_UP, &APPEARANCE_CONTROLS::OnNetGridMouseEvent, this );
 
-    m_netsGrid->ShowScrollbars( wxSHOW_SB_NEVER, wxSHOW_SB_DEFAULT );
+        m_netsGrid->ShowScrollbars( wxSHOW_SB_NEVER, wxSHOW_SB_DEFAULT );
+    }
+    else
+    {
+        m_embeddedNetsTable = std::make_unique<NET_GRID_TABLE>( m_frame, m_panelNets->GetBackgroundColour() );
+        m_netsTable = m_embeddedNetsTable.get();
+    }
+
     m_netclassScrolledWindow->ShowScrollbars( wxSHOW_SB_NEVER, wxSHOW_SB_DEFAULT );
 
     if( PCBNEW_SETTINGS* cfg = m_frame->GetPcbNewSettings() )
@@ -1433,13 +1482,14 @@ APPEARANCE_CONTROLS::APPEARANCE_CONTROLS( PCB_BASE_FRAME* aParent, wxWindow* aFo
         if( cfg->m_AuiPanels.appearance_expand_layer_display )
             m_paneLayerDisplayOptions->Expand();
 
-        if( cfg->m_AuiPanels.appearance_expand_net_display )
+        if( m_paneNetDisplayOptions && cfg->m_AuiPanels.appearance_expand_net_display )
             m_paneNetDisplayOptions->Expand();
     }
 
     loadDefaultLayerPresets();
     rebuildLayerPresetsWidget( true );
-    rebuildObjects();
+    if( m_isFpEditor || !m_frame->Kiway().GetEmbeddedHost() )
+        rebuildObjects();
     OnBoardChanged();
 
     // Grid visibility is loaded and set to the GAL before we are constructed
@@ -1469,6 +1519,7 @@ APPEARANCE_CONTROLS::~APPEARANCE_CONTROLS()
     if( m_frame )
         m_frame->Unbind( EDA_LANG_CHANGED, &APPEARANCE_CONTROLS::OnLanguageChanged, this );
 
+    delete m_layerContextMenu;
     delete m_iconProvider;
 }
 
@@ -1553,7 +1604,13 @@ void APPEARANCE_CONTROLS::createControls()
                                          Thaw();
                                      } );
 
-    // Create net display options (compact Sequoia segmented pills — zero clipping at narrow widths)
+    if( m_isFpEditor || !m_frame->Kiway().GetEmbeddedHost() )
+        createNetDisplayOptions();
+}
+
+
+void APPEARANCE_CONTROLS::createNetDisplayOptions()
+{
 
     m_paneNetDisplayOptions = new WX_COLLAPSIBLE_PANE( m_panelNetsAndClasses, wxID_ANY,
                                                        _( "Net Display Options" ) );
@@ -1661,7 +1718,11 @@ bool APPEARANCE_CONTROLS::IsLayerOptionsExpanded()
 
 bool APPEARANCE_CONTROLS::IsNetOptionsExpanded()
 {
-    return m_paneNetDisplayOptions->IsExpanded();
+    if( m_paneNetDisplayOptions )
+        return m_paneNetDisplayOptions->IsExpanded();
+
+    const auto* cfg = m_frame->GetPcbNewSettings();
+    return cfg && cfg->m_AuiPanels.appearance_expand_net_display;
 }
 
 
@@ -1893,14 +1954,15 @@ void APPEARANCE_CONTROLS::OnLanguageChanged( wxCommandEvent& aEvent )
         tb->SetLabels( std::move( lbls ) );
     }
 
-    m_netsGrid->ClearSelection();
+    if( m_netsGrid )
+        m_netsGrid->ClearSelection();
 
     Freeze();
     rebuildLayers();
-    rebuildLayerContextMenu();
     rebuildLayerPresetsWidget( false );
     rebuildViewportsWidget();
-    rebuildObjects();
+    if( !m_objectSettings.empty() )
+        rebuildObjects();
     rebuildNets();
 
     syncColorsAndVisibility();
@@ -1923,32 +1985,51 @@ void APPEARANCE_CONTROLS::CommonSettingsChanged( int aFlags )
 
 void APPEARANCE_CONTROLS::OnBoardChanged()
 {
+    LIXTEEN_PERF_SCOPE perf( "board.appearance" );
     if( !m_frame->GetBoard() )
         return;
 
-    m_netsGrid->ClearSelection();
+    if( m_netsGrid )
+        m_netsGrid->ClearSelection();
     m_activeNetclassFilter.clear();
     if( m_netListView )
         m_netListView->ClearSelection();
 
-    Freeze();
-    rebuildLayers();
-    rebuildLayerContextMenu();
+    const bool initial = !m_board;
+    m_board = m_frame->GetBoard();
+    // A parked editor temporarily owns a projectless, unnamed board. Its
+    // controls are not presented to the user. Keep the listener valid, but
+    // wait for the destination model before rebuilding the native rows.
+    if( !m_isFpEditor && m_frame->Kiway().GetEmbeddedHost()
+        && m_board->GetFileName().empty() && ( initial || !m_board->GetProject() ) )
+    {
+        m_board->AddListener( this );
+        return;
+    }
+
+    // The workbench already owns the switch transaction. wxMSW Freeze/Thaw
+    // recursively visits hundreds of windows even when the rows are reused.
+    const bool freeze = !m_frame->Kiway().GetEmbeddedHost() && IsShownOnScreen() && !IsFrozen();
+    if( freeze )
+        Freeze();
+    // Row events capture the frame and layer ID, never the outgoing BOARD. Always
+    // rebind listeners and refresh colours, visibility, presets and nets below.
+    rebuildLayers( true );
+    perf.Mark( "layers" );
     syncColorsAndVisibility();
     syncObjectSettings();
+    perf.Mark( "visibility" );
     rebuildNets();
+    perf.Mark( "nets" );
     rebuildLayerPresetsWidget( true );
     syncLayerPresetSelection();
     rebuildViewportsWidget();
 
     UpdateDisplayOptions();
 
-    m_board = m_frame->GetBoard();
-
-    if( m_board )
-        m_board->AddListener( this );
-
-    Thaw();
+    m_board->AddListener( this );
+    if( freeze )
+        Thaw();
     Refresh();
 }
 
@@ -1969,7 +2050,8 @@ void APPEARANCE_CONTROLS::OnNetVisibilityChanged( int aNetCode, bool aVisibility
     if( row >= 0 )
     {
         m_netsTable->SetValueAsBool( row, NET_GRID_TABLE::COL_VISIBILITY, aVisibility );
-        m_netsGrid->ForceRefresh();
+        if( m_netsGrid )
+            m_netsGrid->ForceRefresh();
     }
 
     if( m_netListView )
@@ -2055,7 +2137,13 @@ void APPEARANCE_CONTROLS::handleBoardItemsChanged()
     if( !m_frame->GetBoard() )
         return;
 
-    m_netsGrid->ClearSelection();
+    if( m_netsGrid )
+        m_netsGrid->ClearSelection();
+    if( !m_netListView && !m_netsGrid )
+    {
+        rebuildNets();
+        return;
+    }
 
     Freeze();
     rebuildNets();
@@ -2168,14 +2256,17 @@ void APPEARANCE_CONTROLS::OnDarkModeToggle()
     if( m_netsTable )
         m_netsTable->ApplyThemeColors( m_layerPanelColour, rowFg );
 
-    m_netsGrid->SetDefaultCellBackgroundColour( m_layerPanelColour );
-    m_netsGrid->SetDefaultCellTextColour( rowFg );
-    m_netsGrid->SetSelectionForeground( rowFg );
-    m_netsGrid->SetSelectionBackground( m_layerPanelColour );
-    m_netsGrid->RegisterDataType( wxT( "COLOR4D" ),
-                                  new GRID_CELL_COLOR_RENDERER( m_frame, SWATCH_SMALL ),
-                                  new GRID_CELL_COLOR_SELECTOR( m_frame, m_netsGrid ) );
-    m_netsGrid->ForceRefresh();
+    if( m_netsGrid )
+    {
+        m_netsGrid->SetDefaultCellBackgroundColour( m_layerPanelColour );
+        m_netsGrid->SetDefaultCellTextColour( rowFg );
+        m_netsGrid->SetSelectionForeground( rowFg );
+        m_netsGrid->SetSelectionBackground( m_layerPanelColour );
+        m_netsGrid->RegisterDataType( wxT( "COLOR4D" ),
+                                      new GRID_CELL_COLOR_RENDERER( m_frame, SWATCH_SMALL ),
+                                      new GRID_CELL_COLOR_SELECTOR( m_frame, m_netsGrid ) );
+        m_netsGrid->ForceRefresh();
+    }
 
     for( const std::pair<const wxString, APPEARANCE_SETTING*>& pair : m_netclassSettingsMap )
     {
@@ -2446,17 +2537,20 @@ void APPEARANCE_CONTROLS::UpdateDisplayOptions()
     switch( options.m_NetColorMode )
     {
     case NET_COLOR_MODE::ALL:
-        m_rbNetColorAll->SetValue( true );
+        if( m_rbNetColorAll )
+            m_rbNetColorAll->SetValue( true );
         if( m_segNetColorMode )
             m_segNetColorMode->SetSelectedIndex( 0, false );
         break;
     case NET_COLOR_MODE::RATSNEST:
-        m_rbNetColorRatsnest->SetValue( true );
+        if( m_rbNetColorRatsnest )
+            m_rbNetColorRatsnest->SetValue( true );
         if( m_segNetColorMode )
             m_segNetColorMode->SetSelectedIndex( 1, false );
         break;
     case NET_COLOR_MODE::OFF:
-        m_rbNetColorOff->SetValue( true );
+        if( m_rbNetColorOff )
+            m_rbNetColorOff->SetValue( true );
         if( m_segNetColorMode )
             m_segNetColorMode->SetSelectedIndex( 2, false );
         break;
@@ -2470,26 +2564,28 @@ void APPEARANCE_CONTROLS::UpdateDisplayOptions()
         {
             if( !cfg->m_Display.m_ShowGlobalRatsnest )
             {
-                m_rbRatsnestNone->SetValue( true );
+                if( m_rbRatsnestNone )
+                    m_rbRatsnestNone->SetValue( true );
                 if( m_segRatsnestMode )
                     m_segRatsnestMode->SetSelectedIndex( 2, false );
             }
             else if( cfg->m_Display.m_RatsnestMode == RATSNEST_MODE::ALL )
             {
-                m_rbRatsnestAllLayers->SetValue( true );
+                if( m_rbRatsnestAllLayers )
+                    m_rbRatsnestAllLayers->SetValue( true );
                 if( m_segRatsnestMode )
                     m_segRatsnestMode->SetSelectedIndex( 0, false );
             }
             else
             {
-                m_rbRatsnestVisLayers->SetValue( true );
+                if( m_rbRatsnestVisLayers )
+                    m_rbRatsnestVisLayers->SetValue( true );
                 if( m_segRatsnestMode )
                     m_segRatsnestMode->SetSelectedIndex( 1, false );
             }
 
-            wxASSERT( m_objectSettingsMap.count( LAYER_RATSNEST ) );
-            APPEARANCE_SETTING* ratsnest = m_objectSettingsMap.at( LAYER_RATSNEST );
-            ratsnest->ctl_visibility->SetValue( cfg->m_Display.m_ShowGlobalRatsnest );
+            if( auto it = m_objectSettingsMap.find( LAYER_RATSNEST ); it != m_objectSettingsMap.end() )
+                it->second->ctl_visibility->SetValue( cfg->m_Display.m_ShowGlobalRatsnest );
         }
     }
 }
@@ -2617,7 +2713,7 @@ void APPEARANCE_CONTROLS::ApplyViewport( const VIEWPORT& aViewport )
 }
 
 
-void APPEARANCE_CONTROLS::rebuildLayers()
+void APPEARANCE_CONTROLS::rebuildLayers( bool aReuseMatchingRows )
 {
     BOARD* board = m_frame->GetBoard();
 
@@ -2627,11 +2723,8 @@ void APPEARANCE_CONTROLS::rebuildLayers()
     LSET enabled = board->GetEnabledLayers();
     LSET visible = getVisibleLayers();
 
-    COLOR_SETTINGS* theme    = m_frame->GetColorSettings();
-    COLOR4D         bgColor  = theme->GetColor( LAYER_PCB_BACKGROUND );
-    bool            readOnly = theme->IsReadOnly();
-
-    FOOTPRINT_EDITOR_SETTINGS* cfg = GetAppSettings<FOOTPRINT_EDITOR_SETTINGS>( "fpedit" );
+    FOOTPRINT_EDITOR_SETTINGS* cfg = m_isFpEditor ? GetAppSettings<FOOTPRINT_EDITOR_SETTINGS>( "fpedit" )
+                                                  : nullptr;
 
 #ifdef __WXMAC__
     wxSizerItem* m_windowLayersSizerItem = m_panelLayersSizer->GetItem( m_windowLayers );
@@ -2761,9 +2854,36 @@ void APPEARANCE_CONTROLS::rebuildLayers()
                 { layer, layerLabel, wxGetTranslation( entry.tooltip ) } );
     }
 
-    const LIXTEEN_UI_PALETTE& activeUiPal = LixteenGetActiveUiPalette();
-    const wxColour            rowFg       = activeUiPal.textPrimary;
-    const wxColour            disabledFg  = activeUiPal.textSecondary;
+    // Recreating hundreds of native controls for each intermediate standby
+    // board dominates small-project switches. Compare the displayed order and
+    // text, not just layer count. Language and hotkey changes still force a rebuild.
+    if( aReuseMatchingRows && !m_isFpEditor && !m_layerSettings.empty() )
+    {
+        size_t row = 0;
+        bool matches = true;
+        for( const auto& bucket : buckets )
+        {
+            for( const auto& item : bucket )
+            {
+                if( row >= m_layerSettings.size() || m_layerSettings[row]->id != item.layer
+                    || m_layerSettings[row]->label != item.label
+                    || m_layerSettings[row]->tooltip != item.tooltip )
+                {
+                    matches = false;
+                    break;
+                }
+                ++row;
+            }
+            if( !matches )
+                break;
+        }
+        if( matches && row == m_layerSettings.size() )
+        {
+            for( auto& setting : m_layerSettings )
+                setting->visible = visible[setting->id];
+            return;
+        }
+    }
 
     m_layerSettings.clear();
     m_layerSettingsMap.clear();
@@ -2802,8 +2922,6 @@ void APPEARANCE_CONTROLS::rebuildLayers()
                 passOnFocus();
             };
 
-    const int rowVPad = FromDIP( 3 );
-
     for( size_t catIdx = 0; catIdx < buckets.size(); ++catIdx )
     {
         if( buckets[catIdx].empty() )
@@ -2838,84 +2956,13 @@ void APPEARANCE_CONTROLS::rebuildLayers()
             setting->tooltip  = item.tooltip;
             setting->visible  = visible[layer];
 
-            wxPanel*    panel = new wxPanel( group.bodyPanel, layer, wxDefaultPosition, wxDefaultSize,
-                                               wxTAB_TRAVERSAL | wxCLIP_CHILDREN );
-            wxBoxSizer* sizer = new wxBoxSizer( wxHORIZONTAL );
-            panel->SetSizer( sizer );
-            panel->SetBackgroundColour( m_layerPanelColour );
-            panel->SetFont( m_rowFont );
-
-            INDICATOR_ICON* indicator = new INDICATOR_ICON( panel, *m_iconProvider,
-                                                            ROW_ICON_PROVIDER::STATE::OFF, layer );
-
-            COLOR_SWATCH* swatch = new COLOR_SWATCH( panel, COLOR4D::UNSPECIFIED, layer, bgColor,
-                                                     theme->GetColor( layer ), SWATCH_SMALL );
-            swatch->SetToolTip( _( "Double click or middle click for color change, right click for menu" ) );
-
-            BITMAP_TOGGLE* btn_visible = new BITMAP_TOGGLE( panel, layer,
-                                                            m_visibleBitmapBundle,
-                                                            m_notVisibileBitmapBundle,
-                                                            setting->visible );
-            btn_visible->SetBackgroundColour( m_layerPanelColour );
-            btn_visible->SetToolTip( _( "Show or hide this layer" ) );
-
-            wxStaticText* label = new wxStaticText( panel, layer, setting->label );
-            label->SetFont( m_rowFont );
-            label->Wrap( -1 );
-            label->SetToolTip( setting->tooltip );
-
-            const bool layerEnabled = isLayerEnabled( layer );
-            label->SetForegroundColour( layerEnabled ? rowFg : disabledFg );
-            if( !layerEnabled )
-            {
-                label->Disable();
-                swatch->SetToolTip( wxEmptyString );
-            }
-
-            sizer->AddSpacer( FromDIP( 2 ) );
-            sizer->Add( indicator, 0, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM, rowVPad );
-            sizer->AddSpacer( FromDIP( 5 ) );
-            sizer->Add( swatch, 0, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM, rowVPad );
-            sizer->AddSpacer( FromDIP( 6 ) );
-            sizer->Add( btn_visible, 0, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM, rowVPad );
-            sizer->AddSpacer( FromDIP( 6 ) );
-            sizer->Add( label, 1, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM, rowVPad );
-
-            group.bodySizer->Add( panel, 0, wxEXPAND, 0 );
-
-            setting->ctl_panel      = panel;
-            setting->ctl_indicator  = indicator;
-            setting->ctl_visibility = btn_visible;
-            setting->ctl_color      = swatch;
-            setting->ctl_text       = label;
-
-            panel->Bind( wxEVT_LEFT_DOWN, &APPEARANCE_CONTROLS::onLayerLeftClick, this );
-            indicator->Bind( wxEVT_LEFT_DOWN, &APPEARANCE_CONTROLS::onLayerLeftClick, this );
-            swatch->Bind( wxEVT_LEFT_DOWN, &APPEARANCE_CONTROLS::onLayerLeftClick, this );
-            label->Bind( wxEVT_LEFT_DOWN, &APPEARANCE_CONTROLS::onLayerLeftClick, this );
-
-            btn_visible->Bind( TOGGLE_CHANGED,
-                    [this]( wxCommandEvent& aEvent )
-                    {
-                        wxObject* btn     = aEvent.GetEventObject();
-                        int       layerId = static_cast<wxWindow*>( btn )->GetId();
-
-                        onLayerVisibilityToggled( static_cast<PCB_LAYER_ID>( layerId ) );
-                    } );
-
-            swatch->Bind( COLOR_SWATCH_CHANGED, &APPEARANCE_CONTROLS::OnColorSwatchChanged, this );
-            swatch->SetReadOnlyCallback( std::bind( &APPEARANCE_CONTROLS::onReadOnlySwatch, this ) );
-            swatch->SetReadOnly( readOnly );
-
-            panel->Bind( wxEVT_RIGHT_DOWN, &APPEARANCE_CONTROLS::rightClickHandler, this );
-            indicator->Bind( wxEVT_RIGHT_DOWN, &APPEARANCE_CONTROLS::rightClickHandler, this );
-            swatch->Bind( wxEVT_RIGHT_DOWN, &APPEARANCE_CONTROLS::rightClickHandler, this );
-            btn_visible->Bind( wxEVT_RIGHT_DOWN, &APPEARANCE_CONTROLS::rightClickHandler, this );
-            label->Bind( wxEVT_RIGHT_DOWN, &APPEARANCE_CONTROLS::rightClickHandler, this );
-
             m_layerSettingsMap[layer] = setting.get();
             m_layerSettings.push_back( std::move( setting ) );
         }
+
+        if( ( expanded && m_windowLayers->IsShownOnScreen() ) || m_isFpEditor
+            || !m_frame->Kiway().GetEmbeddedHost() )
+            populateLayerRows( group );
 
         m_layersOuterSizer->Add( group.headerPanel, 0, wxEXPAND | wxTOP,
                                  m_layerCategoryGroups.empty() ? 0 : FromDIP( 4 ) );
@@ -2966,6 +3013,107 @@ bool APPEARANCE_CONTROLS::IsLayerCategoryExpanded( LAYER_CATEGORY aCat ) const
 }
 
 
+// Keep IDs and metadata for every layer even while its category is collapsed.
+// Resolve the current board, visibility and theme at first expansion, since the
+// editor may have switched projects since the group was created.
+void APPEARANCE_CONTROLS::populateLayerRows( const LAYER_CATEGORY_GROUP& group )
+{
+    if( group.layers.empty() || !group.bodySizer->IsEmpty() )
+        return;
+
+    const LSET visible = getVisibleLayers();
+    COLOR_SETTINGS* theme    = m_frame->GetColorSettings();
+    COLOR4D         bgColor  = theme->GetColor( LAYER_PCB_BACKGROUND );
+    bool            readOnly = theme->IsReadOnly();
+
+    const LIXTEEN_UI_PALETTE& activeUiPal = LixteenGetActiveUiPalette();
+    const wxColour            rowFg       = activeUiPal.textPrimary;
+    const wxColour            disabledFg  = activeUiPal.textSecondary;
+
+    const int rowVPad = FromDIP( 3 );
+
+    for( PCB_LAYER_ID layer : group.layers )
+    {
+        APPEARANCE_SETTING* setting = m_layerSettingsMap.at( layer );
+        setting->visible = visible[layer];
+        wxPanel*    panel = new wxPanel( group.bodyPanel, layer, wxDefaultPosition, wxDefaultSize,
+                                           wxTAB_TRAVERSAL | wxCLIP_CHILDREN );
+        wxBoxSizer* sizer = new wxBoxSizer( wxHORIZONTAL );
+        panel->SetSizer( sizer );
+        panel->SetBackgroundColour( m_layerPanelColour );
+        panel->SetFont( m_rowFont );
+
+        INDICATOR_ICON* indicator = new INDICATOR_ICON( panel, *m_iconProvider,
+                                                        ROW_ICON_PROVIDER::STATE::OFF, layer );
+
+        COLOR_SWATCH* swatch = new COLOR_SWATCH( panel, COLOR4D::UNSPECIFIED, layer, bgColor,
+                                                 theme->GetColor( layer ), SWATCH_SMALL );
+        swatch->SetToolTip( _( "Double click or middle click for color change, right click for menu" ) );
+
+        BITMAP_TOGGLE* btn_visible = new BITMAP_TOGGLE( panel, layer,
+                                                        m_visibleBitmapBundle,
+                                                        m_notVisibileBitmapBundle,
+                                                        setting->visible );
+        btn_visible->SetBackgroundColour( m_layerPanelColour );
+        btn_visible->SetToolTip( _( "Show or hide this layer" ) );
+
+        wxStaticText* label = new wxStaticText( panel, layer, setting->label );
+        label->SetFont( m_rowFont );
+        label->Wrap( -1 );
+        label->SetToolTip( setting->tooltip );
+
+        const bool layerEnabled = isLayerEnabled( layer );
+        label->SetForegroundColour( layerEnabled ? rowFg : disabledFg );
+        if( !layerEnabled )
+        {
+            label->Disable();
+            swatch->SetToolTip( wxEmptyString );
+        }
+
+        sizer->AddSpacer( FromDIP( 2 ) );
+        sizer->Add( indicator, 0, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM, rowVPad );
+        sizer->AddSpacer( FromDIP( 5 ) );
+        sizer->Add( swatch, 0, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM, rowVPad );
+        sizer->AddSpacer( FromDIP( 6 ) );
+        sizer->Add( btn_visible, 0, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM, rowVPad );
+        sizer->AddSpacer( FromDIP( 6 ) );
+        sizer->Add( label, 1, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM, rowVPad );
+
+        group.bodySizer->Add( panel, 0, wxEXPAND, 0 );
+
+        setting->ctl_panel      = panel;
+        setting->ctl_indicator  = indicator;
+        setting->ctl_visibility = btn_visible;
+        setting->ctl_color      = swatch;
+        setting->ctl_text       = label;
+
+        panel->Bind( wxEVT_LEFT_DOWN, &APPEARANCE_CONTROLS::onLayerLeftClick, this );
+        indicator->Bind( wxEVT_LEFT_DOWN, &APPEARANCE_CONTROLS::onLayerLeftClick, this );
+        swatch->Bind( wxEVT_LEFT_DOWN, &APPEARANCE_CONTROLS::onLayerLeftClick, this );
+        label->Bind( wxEVT_LEFT_DOWN, &APPEARANCE_CONTROLS::onLayerLeftClick, this );
+
+        btn_visible->Bind( TOGGLE_CHANGED,
+                [this]( wxCommandEvent& aEvent )
+                {
+                    wxObject* btn     = aEvent.GetEventObject();
+                    int       layerId = static_cast<wxWindow*>( btn )->GetId();
+
+                    onLayerVisibilityToggled( static_cast<PCB_LAYER_ID>( layerId ) );
+                } );
+
+        swatch->Bind( COLOR_SWATCH_CHANGED, &APPEARANCE_CONTROLS::OnColorSwatchChanged, this );
+        swatch->SetReadOnlyCallback( std::bind( &APPEARANCE_CONTROLS::onReadOnlySwatch, this ) );
+        swatch->SetReadOnly( readOnly );
+
+        panel->Bind( wxEVT_RIGHT_DOWN, &APPEARANCE_CONTROLS::rightClickHandler, this );
+        indicator->Bind( wxEVT_RIGHT_DOWN, &APPEARANCE_CONTROLS::rightClickHandler, this );
+        swatch->Bind( wxEVT_RIGHT_DOWN, &APPEARANCE_CONTROLS::rightClickHandler, this );
+        btn_visible->Bind( wxEVT_RIGHT_DOWN, &APPEARANCE_CONTROLS::rightClickHandler, this );
+        label->Bind( wxEVT_RIGHT_DOWN, &APPEARANCE_CONTROLS::rightClickHandler, this );
+    }
+}
+
+
 void APPEARANCE_CONTROLS::SetLayerCategoryExpanded( LAYER_CATEGORY aCat, bool aExpanded )
 {
     const size_t idx = static_cast<size_t>( aCat );
@@ -2977,7 +3125,14 @@ void APPEARANCE_CONTROLS::SetLayerCategoryExpanded( LAYER_CATEGORY aCat, bool aE
     for( const LAYER_CATEGORY_GROUP& group : m_layerCategoryGroups )
     {
         if( group.category == aCat && group.bodyPanel )
+        {
+            if( aExpanded && group.bodySizer->IsEmpty() )
+            {
+                populateLayerRows( group );
+                syncColorsAndVisibility();
+            }
             group.bodyPanel->Show( aExpanded );
+        }
     }
 
     syncLayerCategoryHeaders();
@@ -3181,6 +3336,36 @@ void APPEARANCE_CONTROLS::selectTabInternal( int aTab )
         return;
 
     m_activeTabIndex = aTab;
+    // A net settings change while the tab was hidden still updated the table
+    // used by the canvas. Materialize its native class controls on first use.
+    if( aTab == 2 )
+    {
+        if( !m_paneNetDisplayOptions )
+        {
+            const bool expand = IsNetOptionsExpanded();
+            createNetDisplayOptions();
+            if( expand )
+                m_paneNetDisplayOptions->Expand();
+            UpdateDisplayOptions();
+        }
+        if( !m_netListView )
+            setupModernNetsUi();
+        if( m_netclassSettings.empty() )
+            rebuildNets();
+        else
+            syncNetsListFromBoard();
+    }
+
+    // Create the native object rows only on first use, including a saved
+    // Objects tab. Read current board/display state, never constructor defaults.
+    if( aTab == 1 && m_objectSettings.empty() )
+    {
+        rebuildObjects();
+        syncObjectSettings();
+        SetObjectVisible( LAYER_GRID, m_frame->IsGridVisible() );
+        UpdateDisplayOptions();
+    }
+
     if( aTab != 2 )
         dismissNetAutocompletePopup();
 
@@ -3220,7 +3405,11 @@ void APPEARANCE_CONTROLS::syncColorsAndVisibility()
     LSET            visible  = getVisibleLayers();
     GAL_SET         objects  = getVisibleObjects();
 
-    Freeze();
+    // Do not reintroduce recursive Freeze inside OnBoardChanged. This pass
+    // only updates values and requests a single asynchronous layer repaint.
+    const bool freeze = !m_frame->Kiway().GetEmbeddedHost() && IsShownOnScreen() && !IsFrozen();
+    if( freeze )
+        Freeze();
 
     for( std::unique_ptr<APPEARANCE_SETTING>& setting : m_layerSettings )
     {
@@ -3232,7 +3421,8 @@ void APPEARANCE_CONTROLS::syncColorsAndVisibility()
         if( setting->ctl_color )
         {
             const COLOR4D& color = theme->GetColor( layer );
-            setting->ctl_color->SetSwatchColor( color, false );
+            if( setting->ctl_color->GetSwatchColor() != color )
+                setting->ctl_color->SetSwatchColor( color, false );
             setting->ctl_color->SetReadOnly( readOnly );
         }
     }
@@ -3247,7 +3437,8 @@ void APPEARANCE_CONTROLS::syncColorsAndVisibility()
         if( setting->ctl_color )
         {
             const COLOR4D& color = theme->GetColor( layer );
-            setting->ctl_color->SetSwatchColor( color, false );
+            if( setting->ctl_color->GetSwatchColor() != color )
+                setting->ctl_color->SetSwatchColor( color, false );
             setting->ctl_color->SetReadOnly( readOnly );
         }
     }
@@ -3256,7 +3447,8 @@ void APPEARANCE_CONTROLS::syncColorsAndVisibility()
     syncLayerCategoryHeaders();
     OnLayerChanged();
 
-    Thaw();
+    if( freeze )
+        Thaw();
 
     m_windowLayers->Refresh( false );
 }
@@ -3278,7 +3470,9 @@ void APPEARANCE_CONTROLS::onLayerLeftClick( wxMouseEvent& aEvent )
 
 void APPEARANCE_CONTROLS::rightClickHandler( wxMouseEvent& aEvent )
 {
-    wxASSERT( m_layerContextMenu );
+    // Menu icons and the inner-layer command depend on the current board
+    // and language. Build them only when a menu is actually requested.
+    rebuildLayerContextMenu();
     PopupMenu( m_layerContextMenu );
     passOnFocus();
 };
@@ -3338,8 +3532,11 @@ void APPEARANCE_CONTROLS::onObjectVisibilityChanged( GAL_LAYER_ID aLayer, bool i
             // Otherwise it goes into infinite recursive loop with the following case section
             onObjectVisibilityChanged( LAYER_FP_REFERENCES, isVisible, false );
             onObjectVisibilityChanged( LAYER_FP_VALUES, isVisible, false );
-            m_objectSettingsMap[LAYER_FP_REFERENCES]->ctl_visibility->SetValue( isVisible );
-            m_objectSettingsMap[LAYER_FP_VALUES]->ctl_visibility->SetValue( isVisible );
+            if( !m_objectSettings.empty() )
+            {
+                m_objectSettingsMap.at( LAYER_FP_REFERENCES )->ctl_visibility->SetValue( isVisible );
+                m_objectSettingsMap.at( LAYER_FP_VALUES )->ctl_visibility->SetValue( isVisible );
+            }
         }
         break;
 
@@ -3350,7 +3547,8 @@ void APPEARANCE_CONTROLS::onObjectVisibilityChanged( GAL_LAYER_ID aLayer, bool i
         if( isVisible )
         {
             onObjectVisibilityChanged( LAYER_FP_TEXT, isVisible, false );
-            m_objectSettingsMap[LAYER_FP_TEXT]->ctl_visibility->SetValue( isVisible );
+            if( !m_objectSettings.empty() )
+                m_objectSettingsMap.at( LAYER_FP_TEXT )->ctl_visibility->SetValue( isVisible );
         }
         break;
 
@@ -3752,6 +3950,9 @@ void APPEARANCE_CONTROLS::rebuildObjects()
 
 void APPEARANCE_CONTROLS::syncObjectSettings()
 {
+    if( m_objectSettings.empty() )
+        return;
+
     GAL_SET visible = getVisibleObjects();
 
     const PCB_DISPLAY_OPTIONS& opts = m_frame->GetDisplayOptions();
@@ -3769,7 +3970,8 @@ void APPEARANCE_CONTROLS::syncObjectSettings()
         if( setting->ctl_color )
         {
             COLOR4D color = m_frame->GetColorSettings()->GetColor( setting->id );
-            setting->ctl_color->SetSwatchColor( color, false );
+            if( setting->ctl_color->GetSwatchColor() != color )
+                setting->ctl_color->SetSwatchColor( color, false );
         }
     }
 
@@ -3877,6 +4079,16 @@ void APPEARANCE_CONTROLS::rebuildNets()
 
     if( !board || !board->GetProject() )
         return;
+
+    // Do not park controls referring to an outgoing project. Once this tab
+    // has been used, continue rebuilding all its bindings on every change.
+    if( !m_isFpEditor && m_frame->Kiway().GetEmbeddedHost() && m_activeTabIndex != 2
+        && m_netclassSettings.empty() )
+    {
+        m_netsTable->Rebuild();
+        syncNetsListFromBoard();
+        return;
+    }
 
     COLOR_SETTINGS* theme   = m_frame->GetColorSettings();
     COLOR4D         bgColor = theme->GetColor( LAYER_PCB_BACKGROUND );
@@ -4114,7 +4326,8 @@ void APPEARANCE_CONTROLS::rebuildNets()
     if( m_netclassCountPill )
         m_netclassCountPill->SetLabel( wxString::Format( wxS( "%zu" ), names.size() + 1 ) );
 
-    m_paneNetDisplayOptions->SetLabel( wxString::FromUTF8( "网络显示选项" ) );
+    if( m_paneNetDisplayOptions )
+        m_paneNetDisplayOptions->SetLabel( wxString::FromUTF8( "网络显示选项" ) );
     if( m_txtNetDisplayTitle )
         m_txtNetDisplayTitle->SetLabel( wxString::FromUTF8( "网络颜色" ) );
     if( m_txtRatsnestVisibility )
@@ -4130,19 +4343,41 @@ void APPEARANCE_CONTROLS::rebuildNets()
 }
 
 
+static void syncProjectChoices( wxChoice* aChoice,
+                                const std::vector<std::pair<wxString, void*>>& aRows )
+{
+    bool same = aChoice->GetCount() == aRows.size();
+    for( unsigned i = 0; same && i < aRows.size(); ++i )
+        same = aChoice->GetString( i ) == aRows[i].first;
+
+    if( !same )
+    {
+        aChoice->Clear();
+        for( const auto& [name, data] : aRows )
+            aChoice->Append( name, data );
+    }
+    else
+    {
+        for( unsigned i = 0; i < aRows.size(); ++i )
+        {
+            if( aChoice->GetClientData( i ) != aRows[i].second )
+                aChoice->SetClientData( i, aRows[i].second );
+        }
+    }
+}
+
+
 void APPEARANCE_CONTROLS::rebuildLayerPresetsWidget( bool aReset )
 {
     m_presetsLabel->SetLabel( wxString::Format( wxString::FromUTF8( "预设 (%s+Tab)" ),
                                                 KeyNameFromKeyCode( PRESET_SWITCH_KEY ) ) );
 
-    m_cbLayerPresets->Clear();
-
     if( aReset )
         m_presetMRU.clear();
 
-    // Build the layers preset list.
-    // By default, the presetAllLayers will be selected
-    int idx = 0;
+    // A restored project's map may have new addresses even with identical
+    // captions. Rebind client data without tearing down native list items.
+    std::vector<std::pair<wxString, void*>> rows;
     int default_idx = 0;
     std::vector<std::pair<wxString, void*>> userPresets;
 
@@ -4154,30 +4389,29 @@ void APPEARANCE_CONTROLS::rebuildLayerPresetsWidget( bool aReset )
         void*          userData = static_cast<void*>( &preset );
 
         if( preset.readOnly )
-            m_cbLayerPresets->Append( translatedName, userData );
+        {
+            if( name == presetAllLayers.name )
+                default_idx = static_cast<int>( rows.size() );
+            rows.emplace_back( translatedName, userData );
+        }
         else
             userPresets.push_back( { name, userData } );
 
         if( aReset )
             m_presetMRU.push_back( translatedName );
 
-        if( name == presetAllLayers.name )
-            default_idx = idx;
-
-        idx++;
     }
 
     if( !userPresets.empty() )
     {
-        m_cbLayerPresets->Append( wxT( "---" ) );
-
-        for( auto& [name, userData] : userPresets )
-            m_cbLayerPresets->Append( name, userData );
+        rows.emplace_back( wxT( "---" ), nullptr );
+        rows.insert( rows.end(), userPresets.begin(), userPresets.end() );
     }
 
-    m_cbLayerPresets->Append( wxT( "---" ) );
-    m_cbLayerPresets->Append( _( "Save preset..." ) );
-    m_cbLayerPresets->Append( _( "Delete preset..." ) );
+    rows.emplace_back( wxT( "---" ), nullptr );
+    rows.emplace_back( _( "Save preset..." ), nullptr );
+    rows.emplace_back( _( "Delete preset..." ), nullptr );
+    syncProjectChoices( m_cbLayerPresets, rows );
 
     // At least the built-in presets should always be present
     wxASSERT( !m_layerPresets.empty() );
@@ -4466,14 +4700,15 @@ void APPEARANCE_CONTROLS::rebuildViewportsWidget()
     m_viewportsLabel->SetLabel( wxString::Format( wxString::FromUTF8( "视角 (%s+Tab)" ),
                                                   KeyNameFromKeyCode( VIEWPORT_SWITCH_KEY ) ) );
 
-    m_cbViewports->Clear();
+    std::vector<std::pair<wxString, void*>> rows;
 
     for( std::pair<const wxString, VIEWPORT>& pair : m_viewports )
-        m_cbViewports->Append( pair.first, static_cast<void*>( &pair.second ) );
+        rows.emplace_back( pair.first, &pair.second );
 
-    m_cbViewports->Append( wxT( "---" ) );
-    m_cbViewports->Append( _( "Save viewport..." ) );
-    m_cbViewports->Append( _( "Delete viewport..." ) );
+    rows.emplace_back( wxT( "---" ), nullptr );
+    rows.emplace_back( _( "Save viewport..." ), nullptr );
+    rows.emplace_back( _( "Delete viewport..." ), nullptr );
+    syncProjectChoices( m_cbViewports, rows );
 
     m_cbViewports->SetSelection( m_cbViewports->GetCount() - 3 );
     m_lastSelectedViewport = nullptr;
@@ -4892,7 +5127,8 @@ void APPEARANCE_CONTROLS::applyOpacityActionsTheme( const wxColour& aRowFg )
 
 void APPEARANCE_CONTROLS::onNetContextMenu( wxCommandEvent& aEvent )
 {
-    wxASSERT( m_netsGrid->GetSelectedRows().size() == 1 );
+    if( !m_netsGrid || m_netsGrid->GetSelectedRows().size() != 1 )
+        return;
 
     int row = m_netsGrid->GetSelectedRows()[0];
     NET_GRID_ENTRY& net = m_netsTable->GetEntry( row );
@@ -4992,7 +5228,8 @@ void APPEARANCE_CONTROLS::showNetclass( const wxString& aClassName, bool aShow )
     else
         localSettings.m_HiddenNetclasses.erase( aClassName );
 
-    m_netsGrid->ForceRefresh();
+    if( m_netsGrid )
+        m_netsGrid->ForceRefresh();
     m_frame->GetCanvas()->RedrawRatsnest();
     m_frame->GetCanvas()->Refresh();
     m_togglingNetclassRatsnestVisibility = false;
@@ -6034,7 +6271,7 @@ void APPEARANCE_CONTROLS::setupCompactFooterPresetsUi()
 
 void APPEARANCE_CONTROLS::setupModernNetsUi()
 {
-    if( !m_panelNets || !m_netsGrid || !m_netsTabSplitter )
+    if( !m_panelNets || !m_netsTabSplitter )
         return;
 
     const LIXTEEN_UI_PALETTE& pal = LixteenGetActiveUiPalette();
@@ -6093,8 +6330,11 @@ void APPEARANCE_CONTROLS::setupModernNetsUi()
     }
 
     // Hide legacy single-select checkerboard grid (keep owned by m_panelNets so base dtor stays valid)
-    netsRootSizer->Detach( m_netsGrid );
-    m_netsGrid->Hide();
+    if( m_netsGrid )
+    {
+        netsRootSizer->Detach( m_netsGrid );
+        m_netsGrid->Hide();
+    }
     if( m_txtNetFilter )
         m_txtNetFilter->Hide();
 

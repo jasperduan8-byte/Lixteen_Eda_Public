@@ -1944,6 +1944,20 @@ void DIALOG_BOARD_SETUP::applyThemeToResolvedPage( wxWindow* aPage )
 }
 
 
+void DIALOG_BOARD_SETUP::onPageChanging( wxBookCtrlEvent& aEvent )
+{
+    // PAGED_DIALOG normally transfers each page on leaving it. Board panels write
+    // directly to the live board, so defer the transfer until OK, including for keyboard navigation.
+    const int oldPage = aEvent.GetOldSelection();
+    if( oldPage != wxNOT_FOUND )
+    {
+        wxWindow* page = m_treebook->GetPage( oldPage );
+        if( page && !page->Validate() )
+            aEvent.Veto();
+    }
+}
+
+
 void DIALOG_BOARD_SETUP::onPageChanged( wxBookCtrlEvent& aEvent )
 {
     PAGED_DIALOG::onPageChanged( aEvent );

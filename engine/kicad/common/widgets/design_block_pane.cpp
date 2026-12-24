@@ -84,25 +84,27 @@ void DESIGN_BLOCK_PANE::OnClosed( wxAuiManagerEvent& aEvent )
 
 void DESIGN_BLOCK_PANE::SaveSettings()
 {
-    m_chooserPanel->SaveSettings();
+    if( m_chooserPanel )
+        m_chooserPanel->SaveSettings();
 }
 
 
 LIB_ID DESIGN_BLOCK_PANE::GetSelectedLibId( int* aUnit ) const
 {
-    return m_chooserPanel->GetSelectedLibId( aUnit );
+    return GetDesignBlockPanel()->GetSelectedLibId( aUnit );
 }
 
 
 void DESIGN_BLOCK_PANE::SelectLibId( const LIB_ID& aLibId )
 {
-    m_chooserPanel->SelectLibId( aLibId );
+    GetDesignBlockPanel()->SelectLibId( aLibId );
 }
 
 
 void DESIGN_BLOCK_PANE::RefreshLibs()
 {
-    m_chooserPanel->RefreshLibs();
+    if( m_chooserPanel )
+        m_chooserPanel->RefreshLibs();
 }
 
 

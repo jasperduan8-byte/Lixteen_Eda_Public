@@ -1,3 +1,4 @@
+#include <lixteen_perf_scope.h>
 #include "kicad_wb/lixteen_editor_bottom_strip.h"
 
 #include "kicad_wb/lixteen_mac_widgets.h"
@@ -612,14 +613,22 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::rebuildSchematicModel(bool aForce)
     Refresh(false);
 }
 
-void LIXTEEN_EDITOR_BOTTOM_STRIP::rebuildPcbModel(bool aForce)
+void LIXTEEN_EDITOR_BOTTOM_STRIP::rebuildPcbModel(bool aForce, const nlohmann::json* aReply)
 {
     if (!m_host)
         return;
 
-    nlohmann::json state;
-    if (!m_host->QueryPcbLayerStripJson(state) || !state.is_object() ||
-        !state.value("ok", false))
+    // Layer commands already return a complete strip snapshot. Only poll the
+    // editor if the reply is absent or from an older editor without layers.
+    nlohmann::json queried;
+    if (!aReply || !aReply->contains("layers") || !(*aReply)["layers"].is_array())
+    {
+        if (!m_host->QueryPcbLayerStripJson(queried))
+            return;
+        aReply = &queried;
+    }
+    const auto& state = *aReply;
+    if (!state.is_object() || !state.value("ok", false))
     {
         return;
     }
@@ -664,6 +673,10 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::rebuildPcbModel(bool aForce)
         }
     }
 
+    // Selection, visibility and colour changes don't change text extents.
+    // Check the actual filtered order too: a newly active, otherwise hidden
+    // layer can enter or leave the strip even when the layer count is stable.
+    auto previous = std::move(m_visiblePcbTabs);
     m_visiblePcbTabs.clear();
     for (const auto& layer : m_allPcbLayers)
     {
@@ -686,7 +699,21 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::rebuildPcbModel(bool aForce)
             m_visiblePcbTabs.push_back(layer);
     }
 
-    recomputeLayout();
+    const bool reuseLayout = !aForce && previous.size() == m_visiblePcbTabs.size() &&
+        std::equal(previous.begin(), previous.end(), m_visiblePcbTabs.begin(),
+                   [](const auto& oldItem, const auto& newItem) {
+                       return oldItem.layerId == newItem.layerId && oldItem.label == newItem.label;
+                   });
+    if (reuseLayout)
+    {
+        for (size_t i = 0; i < previous.size(); ++i)
+        {
+            m_visiblePcbTabs[i].rect = previous[i].rect;
+            m_visiblePcbTabs[i].swatchRect = previous[i].swatchRect;
+        }
+    }
+    else
+        recomputeLayout();
     if (prevActive != m_pcbActiveLayer)
         ensureActiveTabVisible();
     Refresh(false);
@@ -827,6 +854,7 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::recomputeLayout()
             dc.GetTextExtent(m_sheetTabs[i].label, &lw, &lh);
             const int tw = std::clamp(FromDIP(18) + iw + lw + closeReserve + FromDIP(10),
                                       FromDIP(LixteenScaleUiDip(86)), FromDIP(LixteenScaleUiDip(236)));
+            m_sheetTabs[i].rect.width = tw;
             totalW += tw + (i + 1 < m_sheetTabs.size() ? tabGap : 0);
         }
     }
@@ -838,6 +866,7 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::recomputeLayout()
             int lw = 0, lh = 0;
             dc.GetTextExtent(m_visiblePcbTabs[i].label, &lw, &lh);
             const int tw = FromDIP(28) + lw + FromDIP(10);
+            m_visiblePcbTabs[i].rect.width = tw;
             totalW += tw + (i + 1 < m_visiblePcbTabs.size() ? tabGap : 0);
         }
     }
@@ -866,17 +895,10 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::recomputeLayout()
     int x = m_viewportRect.x - m_scrollOffsetPx;
     if (m_frameType == FRAME_SCH)
     {
-        dc.SetFont(boldF);
-        const int closeReserve = FromDIP(LixteenScaleUiDip(18));
-        const int closeSz      = FromDIP(LixteenScaleUiDip(15));
+        const int closeSz = FromDIP(LixteenScaleUiDip(15));
         for (auto& tab : m_sheetTabs)
         {
-            const wxString idxTxt = wxString::Format(wxS("%d"), tab.index1);
-            int iw = 0, ih = 0, lw = 0, lh = 0;
-            dc.GetTextExtent(idxTxt, &iw, &ih);
-            dc.GetTextExtent(tab.label, &lw, &lh);
-            const int tw = std::clamp(FromDIP(18) + iw + lw + closeReserve + FromDIP(10),
-                                      FromDIP(LixteenScaleUiDip(86)), FromDIP(LixteenScaleUiDip(236)));
+            const int tw = tab.rect.width;
             tab.rect      = wxRect(x, btnY, tw, btnH);
             tab.closeRect = wxRect(x + tw - closeSz - FromDIP(5),
                                    btnY + (btnH - closeSz) / 2, closeSz, closeSz);
@@ -885,13 +907,10 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::recomputeLayout()
     }
     else
     {
-        dc.SetFont(boldF);
         const int swSz = FromDIP(LixteenScaleUiDip(11));
         for (auto& tab : m_visiblePcbTabs)
         {
-            int lw = 0, lh = 0;
-            dc.GetTextExtent(tab.label, &lw, &lh);
-            const int tw = FromDIP(28) + lw + FromDIP(10);
+            const int tw = tab.rect.width;
             tab.rect       = wxRect(x, btnY, tw, btnH);
             tab.swatchRect = wxRect(x + FromDIP(8), btnY + (btnH - swSz) / 2, swSz, swSz);
             x += tw + tabGap;
@@ -922,16 +941,9 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::ensureActiveTabVisible()
     const int relLeft  = activeRect.x - m_viewportRect.x;
     const int relRight = relLeft + activeRect.width;
     if (relLeft < 0)
-    {
-        m_scrollOffsetPx = std::max(0, m_scrollOffsetPx + relLeft - FromDIP(12));
-        recomputeLayout();
-    }
+        scrollTabsBy(relLeft - FromDIP(12));
     else if (relRight > m_viewportRect.width)
-    {
-        const int maxScroll = std::max(0, m_contentWidthPx - m_viewportRect.width);
-        m_scrollOffsetPx = std::min(maxScroll, m_scrollOffsetPx + (relRight - m_viewportRect.width) + FromDIP(12));
-        recomputeLayout();
-    }
+        scrollTabsBy(relRight - m_viewportRect.width + FromDIP(12));
 }
 
 LIXTEEN_EDITOR_BOTTOM_STRIP::HitResult LIXTEEN_EDITOR_BOTTOM_STRIP::hitTest(const wxPoint& aPos) const
@@ -987,12 +999,25 @@ LIXTEEN_EDITOR_BOTTOM_STRIP::HitResult LIXTEEN_EDITOR_BOTTOM_STRIP::hitTest(cons
 
 void LIXTEEN_EDITOR_BOTTOM_STRIP::scrollTabsBy(int aDeltaPx)
 {
+    LIXTEEN_PERF_SCOPE perf( "strip.scroll" );
     const int maxScroll = std::max(0, m_contentWidthPx - m_viewportRect.width);
     const int next      = std::clamp(m_scrollOffsetPx + aDeltaPx, 0, maxScroll);
     if (next != m_scrollOffsetPx)
     {
+        // A scroll changes neither the font nor the available width. Keep the
+        // hit regions in lockstep with their labels without a second GDI pass.
+        const int dx = m_scrollOffsetPx - next;
         m_scrollOffsetPx = next;
-        recomputeLayout();
+        for (auto& tab : m_sheetTabs)
+        {
+            tab.rect.Offset(dx, 0);
+            tab.closeRect.Offset(dx, 0);
+        }
+        for (auto& tab : m_visiblePcbTabs)
+        {
+            tab.rect.Offset(dx, 0);
+            tab.swatchRect.Offset(dx, 0);
+        }
         Refresh(false);
     }
 }
@@ -1802,8 +1827,10 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onMouseLeave(wxMouseEvent& aEvt)
     aEvt.Skip();
 }
 
+
 void LIXTEEN_EDITOR_BOTTOM_STRIP::onLeftDown(wxMouseEvent& aEvt)
 {
+    LIXTEEN_PERF_SCOPE perf( "strip.click" );
     if (!m_host)
         return;
 
@@ -1846,8 +1873,10 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onLeftDown(wxMouseEvent& aEvt)
                 hit.index < static_cast<int>(m_visiblePcbTabs.size()))
             {
                 const int lid = m_visiblePcbTabs[static_cast<size_t>(hit.index)].layerId;
-                m_host->TogglePcbLayerVisibleById(lid);
-                RefreshContent(true);
+                nlohmann::json state;
+                m_host->TogglePcbLayerVisibleById(lid, &state);
+                rebuildPcbModel(false, &state);
+                refreshStatusReadout(false);
             }
             break;
         case HitKind::TabBody:
@@ -1862,8 +1891,10 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onLeftDown(wxMouseEvent& aEvt)
                      hit.index < static_cast<int>(m_visiblePcbTabs.size()))
             {
                 const int lid = m_visiblePcbTabs[static_cast<size_t>(hit.index)].layerId;
-                m_host->SetPcbActiveLayerById(lid);
-                RefreshContent(true);
+                nlohmann::json state;
+                m_host->SetPcbActiveLayerById(lid, &state);
+                rebuildPcbModel(false, &state);
+                refreshStatusReadout(false);
             }
             break;
         case HitKind::RightAction1:
@@ -1873,8 +1904,10 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onLeftDown(wxMouseEvent& aEvt)
             }
             else
             {
-                m_host->ApplyPcbLayerStripPreset("toggle_high_contrast");
-                RefreshContent(true);
+                nlohmann::json state;
+                m_host->ApplyPcbLayerStripPreset("toggle_high_contrast", &state);
+                rebuildPcbModel(false, &state);
+                refreshStatusReadout(false);
             }
             break;
         case HitKind::RightAction2:
@@ -1995,11 +2028,13 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::onPollTimer(wxTimerEvent&)
         if (tlw->IsIconized())
             return;
     }
-    refreshStatusReadout(false);
+    // RefreshContent also reads the status bar. Poll at most once per tick.
+    if (m_host->IsProjectSwitchInProgress())
+        return;
     if ((++m_pollTickCount % 7) == 0)
-    {
         RefreshContent(false);
-    }
+    else
+        refreshStatusReadout(false);
 }
 
 }  // namespace lixteen::wb

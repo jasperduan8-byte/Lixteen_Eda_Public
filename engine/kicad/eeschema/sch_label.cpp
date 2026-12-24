@@ -2242,7 +2242,15 @@ void SCH_GLOBALLABEL::CreateGraphicShape( const RENDER_SETTINGS* aRenderSettings
     int margin = GetLabelBoxExpansion( aRenderSettings );
     int halfSize = ( GetTextHeight() / 2 ) + margin;
     int linewidth = GetPenWidth();
-    int symb_len = GetTextBox( aRenderSettings ).GetWidth() + 2 * margin;
+    // The anchor-to-text offset includes the input arrow. Account for the
+    // actual offset and the font ink overhang before rotating screen/plot outlines.
+    const auto textOffset = GetSchematicTextOffset( aRenderSettings );
+    const int lead = std::max( std::abs( textOffset.x ), std::abs( textOffset.y ) );
+    const bool arrow = m_shape == LABEL_FLAG_SHAPE::L_INPUT || m_shape == LABEL_FLAG_SHAPE::L_BIDI
+                       || m_shape == LABEL_FLAG_SHAPE::L_TRISTATE;
+    const int overhang = std::max( linewidth, GetTextHeight() / 4 );
+    int symb_len = GetTextBox( aRenderSettings ).GetWidth() + margin + overhang
+                    + std::max( margin, lead - ( arrow ? halfSize : 0 ) );
 
     int x = symb_len + linewidth + 3;
     int y = halfSize + linewidth + 3;

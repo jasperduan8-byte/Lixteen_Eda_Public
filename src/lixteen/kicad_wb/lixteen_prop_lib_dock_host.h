@@ -77,7 +77,7 @@ public:
     }
 
     wxWindow*                    GetPropertiesPanel() const { return m_propertiesPanel; }
-    LIXTEEN_PARTS_SIDEBAR_PANEL* GetLibraryPanel() const { return m_libraryPanel; }
+    LIXTEEN_PARTS_SIDEBAR_PANEL* GetLibraryPanel() const;
 
     void ApplyTheme(bool aDark);
 
@@ -85,6 +85,7 @@ private:
     class BottomTabStrip;
 
     void onPollSelectionTimer(wxTimerEvent&);
+    void ensureInspector(int aMode);
     void syncPropertiesViewMode(bool aForce = false);
 
     LIXTEEN_WORKBENCH_HOST*             m_host            = nullptr;
@@ -112,7 +113,7 @@ private:
     bool                                m_lastMeasureOn   = false;
     wxTimer                             m_selPollTimer;
     std::string                         m_lastSelStateKey;
-    LIXTEEN_PARTS_SIDEBAR_PANEL*        m_libraryPanel    = nullptr;
+    mutable LIXTEEN_PARTS_SIDEBAR_PANEL* m_libraryPanel   = nullptr;
     BottomTabStrip*                     m_tabStrip        = nullptr;
     PropLibDockTab                      m_activeTab       = PropLibDockTab::Properties;
     bool                                m_libraryDetached = false;

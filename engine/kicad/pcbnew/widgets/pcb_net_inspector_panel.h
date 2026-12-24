@@ -45,6 +45,7 @@ class PCB_NET_INSPECTOR_PANEL : public NET_INSPECTOR_PANEL, public BOARD_LISTENE
 {
 public:
     PCB_NET_INSPECTOR_PANEL( wxWindow* parent, PCB_EDIT_FRAME* aFrame );
+    static PCB_NET_INSPECTOR_PANEL* Attach( PCB_EDIT_FRAME* aFrame );
     virtual ~PCB_NET_INSPECTOR_PANEL();
 
     /**

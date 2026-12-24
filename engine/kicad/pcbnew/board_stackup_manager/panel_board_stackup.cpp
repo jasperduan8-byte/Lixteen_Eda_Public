@@ -224,15 +224,15 @@ lixteen::pcb::StackupSnapshot BuildSnapshotFromBoardStackupDescriptor( const BOA
         else if( item->GetType() == BS_ITEM_TYPE_COPPER && item->IsEnabled() )
         {
             const PCB_LAYER_ID lid = item->GetBrdLayerId();
-            int                cuIdx = 0;
+            int                cuIdx = -1;
             if( lid == F_Cu )
                 cuIdx = 0;
             else if( lid == B_Cu )
                 cuIdx = std::max( 1, snap.copper_layer_count - 1 );
-            else if( lid >= In1_Cu && lid <= In30_Cu )
-                cuIdx = 1 + ( lid - In1_Cu );
+            else if( lid >= In1_Cu && lid <= In30_Cu && ( lid - In1_Cu ) % 2 == 0 )
+                cuIdx = 1 + ( lid - In1_Cu ) / 2;
 
-            if( cuIdx < snap.copper_layer_count )
+            if( cuIdx >= 0 && cuIdx < snap.copper_layer_count )
             {
                 lixteen::pcb::StackupCopperLayer cu;
                 cu.copper_index = cuIdx;
@@ -247,7 +247,7 @@ lixteen::pcb::StackupSnapshot BuildSnapshotFromBoardStackupDescriptor( const BOA
                         cu.layer_name = "In" + std::to_string( cuIdx ) + ".Cu";
                 }
                 const double tMm = pcbIUScale.IUTomm( item->GetThickness( 0 ) );
-                cu.thickness_mm  = ( tMm > 0.001 ) ? tMm
+                cu.thickness_mm  = ( tMm > 0.0 ) ? tMm
                                                    : ( ( cuIdx == 0 || cuIdx == snap.copper_layer_count - 1 ) ? 0.035 : 0.0175 );
                 snap.copper_layers.push_back( std::move( cu ) );
             }
@@ -261,7 +261,7 @@ lixteen::pcb::StackupSnapshot BuildSnapshotFromBoardStackupDescriptor( const BOA
                 double seriesDenom = 0.0;
                 for( int sub = 0; sub < item->GetSublayersCount(); ++sub )
                 {
-                    const double st = std::max( 0.005, pcbIUScale.IUTomm( item->GetThickness( sub ) ) );
+                    const double st = std::max( 0.0, pcbIUScale.IUTomm( item->GetThickness( sub ) ) );
                     const double er = std::max( 1.0, item->GetEpsilonR( sub ) );
                     totalT += st;
                     seriesDenom += st / er;
@@ -270,7 +270,7 @@ lixteen::pcb::StackupSnapshot BuildSnapshotFromBoardStackupDescriptor( const BOA
                 entry.id              = dId;
                 entry.dl.type_name    = ( item->GetTypeName() == KEY_CORE ) ? "core" : "prepreg";
                 entry.dl.material     = std::string( item->GetMaterial( 0 ).ToUTF8() );
-                entry.dl.thickness_mm = std::max( 0.02, totalT );
+                entry.dl.thickness_mm = totalT;
                 entry.dl.epsilon_r    = ( seriesDenom > 1e-9 ) ? ( totalT / seriesDenom ) : 4.2;
                 entry.dl.loss_tangent = item->GetLossTangent( 0 );
                 diels.push_back( std::move( entry ) );
@@ -3041,8 +3041,8 @@ bool PANEL_SETUP_BOARD_STACKUP::ApplyJlcpcbStackupPreset( const std::string& aPr
                 cuIdx = 0;
             else if( lid == B_Cu )
                 cuIdx = targetCu - 1;
-            else if( lid >= In1_Cu && lid <= In30_Cu )
-                cuIdx = 1 + ( lid - In1_Cu );
+            else if( lid >= In1_Cu && lid <= In30_Cu && ( lid - In1_Cu ) % 2 == 0 )
+                cuIdx = 1 + ( lid - In1_Cu ) / 2;
 
             if( cuIdx >= 0 && cuIdx < static_cast<int>( preset->stackup.copper_layers.size() ) )
             {

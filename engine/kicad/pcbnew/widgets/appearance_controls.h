@@ -343,8 +343,9 @@ protected:
 
 private:
     void createControls();
+    void createNetDisplayOptions();
 
-    void rebuildLayers();
+    void rebuildLayers( bool aReuseMatchingRows = false );
 
     void rebuildLayerContextMenu();
 
@@ -451,9 +452,12 @@ private:
     bool m_isFpEditor;
 
     // Nets grid view
+    // The legacy grid owns its table. Embedded editors have a virtual list
+    // and own the data model independently of that optional widget.
+    std::unique_ptr<NET_GRID_TABLE> m_embeddedNetsTable;
     NET_GRID_TABLE* m_netsTable;
 
-    GRID_BITMAP_TOGGLE_RENDERER* m_toggleGridRenderer;
+    GRID_BITMAP_TOGGLE_RENDERER* m_toggleGridRenderer = nullptr;
 
     /// Grid cell that is being hovered over, for tooltips
     wxGridCellCoords m_hoveredCell;
@@ -469,6 +473,8 @@ private:
         wxBoxSizer*                 bodySizer   = nullptr;
         std::vector<PCB_LAYER_ID>   layers;
     };
+
+    void populateLayerRows( const LAYER_CATEGORY_GROUP& aGroup );
 
     std::array<bool, 5>                m_layerCategoryExpanded = {{ true, true, false, false, false }};
     std::vector<LAYER_CATEGORY_GROUP>  m_layerCategoryGroups;
@@ -588,15 +594,15 @@ private:
     wxCheckBox*          m_cbFlipBoard;
 
     // Net display options controls
-    WX_COLLAPSIBLE_PANE* m_paneNetDisplayOptions;
-    wxStaticText*        m_txtNetDisplayTitle;
-    wxRadioButton*       m_rbNetColorAll;
-    wxRadioButton*       m_rbNetColorRatsnest;
-    wxRadioButton*       m_rbNetColorOff;
-    wxStaticText*        m_txtRatsnestVisibility;
-    wxRadioButton*       m_rbRatsnestAllLayers;
-    wxRadioButton*       m_rbRatsnestVisLayers;
-    wxRadioButton*       m_rbRatsnestNone;
+    WX_COLLAPSIBLE_PANE* m_paneNetDisplayOptions = nullptr;
+    wxStaticText*        m_txtNetDisplayTitle = nullptr;
+    wxRadioButton*       m_rbNetColorAll = nullptr;
+    wxRadioButton*       m_rbNetColorRatsnest = nullptr;
+    wxRadioButton*       m_rbNetColorOff = nullptr;
+    wxStaticText*        m_txtRatsnestVisibility = nullptr;
+    wxRadioButton*       m_rbRatsnestAllLayers = nullptr;
+    wxRadioButton*       m_rbRatsnestVisLayers = nullptr;
+    wxRadioButton*       m_rbRatsnestNone = nullptr;
 
     // Bitmap caches
     wxBitmapBundle      m_visibleBitmapBundle;

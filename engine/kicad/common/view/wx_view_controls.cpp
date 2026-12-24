@@ -536,7 +536,10 @@ void WX_VIEW_CONTROLS::onMagnify( wxMouseEvent& aEvent )
 
 void WX_VIEW_CONTROLS::setState( STATE aNewState )
 {
+    const bool endPan = m_state == DRAG_PANNING && aNewState != DRAG_PANNING;
     m_state = aNewState;
+    if( endPan && m_parentPanel->GetBackend() == EDA_DRAW_PANEL_GAL::GAL_TYPE_CAIRO )
+        m_parentPanel->RequestRefresh();
 }
 
 
@@ -634,6 +637,9 @@ void WX_VIEW_CONTROLS::onLeave( wxMouseEvent& aEvent )
 
 void WX_VIEW_CONTROLS::onCaptureLost( wxMouseEvent& aEvent )
 {
+    if( m_state == DRAG_PANNING )
+        setState( IDLE );
+
     // This method must be present to suppress the capture-lost assertion
 
     // Set the flag to allow calling m_parentPanel->CaptureMouse()

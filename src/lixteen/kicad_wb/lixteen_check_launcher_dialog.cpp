@@ -9,6 +9,7 @@
 #include <wx/graphics.h>
 #include <wx/panel.h>
 #include <wx/sizer.h>
+#include <wx/scrolwin.h>
 #include <wx/stattext.h>
 
 #include <algorithm>
@@ -171,9 +172,12 @@ private:
         const int    hdrH = FromDIP(34);
         m_headerRect      = wxRect(FromDIP(6), FromDIP(4), std::max(40, sz.GetWidth() - FromDIP(12)), hdrH);
 
-        if (m_cachedItemWidths.size() != m_group->items.size() || m_cachedDpiY != GetDPI().y)
+        const wxFont chipFont = LixteenMakeUiFont(wxFONTWEIGHT_SEMIBOLD, -0.6);
+        if (m_cachedItemWidths.size() != m_group->items.size() || m_cachedDpiY != GetDPI().y
+            || m_cachedFont != chipFont)
         {
             m_cachedDpiY = GetDPI().y;
+            m_cachedFont = chipFont;
             m_cachedItemWidths.clear();
             m_cachedItemWidths.reserve(m_group->items.size());
             wxInfoDC dc(this);
@@ -213,6 +217,17 @@ private:
         if (GetMinHeight() != neededH)
         {
             SetMinSize(wxSize(FromDIP(340), neededH));
+            if (auto* scroll = dynamic_cast<wxScrolledWindow*>(GetParent()))
+            {
+                scroll->CallAfter([scroll]() {
+                    if (scroll->IsBeingDeleted() || !scroll->GetSizer())
+                        return;
+                    const auto pos = scroll->GetViewStart();
+                    scroll->FitInside();
+                    scroll->Layout();
+                    scroll->Scroll(pos.x, pos.y);
+                });
+            }
         }
     }
 
@@ -399,8 +414,10 @@ private:
     std::vector<wxRect>   m_chipRects;
     std::vector<int>      m_cachedItemWidths;
     int                   m_cachedDpiY = 0;
+    wxFont                m_cachedFont;
     int                   m_hoverChip  = -1;
 };
+
 
 // ============================================================================
 // LIXTEEN_CHECK_LAUNCHER_DIALOG Implementation
@@ -536,20 +553,26 @@ LIXTEEN_CHECK_LAUNCHER_DIALOG::LIXTEEN_CHECK_LAUNCHER_DIALOG(wxWindow*          
     root->Add(optRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(10));
 
     // 4. 2x3 Grid of 6 Grouped Chip Cards
+    auto* cards = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                       wxVSCROLL | wxHSCROLL | wxBORDER_NONE);
+    cards->SetBackgroundColour(GetBackgroundColour());
+    cards->SetScrollRate(FromDIP(12), FromDIP(12));
     auto* gridSizer = new wxFlexGridSizer(0, 2, FromDIP(10), FromDIP(12));
     gridSizer->AddGrowableCol(0, 1);
     gridSizer->AddGrowableCol(1, 1);
 
     for (auto& grp : m_groups)
     {
-        auto* card = new CheckGroupCard(this, &grp, [this]() {
+        auto* card = new CheckGroupCard(cards, &grp, [this]() {
             m_activePreset = -1;
             syncUiState();
         });
         m_groupCards.push_back(card);
         gridSizer->Add(card, 1, wxEXPAND);
     }
-    root->Add(gridSizer, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(14));
+    cards->SetSizer(gridSizer);
+    cards->FitInside();
+    root->Add(cards, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(14));
 
     // 5. Footer Bar
     auto* divBot = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxSize(-1, 1));

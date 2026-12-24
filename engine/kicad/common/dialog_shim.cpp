@@ -755,6 +755,8 @@ void DIALOG_SHIM::SaveControlState()
     geom[ "w" ] = dipSize.x;
     geom[ "h" ] = dipSize.y;
     dlgMap[ "__geometry" ] = geom;
+    if( m_geometryOnlyPersistence )
+        return;
 
     std::function<void( wxWindow* )> saveFn =
             [&]( wxWindow* win )
@@ -853,6 +855,9 @@ void DIALOG_SHIM::SaveControlState()
 
 void DIALOG_SHIM::LoadControlState()
 {
+    if( m_geometryOnlyPersistence )
+        return;
+
     COMMON_SETTINGS* settings = Pgm().GetCommonSettings();
 
     if( !settings )

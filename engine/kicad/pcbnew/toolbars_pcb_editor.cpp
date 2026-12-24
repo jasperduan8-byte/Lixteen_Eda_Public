@@ -64,6 +64,8 @@
 #include <widgets/layer_presentation.h>
 #include <widgets/pcb_properties_panel.h>
 #include <widgets/net_inspector_panel.h>
+#include <widgets/pcb_net_inspector_panel.h>
+#include <lixteen_ui_fonts.h>
 #include <widgets/pcb_search_pane.h>
 #include <widgets/wx_aui_utils.h>
 #include <wx/wupdlock.h>
@@ -643,10 +645,10 @@ void PCB_EDIT_FRAME::UpdateTrackWidthSelectBox( wxChoice* aTrackWidthSelectBox, 
 
     wxString msg;
 
-    aTrackWidthSelectBox->Clear();
+    wxArrayString labels;
 
     if( aShowNetclass )
-        aTrackWidthSelectBox->Append( _( "Track: use netclass width" ) );
+        labels.Add( _( "Track: use netclass width" ) );
 
     for( unsigned ii = 1; ii < GetDesignSettings().m_TrackWidthList.size(); ii++ )
     {
@@ -655,14 +657,17 @@ void PCB_EDIT_FRAME::UpdateTrackWidthSelectBox( wxChoice* aTrackWidthSelectBox, 
         msg.Printf( _( "Track: %s (%s)" ), ComboBoxUnits( primaryUnit, size ),
                                            ComboBoxUnits( secondaryUnit, size ) );
 
-        aTrackWidthSelectBox->Append( msg );
+        labels.Add( msg );
     }
 
     if( aShowEdit )
     {
-        aTrackWidthSelectBox->Append( wxT( "---" ) );
-        aTrackWidthSelectBox->Append( _( "Edit Pre-defined Sizes..." ) );
+        labels.Add( wxT( "---" ) );
+        labels.Add( _( "Edit Pre-defined Sizes..." ) );
     }
+
+    if( aTrackWidthSelectBox->GetStrings() != labels )
+        aTrackWidthSelectBox->Set( labels );
 
     if( GetDesignSettings().GetTrackWidthIndex() >= (int) GetDesignSettings().m_TrackWidthList.size() )
         GetDesignSettings().SetTrackWidthIndex( 0 );
@@ -679,7 +684,7 @@ void PCB_EDIT_FRAME::UpdateViaSizeSelectBox( wxChoice* aViaSizeSelectBox, bool a
     if( aViaSizeSelectBox == nullptr )
         return;
 
-    aViaSizeSelectBox->Clear();
+    wxArrayString labels;
 
     COMMON_TOOLS* cmnTool   = m_toolManager->GetTool<COMMON_TOOLS>();
     EDA_UNITS primaryUnit   = GetUserUnits();
@@ -691,7 +696,7 @@ void PCB_EDIT_FRAME::UpdateViaSizeSelectBox( wxChoice* aViaSizeSelectBox, bool a
         secondaryUnit = cmnTool ? cmnTool->GetLastImperialUnits() : EDA_UNITS::MILS;
 
     if( aShowNetclass )
-        aViaSizeSelectBox->Append( _( "Via: use netclass sizes" ) );
+        labels.Add( _( "Via: use netclass sizes" ) );
 
     for( unsigned ii = 1; ii < GetDesignSettings().m_ViasDimensionsList.size(); ii++ )
     {
@@ -716,14 +721,17 @@ void PCB_EDIT_FRAME::UpdateViaSizeSelectBox( wxChoice* aViaSizeSelectBox, bool a
 
         msg.Printf( _( "Via: %s (%s)" ), priStr, secStr );
 
-        aViaSizeSelectBox->Append( msg );
+        labels.Add( msg );
     }
 
     if( aShowEdit )
     {
-        aViaSizeSelectBox->Append( wxT( "---" ) );
-        aViaSizeSelectBox->Append( _( "Edit Pre-defined Sizes..." ) );
+        labels.Add( wxT( "---" ) );
+        labels.Add( _( "Edit Pre-defined Sizes..." ) );
     }
+
+    if( aViaSizeSelectBox->GetStrings() != labels )
+        aViaSizeSelectBox->Set( labels );
 
     if( GetDesignSettings().GetViaSizeIndex() >= (int) GetDesignSettings().m_ViasDimensionsList.size() )
         GetDesignSettings().SetViaSizeIndex( 0 );
@@ -773,8 +781,27 @@ void PCB_EDIT_FRAME::ToggleLayersManager()
 }
 
 
+PCB_NET_INSPECTOR_PANEL* PCB_NET_INSPECTOR_PANEL::Attach( PCB_EDIT_FRAME* aFrame )
+{
+    auto* panel = new PCB_NET_INSPECTOR_PANEL( aFrame, aFrame );
+    aFrame->GetAuiManager().AddPane( panel, EDA_PANE().Name( PCB_EDIT_FRAME::NetInspectorPanelName() )
+            .Bottom().Caption( _( "Net Inspector" ) ).PaneBorder( false )
+            .MinSize( aFrame->FromDIP( wxSize( 240, 60 ) ) )
+            .BestSize( aFrame->FromDIP( wxSize( 300, 200 ) ) )
+            .FloatingSize( wxSize( 300, 200 ) ).CloseButton( true ).Hide() );
+    return panel;
+}
+
+
 void PCB_EDIT_FRAME::ToggleNetInspector()
 {
+    if( !m_netInspectorPanel )
+    {
+        m_netInspectorPanel = PCB_NET_INSPECTOR_PANEL::Attach( this );
+        m_netInspectorPanel->OnBoardChanged();
+        LixteenApplyUiFontToWindowTree( m_netInspectorPanel );
+    }
+
     PCBNEW_SETTINGS* settings          = GetPcbNewSettings();
     wxAuiPaneInfo&   netInspectorPanel = m_auimgr.GetPane( NetInspectorPanelName() );
 

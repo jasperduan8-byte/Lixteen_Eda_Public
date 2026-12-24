@@ -165,6 +165,9 @@ public:
      */
     void LoadControlState();
 
+    // Dialogs backed by a settings object should only persist window geometry.
+    void SetGeometryOnlyPersistence( bool aEnable ) { m_geometryOnlyPersistence = aEnable; }
+
     /**
      * Save control values and geometry to the current project's local settings.
      */
@@ -344,6 +347,7 @@ private:
 
 protected:
     EDA_UNITS              m_units;    // userUnits for display and parsing
+    bool                   m_geometryOnlyPersistence = false;
     std::string            m_hash_key; // optional custom key for persistence
 
     // The following disables the storing of a user size.  It is used primarily for dialogs

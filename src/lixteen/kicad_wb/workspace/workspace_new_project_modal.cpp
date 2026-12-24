@@ -6,6 +6,7 @@
 #include <wx/dcbuffer.h>
 #include <wx/dirdlg.h>
 #include <wx/graphics.h>
+#include <wx/file.h>
 #include <wx/utils.h>
 
 using namespace lixteen::wb::host_detail;
@@ -1242,40 +1243,53 @@ bool LIXTEEN_WORKBENCH_HOST::ShowNewProjectModal(bool aAutoCancelForTest,
         if (selectedKind == NewProjectTypeTreePanel::ProjectKind::MultiSheetEmpty)
         {
             const std::filesystem::path subPath = projDir / "SubSheet_1.kicad_sch";
-            if (!std::filesystem::exists(subPath, ec))
+            // Use the UUID of the engine-created root, not the sheet symbol's or
+            // the child file's. The instance path identifies the *parent* sheet.
+            const auto uidPos = schContent.find("(uuid ");
+            const auto uidEnd = schContent.find(')', uidPos);
+            const auto rootPage = schContent.find("(sheet_instances");
+            const auto fonts = schContent.find("(embedded_fonts", rootPage);
+            if (uidPos == std::string::npos || uidEnd == std::string::npos ||
+                rootPage == std::string::npos || fonts == std::string::npos ||
+                std::filesystem::exists(subPath, ec) || ec)
             {
-                std::string subContent = schContent;
-                // Give subsheet its own fresh KIID
-                const std::size_t uPos = subContent.find("(uuid ");
-                if (uPos != std::string::npos)
-                {
-                    const std::size_t uEnd = subContent.find(')', uPos);
-                    if (uEnd != std::string::npos)
-                    {
-                        subContent.replace(uPos, uEnd - uPos, "(uuid \"" + SafeUtf8(KIID().AsString()) + "\"");
-                    }
-                }
-                std::ofstream subOfs(subPath, std::ios::binary | std::ios::trunc);
-                subOfs.write(subContent.data(), static_cast<std::streamsize>(subContent.size()));
+                LixteenShowMessageBox(Wx("根页模板缺少 UUID 或页码信息，或子页路径已被占用。未写入多页结构。"),
+                                      Wx("新建工程"), wxOK | wxICON_ERROR, m_managerFrame);
+                return false;
             }
-            const std::size_t closePos = schContent.rfind(')');
-            if (closePos != std::string::npos)
+            std::string rootUid = schContent.substr(uidPos + 6, uidEnd - uidPos - 6);
+            if (rootUid.size() >= 2 && rootUid.front() == '"' && rootUid.back() == '"')
+                rootUid = rootUid.substr(1, rootUid.size() - 2);
+            std::string subContent = schContent;
+            subContent.erase(rootPage, fonts - rootPage);
+            subContent.replace(uidPos + 6, uidEnd - uidPos - 6, SafeUtf8(KIID().AsString()));
+            const std::string sheetUid = SafeUtf8(KIID().AsString());
+            const std::string sheetBlock =
+                "\t(sheet\n"
+                "\t\t(at 50.8 50.8)\n"
+                "\t\t(size 38.1 25.4)\n"
+                "\t\t(fields_autoplaced yes)\n"
+                "\t\t(stroke (width 0.1524) (type solid))\n"
+                "\t\t(fill (color 0 0 0 0.0000))\n"
+                "\t\t(uuid \"" + sheetUid + "\")\n"
+                "\t\t(property \"Sheetname\" \"SubSheet_1\" (at 50.8 50.0884 0) (effects (font (size 1.27 1.27)) (justify left bottom)))\n"
+                "\t\t(property \"Sheetfile\" \"SubSheet_1.kicad_sch\" (at 50.8 76.7846 0) (effects (font (size 1.27 1.27)) (justify left top)))\n"
+                "\t\t(instances (project \"" + escapeSExprStr(PathToUtf8(proPath.stem())) +
+                "\" (path \"/" + rootUid + "\" (page \"2\"))))\n"
+                "\t)\n";
+            schContent.insert(rootPage, sheetBlock + "\t");
+            wxTempFile child(PathToWx(subPath));
+            wxTempFile root(PathToWx(schPath));
+            if (!child.IsOpened() || !root.IsOpened() ||
+                !child.Write(subContent.data(), subContent.size()) ||
+                !root.Write(schContent.data(), schContent.size()) ||
+                !child.Commit() || !root.Commit())
             {
-                const std::string sheetUid = SafeUtf8(KIID().AsString());
-                const std::string sheetBlock =
-                    "\t(sheet\n"
-                    "\t\t(at 50.8 50.8)\n"
-                    "\t\t(size 38.1 25.4)\n"
-                    "\t\t(fields_autoplaced yes)\n"
-                    "\t\t(stroke (width 0.1524) (type solid))\n"
-                    "\t\t(fill (color 0 0 0 0.0000))\n"
-                    "\t\t(uuid \"" + sheetUid + "\")\n"
-                    "\t\t(property \"Sheetname\" \"SubSheet_1\" (at 50.8 50.0884 0) (effects (font (size 1.27 1.27)) (justify left bottom)))\n"
-                    "\t\t(property \"Sheetfile\" \"SubSheet_1.kicad_sch\" (at 50.8 76.7846 0) (effects (font (size 1.27 1.27)) (justify left top)))\n"
-                    "\t)\n";
-                schContent.insert(closePos, sheetBlock);
-                schModified = true;
+                LixteenShowMessageBox(Wx("写入多页模板失败，请检查磁盘空间和目标目录。"),
+                                      Wx("新建工程"), wxOK | wxICON_ERROR, m_managerFrame);
+                return false;
             }
+            schModified = false;
         }
 
         if (schModified)

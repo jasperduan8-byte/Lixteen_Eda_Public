@@ -142,6 +142,7 @@ public:
      *                              refresh later.
      */
     void NewDisplay( bool aForceImmediateRedraw = false );
+    void ShowIsometricView();
 
     void Redraw();
 

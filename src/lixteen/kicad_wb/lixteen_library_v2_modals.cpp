@@ -448,7 +448,7 @@ bool ShowLibrarySettingsModal(wxWindow* aParent, LIXTEEN_WORKBENCH_HOST* aHost)
     card->SetSizer(cSz);
     root->Add(card, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, dlg.FromDIP(10));
 
-    // Native KiCad Library Table Management Card (cleanup leftover JM039A / project / global tables!)
+    // Native KiCad Library Table Management Card
     auto* tblCard = new MacCardPanel(&dlg, 8);
     tblCard->SetCardColours(pal.surfaceBg, pal.hairline);
     auto* tSz = new wxBoxSizer(wxVERTICAL);

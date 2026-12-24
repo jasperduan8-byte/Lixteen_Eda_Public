@@ -1,4 +1,5 @@
 #include "library/parts_database_internal.h"
+#include "lixteen/library/stock_envelopes.h"
 #include "lixteen/agent/sch_synthesis.h"
 #include "lixteen/fab/fab_exporter.h"
 #include "lixteen/library/ipc7351_wizard.h"
@@ -30,6 +31,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <map>
 #include <mutex>
@@ -39,6 +41,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace lixteen::library
@@ -1532,6 +1535,8 @@ bool ExportBuiltinStockLibraries(const std::filesystem::path& share_kicad_root,
         }
     }
 
+    const bool fresh = !overwrite_existing && !std::filesystem::exists(footprintsDir, ec) && !ec
+                       && !std::filesystem::exists(modelsDir, ec) && !ec;
     std::filesystem::create_directories(symbolsDir, ec);
     std::filesystem::create_directories(footprintsDir, ec);
     std::filesystem::create_directories(modelsDir, ec);
@@ -1583,6 +1588,18 @@ bool ExportBuiltinStockLibraries(const std::filesystem::path& share_kicad_root,
         return !tombstones.empty() && tombstones.count({kind, ToLowerAscii(TrimAscii(id))}) != 0;
     };
 
+    // Only the initial seed can run in parallel. Keep updates, tombstone
+    // checks and all SQLite access on the caller. Density variants share a
+    // STEP file and must reach the writer in the original catalog order.
+    struct SeedItem
+    {
+        const FootprintRecord* record;
+        std::string lib;
+        std::string name;
+    };
+    const unsigned workers = fresh ? std::clamp(std::thread::hardware_concurrency(), 1u, 4u) : 1u;
+    std::vector<std::vector<SeedItem>> jobs(workers);
+    std::map<std::string, size_t> owners;
     std::set<std::string> emittedFpKeys;
     for (const auto& rec : BuiltinFootprintCatalog())
     {
@@ -1603,6 +1620,17 @@ bool ExportBuiltinStockLibraries(const std::filesystem::path& share_kicad_root,
             continue;
         }
 
+        const auto key = ToLowerAscii(Model3dShapesDirForFpLib(libNick) + "/" +
+                                      StripFootprintDensitySuffix(fpName));
+        const size_t owner = owners.try_emplace(key, owners.size() % workers).first->second;
+        jobs[owner].push_back({&rec, std::move(libNick), std::move(fpName)});
+    }
+
+    auto emitFootprint = [&](const SeedItem& item, std::string* error) -> bool {
+        const auto& rec = *item.record;
+        const auto& libNick = item.lib;
+        const auto& fpName = item.name;
+        std::error_code fileEc;
         lixteen::agent::SynthFootprintSpec spec;
         if (!lixteen::agent::TryInferFootprintSpecFromName(fpName, spec))
         {
@@ -1625,9 +1653,9 @@ bool ExportBuiltinStockLibraries(const std::filesystem::path& share_kicad_root,
 
         // Non-destructive seeding: NEVER overwrite user-edited `.kicad_mod` on restart or upgrade!
         const std::filesystem::path expectedModPath = prettyDir / (fpName + ".kicad_mod");
-        if (overwrite_existing || !std::filesystem::exists(expectedModPath, ec))
+        if (overwrite_existing || !std::filesystem::exists(expectedModPath, fileEc))
         {
-            if (!lixteen::agent::WriteFootprintModFileWithModelDir(prettyDir, spec, modelDiskDir, uriPrefix, out_err))
+            if (!lixteen::agent::WriteFootprintModFileWithModelDir(prettyDir, spec, modelDiskDir, uriPrefix, error))
             {
                 return false;
             }
@@ -1636,8 +1664,14 @@ bool ExportBuiltinStockLibraries(const std::filesystem::path& share_kicad_root,
         // Also emit a matching watertight ISO-10303-21 AP214 .step 3D CAD model for MCAD/STEP export
         const std::string baseFpStem = StripFootprintDensitySuffix(fpName);
         const std::filesystem::path stepPath = modelDiskDir / (baseFpStem + ".step");
-        if (!std::filesystem::exists(stepPath, ec))
+        if (!std::filesystem::exists(stepPath, fileEc))
         {
+            const bool usb = baseFpStem == "USB_C_16P_SMD_H";
+            if (usb || (baseFpStem.starts_with("HDR_1x") && baseFpStem.ends_with("_P2.54_V")))
+            {
+                return WriteTextFileBinary(stepPath, stock::ConnectorStep(baseFpStem, usb,
+                                           rec.pin_count, rec.pitch_mm), error);
+            }
             IpcFootprintParams ip;
             if (rec.package_family == "chip" || rec.package_family == "power_ind")
                 ip = MakeDefaultIpcFootprintParams(IpcPackageArchetype::Chip2Pin);
@@ -1691,6 +1725,27 @@ bool ExportBuiltinStockLibraries(const std::filesystem::path& share_kicad_root,
                 (void)WriteTextFileBinary(stepPath, stepText, nullptr);
             }
         }
+        return true;
+    };
+
+    std::vector<std::string> errors(workers);
+    auto writeGroup = [&](unsigned group) {
+        for (const auto& item : jobs[group])
+            if (!emitFootprint(item, &errors[group]))
+                return false;
+        return true;
+    };
+    std::vector<std::future<bool>> pending;
+    for (unsigned i = 1; i < workers; ++i)
+        pending.push_back(std::async(std::launch::async | std::launch::deferred, writeGroup, i));
+    bool ok = writeGroup(0);
+    for (auto& job : pending)
+        if (!job.get()) ok = false;
+    if (!ok)
+    {
+        for (const auto& error : errors)
+            if (out_err && !error.empty()) { *out_err = error; break; }
+        return false;
     }
 
     // 2. Unified Lixteen Standard Symbol Libraries (8 LX_SYM_* libraries — functional topology & multi-unit MCUs)

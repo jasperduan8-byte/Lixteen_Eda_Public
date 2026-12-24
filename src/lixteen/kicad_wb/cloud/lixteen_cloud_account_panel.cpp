@@ -10,7 +10,9 @@
 #include <wx/app.h>
 #include <wx/dcbuffer.h>
 #include <wx/dialog.h>
+#include <lixteen_ui_fonts.h>
 #include <wx/display.h>
+#include <wx/scrolwin.h>
 #include <wx/eventfilter.h>
 #include <wx/filedlg.h>
 #include <wx/frame.h>
@@ -465,7 +467,7 @@ void LixteenCloudAccountPanel::buildGuestFormInto(wxWindow*   aParent,
          {MacIconId::None, wxString::FromUTF8("验证码登录"), wxEmptyString},
          {MacIconId::None, wxString::FromUTF8("注册账号"), wxEmptyString},
          {MacIconId::None, wxString::FromUTF8("忘记密码"), wxEmptyString}});
-    m_guestModeSeg->SetSegmentMetricsDip(m_compactPopover ? 74 : 92, 28);
+    m_guestModeSeg->SetSegmentMetricsDip(m_compactPopover ? LixteenScaleUiDip(84) : 92, 28);
     m_guestModeSeg->SetAccentHighlight(true);
     m_guestModeSeg->SetOnChanged([this](int aIdx)
     {
@@ -783,7 +785,7 @@ void LixteenCloudAccountPanel::buildChangePasswordInto(wxWindow* aParent, wxBoxS
 void LixteenCloudAccountPanel::buildUi()
 {
     const MacThemePalette pal      = GetMacPalette(LixteenGetActiveThemeMode());
-    const int             labelW   = FromDIP(m_compactPopover ? 70 : 88);
+    const int             labelW   = FromDIP(LixteenScaleUiDip(m_compactPopover ? 90 : 96));
     const int             inputMin = m_compactPopover ? 150 : 240;
     m_bodySizer                    = new wxBoxSizer(wxVERTICAL);
 
@@ -2346,8 +2348,12 @@ public:
         ApplyMacWindowTitlebarTheme(this, pal.dark);
 
         auto* sz = new wxBoxSizer(wxVERTICAL);
+        auto* viewport = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                              wxHSCROLL | wxVSCROLL | wxBORDER_NONE);
+        viewport->SetBackgroundColour(pal.chromeBg);
+        viewport->SetScrollRate(FromDIP(12), FromDIP(12));
         m_panel  = new LixteenCloudAccountPanel(
-            this, m_host, nullptr, true,
+            viewport, m_host, nullptr, true,
             [this]() { RequestClose(true, false); },
             [this]() { RequestClose(false, false); },
             &m_suppressBlur);
@@ -2369,13 +2375,22 @@ public:
             });
         }
 
-        const int popW = FromDIP(408);
-        const int popH = FromDIP(476);
-        m_panel->SetMinSize(wxSize(popW, popH));
-        sz->Add(m_panel, 1, wxEXPAND);
-        SetSizerAndFit(sz);
         SyncWindowSubtreeExplorerTheme(this, pal.dark);
         LixteenApplyUiFontToWindowTree(this);
+        const wxSize best = m_panel->GetBestSize();
+        const int popW = std::max(best.x, FromDIP(LixteenScaleUiDip(480)));
+        const int popH = std::max(best.y, FromDIP(LixteenScaleUiDip(500)));
+        m_panel->SetMinSize(wxSize(popW, popH));
+        auto* content = new wxBoxSizer(wxVERTICAL);
+        content->Add(m_panel, 1, wxEXPAND);
+        viewport->SetSizer(content);
+        const int display = wxDisplay::GetFromWindow(GetParent());
+        const wxRect area = wxDisplay(display == wxNOT_FOUND ? 0u : static_cast<unsigned>(display)).GetClientArea();
+        viewport->SetMinSize(wxSize(std::min(popW, area.width - FromDIP(28)),
+                                    std::min(popH, area.height - FromDIP(48))));
+        sz->Add(viewport, 1, wxEXPAND);
+        SetSizerAndFit(sz);
+        viewport->FitInside();
         Thaw();
 
         RepositionUnderAnchor();
@@ -2384,11 +2399,9 @@ public:
         {
             if (aEvt.GetKeyCode() == WXK_ESCAPE)
             {
-                // 未登录的登录/注册/验证码页与编辑态禁止 Esc 误关，仅点击 × 或登录成功后关闭
-                if (m_panel && m_panel->ShouldDismissOnBlur())
-                {
-                    RequestClose(false, false);
-                }
+                // Esc is an explicit dismissal. Keep blur protection for
+                // accidental outside clicks without triggering a form action.
+                RequestClose(false, false);
                 return;
             }
             aEvt.Skip();

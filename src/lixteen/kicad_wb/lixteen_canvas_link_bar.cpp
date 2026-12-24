@@ -1151,7 +1151,7 @@ int LIXTEEN_CANVAS_LINK_BAR::ToolButtonCount() const
 
 bool LIXTEEN_CANVAS_LINK_BAR::HasQuickPartsShown() const
 {
-    return (m_ctx.editor != "pcb") && m_ctx.show_quick_parts_bar;
+    return false;
 }
 
 std::string LIXTEEN_CANVAS_LINK_BAR::GetActiveQuickPassivePackage() const
@@ -1238,55 +1238,6 @@ void LIXTEEN_CANVAS_LINK_BAR::placeQuickPassiveByKind(const std::string& aKind)
     if (m_host->PlaceGlobalSymbolInSchematic(symId, fp, val))
         return;
     m_host->TriggerQuickPlaceSchematicPart(fallbackPreset, false);
-}
-
-void LIXTEEN_CANVAS_LINK_BAR::showQuickPassivePkgPopup(const wxRect& aRect)
-{
-    if (!m_host)
-        return;
-
-    std::vector<LixteenMenuEntry> items;
-    auto addPkgOption = [&](int aIdx, const char* aCode, const char* aDesc)
-    {
-        const bool isSel = (m_quickPassivePkgIdx == aIdx);
-        items.push_back({LixteenMenuEntry::Kind::Action,
-                         wxString::FromUTF8(std::string(aCode) + "  ·  " + aDesc),
-                         isSel ? wxString::FromUTF8("当前默认") : wxString(),
-                         MacIconId::QuickPassive,
-                         isSel ? MacSemanticTint::Blue : MacSemanticTint::None,
-                         true, isSel, false, true,
-                         [this, code = std::string(aCode)]() {
-                             SetActiveQuickPassivePackage(code);
-                         }});
-    };
-    addPkgOption(0, "0402", "高密度紧凑贴片阻容感");
-    addPkgOption(1, "0603", "通用标准贴片阻容感");
-    addPkgOption(2, "0805", "功率 / 手焊友好贴片阻容感");
-
-    const std::string curPkg = GetActiveQuickPassivePackage();
-    items.push_back({LixteenMenuEntry::Kind::Separator});
-    items.push_back({LixteenMenuEntry::Kind::Action,
-                     wxString::FromUTF8("快捷放置 电阻 R · 10k (" + curPkg + ")"), wxEmptyString,
-                     MacIconId::QuickPassive, MacSemanticTint::Blue, false, false, false, true,
-                     [this]() { placeQuickPassiveByKind("R"); }});
-    items.push_back({LixteenMenuEntry::Kind::Action,
-                     wxString::FromUTF8("快捷放置 去耦电容 C · 100nF (" + curPkg + ")"), wxEmptyString,
-                     MacIconId::QuickPassive, MacSemanticTint::Teal, false, false, false, true,
-                     [this]() { placeQuickPassiveByKind("C"); }});
-    items.push_back({LixteenMenuEntry::Kind::Action,
-                     wxString::FromUTF8("快捷放置 电感 L · 10uH (" + curPkg + ")"), wxEmptyString,
-                     MacIconId::QuickPassive, MacSemanticTint::Amber, false, false, false, true,
-                     [this]() { placeQuickPassiveByKind("L"); }});
-    items.push_back({LixteenMenuEntry::Kind::Action,
-                     wxString::FromUTF8("快捷放置 磁珠 FB · 600R (" + curPkg + ")"), wxEmptyString,
-                     MacIconId::QuickPassive, MacSemanticTint::Violet, false, false, false, true,
-                     [this]() { placeQuickPassiveByKind("FB"); }});
-    items.push_back({LixteenMenuEntry::Kind::Action,
-                     wxString::FromUTF8("快捷放置 指示灯 LED (" + curPkg + ")"), wxEmptyString,
-                     MacIconId::QuickPassive, MacSemanticTint::Green, false, false, false, true,
-                     [this]() { placeQuickPassiveByKind("LED"); }});
-
-    ShowLixteenPopupMenu(this, items, wxPoint(aRect.x, aRect.GetBottom() + 2));
 }
 
 void LIXTEEN_CANVAS_LINK_BAR::onSize(wxSizeEvent& aEvent)
@@ -1416,8 +1367,6 @@ void LIXTEEN_CANVAS_LINK_BAR::onHoldTimer(wxTimerEvent&)
     {
         switch (aAction)
         {
-        case ActionId::QuickPassivePkg:
-        case ActionId::QuickPassivePkgMenu:
         case ActionId::SchMove:
         case ActionId::SchMoveMenu:
         case ActionId::SchSelectMode:
@@ -1473,10 +1422,6 @@ bool LIXTEEN_CANVAS_LINK_BAR::openMenuForAction(ActionId aAction, const wxRect& 
     hideTooltipPopup();
     switch (aAction)
     {
-    case ActionId::QuickPassivePkg:
-    case ActionId::QuickPassivePkgMenu:
-        showQuickPassivePkgPopup(aAnchorRect);
-        return true;
     case ActionId::SchMove:
     case ActionId::SchMoveMenu:
         showSchMovePopup(aAnchorRect);
@@ -1662,12 +1607,12 @@ void LIXTEEN_CANVAS_LINK_BAR::showQuickCategoryPopup(const std::string& aCategor
         }
         LixteenMenuEntry allSym;
         allSym.label        = wxString::FromUTF8("从完整符号库检索更多器件...");
-        allSym.shortcutHint = wxString::FromUTF8("A");
+        allSym.shortcutHint.clear();
         allSym.icon         = MacIconId::PlaceComponent;
         allSym.tint         = MacSemanticTint::Blue;
         allSym.action       = [h = m_host]()
         {
-            h->RunEditorAction(FRAME_SCH, "eeschema.InteractiveDrawing.placeSymbol", true);
+            h->RunEditorAction(FRAME_SCH, "eeschema.InteractiveDrawing.placeNativeSymbol", true);
         };
         items.push_back(std::move(allSym));
     }
@@ -1739,13 +1684,13 @@ void LIXTEEN_CANVAS_LINK_BAR::showSchSymbolPopup(const wxRect& aRect)
         m_host->GetEffectiveKicadActionShortcut("eeschema.InteractiveDrawing.placeSymbol", "A");
     std::vector<LixteenMenuEntry> items;
     items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("分类筛选器件选型库 (阻容/MOS/IC/接口)..."),
-                     wxString::FromUTF8(partsDbSc.empty() ? "Ctrl+Shift+L" : partsDbSc),
+                     wxString::FromUTF8(placeSymSc.empty() ? partsDbSc : placeSymSc),
                      MacIconId::PartsDb, MacSemanticTint::Blue, false, false, false, true,
                      [h = m_host]() { h->OpenPartsDatabaseDialog("parts"); }});
     items.push_back({LixteenMenuEntry::Kind::Action, wxString::FromUTF8("打开完整 KiCad 原生符号库"),
-                     wxString::FromUTF8(placeSymSc),
+                     wxEmptyString,
                      MacIconId::PlaceComponent, MacSemanticTint::Violet, false, false, false, true,
-                     [h = m_host]() { h->RunEditorAction(FRAME_SCH, "eeschema.InteractiveDrawing.placeSymbol", true); }});
+                     [h = m_host]() { h->RunEditorAction(FRAME_SCH, "eeschema.InteractiveDrawing.placeNativeSymbol", true); }});
     items.push_back({LixteenMenuEntry::Kind::Separator});
 
     // Nest quick presets cleanly under submenus inside the single unified 「器件」 entry
@@ -2726,20 +2671,6 @@ void LIXTEEN_CANVAS_LINK_BAR::invokeAction(ActionId aAction, const wxRect& aRect
         break;
     case ActionId::QuickCollapsed:
         showCollapsedQuickPartsPopup(aRect);
-        break;
-    case ActionId::QuickPlaceR:
-        placeQuickPassiveByKind("R");
-        break;
-    case ActionId::QuickPlaceC:
-        placeQuickPassiveByKind("C");
-        break;
-    case ActionId::QuickPassivePkg:
-        m_quickPassivePkgIdx = (m_quickPassivePkgIdx + 1) % 3;
-        m_paintCacheValid    = false;
-        Refresh(false);
-        break;
-    case ActionId::QuickPassivePkgMenu:
-        showQuickPassivePkgPopup(aRect);
         break;
 
     // Schematic authoring & analysis (AD Active Bar style)
@@ -3847,7 +3778,7 @@ void LIXTEEN_CANVAS_LINK_BAR::onPaint(wxPaintEvent&)
 
         // 5..14: AD Main Place Group
         drawAdTile(ActionId::SchPlaceSymbol, ActionId::SchPlaceSymbolMenu, MacIconId::ChipIc, MacSemanticTint::Amber,
-                   "放置元器件（分类筛选库 Ctrl+Shift+L · 右键或点右下角含完整符号库 A）");
+                   "放置符号 · 打开器件库（右键或点右下角可选原生符号库）");
 
         const MacIconId wireIc = (m_schWireMode == 1 || m_schWireMode == 2) ? MacIconId::DrawBus
                                  : (m_schWireMode == 3 ? MacIconId::AdNetLabelTag : MacIconId::AdWireWaves);
@@ -3907,23 +3838,6 @@ void LIXTEEN_CANVAS_LINK_BAR::onPaint(wxPaintEvent&)
         if (drawnCapW > 0.0)
         {
             leftX += drawnCapW + FromDIP(8);
-        }
-
-        // Quick-Passive Placement & Package Size Selector Pill (0402 / 0603 / 0805)
-        if (m_ctx.show_quick_parts_bar)
-        {
-            const std::string curPkg  = GetActiveQuickPassivePackage();
-            const std::string rTip    = "一键放置贴片电阻 R (" + curPkg + ") · 点右侧规格胶囊可切换 0402 / 0603 / 0805";
-            const std::string cTip    = "一键放置去耦电容 C · 100nF (" + curPkg + ") · 点右侧规格胶囊可切换 0402 / 0603 / 0805";
-            const std::string pkgTip  = "快捷阻容感封装尺寸 (" + curPkg
-                                        + ") · 单击循环切换 0402 / 0603 / 0805 · 点下拉箭头或右键选择规格并直接放置 R/C/L/FB/LED";
-            tryDrawTool(ActionId::QuickPlaceR, "R", rTip.c_str(),
-                        MacSemanticTint::Blue, MacIconId::QuickPassive);
-            tryDrawTool(ActionId::QuickPlaceC, "C", cTip.c_str(),
-                        MacSemanticTint::Teal, MacIconId::QuickPassive);
-            tryDrawTool(ActionId::QuickPassivePkg, curPkg.c_str(), pkgTip.c_str(),
-                        MacSemanticTint::Blue, MacIconId::None, true, ActionId::QuickPassivePkgMenu);
-            drawDiv();
         }
 
         // Compact Engineering Utility Cluster after AD Active Bar

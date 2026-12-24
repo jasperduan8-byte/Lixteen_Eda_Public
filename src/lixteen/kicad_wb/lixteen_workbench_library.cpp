@@ -776,13 +776,28 @@ std::string LIXTEEN_WORKBENCH_HOST::ProvisionDatabaseFootprintForActiveProject(
     const std::string libPart   = (colonPos == std::string::npos) ? std::string() : raw.substr(0, colonPos);
     const std::string itemPart  = (colonPos == std::string::npos) ? raw : raw.substr(colonPos + 1);
 
-    if (!libPart.empty() && libPart != agentNick && PgmOrNull())
+    // A qualified FPID is an identity, not a search hint. Keep unknown
+    // libraries unresolved for the normal missing-footprint diagnostic.
+    // In particular a project-local land pattern may share a catalogue name.
+    if (colonPos != std::string::npos)
     {
-        LIBRARY_MANAGER& mgr = Pgm().GetLibraryManager();
-        if (mgr.GetRow(LIBRARY_TABLE_TYPE::FOOTPRINT, wxString::FromUTF8(libPart)).has_value())
+        if (libPart.empty() || libPart.find_first_of(":/\\") != std::string::npos ||
+            itemPart.empty() || itemPart.find_first_of("/\\") != std::string::npos)
+            return {};
+
+        if (libPart == agentNick)
         {
-            return raw;
+            const std::filesystem::path project(m_managerFrame->Prj().GetProjectPath().wc_str());
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(project / (agentNick + ".pretty") /
+                                                 (itemPart + ".kicad_mod"), ec))
+            {
+                std::string nick, err;
+                std::filesystem::path symbol, pretty;
+                (void)ensureAgentProjectLibsReady({}, {}, nick, symbol, pretty, err);
+            }
         }
+        return raw;
     }
 
     const auto* dbFp = GetPartsDatabase().FindFootprint(raw);

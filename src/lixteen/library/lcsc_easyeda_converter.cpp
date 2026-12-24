@@ -498,7 +498,10 @@ bool ConvertEasyEdaFootprintDataStr(const nlohmann::json& dataStr,
         if (eeLayer == "2") return "B.Cu";
         if (eeLayer == "3") return "F.SilkS";
         if (eeLayer == "4") return "B.SilkS";
-        if (eeLayer == "10") return "Edge.Cuts";
+        // This converter imports a component, never a whole board. A package
+        // drawing on the outline layer must not silently mill the substrate.
+        // Explicit cutouts, slots and NPTH have separate records below.
+        if (eeLayer == "10") return "F.Fab";
         if (eeLayer == "12" || eeLayer == "13" || eeLayer == "99") return "F.Fab";
         if (eeLayer == "14") return "B.Fab";
         if (eeLayer == "101") return "F.SilkS";  // Component Marking Layer (Pin-1 dot)
@@ -678,7 +681,7 @@ bool ConvertEasyEdaFootprintDataStr(const nlohmann::json& dataStr,
             bool fillPoly = false;
             double strokeW = 0.08;
 
-            if (srType == "npth")
+            if (srType == "npth" || (srType == "cutout" && (eeLay == "10" || eeLay == "11")))
             {
                 layer    = "Edge.Cuts";
                 fillPoly = false;

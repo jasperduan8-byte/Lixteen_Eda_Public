@@ -1,3 +1,4 @@
+#include <lixteen_perf_scope.h>
 #include "kicad_wb/lixteen_workbench_host_internal.h"
 #include "lixteen/workbench/auto_save_policy.h"
 #include <lixteen_vector_icons.h>
@@ -107,13 +108,25 @@ void LIXTEEN_WORKBENCH_HOST::onAppActivateEvent(wxActivateEvent& aEvt)
 
 void LIXTEEN_WORKBENCH_HOST::RunAutoSaveTick(bool aFromDeactivate)
 {
+    LIXTEEN_PERF_SCOPE perf( "workspace.autosave" );
     if (m_appClosing || !m_aliveFlag || !m_aliveFlag->load() ||
         !m_managerFrame || m_managerFrame->IsBeingDeleted() || m_managerFrame->IsClosing() ||
         (PgmOrNull() && Pgm().m_Quitting) ||
-        !m_uiPrefs.auto_save_enabled || isAutoTestModeActive())
+        !m_uiPrefs.auto_save_enabled || isAutoTestModeActive() || IsProjectSwitchInProgress())
     {
         return;
     }
+    // Saving can pump wx activation events. Never re-enter it from an app
+    // deactivation or interrupt a partially mounted PCB.
+    if (m_autoSaveRunning || m_openingWorkspacePcb || m_inTabSwitch)
+        return;
+    struct AutoSaveGuard
+    {
+        bool& active;
+        explicit AutoSaveGuard(bool& flag) : active(flag) { active = true; }
+        ~AutoSaveGuard() { active = false; }
+    } guard(m_autoSaveRunning);
+
     // Never interrupt an active modal dialog or active mouse drag/capture.
     if (wxWindow::GetCapture() != nullptr)
     {
@@ -154,14 +167,15 @@ void LIXTEEN_WORKBENCH_HOST::RunAutoSaveTick(bool aFromDeactivate)
         const std::filesystem::path customRoot = PathFromUtf8(m_uiPrefs.auto_save_custom_dir);
         std::string projName = ActiveProjectDisplayName();
         if (projName.empty()) projName = "Untitled_Project";
+        const std::filesystem::path projectFile(m_managerFrame->GetProjectFileName().wc_str());
         const std::filesystem::path snapDir =
             lixteen::workbench::BuildAutoSaveSnapshotDir(
-                customRoot, projName, lixteen::workbench::FormatAutoSaveTimestampNow());
+                customRoot, projName, lixteen::workbench::FormatAutoSaveTimestampNow(), projectFile);
 
         std::error_code ec;
-        std::filesystem::create_directories(snapDir, ec);
-        if (!ec)
+        if (std::filesystem::create_directories(snapDir, ec) && !ec)
         {
+            bool complete = true;
             for (const auto& [ft, dirty] : std::array<std::pair<FRAME_T, bool>, 2>{
                      {{FRAME_PCB_EDITOR, pcbDirty}, {FRAME_SCH, schDirty}}})
             {
@@ -173,12 +187,16 @@ void LIXTEEN_WORKBENCH_HOST::RunAutoSaveTick(bool aFromDeactivate)
                                   }.dump();
                 m_managerFrame->Kiway().ExpressMail(ft, MAIL_LIXTEEN_RUN_CHECK, req, m_managerFrame);
                 const nlohmann::json resp = nlohmann::json::parse(req, nullptr, false);
-                if (resp.is_object() && resp.contains("staged") && resp["staged"].is_array())
+                if (resp.is_object() && resp.value("ok", false) && resp.contains("staged")
+                    && resp["staged"].is_array() && !resp["staged"].empty())
                 {
                     savedCount += static_cast<int>(resp["staged"].size());
                 }
+                else
+                    complete = false;
             }
-            if (savedCount > 0)
+            if (complete && savedCount > 0 && !projectFile.empty()
+                && lixteen::workbench::MarkAutoSaveSnapshotComplete(snapDir))
             {
                 const std::filesystem::path projRoot = snapDir.parent_path();
                 lixteen::workbench::PruneAutoSaveSnapshots(
@@ -563,8 +581,7 @@ private:
 };
 
 int RunConfirmSaveModifiedDocsDialog(wxWindow* aParent,
-                                     std::vector<ModifiedSaveDocEntry>& aDocs,
-                                     const std::filesystem::path* aAutotestCapturePng = nullptr)
+                                     std::vector<ModifiedSaveDocEntry>& aDocs)
 {
     const LIXTEEN_THEME_MODE mode = LixteenGetActiveThemeMode();
     const bool dark = (mode == LIXTEEN_THEME_MODE::DARK);
@@ -1093,64 +1110,10 @@ int RunConfirmSaveModifiedDocsDialog(wxWindow* aParent,
     dlg.Layout();
     dlg.CentreOnParent();
 
-    if (aAutotestCapturePng)
-    {
-        dlg.Show(true);
-        dlg.Refresh(true);
-        dlg.Update();
-        wxYield();
-        (void)lixteen::wb::host_detail::CaptureWindowToPng(&dlg, &dlg, *aAutotestCapturePng);
-        dlg.Show(false);
-        return wxID_CANCEL;
-    }
-
     return dlg.ShowModal();
 }
 
 }  // namespace
-
-bool LIXTEEN_WORKBENCH_HOST::CaptureSaveModifiedDocsDialogPreview(
-    const std::filesystem::path& aOutPngPath)
-{
-    if (!m_managerFrame)
-    {
-        return false;
-    }
-    std::vector<ModifiedSaveDocEntry> sampleDocs;
-    {
-        ModifiedSaveDocEntry e;
-        e.frameType        = FRAME_PCB_EDITOR;
-        e.category         = "PCB 文档";
-        e.name             = "USB_FastCharge_PowerPath_v2.kicad_pcb";
-        e.path             = "D:\\work\\USB_FastCharge_PowerPath_v2\\USB_FastCharge_PowerPath_v2.kicad_pcb";
-        e.rawPath          = e.path;
-        e.projectKey       = "usb_fastcharge";
-        e.projectName      = "USB_FastCharge_PowerPath_v2";
-        e.projectColorSlot = 0;
-        e.isActiveProject  = true;
-        e.save             = true;
-        sampleDocs.push_back(std::move(e));
-    }
-    {
-        ModifiedSaveDocEntry e;
-        e.frameType        = FRAME_SCH;
-        e.category         = "原理图文档";
-        e.name             = "RV1126B_CoreBoard_42x42.kicad_sch";
-        e.path             = "D:\\work\\RV1126B_CoreBoard_42x42\\RV1126B_CoreBoard_42x42.kicad_sch";
-        e.rawPath          = e.path;
-        e.projectKey       = "rv1126b";
-        e.projectName      = "RV1126B_CoreBoard_42x42";
-        e.projectColorSlot = 1;
-        e.isActiveProject  = false;
-        e.isStaged         = true;
-        e.save             = true;
-        sampleDocs.push_back(std::move(e));
-    }
-    (void)RunConfirmSaveModifiedDocsDialog(m_managerFrame, sampleDocs, &aOutPngPath);
-    std::error_code ec;
-    return std::filesystem::exists(aOutPngPath, ec) &&
-           std::filesystem::file_size(aOutPngPath, ec) > 4096;
-}
 
 bool LIXTEEN_WORKBENCH_HOST::ConfirmSaveModifiedDocumentsBeforeClose()
 {

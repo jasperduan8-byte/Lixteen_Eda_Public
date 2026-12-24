@@ -439,6 +439,36 @@ void PCB_IO_ALTIUM_DESIGNER::FootprintEnumerate( wxArrayString&  aFootprintNames
 }
 
 
+bool PCB_IO_ALTIUM_DESIGNER::FootprintExists( const wxString& aLibraryPath,
+                                            const wxString& aFootprintName,
+                                            const std::map<std::string, UTF8>* )
+{
+    // A placed part can be absent from a companion PcbLib. A membership
+    // query must allow the reconciler to cache that placement and continue.
+    // Use the same Unicode index as FootprintLoad without loading a model.
+    loadAltiumLibrary( aLibraryPath );
+    const auto lib = m_fplibFiles.find( aLibraryPath );
+
+    if( lib == m_fplibFiles.end() )
+        return false;
+
+    try
+    {
+        for( const auto& file : lib->second.m_Files )
+        {
+            if( std::get<1>( file->FindLibFootprintDirName( aFootprintName ) ) )
+                return true;
+        }
+    }
+    catch( CFB::CFBException& exception )
+    {
+        THROW_IO_ERROR( exception.what() );
+    }
+
+    return false;
+}
+
+
 FOOTPRINT* PCB_IO_ALTIUM_DESIGNER::FootprintLoad( const wxString& aLibraryPath,
                                                   const wxString& aFootprintName, bool aKeepUUID,
                                                   const std::map<std::string, UTF8>* aProperties )

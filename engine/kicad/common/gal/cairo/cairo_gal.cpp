@@ -30,6 +30,9 @@
 #include <wx/image.h>
 #include <wx/log.h>
 #include <wx/dcclient.h>
+#ifdef __WXMSW__
+#include <wx/msw/wrapwin.h>
+#endif
 
 #include <gal/cairo/cairo_gal.h>
 #include <gal/cairo/cairo_compositor.h>
@@ -1186,12 +1189,8 @@ void CAIRO_GAL_BASE::drawGridPoint( const VECTOR2D& aPoint, double aWidth, doubl
     double sw = std::max( 1.0, aWidth );
     double sh = std::max( 1.0, aHeight );
 
-    cairo_set_source_rgba( m_currentContext, m_gridColor.r, m_gridColor.g, m_gridColor.b,
-                           m_gridColor.a );
     cairo_rectangle( m_currentContext, p.x - std::floor( sw / 2 ) - 0.5,
                      p.y - std::floor( sh / 2 ) - 0.5, sw, sh );
-
-    cairo_fill( m_currentContext );
 }
 
 
@@ -1272,7 +1271,7 @@ void CAIRO_GAL_BASE::storePath()
 }
 
 
-void CAIRO_GAL_BASE::blitCursor( wxMemoryDC& clientDC )
+void CAIRO_GAL_BASE::blitCursor( wxDC& clientDC )
 {
     if( !IsCursorEnabled() || !std::isfinite( m_cursorPosition.x )
         || !std::isfinite( m_cursorPosition.y ) )
@@ -1545,20 +1544,156 @@ void CAIRO_GAL::BeginDrawing()
 }
 
 
+bool CAIRO_GAL::PresentCursorOnly( const VECTOR2D& aPosition )
+{
+    if( !m_validCompositor || m_isInitialized || !m_bitmapBuffer )
+        return false;
+
+    DrawCursor( aPosition );
+    return presentBitmap();
+}
+
+
+bool CAIRO_GAL::PresentPanPreview( const VECTOR2D& aPosition )
+{
+#ifdef __WXMSW__
+    if( !m_hasPresentedFrame || !m_validCompositor || m_isInitialized || !m_bitmapBuffer
+        || m_stride != 4 * m_wxBufferWidth || m_wxBufferWidth != m_screenSize.x )
+        return false;
+
+    // Translate the original pixels, never a previously shifted preview. A
+    // scale, rotation, flip or large displacement requires a fresh raster.
+    MATRIX3x3D previous = m_presentedTransform;
+    const VECTOR2D offset = m_worldScreenMatrix.GetTranslation() - previous.GetTranslation();
+    previous.SetTranslation( m_worldScreenMatrix.GetTranslation() );
+    const int w = m_screenSize.x;
+    const int h = m_screenSize.y;
+
+    if( previous != m_worldScreenMatrix || !std::isfinite( offset.x ) || !std::isfinite( offset.y )
+        || std::abs( offset.x ) > w / 3 || std::abs( offset.y ) > h / 3 )
+        return false;
+
+    const int dx = KiROUND( offset.x );
+    const int dy = KiROUND( offset.y );
+    if( !dx && !dy )
+        return false;
+
+    wxClientDC dc( this );
+    HDC hdc = static_cast<HDC>( dc.GetHandle() );
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof( BITMAPINFOHEADER );
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+
+    if( !hdc || !::SetDIBitsToDevice( hdc, dx, dy, w, h, 0, 0, 0, h,
+                                      m_bitmapBuffer, &info, DIB_RGB_COLORS ) )
+        return false;
+
+    // Never leave stale copper in exposed margins. The view remains dirty,
+    // so releasing the mouse or receiving a native paint fills them exactly.
+    HBRUSH bg = ::CreateSolidBrush( RGB( KiROUND( m_clearColor.r * 255 ),
+                                         KiROUND( m_clearColor.g * 255 ),
+                                         KiROUND( m_clearColor.b * 255 ) ) );
+    if( !bg )
+        return false;
+
+    RECT xStrip{ dx > 0 ? 0 : w + dx, 0, dx > 0 ? dx : w, h };
+    RECT yStrip{ 0, dy > 0 ? 0 : h + dy, w, dy > 0 ? dy : h };
+    const bool filled = ( !dx || ::FillRect( hdc, &xStrip, bg ) )
+                        && ( !dy || ::FillRect( hdc, &yStrip, bg ) );
+    ::DeleteObject( bg );
+    if( !filled )
+        return false;
+
+    DrawCursor( aPosition );
+    blitCursor( dc );
+    return true;
+#else
+    return false;
+#endif
+}
+
+
+bool CAIRO_GAL::presentBitmap()
+{
+#ifdef __WXMSW__
+    // Cairo ARGB32 on Windows is a top-down BGRX DIB after compositing.
+    // Present it directly. Avoid two complete pixel conversions plus a new
+    // device bitmap on every cursor movement, especially on 4K desktops.
+    if( m_screenSize.x > 0 && m_screenSize.y > 0 && m_stride == 4 * m_wxBufferWidth )
+    {
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof( BITMAPINFOHEADER );
+        info.bmiHeader.biWidth = m_wxBufferWidth;
+        info.bmiHeader.biHeight = -m_screenSize.y;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        wxClientDC screen( this );
+        const int rows = ::SetDIBitsToDevice( static_cast<HDC>( screen.GetHandle() ), 0, 0,
+                                              m_screenSize.x, m_screenSize.y, 0, 0, 0,
+                                              m_screenSize.y, m_bitmapBuffer, &info, DIB_RGB_COLORS );
+        if( rows > 0 )
+        {
+            blitCursor( screen );
+            return true;
+        }
+    }
+#endif
+    return false;
+}
+
+
 void CAIRO_GAL::EndDrawing()
 {
     CAIRO_GAL_BASE::EndDrawing();
 
-    // Merge buffers on the screen
     m_compositor->DrawBuffer( m_mainBuffer );
     m_compositor->DrawBuffer( m_overlayBuffer );
+    cairo_surface_flush( m_surface );
+    m_presentedTransform = m_worldScreenMatrix;
+    m_hasPresentedFrame = true;
 
-    // Now translate the raw context data from the format stored
-    // by cairo into a format understood by wxImage.
+    if( presentBitmap() )
+    {
+        deinitSurface();
+        return;
+    }
+
+    wxBitmap   bmp( bitmapImage() );
+    wxMemoryDC mdc( bmp );
+    wxClientDC clientDC( this );
+
+    blitCursor( mdc );
+    clientDC.Blit( 0, 0, m_screenSize.x, m_screenSize.y, &mdc, 0, 0, wxCOPY );
+    deinitSurface();
+}
+
+
+bool CAIRO_GAL::GetScreenshot( wxImage& aDstImage )
+{
+    if( !m_validCompositor || m_isInitialized || !m_bitmapBuffer
+        || m_screenSize.x <= 0 || m_screenSize.y <= 0 )
+        return false;
+
+    // The staging buffer is owned by the canvas. The screenshot must survive
+    // the next frame, a resize, or a backend switch.
+    aDstImage = bitmapImage().Copy();
+    return aDstImage.IsOk();
+}
+
+
+wxImage CAIRO_GAL::bitmapImage()
+{
     int height = m_screenSize.y;
     int stride = m_stride;
 
     unsigned char* srcRow = m_bitmapBuffer;
+    if( !m_wxOutput )
+        m_wxOutput = new unsigned char[size_t( m_wxBufferWidth ) * 3 * m_screenSize.y];
     unsigned char* dst = m_wxOutput;
 
     for( int y = 0; y < height; y++ )
@@ -1585,16 +1720,7 @@ void CAIRO_GAL::EndDrawing()
         srcRow += stride;
     }
 
-    wxImage    img( m_wxBufferWidth, m_screenSize.y, m_wxOutput, true );
-    wxBitmap   bmp( img );
-    wxMemoryDC mdc( bmp );
-    wxClientDC clientDC( this );
-
-    // Now it is the time to blit the mouse cursor
-    blitCursor( mdc );
-    clientDC.Blit( 0, 0, m_screenSize.x, m_screenSize.y, &mdc, 0, 0, wxCOPY );
-
-    deinitSurface();
+    return wxImage( m_wxBufferWidth, m_screenSize.y, m_wxOutput, true );
 }
 
 
@@ -1737,6 +1863,7 @@ void CAIRO_GAL::deinitSurface()
 
 void CAIRO_GAL::allocateBitmaps()
 {
+    m_hasPresentedFrame = false;
     m_wxBufferWidth = m_screenSize.x;
 
     // Create buffer, use the system independent Cairo context backend
@@ -1747,7 +1874,7 @@ void CAIRO_GAL::allocateBitmaps()
     m_bitmapBuffer = new unsigned char[m_bufferSize];
 
     wxASSERT( m_wxOutput == nullptr );
-    m_wxOutput = new unsigned char[m_wxBufferWidth * 3 * m_screenSize.y];
+    // Allocate the RGB conversion buffer only for the portable fallback.
 }
 
 
@@ -1952,6 +2079,63 @@ void CAIRO_GAL_BASE::DrawGrid()
         m_lineWidthIsOdd = true;
         m_isStrokeEnabled = true;
 
+        if( m_gridStyle == GRID_STYLE::DOTS )
+        {
+            cairo_set_source_rgba( m_currentContext, m_gridColor.r, m_gridColor.g, m_gridColor.b,
+                                   m_gridColor.a );
+
+            // In an axis-aligned viewport a dot row has only two possible
+            // shapes. Rasterize the two strips with Cairo itself (including
+            // fractional widths and the current AA mode), then composite at
+            // integer y offsets. Do not cache between frames: even a subpixel
+            // pan can change which columns round up.
+            cairo_surface_t* target = cairo_get_target( m_currentContext );
+            if( cairo_surface_get_type( target ) == CAIRO_SURFACE_TYPE_IMAGE
+                && cairo_image_surface_get_format( target ) == CAIRO_FORMAT_ARGB32
+                && m_currentWorld2Screen.xy == 0 && m_currentWorld2Screen.yx == 0
+                && gridEndY - gridStartY > 8 && m_gridLineWidth > 0 && m_gridLineWidth <= 8
+                && cairo_get_operator( m_currentContext ) == CAIRO_OPERATOR_OVER )
+            {
+                const int width = cairo_image_surface_get_width( target );
+                const int radius = static_cast<int>( std::ceil( m_gridLineWidth ) ) + 1;
+                const int rows = radius * 2;
+                cairo_surface_t* strip = cairo_image_surface_create( CAIRO_FORMAT_ARGB32, width, 2 * rows );
+                cairo_t* pen = cairo_create( strip );
+                cairo_set_antialias( pen, cairo_get_antialias( m_currentContext ) );
+                cairo_set_source( pen, cairo_get_source( m_currentContext ) );
+                for( int i = gridStartX; i <= gridEndX; ++i )
+                {
+                    double x = xform( i * gridScreenSize.x + m_gridOrigin.x, 0.0 ).x;
+                    double w = std::max( 1.0, m_gridLineWidth * ( i % m_gridTick ? 1.0 : 2.0 ) );
+                    x = std::floor( x + 0.5 ) - std::floor( w / 2 );
+                    for( int tick = 0; tick < 2; ++tick )
+                    {
+                        double h = std::max( 1.0, m_gridLineWidth * ( tick + 1.0 ) );
+                        cairo_rectangle( pen, x, tick * rows + radius - std::floor( h / 2 ), w, h );
+                    }
+                }
+                cairo_fill( pen );
+                const bool ready = cairo_status( pen ) == CAIRO_STATUS_SUCCESS;
+                cairo_destroy( pen );
+                if( ready )
+                {
+                    cairo_save( m_currentContext );
+                    for( int j = gridStartY; j <= gridEndY; ++j )
+                    {
+                        double y = xform( 0.0, j * gridScreenSize.y + m_gridOrigin.y ).y;
+                        y = std::floor( y + 0.5 ) - radius;
+                        cairo_set_source_surface( m_currentContext, strip, 0, y - ( j % m_gridTick ? 0 : rows ) );
+                        cairo_rectangle( m_currentContext, 0, y, width, rows );
+                        cairo_fill( m_currentContext );
+                    }
+                    cairo_restore( m_currentContext );
+                }
+                cairo_surface_destroy( strip );
+                if( ready )
+                    return;
+            }
+        }
+
         for( int j = gridStartY; j <= gridEndY; j++ )
         {
             bool tickY = ( j % m_gridTick == 0 );
@@ -1974,6 +2158,10 @@ void CAIRO_GAL_BASE::DrawGrid()
                                    ( tickY ) ? doubleGridLineWidth : m_gridLineWidth );
                 }
             }
+
+            // Bound path size while amortizing Cairo setup over one row.
+            if( m_gridStyle == GRID_STYLE::DOTS )
+                cairo_fill( m_currentContext );
         }
     }
 }

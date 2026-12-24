@@ -260,7 +260,7 @@ private:
             }
         }
 
-        // Crisp GDI text after wxGraphicsContext scope ends
+        // Crisp GDI text after wxGraphicsContext scope ends (per docs/UI_DESIGN_SPEC.md)
         const wxFont f = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CONTROL,
                                              active ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL);
         dc.SetFont(f);

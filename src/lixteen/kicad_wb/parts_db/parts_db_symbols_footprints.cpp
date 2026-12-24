@@ -59,9 +59,14 @@ void LIXTEEN_PARTS_DB_DIALOG::updateGlobalSymbolInspector()
     {
         m_selectedSymId.clear();
         if (m_symInspTitle) m_symInspTitle->SetLabel(Wx("未命中符号"));
+        if (m_symVerifyBadge) m_symVerifyBadge->SetBadge(Wx("未选择"), MacBadgeTone::Neutral, false);
+        if (m_symInspUnitBar) m_symInspUnitBar->Hide();
         if (m_symInspMeta) m_symInspMeta->SetLabel(Wx("请调整筛选条件或新建符号"));
         if (m_symInspReuseLbl) m_symInspReuseLbl->SetLabel(wxEmptyString);
+        if (m_symViewPartsBtn) m_symViewPartsBtn->Hide();
+        if (m_symDeleteBtn) m_symDeleteBtn->Disable();
         if (m_symInspPreview) m_symInspPreview->SetPartSymbol(nullptr, 1);
+        if (m_symInspCard) m_symInspCard->Layout();
         return;
     }
 
@@ -139,7 +144,10 @@ void LIXTEEN_PARTS_DB_DIALOG::updateGlobalSymbolInspector()
         rTxt += "\n  • " + FormatCleanPartDisplayName(parts[i]) + "  [" + parts[i].package_code + "]  " + parts[i].lcsc_part;
     if (m_symInspReuseLbl) m_symInspReuseLbl->SetLabel(Wx(rTxt));
     if (m_symViewPartsBtn)
+    {
         m_symViewPartsBtn->SetLabel(Wx("查看复用此符号的 " + std::to_string(parts.size()) + " 种器件 →"));
+        m_symViewPartsBtn->Show();
+    }
     if (m_symDeleteBtn) m_symDeleteBtn->Enable(true);
     if (m_symInspCard) m_symInspCard->Layout();
 }
@@ -688,11 +696,15 @@ void LIXTEEN_PARTS_DB_DIALOG::updateFootprintInspector()
     {
         m_selectedFpId.clear();
         if (m_fpInspTitle) m_fpInspTitle->SetLabel(Wx("未命中封装"));
+        if (m_fpVerifyBadge) m_fpVerifyBadge->SetBadge(Wx("未选择"), MacBadgeTone::Neutral, false);
         if (m_fpDensityBadge) m_fpDensityBadge->Hide();
         if (m_fpVariantSeg) m_fpVariantSeg->Enable(false);
         if (m_fpInspMeta) m_fpInspMeta->SetLabel(Wx("请放宽筛选条件"));
         if (m_fpInspPartsLbl) m_fpInspPartsLbl->SetLabel(wxEmptyString);
+        if (m_fpViewPartsBtn) m_fpViewPartsBtn->Hide();
+        if (m_fpDeleteBtn) m_fpDeleteBtn->Disable();
         if (m_fpPreview) m_fpPreview->SetData(nullptr, library::FootprintPreviewGeometry{});
+        if (m_fpInspCard) m_fpInspCard->Layout();
         return;
     }
 
@@ -769,7 +781,10 @@ void LIXTEEN_PARTS_DB_DIALOG::updateFootprintInspectorForRecord(const library::F
         relTxt += "\n  • " + FormatCleanPartDisplayName(parts[i]) + "  [" + parts[i].lcsc_part + "]";
     if (m_fpInspPartsLbl) m_fpInspPartsLbl->SetLabel(Wx(relTxt));
     if (m_fpViewPartsBtn)
+    {
         m_fpViewPartsBtn->SetLabel(Wx("查看复用此封装的 " + std::to_string(parts.size()) + " 种器件 →"));
+        m_fpViewPartsBtn->Show();
+    }
     if (m_fpPlacePcbBtn)
         m_fpPlacePcbBtn->SetToolTip(Wx("直接放置当前密度变体: " + rec.kicad_fpid));
     if (m_fpApplyBtn)

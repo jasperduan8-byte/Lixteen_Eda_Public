@@ -274,7 +274,7 @@ private:
 
     FOOTPRINT* HelperGetFootprint( uint16_t aComponent ) const;
 
-    void remapUnsureLayers( std::vector<ABOARD6_LAYER_STACKUP>& aStackup );
+    void remapUnsureLayers( const std::vector<ABOARD6_LAYER_STACKUP>& aStackup );
 
     BOARD*                               m_board;
     std::vector<FOOTPRINT*>              m_components;
@@ -284,6 +284,8 @@ private:
     std::vector<int>                     m_altiumToKicadNetcodes;
     std::map<ALTIUM_LAYER, PCB_LAYER_ID> m_layermap; // used to correctly map layers
     std::map<ALTIUM_LAYER, wxString>     m_layerNames;
+    // Disconnected plane slots only warrant a warning if referenced by an object.
+    mutable std::map<ALTIUM_LAYER, wxString> m_unreferencedPlanes;
 
     std::map<wxString, ALTIUM_EMBEDDED_MODEL_DATA>  m_EmbeddedModels;
     std::map<ALTIUM_RULE_KIND, std::vector<ARULE6>> m_rules;

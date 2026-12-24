@@ -257,7 +257,7 @@ std::vector<lixteen::wb::LixteenMenuEntry> LIXTEEN_WORKBENCH_HOST::BuildProjectT
                     }
                 }));
             sub.children.push_back(makeAction(
-                "导出标准化 BOM 物料清单 (.csv)...",
+                "导出 BOM 物料清单 (Excel / CSV)...",
                 MacIconId::PartsDb, MacSemanticTint::Teal,
                 [this, ensureTargetProjectActive]()
                 {
@@ -344,7 +344,7 @@ std::vector<lixteen::wb::LixteenMenuEntry> LIXTEEN_WORKBENCH_HOST::BuildProjectT
                     }
                 }));
             sub.children.push_back(makeAction(
-                "导出 SMT 贴片坐标 (.csv)...",
+                "导出贴片坐标 (TXT / CSV)...",
                 MacIconId::PlaceComponent, MacSemanticTint::Teal,
                 [this, ensureTargetProjectActive]()
                 {
@@ -997,7 +997,7 @@ std::vector<lixteen::wb::LixteenMenuEntry> LIXTEEN_WORKBENCH_HOST::BuildProjectT
                 }
             }));
         entries.push_back(makeAction(
-            "导出标准化 BOM 物料清单 (.csv)...",
+            "导出 BOM 物料清单 (Excel / CSV)...",
             MacIconId::PartsDb, MacSemanticTint::Teal,
             [this, ensureTargetProjectActive]()
             {

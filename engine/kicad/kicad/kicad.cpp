@@ -30,6 +30,8 @@
 
 #include <wx/filename.h>
 #include <wx/log.h>
+#include <wx/generic/logg.h>
+#include <wx/msgout.h>
 #include <wx/app.h>
 #include <wx/stdpaths.h>
 #include <wx/msgdlg.h>
@@ -65,6 +67,7 @@
 
 #include "pgm_kicad.h"
 #include "kicad_manager_frame.h"
+#include <lixteen_perf_scope.h>
 #include "kicad_wb/lixteen_mac_widgets.h"
 #include "kicad_wb/lixteen_workbench_host.h"
 #include "lixteen/library/parts_database.h"
@@ -78,14 +81,8 @@
 #include <wx/msw/wrapwin.h>
 #include <shellapi.h>
 
-// Hint Windows hybrid graphics drivers (NVIDIA Optimus / AMD Switchable Graphics)
-// to bind Lixteen-EDA.exe OpenGL contexts to the discrete high-performance GPU
-// rather than falling back to CPU iGPU or virtual display adapters.
-extern "C"
-{
-    __declspec( dllexport ) unsigned long NvOptimusEnablement = 0x00000001;
-    __declspec( dllexport ) int           AmdPowerXpressRequestHighPerformance = 1;
-}
+// Respect the OS per-application adapter choice. The actual OpenGL context
+// reports its renderer to the profile, including on hybrid laptops.
 #endif
 
 #include <kiplatform/app.h>
@@ -232,26 +229,6 @@ void ConfigureStandaloneEnvironmentFallback()
         wxSetEnv( wxS( "KICAD10_TEMPLATE_DIR" ), wxString( ( stockShare / "template" ).wstring() ) );
         wxSetEnv( wxS( "KICAD10_DESIGN_BLOCK_DIR" ), wxString( ( stockShare / "blocks" ).wstring() ) );
     }
-}
-
-wxString ResolveAutoTestReportJsonPath( const wxString& aRawArg )
-{
-    wxString cleaned = aRawArg;
-    cleaned.Trim( true ).Trim( false );
-    while( cleaned.EndsWith( wxS( "/" ) ) || cleaned.EndsWith( wxS( "\\" ) ) )
-        cleaned.RemoveLast();
-
-    if( cleaned.IsEmpty() )
-        return wxEmptyString;
-
-    wxFileName fn;
-    if( cleaned.Lower().EndsWith( wxS( ".json" ) ) )
-        fn.Assign( cleaned );
-    else
-        fn.Assign( cleaned, wxS( "report.json" ) );
-
-    fn.MakeAbsolute();
-    return fn.GetFullPath();
 }
 
 void EnsureGlobalLibraryTablesSelfHealed( LIBRARY_MANAGER& aLibMgr )
@@ -416,6 +393,7 @@ void EnsureGlobalLibraryTablesSelfHealed( LIBRARY_MANAGER& aLibMgr )
 
 bool PGM_KICAD::OnPgmInit()
 {
+    LIXTEEN_PERF_SCOPE startup( "app.init" );
     ConfigureStandaloneEnvironmentFallback();
     App().SetAppDisplayName( wxT( "Lixteen EDA" ) );
 
@@ -441,10 +419,6 @@ bool PGM_KICAD::OnPgmInit()
         { wxCMD_LINE_SWITCH, nullptr, "software-rendering", "Use software rendering instead of OpenGL",
           wxCMD_LINE_VAL_NONE, 0 },
 #endif
-        { wxCMD_LINE_OPTION, nullptr, "autotest-clean-pc", "Clean-PC verification report path",
-          wxCMD_LINE_VAL_STRING, 0 },
-        { wxCMD_LINE_OPTION, nullptr, "autotest-m6-3", "M6.3 verification report path",
-          wxCMD_LINE_VAL_STRING, 0 },
         { wxCMD_LINE_PARAM, nullptr, nullptr, "File to load", wxCMD_LINE_VAL_STRING,
           wxCMD_LINE_PARAM_MULTIPLE | wxCMD_LINE_PARAM_OPTIONAL },
         { wxCMD_LINE_NONE, nullptr, nullptr, nullptr, wxCMD_LINE_VAL_NONE, 0 }
@@ -453,22 +427,6 @@ bool PGM_KICAD::OnPgmInit()
     wxCmdLineParser parser( App().argc, App().argv );
     parser.SetDesc( desc );
     parser.Parse( false );
-
-    wxString cleanPcArg;
-    if( parser.Found( wxS( "autotest-clean-pc" ), &cleanPcArg ) && !cleanPcArg.IsEmpty() )
-    {
-        const wxString reportJson = ResolveAutoTestReportJsonPath( cleanPcArg );
-        if( !reportJson.IsEmpty() )
-            wxSetEnv( wxS( "LIXTEEN_AUTOTEST_CLEAN_PC_REPORT" ), reportJson );
-    }
-
-    wxString m63Arg;
-    if( parser.Found( wxS( "autotest-m6-3" ), &m63Arg ) && !m63Arg.IsEmpty() )
-    {
-        const wxString reportJson = ResolveAutoTestReportJsonPath( m63Arg );
-        if( !reportJson.IsEmpty() )
-            wxSetEnv( wxS( "LIXTEEN_AUTOTEST_M6_3_REPORT" ), reportJson );
-    }
 
     FRAME_T appType = KICAD_MAIN_FRAME_T;
 
@@ -528,14 +486,17 @@ bool PGM_KICAD::OnPgmInit()
         || appType == FRAME_GERBER || appType == FRAME_CALC )
         skipPythonInit = true;
 
+    startup.Mark( "environment" );
     if( !InitPgm( false, skipPythonInit ) )
         return false;
+    startup.Mark( "program" );
 
 
     m_bm.InitSettings( new KICAD_SETTINGS );
     GetSettingsManager().RegisterSettings( PgmSettings() );
     GetSettingsManager().SetKiway( &Kiway );
     m_bm.Init();
+    startup.Mark( "settings" );
 
     LIXTEEN_THEME_MODE wantThemeMode = LIXTEEN_THEME_MODE::DARK;
     LIXTEEN_GRAPHICS_PERF_MODE wantGfxPerfMode = LIXTEEN_GRAPHICS_PERF_MODE::AUTO;
@@ -592,6 +553,7 @@ bool PGM_KICAD::OnPgmInit()
     // Detect GPU capability once (DXGI) and apply effective 2D/3D graphics profile before any canvas is created.
     (void) LixteenDetectGraphicsHardware();
     LixteenSetGraphicsPerfMode( wantGfxPerfMode );
+    startup.Mark( "graphics" );
     const LIXTEEN_EFFECTIVE_GRAPHICS_PROFILE startupGfx = LixteenGetEffectiveGraphicsProfile();
 
     if( COMMON_SETTINGS* cfg = Pgm().GetCommonSettings() )
@@ -677,6 +639,7 @@ bool PGM_KICAD::OnPgmInit()
     wxFrame*      frame = nullptr;
     KIWAY_PLAYER* playerFrame = nullptr;
     KICAD_MANAGER_FRAME* managerFrame = nullptr;
+    startup.Mark( "theme" );
 
     if( appType == KICAD_MAIN_FRAME_T )
     {
@@ -702,6 +665,7 @@ bool PGM_KICAD::OnPgmInit()
     }
 
     App().SetTopWindow( frame );
+    startup.Mark( "window" );
 
     if( playerFrame )
         App().SetAppDisplayName( playerFrame->GetAboutTitle() );
@@ -722,7 +686,9 @@ bool PGM_KICAD::OnPgmInit()
     KICAD_SETTINGS* settings = static_cast<KICAD_SETTINGS*>( PgmSettings() );
 
     EnsureGlobalLibraryTablesSelfHealed( GetLibraryManager() );
+    startup.Mark( "seed" );
     GetLibraryManager().LoadGlobalTables();
+    startup.Mark( "tables" );
 
 #ifdef KICAD_IPC_API
     m_api_server = std::make_unique<KICAD_API_SERVER>();
@@ -828,9 +794,7 @@ bool PGM_KICAD::OnPgmInit()
         }
 
         // If no file was given as an argument, check that there was a file open.
-        const bool skipAutoReopen = wxGetEnv( wxS( "LIXTEEN_AUTOTEST_CLEAN_PC_REPORT" ), nullptr )
-                                    || wxGetEnv( wxS( "LIXTEEN_AUTOTEST_M6_3_REPORT" ), nullptr )
-                                    || !externalPathsToImport.empty();
+        const bool skipAutoReopen = !externalPathsToImport.empty();
         if( projToLoad.IsEmpty() && settings->m_OpenProjects.size() && !parser.FoundSwitch( "new" )
             && !skipAutoReopen )
         {
@@ -868,8 +832,10 @@ bool PGM_KICAD::OnPgmInit()
         (void) loaded;
     }
 
+    startup.Mark( "project" );
     frame->Show( true );
     frame->Raise();
+    startup.Mark( "visible" );
     if( managerFrame )
     {
         managerFrame->FinalizeInitialWorkbenchLayout();
@@ -979,6 +945,29 @@ void CustomAssertHandler(const wxString& file,
 /**
  * Not publicly visible because most of the action is in #PGM_KICAD these days.
  */
+// wxLogGui flushes in ProcessIdle, even after the last visible frame accepted
+// Close(). A modal at that point prevents deferred player destruction and
+// leaves files locked. Never change the target while it is being flushed.
+class WORKBENCH_GUI_LOG final : public wxLogGui
+{
+public:
+    void Flush() override
+    {
+        // This flag is only set by doCloseWindow after all vetoes and saves.
+        if( !program.m_Quitting )
+        {
+            wxLogGui::Flush();
+            return;
+        }
+
+        wxMessageOutputDebug output;
+        for( const wxString& line : m_aMessages )
+            output.Output( line );
+
+        Clear();
+    }
+};
+
 struct APP_KICAD : public wxApp
 {
     APP_KICAD() : wxApp()
@@ -1013,6 +1002,10 @@ struct APP_KICAD : public wxApp
             wxLog::SetLogLevel( wxLOG_Trace );
         }
 #endif
+
+        // Preserve any caller-supplied console or file logger.
+        if( dynamic_cast<wxLogGui*>( wxLog::GetActiveTarget() ) )
+            delete wxLog::SetActiveTarget( new WORKBENCH_GUI_LOG );
 
         if( !program.OnPgmInit() )
         {

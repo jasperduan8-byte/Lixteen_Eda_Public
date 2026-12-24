@@ -398,7 +398,7 @@ void LIXTEEN_PARTS_DB_DIALOG::rebuildDynamicCategoryFilters()
         snapBadge->SetToolTip(Wx("内置精选阻容感与常用芯片为离线参考快照；点击右侧「刷新行情」可实时同步立创最新库存与阶梯单价"));
         m_dynFilterSizer->Add(snapBadge, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxBOTTOM, FromDIP(4));
 
-        m_partNativeSymBtn = new MacToolbarButton(m_dynFilterPanel, wxID_ANY, Wx("原生库 (A)"),
+        m_partNativeSymBtn = new MacToolbarButton(m_dynFilterPanel, wxID_ANY, Wx("原生符号库"),
                                                   MacIconId::PlaceComponent, MacButtonVariant::Ghost);
         m_partNativeSymBtn->SetMinHeightDip(22);
         m_partNativeSymBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -414,7 +414,7 @@ void LIXTEEN_PARTS_DB_DIALOG::rebuildDynamicCategoryFilters()
                 {
                     self->Hide();
                 }
-                host->RunEditorAction(FRAME_SCH, "eeschema.InteractiveDrawing.placeSymbol", true);
+                host->RunEditorAction(FRAME_SCH, "eeschema.InteractiveDrawing.placeNativeSymbol", true);
             });
         });
         m_dynFilterSizer->Add(m_partNativeSymBtn, 0, wxALIGN_CENTER_VERTICAL | wxBOTTOM, FromDIP(4));
@@ -495,7 +495,7 @@ void LIXTEEN_PARTS_DB_DIALOG::rebuildDynamicCategoryFilters()
         snapBadge->SetBackgroundColour(pal.surfaceBg);
         snapBadge->ApplyTheme(m_dark);
     }
-    syncBtn(m_partNativeSymBtn, true, Wx("原生库 (A)"), false);
+    syncBtn(m_partNativeSymBtn, true, Wx("原生符号库"), false);
 
     if (layoutDirty)
     {
@@ -672,6 +672,17 @@ void LIXTEEN_PARTS_DB_DIALOG::updatePartInspector(bool aFillEditor)
     {
         m_selectedPartId.clear();
         if (m_partInspTitle) m_partInspTitle->SetLabel(Wx("未命中器件"));
+        if (m_partVerifyBadge) m_partVerifyBadge->SetBadge(Wx("未选择"), MacBadgeTone::Neutral, false);
+        if (m_partMarketLbl) m_partMarketLbl->SetLabel(wxEmptyString);
+        if (m_partAvlListSizer) SafeClearSizer(m_partAvlListSizer);
+        if (m_partAvlTitle) m_partAvlTitle->SetLabel(wxEmptyString);
+        if (m_partSymUnitBar) m_partSymUnitBar->Hide();
+        if (m_partPlaceAllBtn) m_partPlaceAllBtn->Hide();
+        if (m_partFavBtn)
+        {
+            m_partFavBtn->SetActive(false);
+            m_partFavBtn->SetLabel(Wx("☆ 收藏"));
+        }
         if (m_partPreview) { m_partPreview->SetData(nullptr, library::FootprintPreviewGeometry{}); m_partPreview->SetPartContext(nullptr); }
         if (m_partSymPreview) m_partSymPreview->SetPartSymbol(nullptr, 1);
         if (m_partSpecPanel) m_partSpecPanel->SetPart(nullptr, nullptr);

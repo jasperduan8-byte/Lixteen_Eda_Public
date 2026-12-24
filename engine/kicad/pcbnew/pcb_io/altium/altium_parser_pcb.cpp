@@ -1658,7 +1658,19 @@ AREGION6::AREGION6( ALTIUM_BINARY_PARSER& aReader, bool aExtendedVertices )
     if( properties.empty() )
         THROW_IO_ERROR( wxT( "Regions6 stream has empty properties" ) );
 
-    layer_v7 = altium_layer_from_name( ALTIUM_PROPS_UTILS::ReadString( properties, wxT( "V7_LAYER" ), "" ) );
+    const wxString v7Name = ALTIUM_PROPS_UTILS::ReadString( properties, wxT( "V7_LAYER" ), "" );
+
+    // Some writers use CONNECT on polygon fill fragments in both region
+    // streams. It is not the physical layer of the fill. Keep the numeric
+    // copper/plane ID, including on inner layers. Leave unrelated tokens
+    // and genuinely unknown layer names on the normal diagnostic path.
+    const bool onCopper = ( layer_v6 >= ALTIUM_LAYER::TOP_LAYER
+                            && layer_v6 <= ALTIUM_LAYER::BOTTOM_LAYER )
+                          || ( layer_v6 >= ALTIUM_LAYER::INTERNAL_PLANE_1
+                               && layer_v6 <= ALTIUM_LAYER::INTERNAL_PLANE_16 );
+    layer_v7 = v7Name == wxS( "CONNECT" ) && polygon < ALTIUM_POLYGON_BOARD && onCopper
+                       ? ALTIUM_LAYER::CONNECTIONS
+                       : altium_layer_from_name( v7Name );
 
     int  pkind     = ALTIUM_PROPS_UTILS::ReadInt( properties, wxT( "KIND" ), 0 );
     bool is_cutout = ALTIUM_PROPS_UTILS::ReadBool( properties, wxT( "ISBOARDCUTOUT" ), false );

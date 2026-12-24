@@ -117,6 +117,8 @@ private:
     sim::SiAnalysisResult      m_siRes;
     sim::PiAnalysisResult      m_piRes;
     sim::ThermalAnalysisResult m_thRes;
+    unsigned                   m_thermalRevision = 0;
+    int                        m_appliedOverlayDomain = -1;
     sim::RfAntennaResult       m_rfRes;
 };
 

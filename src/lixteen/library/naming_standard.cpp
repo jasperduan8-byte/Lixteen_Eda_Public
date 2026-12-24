@@ -1017,6 +1017,9 @@ StandardizedFootprintName NormalizeFootprintNameToLixteenStandard(
         return finalize(kLxFpChip, "R_Jumper_0603", "chip", true);
     }
 
+    if (low == "cb_elec_4x5.4" || low == "cb_elec_4x5.8")
+        return finalize(kLxFpChip, "CB_Elec_" + low.substr(8), "chip", true);
+
     // 1b. Polarized SMD Capacitors (Electrolytic D4..D10 & Tantalum Case A/B/C/D)
     if (low.find("cp_elec") != std::string::npos ||
         ((hintLow.find("cap") != std::string::npos || low.find("elec") != std::string::npos) &&

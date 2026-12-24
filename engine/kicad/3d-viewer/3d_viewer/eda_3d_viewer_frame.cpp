@@ -387,7 +387,7 @@ private:
         case HitZone::ViewTop:        return wxString::FromUTF8( "俯视图 · 查看板卡顶面 (Z)" );
         case HitZone::ViewBottom:     return wxString::FromUTF8( "仰视图 · 查看板卡底面 (Shift+Z)" );
         case HitZone::ViewFront:      return wxString::FromUTF8( "前视图 · 侧视检查器件高度 (Y)" );
-        case HitZone::ViewIso:        return wxString::FromUTF8( "等轴默认视角并适配居中 (Home)" );
+        case HitZone::ViewIso:        return wxString::FromUTF8( "等轴视图并适配居中" );
         case HitZone::FitView:        return wxString::FromUTF8( "居中适配整板视角" );
         case HitZone::FlipBoard:      return wxString::FromUTF8( "翻转正反面 (F)" );
         case HitZone::ToggleOrtho:    return wxString::FromUTF8( "切换正交投影 / 透视投影" );
@@ -468,8 +468,7 @@ private:
             break;
         case HitZone::ViewIso:
             m_activeViewPreset = 3;
-            if( tm )
-                tm->RunAction( EDA_3D_ACTIONS::homeView );
+            m_viewer->ShowIsometricView();
             Refresh( false );
             break;
         case HitZone::FitView:
@@ -1827,6 +1826,13 @@ void EDA_3D_VIEWER_FRAME::ReloadRequest()
         m_appearancePanel->UpdateLayerCtls();
 
     CallAfter( [this]() { MaybeTriggerAutoPlayBendOnOpen(); } );
+}
+
+
+void EDA_3D_VIEWER_FRAME::ShowIsometricView()
+{
+    if( m_canvas )
+        m_canvas->ShowIsometricView();
 }
 
 
