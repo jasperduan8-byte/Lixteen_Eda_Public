@@ -13,6 +13,7 @@
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
 #include <wx/weakref.h>
+#include <wx/utils.h>
 
 #include <algorithm>
 #include <iomanip>
@@ -193,7 +194,7 @@ LixteenUpdateDialog::LixteenUpdateDialog(wxWindow* aParent, Options aOptions)
     m_notesCtrl     = new wxTextCtrl(
         m_notesCard, wxID_ANY, wxEmptyString,
         wxDefaultPosition, wxDefaultSize,
-        wxTE_MULTILINE | wxTE_READONLY | wxBORDER_NONE);
+        wxTE_MULTILINE | wxTE_READONLY | wxTE_RICH2 | wxBORDER_NONE);
     cardSizer->Add(m_notesCtrl, 1, wxEXPAND | wxALL, FromDIP(12));
     m_notesCard->SetSizer(cardSizer);
     root->Add(m_notesCard, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(16));
@@ -214,6 +215,21 @@ LixteenUpdateDialog::LixteenUpdateDialog(wxWindow* aParent, Options aOptions)
     m_skipBtn->SetUseParentBg(true);
     m_skipBtn->SetMinHeightDip(30);
     btnRow->Add(m_skipBtn, 0);
+    m_websiteBtn = new MacToolbarButton(
+        this, wxID_ANY, wxString::FromUTF8("前往官网下载"),
+        MacIconId::None, MacButtonVariant::Capsule);
+    m_websiteBtn->SetUseParentBg(true);
+    m_websiteBtn->SetMinHeightDip(30);
+    m_websiteBtn->SetToolTip("https://eda.lixteen.com/#download");
+    m_websiteBtn->Hide();
+    btnRow->Add(m_websiteBtn, 0);
+    m_websiteBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        if (!wxLaunchDefaultBrowser("https://eda.lixteen.com/#download"))
+        {
+            m_progressLbl->SetLabel(wxString::FromUTF8("无法打开浏览器，请复制上方网址手动访问。"));
+            Layout();
+        }
+    });
     btnRow->AddStretchSpacer(1);
 
     m_laterBtn = new MacToolbarButton(
@@ -330,7 +346,7 @@ void LixteenUpdateDialog::ApplyCurrentTheme()
         m_progressLbl->SetForegroundColour(pal.textSecondary);
         m_progressLbl->SetBackgroundColour(pal.chromeBg);
     }
-    for (MacToolbarButton* btn : {m_skipBtn, m_laterBtn, m_primaryBtn})
+    for (MacToolbarButton* btn : {m_skipBtn, m_websiteBtn, m_laterBtn, m_primaryBtn})
     {
         if (btn)
         {
@@ -339,6 +355,7 @@ void LixteenUpdateDialog::ApplyCurrentTheme()
     }
 
     SyncWindowSubtreeExplorerTheme(this, dark);
+    LixteenApplyUiFontToWindowTree(this);
     Refresh();
 }
 
@@ -359,6 +376,7 @@ void LixteenUpdateDialog::setState(State aState)
     const bool avail    = (aState == State::UpdateAvailable);
 
     m_skipBtn->Show(avail);
+    m_websiteBtn->Show(aState == State::Error);
     m_laterBtn->SetLabel(wxString::FromUTF8(busy ? "取消" : "关闭"));
     m_laterBtn->Enable(aState != State::ReadyToRestart);
 
@@ -402,6 +420,19 @@ void LixteenUpdateDialog::setState(State aState)
     Layout();
 }
 
+void LixteenUpdateDialog::showUpdateFailure(const char* aStage, const std::string& aReason)
+{
+    m_statusBadge->SetBadge(wxString::FromUTF8(aStage), MacBadgeTone::Danger, true);
+    const std::string message =
+        "请前往 Lixteen EDA 官网下载最新安装包，手动完成更新。\n"
+        "https://eda.lixteen.com/#download\n"
+        "原因：" + aReason;
+    m_notesCtrl->ChangeValue(wxString::FromUTF8(message));
+    m_notesCtrl->ShowPosition(0);
+    m_progressLbl->SetLabel(wxString::FromUTF8("手动安装前，请先保存工程并关闭 Lixteen EDA。"));
+    setState(State::Error);
+}
+
 void LixteenUpdateDialog::applyCheckResult(const lixteen::update::UpdateCheckResult& aResult)
 {
     m_checkResult = aResult;
@@ -411,12 +442,7 @@ void LixteenUpdateDialog::applyCheckResult(const lixteen::update::UpdateCheckRes
     }
     if (!aResult.ok)
     {
-        m_statusBadge->SetBadge(wxString::FromUTF8("检查失败"), MacBadgeTone::Danger, true);
-        m_notesCtrl->SetValue(wxString::FromUTF8(
-            "无法检查软件更新：\n" + aResult.error_message +
-            "\n\n请确认网络连接正常，或稍后前往 https://eda.lixteen.com 获取最新版本。"));
-        m_progressLbl->SetLabel(wxString::FromUTF8("状态：检查更新失败"));
-        setState(State::Error);
+        showUpdateFailure("检查失败", aResult.error_message);
         return;
     }
 
@@ -588,48 +614,56 @@ void LixteenUpdateDialog::startDownloadAsync()
         {
             const auto freshCheck =
                 lixteen::update::CheckForUpdates(curVer, overrideUrl, 5000, curHotfixRev);
-            if (freshCheck.ok && freshCheck.update_available)
+            if (!freshCheck.ok || !freshCheck.update_available)
             {
-                if (lixteen::update::IsRemoteUpdateNewer(targetManifest.version,
-                                                         targetManifest.hotfix_rev,
-                                                         freshCheck.manifest.version,
-                                                         freshCheck.manifest.hotfix_rev))
-                {
-                    targetManifest = freshCheck.manifest;
-                    wxTheApp->CallAfter([weakSelf, freshCheck, cancelToken]() {
-                        LixteenUpdateDialog* dlg = weakSelf.get();
-                        if (!dlg || (cancelToken && cancelToken->load(std::memory_order_relaxed)))
-                        {
-                            return;
-                        }
-                        dlg->m_checkResult = freshCheck;
-                        const auto&       fm = freshCheck.manifest;
-                        const std::string fmDisp =
-                            fm.hotfix_rev > 0
-                                ? ("v" + fm.version + " 热补丁 #" + std::to_string(fm.hotfix_rev))
-                                : ("v" + fm.version);
-                        dlg->m_statusBadge->SetBadge(
-                            wxString::FromUTF8(fmDisp), MacBadgeTone::Accent, true);
-                        dlg->m_subtitleLbl->SetLabel(wxString::FromUTF8(
-                            "当前版本 v" + dlg->m_options.current_version + " → 最新版 " +
-                            fmDisp + " · 安装包 " + FormatMegabytes(fm.size)));
-                        std::string noteBody = freshCheck.is_hotfix
-                                                   ? ("发现更新的热补丁 Lixteen EDA " + fmDisp)
-                                                   : ("发现更新的正式版本 Lixteen EDA " + fmDisp);
-                        if (!fm.published_at.empty())
-                        {
-                            noteBody += " (" + fm.published_at + ")";
-                        }
-                        noteBody += freshCheck.is_hotfix ? "\n\n热补丁修复内容：\n" : "\n\n更新内容：\n";
-                        const std::string& fmNotes =
-                            (freshCheck.is_hotfix && !fm.hotfix_notes.empty()) ? fm.hotfix_notes : fm.notes;
-                        noteBody += fmNotes.empty() ? "包含界面优化、稳定性提升与问题修复。" : fmNotes;
-                        dlg->m_notesCtrl->SetValue(wxString::FromUTF8(noteBody));
-                        dlg->m_progressLbl->SetLabel(wxString::FromUTF8(
-                            "已自动切换至最新版本 " + fmDisp + "，正在下载 0%..."));
-                        dlg->Layout();
-                    });
-                }
+                wxTheApp->CallAfter([weakSelf, freshCheck, cancelToken]() {
+                    if (auto* dlg = weakSelf.get())
+                    {
+                        dlg->m_workerActive.store(false, std::memory_order_relaxed);
+                        if (!cancelToken || !cancelToken->load(std::memory_order_relaxed))
+                            dlg->applyCheckResult(freshCheck);
+                    }
+                });
+                return;
+            }
+            // A corrected installer can be republished under the same release number.
+            if (freshCheck.manifest.sha256 != targetManifest.sha256 ||
+                freshCheck.manifest.manifest_signature != targetManifest.manifest_signature)
+            {
+                targetManifest = freshCheck.manifest;
+                wxTheApp->CallAfter([weakSelf, freshCheck, cancelToken]() {
+                    LixteenUpdateDialog* dlg = weakSelf.get();
+                    if (!dlg || (cancelToken && cancelToken->load(std::memory_order_relaxed)))
+                    {
+                        return;
+                    }
+                    dlg->m_checkResult = freshCheck;
+                    const auto&       fm = freshCheck.manifest;
+                    const std::string fmDisp =
+                        fm.hotfix_rev > 0
+                            ? ("v" + fm.version + " 热补丁 #" + std::to_string(fm.hotfix_rev))
+                            : ("v" + fm.version);
+                    dlg->m_statusBadge->SetBadge(
+                        wxString::FromUTF8(fmDisp), MacBadgeTone::Accent, true);
+                    dlg->m_subtitleLbl->SetLabel(wxString::FromUTF8(
+                        "当前版本 v" + dlg->m_options.current_version + " → 最新版 " +
+                        fmDisp + " · 安装包 " + FormatMegabytes(fm.size)));
+                    std::string noteBody = freshCheck.is_hotfix
+                                               ? ("发现更新的热补丁 Lixteen EDA " + fmDisp)
+                                               : ("发现更新的正式版本 Lixteen EDA " + fmDisp);
+                    if (!fm.published_at.empty())
+                    {
+                        noteBody += " (" + fm.published_at + ")";
+                    }
+                    noteBody += freshCheck.is_hotfix ? "\n\n热补丁修复内容：\n" : "\n\n更新内容：\n";
+                    const std::string& fmNotes =
+                        (freshCheck.is_hotfix && !fm.hotfix_notes.empty()) ? fm.hotfix_notes : fm.notes;
+                    noteBody += fmNotes.empty() ? "包含界面优化、稳定性提升与问题修复。" : fmNotes;
+                    dlg->m_notesCtrl->SetValue(wxString::FromUTF8(noteBody));
+                    dlg->m_progressLbl->SetLabel(wxString::FromUTF8(
+                        "已自动切换至最新版本 " + fmDisp + "，正在下载 0%..."));
+                    dlg->Layout();
+                });
             }
         }
 
@@ -690,9 +724,7 @@ void LixteenUpdateDialog::startDownloadAsync()
             dlg->m_workerActive.store(false, std::memory_order_relaxed);
             if (!res.ok)
             {
-                dlg->m_statusBadge->SetBadge(wxString::FromUTF8("下载失败"), MacBadgeTone::Danger, true);
-                dlg->m_progressLbl->SetLabel(wxString::FromUTF8(res.error_message));
-                dlg->setState(State::Error);
+                dlg->showUpdateFailure("下载失败", res.error_message);
                 return;
             }
 
@@ -707,15 +739,9 @@ void LixteenUpdateDialog::startDownloadAsync()
             {
                 dlg->EndModal(wxID_OK);
             }
-            else if (!launchErr.empty())
-            {
-                dlg->m_statusBadge->SetBadge(wxString::FromUTF8("启动失败"), MacBadgeTone::Danger, true);
-                dlg->m_progressLbl->SetLabel(wxString::FromUTF8(launchErr));
-                dlg->setState(State::Error);
-            }
             else
             {
-                dlg->EndModal(wxID_OK);
+                dlg->showUpdateFailure("启动失败", launchErr.empty() ? "无法启动更新安装程序。" : launchErr);
             }
         });
     });

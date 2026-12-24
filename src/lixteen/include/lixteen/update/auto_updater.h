@@ -34,6 +34,7 @@ struct UpdateManifest
     std::string   patch_url;
     bool          require_authenticode = false;
     std::string   publisher_thumbprint;
+    std::string   manifest_signature;  ///< ECDSA P-256 / SHA-256, 64-byte IEEE P1363 signature as hex
 };
 
 struct UpdateCheckResult
@@ -141,6 +142,9 @@ bool ParseUpdateManifestJson(std::string_view aJsonText,
                              UpdateManifest&  aOutManifest,
                              std::string*     aOutError = nullptr);
 
+/// Authenticates all fields used for display, download and installation with the embedded key.
+bool VerifyUpdateManifestSignature(const UpdateManifest& aManifest);
+
 /// Computes lowercase hex SHA-256 digest of a file using Win32 BCrypt.
 std::string ComputeFileSha256Hex(const std::filesystem::path& aFilePath,
                                  std::string*                 aOutError = nullptr);
@@ -155,7 +159,8 @@ UpdateCheckResult CheckForUpdates(std::string_view aCurrentVersion,
 std::filesystem::path ResolveCachedInstallerPath(const UpdateManifest&        aManifest,
                                                  const std::filesystem::path& aCacheDir);
 
-/// Downloads installer (with .part resume & cancellation) and verifies size + SHA-256.
+/// Authenticates the manifest again before network or cache access, verifies size + SHA-256,
+/// and additionally checks Authenticode when requested by the signed release.
 DownloadVerifyResult DownloadAndVerifyInstaller(
     const UpdateManifest&                         aManifest,
     const std::filesystem::path&                  aCacheDir,

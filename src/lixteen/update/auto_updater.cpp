@@ -1,4 +1,5 @@
 #include "lixteen/update/auto_updater.h"
+#include "update_public_key.h"
 #include "lixteen/util/str.h"
 
 #ifdef _MSC_VER
@@ -1266,6 +1267,29 @@ bool ParseUpdateManifestJson(std::string_view aJsonText,
         return false;
     }
 
+    // A malformed field must fail the request, never throw from the worker thread.
+    for (const char* name : {"version", "url", "download_url", "patch_url", "sha256",
+                             "notes", "hotfix_notes", "build_id", "published_at", "channel",
+                             "publisher_thumbprint", "manifest_signature"})
+    {
+        if (j.contains(name) && !j[name].is_string())
+        {
+            if (aOutError)
+                *aOutError = std::string("更新清单字段格式无效：") + name;
+            return false;
+        }
+    }
+    if ((j.contains("require_authenticode") && !j["require_authenticode"].is_boolean()) ||
+        (j.contains("signed") && !j["signed"].is_boolean()) ||
+        (j.contains("manifest_signature") && j.contains("hotfix_rev") &&
+         (!j["hotfix_rev"].is_number_integer() ||
+          j["hotfix_rev"] < 0 || j["hotfix_rev"] > 1000000)))
+    {
+        if (aOutError)
+            *aOutError = "更新清单的签名策略或热补丁编号无效";
+        return false;
+    }
+
     UpdateManifest m;
     m.version = TrimAscii(j.value("version", std::string()));
     if (!m.version.empty() && (m.version.front() == 'v' || m.version.front() == 'V'))
@@ -1364,8 +1388,94 @@ bool ParseUpdateManifestJson(std::string_view aJsonText,
     m.publisher_thumbprint =
         NormalizeHexThumbprint(j.value("publisher_thumbprint", std::string()));
 
+    m.manifest_signature = j.value("manifest_signature", std::string());
+
     aOutManifest = std::move(m);
     return true;
+}
+
+namespace
+{
+template <std::size_t N>
+bool DecodeUpdateHex(std::string_view text, std::array<UCHAR, N>& out)
+{
+    if (text.size() != N * 2)
+        return false;
+
+    auto digit = [](char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (std::size_t i = 0; i < N; ++i)
+    {
+        const int hi = digit(text[2 * i]), lo = digit(text[2 * i + 1]);
+        if (hi < 0 || lo < 0)
+            return false;
+        out[i] = static_cast<UCHAR>((hi << 4) | lo);
+    }
+    return true;
+}
+
+// The signer uses the same ordered, length-prefixed UTF-8 fields. JSON formatting,
+// escaping and member order don't affect the bytes verified here.
+std::string ManifestSigningPayload(const UpdateManifest& m)
+{
+    std::string payload = "Lixteen-EDA/Windows-x64/update/v1\n";
+    auto append = [&](std::string_view value) {
+        payload += std::to_string(value.size());
+        payload += ':';
+        payload += value;
+    };
+    append(m.version);
+    append(std::to_string(m.hotfix_rev));
+    append(m.build_id);
+    append(m.channel);
+    append(m.published_at);
+    append(m.url);
+    append(m.sha256);
+    append(std::to_string(m.size));
+    append(m.patch_url);
+    append(m.notes);
+    append(m.hotfix_notes);
+    append(m.require_authenticode ? "1" : "0");
+    append(m.publisher_thumbprint);
+    return payload;
+}
+}
+
+bool VerifyUpdateManifestSignature(const UpdateManifest& m)
+{
+    std::array<UCHAR, 72> publicKey{};
+    std::array<UCHAR, 64> signature{};
+    std::array<UCHAR, 32> digest{};
+    if (!DecodeUpdateHex(kUpdatePublicKeyHex, publicKey) ||
+        !DecodeUpdateHex(m.manifest_signature, signature) ||
+        ((m.require_authenticode || !m.publisher_thumbprint.empty()) &&
+         !DecodeUpdateHex(m.publisher_thumbprint, digest)))
+        return false;
+
+    auto payload = ManifestSigningPayload(m);
+    if (payload.size() > UINT32_MAX ||
+        !BCRYPT_SUCCESS(BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
+                                   reinterpret_cast<PUCHAR>(payload.data()),
+                                   static_cast<ULONG>(payload.size()), digest.data(),
+                                   static_cast<ULONG>(digest.size()))))
+        return false;
+
+    BCRYPT_KEY_HANDLE key = nullptr;
+    if (!BCRYPT_SUCCESS(BCryptImportKeyPair(BCRYPT_ECDSA_P256_ALG_HANDLE, nullptr,
+                                            BCRYPT_ECCPUBLIC_BLOB, &key, publicKey.data(),
+                                            static_cast<ULONG>(publicKey.size()), 0)))
+        return false;
+
+    const NTSTATUS status = BCryptVerifySignature(key, nullptr, digest.data(),
+                                                  static_cast<ULONG>(digest.size()),
+                                                  signature.data(),
+                                                  static_cast<ULONG>(signature.size()), 0);
+    BCryptDestroyKey(key);
+    return BCRYPT_SUCCESS(status);
 }
 
 std::string ComputeFileSha256Hex(const std::filesystem::path& aFilePath,
@@ -1558,6 +1668,13 @@ UpdateCheckResult CheckForUpdates(std::string_view aCurrentVersion,
         return res;
     }
 
+    if (!VerifyUpdateManifestSignature(res.manifest))
+    {
+        res.manifest = {};
+        res.error_message = "更新清单缺少签名或签名验证失败，已停止自动更新。";
+        return res;
+    }
+
     res.ok               = true;
     res.update_available = IsRemoteUpdateNewer(res.current_version,
                                                res.current_hotfix_rev,
@@ -1579,11 +1696,46 @@ std::filesystem::path ResolveCachedInstallerPath(const UpdateManifest&        aM
     return aCacheDir / ("LixteenEDA-Setup-" + safeVer + ".exe");
 }
 
+static DownloadVerifyResult DownloadPayload(
+    const UpdateManifest&                               aManifest,
+    const std::filesystem::path&                        aCacheDir,
+    const std::function<void(const DownloadProgress&)>& aOnProgress,
+    const std::atomic<bool>*                            aCancelFlag,
+    bool                                                aCheckPublisher);
+
 DownloadVerifyResult DownloadAndVerifyInstaller(
     const UpdateManifest&                               aManifest,
     const std::filesystem::path&                        aCacheDir,
     const std::function<void(const DownloadProgress&)>& aOnProgress,
     const std::atomic<bool>*                            aCancelFlag)
+{
+    if (!VerifyUpdateManifestSignature(aManifest))
+    {
+        DownloadVerifyResult rejected;
+        rejected.signature_checked = true;
+        rejected.signature_status = "invalid_manifest_signature";
+        rejected.error_message = "更新清单缺少签名或签名验证失败，已停止下载。";
+        return rejected;
+    }
+    auto result = DownloadPayload(aManifest, aCacheDir, aOnProgress, aCancelFlag,
+                                  aManifest.require_authenticode ||
+                                  !aManifest.publisher_thumbprint.empty());
+    if (result.ok)
+    {
+        result.signature_checked = true;
+        result.signature_verified = true;
+        if (result.signature_status.empty())
+            result.signature_status = "manifest_signature_verified";
+    }
+    return result;
+}
+
+static DownloadVerifyResult DownloadPayload(
+    const UpdateManifest&                               aManifest,
+    const std::filesystem::path&                        aCacheDir,
+    const std::function<void(const DownloadProgress&)>& aOnProgress,
+    const std::atomic<bool>*                            aCancelFlag,
+    bool                                                aCheckPublisher)
 {
     DownloadVerifyResult out;
     std::string          urlReason;
@@ -1599,18 +1751,16 @@ DownloadVerifyResult DownloadAndVerifyInstaller(
         return out;
     }
 
-    // Network-delivered updates cannot opt out via a missing/false manifest field.
-    // Legacy manifests remain readable for version display, never for execution.
-    if (aManifest.publisher_thumbprint.size() != 64 ||
-        !std::all_of(aManifest.publisher_thumbprint.begin(), aManifest.publisher_thumbprint.end(),
-                     [](unsigned char ch) { return std::isxdigit(ch) != 0; }))
-    {
-        out.signature_status = "missing_or_invalid_publisher_sha256";
-        out.error_message = "更新清单缺少有效的发布者证书 SHA-256 指纹，已阻止自动下载安装。";
-        return out;
-    }
     auto verifyAuthenticodeIfRequired = [&](const std::filesystem::path& candidatePath) -> bool
     {
+        if (!aCheckPublisher)
+            return true;
+        std::array<UCHAR, 32> thumbprint{};
+        if (!DecodeUpdateHex(aManifest.publisher_thumbprint, thumbprint))
+        {
+            out.error_message = "更新清单中的发布者证书指纹无效。";
+            return false;
+        }
         const AuthenticodeVerifyResult sigRes =
             VerifyPeAuthenticodeSignature(candidatePath, aManifest.publisher_thumbprint);
         out.signature_checked  = true;
@@ -2786,9 +2936,9 @@ std::string BuildUpdateBootstrapPowerShellScript(const UpdateInstallPlan& aPlan)
     oss << "        Add-Type -AssemblyName System.Windows.Forms\n";
     oss << "        $msgText = if ($verMismatch) { \"更新程序未能覆盖旧版本文件（当前仍为 v$actualInstalledVer，目标为 v$targetVersion），可能有文件被占用或需重启系统。`r`n`r`n\" } else { \"Lixteen EDA 自动更新安装未能完成（退出码：$exitCode）。`r`n`r`n\" }\n";
     oss << "        if (-not [string]::IsNullOrWhiteSpace($errDetail)) { $msgText += \"原因：$errDetail`r`n`r`n\" }\n";
-    oss << "        $msgText += \"点击“确定”可手动打开已下载的安装包直接完成升级：`r`n$installerPath\"\n";
+    oss << "        $msgText += \"请前往 Lixteen EDA 官网下载最新安装包，手动完成更新。`r`nhttps://eda.lixteen.com/#download`r`n`r`n点击确定打开官网下载页。\"\n";
     oss << "        $dr = [System.Windows.Forms.MessageBox]::Show($msgText, 'Lixteen EDA 更新提示', [System.Windows.Forms.MessageBoxButtons]::OKCancel, [System.Windows.Forms.MessageBoxIcon]::Warning)\n";
-    oss << "        if ($dr -eq [System.Windows.Forms.DialogResult]::OK -and (Test-Path -LiteralPath $installerPath)) { Start-Process -FilePath $installerPath }\n";
+    oss << "        if ($dr -eq [System.Windows.Forms.DialogResult]::OK) { Start-Process -FilePath 'https://eda.lixteen.com/#download' }\n";
     oss << "    } catch {}\n";
     oss << "    exit 1\n";
     oss << "}\n\n";

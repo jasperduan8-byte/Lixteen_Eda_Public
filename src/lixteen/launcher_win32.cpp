@@ -710,17 +710,26 @@ bool RunInstallerCommand(const std::filesystem::path& installerPath,
     return true;
 }
 
+int ShowManualUpdateHelp(const std::wstring& reason)
+{
+    constexpr auto url = L"https://eda.lixteen.com/#download";
+    const auto message = reason +
+        L"\n\n请前往 Lixteen EDA 官网下载最新安装包，手动完成更新。\n" +
+        url + L"\n\n是否打开官网下载页？";
+    if (::MessageBoxW(nullptr, message.c_str(), L"Lixteen EDA 更新提示",
+                      MB_YESNO | MB_ICONWARNING) == IDYES)
+    {
+        ::ShellExecuteW(nullptr, L"open", url, nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    return 1;
+}
+
 int ApplySeamlessUpdateFromPlan(const std::filesystem::path& planPath)
 {
     NativeUpdatePlan plan;
     if (!ParseNativeUpdatePlanFile(planPath, plan))
     {
-        ::MessageBoxW(
-            nullptr,
-            L"无法读取自动更新安装计划文件，请前往官网或手动运行安装包升级。",
-            L"Lixteen EDA 更新提示",
-            MB_OK | MB_ICONWARNING);
-        return 1;
+        return ShowManualUpdateHelp(L"无法读取自动更新安装计划文件。");
     }
 
     const std::filesystem::path bootLogPath =
@@ -767,12 +776,7 @@ int ApplySeamlessUpdateFromPlan(const std::filesystem::path& planPath)
     if (!std::filesystem::exists(plan.installer_path, ec))
     {
         AppendUpdateBootLog(bootLogPath, "ERROR: Installer file missing");
-        ::MessageBoxW(
-            nullptr,
-            (L"未找到已下载的安装包：\n" + plan.installer_path.wstring()).c_str(),
-            L"Lixteen EDA 更新提示",
-            MB_OK | MB_ICONWARNING);
-        return 1;
+        return ShowManualUpdateHelp(L"未找到已下载的安装包。");
     }
 
     if (!plan.expected_sha256.empty())
@@ -783,12 +787,7 @@ int ApplySeamlessUpdateFromPlan(const std::filesystem::path& planPath)
             AppendUpdateBootLog(
                 bootLogPath,
                 "ERROR: SHA-256 mismatch expected=" + plan.expected_sha256 + " actual=" + actualSha);
-            ::MessageBoxW(
-                nullptr,
-                L"更新安装包 SHA-256 安全校验未通过，请重新检查更新并下载。",
-                L"Lixteen EDA 更新提示",
-                MB_OK | MB_ICONWARNING);
-            return 1;
+            return ShowManualUpdateHelp(L"更新安装包 SHA-256 校验未通过，已停止安装。");
         }
     }
 
@@ -927,21 +926,7 @@ int ApplySeamlessUpdateFromPlan(const std::filesystem::path& planPath)
                 msgText += L"详细信息：" + Utf8ToWideL(errDetail) + L"\n\n";
             }
         }
-        msgText += L"是否立即直接打开已下载的安装包手动完成升级（无需重新下载）？\n" +
-                   plan.installer_path.wstring();
-
-        if (::MessageBoxW(
-                nullptr, msgText.c_str(), L"Lixteen EDA 更新提示", MB_YESNO | MB_ICONWARNING) == IDYES)
-        {
-            DWORD       manualCode = 0;
-            std::string manualErr;
-            ::ShellExecuteW(
-                nullptr, L"open", plan.installer_path.c_str(), nullptr,
-                plan.installer_path.parent_path().c_str(), SW_SHOWNORMAL);
-            (void)manualCode;
-            (void)manualErr;
-        }
-        return 1;
+        return ShowManualUpdateHelp(msgText);
     }
 
     if (!plan.relaunch_exe.empty() && std::filesystem::exists(plan.relaunch_exe, ec))
@@ -995,7 +980,17 @@ int ApplySeamlessUpdateFromPlan(const std::filesystem::path& planPath)
             ::CloseHandle(rpi.hThread);
             ::CloseHandle(rpi.hProcess);
         }
+        if (!rpi.dwProcessId)
+        {
+            AppendUpdateBootLog(bootLogPath, "RELAUNCH_FAILED");
+            return ShowManualUpdateHelp(L"安装后未能重新启动 Lixteen EDA，请尝试手动打开软件。");
+        }
         AppendUpdateBootLog(bootLogPath, "RELAUNCH_OK exe=" + WideToUtf8L(plan.relaunch_exe.wstring()));
+    }
+
+    else if (!plan.relaunch_exe.empty())
+    {
+        return ShowManualUpdateHelp(L"安装后未找到 Lixteen EDA 主程序。");
     }
 
     return 0;

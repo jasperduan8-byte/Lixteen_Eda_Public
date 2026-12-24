@@ -62,6 +62,7 @@ private:
     };
 
     void setState(State aState);
+    void showUpdateFailure(const char* aStage, const std::string& aReason);
     void applyCheckResult(const lixteen::update::UpdateCheckResult& aResult);
     void startCheckAsync();
     void startDownloadAsync();
@@ -82,6 +83,7 @@ private:
     wxTextCtrl*                      m_notesCtrl      = nullptr;
     detail::MacProgressBar*          m_progressBar    = nullptr;
     wxStaticText*                    m_progressLbl    = nullptr;
+    MacToolbarButton*                m_websiteBtn     = nullptr;
     MacToolbarButton*                m_skipBtn        = nullptr;
     MacToolbarButton*                m_laterBtn       = nullptr;
     MacToolbarButton*                m_primaryBtn     = nullptr;
