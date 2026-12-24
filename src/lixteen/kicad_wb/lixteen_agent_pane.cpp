@@ -1832,7 +1832,7 @@ void LIXTEEN_AGENT_PANE::showMcpActionMenu()
             {
                 if (m_host->BindAntigravityGlobalMcpConfig())
                 {
-                    AppendSystemLine("已同步 Lixteen EDA 全局插件规则 (~/.gemini/config/plugins/lixteen-eda) 与 MCP 配置。");
+                    AppendSystemLine("已同步 ViaLeap 全局插件规则 (~/.gemini/config/plugins/lixteen-eda) 与 MCP 配置。");
                 }
             }
         };

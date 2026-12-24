@@ -490,7 +490,7 @@ bool LIXTEEN_WORKBENCH_HOST::TriggerQuickPlaceSchematicPart(
     if (!m_managerFrame || !m_managerFrame->IsProjectActive())
     {
         LixteenShowMessageBox(wxString::FromUTF8("请先打开或新建一个工程，再放置基础器件。"),
-                     wxString::FromUTF8("Lixteen EDA"),
+                     wxString::FromUTF8("ViaLeap"),
                      wxOK | wxICON_INFORMATION, m_managerFrame);
         return false;
     }
@@ -523,7 +523,7 @@ bool LIXTEEN_WORKBENCH_HOST::TriggerQuickPlaceSchematicPart(
         if (!aBatchNonInteractive)
         {
             LixteenShowMessageBox(wxString::FromUTF8("快捷器件建库失败：" + provErr),
-                         wxString::FromUTF8("Lixteen EDA"),
+                         wxString::FromUTF8("ViaLeap"),
                          wxOK | wxICON_WARNING, m_managerFrame);
         }
         return false;
@@ -2453,7 +2453,7 @@ bool LIXTEEN_WORKBENCH_HOST::PlaceGlobalSymbolInSchematic(const std::string& aSy
     if (!m_managerFrame || !m_managerFrame->IsProjectActive())
     {
         LixteenShowMessageBox(wxString::FromUTF8("请先打开或新建工程，再放置原理图符号。"),
-                     wxString::FromUTF8("Lixteen EDA"), wxOK | wxICON_INFORMATION, m_managerFrame);
+                     wxString::FromUTF8("ViaLeap"), wxOK | wxICON_INFORMATION, m_managerFrame);
         return false;
     }
 
@@ -2516,7 +2516,7 @@ bool LIXTEEN_WORKBENCH_HOST::PlaceGlobalFootprintInPcb(const std::string& aFootp
     if (!m_managerFrame || !m_managerFrame->IsProjectActive())
     {
         LixteenShowMessageBox(wxString::FromUTF8("请先打开或新建工程，再放置 PCB 封装。"),
-                     wxString::FromUTF8("Lixteen EDA"), wxOK | wxICON_INFORMATION, m_managerFrame);
+                     wxString::FromUTF8("ViaLeap"), wxOK | wxICON_INFORMATION, m_managerFrame);
         return false;
     }
 
@@ -3511,7 +3511,7 @@ bool LIXTEEN_WORKBENCH_HOST::PlaceDatabasePartInSchematic(const std::string& aPa
         if (!aBatchNonInteractive)
         {
             LixteenShowMessageBox(wxString::FromUTF8("请先打开或新建一个工程，再从统一数据库放置器件。"),
-                         wxString::FromUTF8("Lixteen EDA"),
+                         wxString::FromUTF8("ViaLeap"),
                          wxOK | wxICON_INFORMATION, m_managerFrame);
         }
         return false;
@@ -3576,7 +3576,7 @@ bool LIXTEEN_WORKBENCH_HOST::PlaceDatabasePartInSchematic(const std::string& aPa
             if (!aBatchNonInteractive)
             {
                 LixteenShowMessageBox(wxString::FromUTF8("从数据库建库失败：" + provErr),
-                             wxString::FromUTF8("Lixteen EDA"),
+                             wxString::FromUTF8("ViaLeap"),
                              wxOK | wxICON_WARNING, m_managerFrame);
             }
             return false;

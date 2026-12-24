@@ -167,7 +167,7 @@ LixteenUpdateDialog::LixteenUpdateDialog(wxWindow* aParent, Options aOptions)
 
     auto* titleCol = new wxBoxSizer(wxVERTICAL);
     auto* topLine  = new wxBoxSizer(wxHORIZONTAL);
-    m_titleLbl     = new wxStaticText(this, wxID_ANY, wxString::FromUTF8("Lixteen EDA 软件更新"));
+    m_titleLbl     = new wxStaticText(this, wxID_ANY, wxString::FromUTF8("ViaLeap 软件更新"));
     LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::DIALOG_TITLE);
     topLine->Add(m_titleLbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(10));
 
@@ -424,12 +424,12 @@ void LixteenUpdateDialog::showUpdateFailure(const char* aStage, const std::strin
 {
     m_statusBadge->SetBadge(wxString::FromUTF8(aStage), MacBadgeTone::Danger, true);
     const std::string message =
-        "请前往 Lixteen EDA 官网下载最新安装包，手动完成更新。\n"
+        "请前往 ViaLeap 官网下载最新安装包，手动完成更新。\n"
         "https://eda.lixteen.com/#download\n"
         "原因：" + aReason;
     m_notesCtrl->ChangeValue(wxString::FromUTF8(message));
     m_notesCtrl->ShowPosition(0);
-    m_progressLbl->SetLabel(wxString::FromUTF8("手动安装前，请先保存工程并关闭 Lixteen EDA。"));
+    m_progressLbl->SetLabel(wxString::FromUTF8("手动安装前，请先保存工程并关闭 ViaLeap。"));
     setState(State::Error);
 }
 
@@ -457,7 +457,7 @@ void LixteenUpdateDialog::applyCheckResult(const lixteen::update::UpdateCheckRes
                    std::to_string(m_options.current_hotfix_rev) + ")")
                 : ("v" + m_options.current_version);
         m_statusBadge->SetBadge(wxString::FromUTF8("已是最新"), MacBadgeTone::Success, true);
-        std::string text = "当前已安装 Lixteen EDA " + curVerDisp + "，已是最新正式版本。";
+        std::string text = "当前已安装 ViaLeap " + curVerDisp + "，已是最新正式版本。";
         const auto curSemVer    = lixteen::update::ParseSemVer(m_options.current_version);
         const auto remoteSemVer = lixteen::update::ParseSemVer(aResult.manifest.version);
         const bool sameInstalledRelease =
@@ -502,8 +502,8 @@ void LixteenUpdateDialog::applyCheckResult(const lixteen::update::UpdateCheckRes
             " · 安装包 " + FormatMegabytes(m.size)));
     }
     std::string noteBody = aResult.is_hotfix
-                               ? ("发现同版本热补丁更新 Lixteen EDA " + targetVerDisp)
-                               : ("发现可用新版本 Lixteen EDA " + targetVerDisp);
+                               ? ("发现同版本热补丁更新 ViaLeap " + targetVerDisp)
+                               : ("发现可用新版本 ViaLeap " + targetVerDisp);
     if (!m.published_at.empty())
     {
         noteBody += " (" + m.published_at + ")";
@@ -649,8 +649,8 @@ void LixteenUpdateDialog::startDownloadAsync()
                         "当前版本 v" + dlg->m_options.current_version + " → 最新版 " +
                         fmDisp + " · 安装包 " + FormatMegabytes(fm.size)));
                     std::string noteBody = freshCheck.is_hotfix
-                                               ? ("发现更新的热补丁 Lixteen EDA " + fmDisp)
-                                               : ("发现更新的正式版本 Lixteen EDA " + fmDisp);
+                                               ? ("发现更新的热补丁 ViaLeap " + fmDisp)
+                                               : ("发现更新的正式版本 ViaLeap " + fmDisp);
                     if (!fm.published_at.empty())
                     {
                         noteBody += " (" + fm.published_at + ")";

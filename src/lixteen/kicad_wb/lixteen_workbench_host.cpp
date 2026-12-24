@@ -1567,7 +1567,7 @@ void LIXTEEN_WORKBENCH_HOST::AttachNotebookAndUi(
         AppendSystemConsoleMessage(
             lixteen::workbench::DiagnosticSeverity::Info,
             "workbench_ready",
-            "Lixteen EDA 已就绪",
+            "ViaLeap 已就绪",
             "系统消息栏记录当前操作日志；ERC、DRC 与规范检查结果集中在左侧检查器中查看，各面板支持自由拖拽与「⇄ 位置」切换停靠。");
     }
 
@@ -3052,7 +3052,7 @@ bool LIXTEEN_WORKBENCH_HOST::openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusT
     if (!m_managerFrame->IsProjectActive())
     {
         LixteenShowMessageBox(wxString::FromUTF8("请先新建或打开一个工程，然后再打开原理图或 PCB 编辑器。"),
-                     wxString::FromUTF8("Lixteen EDA"),
+                     wxString::FromUTF8("ViaLeap"),
                      wxOK | wxICON_INFORMATION, m_managerFrame);
         return false;
     }
@@ -3295,7 +3295,7 @@ bool LIXTEEN_WORKBENCH_HOST::RunActiveEditorAction(const std::string& aActionNam
     if (!player || !player->GetToolManager())
     {
         LixteenShowMessageBox(wxString::FromUTF8("请先打开或切换到“原理图”/“PCB”工程视图再执行此操作。"),
-                     wxString::FromUTF8("Lixteen EDA"),
+                     wxString::FromUTF8("ViaLeap"),
                      wxOK | wxICON_INFORMATION, m_managerFrame);
         return false;
     }
@@ -3344,7 +3344,7 @@ bool LIXTEEN_WORKBENCH_HOST::RunEditorAction(FRAME_T aTargetFrame,
         if (!openOrEnsurePlayer(aTargetFrame, aFocusEditor))
         {
             LixteenShowMessageBox(wxString::FromUTF8("请先打开或新建一个包含原理图 / PCB 的工程后再执行此操作。"),
-                         wxString::FromUTF8("Lixteen EDA"),
+                         wxString::FromUTF8("ViaLeap"),
                          wxOK | wxICON_INFORMATION, m_managerFrame);
             return false;
         }

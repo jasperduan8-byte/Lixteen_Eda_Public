@@ -18,12 +18,12 @@ BEGIN
         BLOCK "080404b0"
         BEGIN
             VALUE "CompanyName", "Lixteen"
-            VALUE "FileDescription", "Lixteen EDA"
+            VALUE "FileDescription", "ViaLeap"
             VALUE "FileVersion", "@LIXTEEN_VERSION_STR@"
             VALUE "InternalName", "Lixteen-EDA"
             VALUE "LegalCopyright", "GNU GPLv3"
             VALUE "OriginalFilename", "Lixteen-EDA.exe"
-            VALUE "ProductName", "Lixteen EDA"
+            VALUE "ProductName", "ViaLeap"
             VALUE "ProductVersion", "@LIXTEEN_VERSION_STR@"
         END
     END

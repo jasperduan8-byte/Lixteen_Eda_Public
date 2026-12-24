@@ -2934,10 +2934,10 @@ std::string BuildUpdateBootstrapPowerShellScript(const UpdateInstallPlan& aPlan)
     oss << "if ($exitCode -ne 0 -or $verMismatch) {\n";
     oss << "    try {\n";
     oss << "        Add-Type -AssemblyName System.Windows.Forms\n";
-    oss << "        $msgText = if ($verMismatch) { \"更新程序未能覆盖旧版本文件（当前仍为 v$actualInstalledVer，目标为 v$targetVersion），可能有文件被占用或需重启系统。`r`n`r`n\" } else { \"Lixteen EDA 自动更新安装未能完成（退出码：$exitCode）。`r`n`r`n\" }\n";
+    oss << "        $msgText = if ($verMismatch) { \"更新程序未能覆盖旧版本文件（当前仍为 v$actualInstalledVer，目标为 v$targetVersion），可能有文件被占用或需重启系统。`r`n`r`n\" } else { \"ViaLeap 自动更新安装未能完成（退出码：$exitCode）。`r`n`r`n\" }\n";
     oss << "        if (-not [string]::IsNullOrWhiteSpace($errDetail)) { $msgText += \"原因：$errDetail`r`n`r`n\" }\n";
-    oss << "        $msgText += \"请前往 Lixteen EDA 官网下载最新安装包，手动完成更新。`r`nhttps://eda.lixteen.com/#download`r`n`r`n点击确定打开官网下载页。\"\n";
-    oss << "        $dr = [System.Windows.Forms.MessageBox]::Show($msgText, 'Lixteen EDA 更新提示', [System.Windows.Forms.MessageBoxButtons]::OKCancel, [System.Windows.Forms.MessageBoxIcon]::Warning)\n";
+    oss << "        $msgText += \"请前往 ViaLeap 官网下载最新安装包，手动完成更新。`r`nhttps://eda.lixteen.com/#download`r`n`r`n点击确定打开官网下载页。\"\n";
+    oss << "        $dr = [System.Windows.Forms.MessageBox]::Show($msgText, 'ViaLeap 更新提示', [System.Windows.Forms.MessageBoxButtons]::OKCancel, [System.Windows.Forms.MessageBoxIcon]::Warning)\n";
     oss << "        if ($dr -eq [System.Windows.Forms.DialogResult]::OK) { Start-Process -FilePath 'https://eda.lixteen.com/#download' }\n";
     oss << "    } catch {}\n";
     oss << "    exit 1\n";

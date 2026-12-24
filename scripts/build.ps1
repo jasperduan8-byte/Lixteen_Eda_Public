@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Configures and builds Lixteen EDA (Standalone core or full KiCad 10.0.6 + Lixteen C++ engine).
+    Configures and builds ViaLeap (Standalone core or full KiCad 10.0.6 + ViaLeap C++ engine).
 #>
 [CmdletBinding()]
 param(
@@ -61,11 +61,11 @@ if ($Mode -eq 'Standalone') {
     $srcDir = Join-Path $repoRoot 'src\lixteen'
     $buildDir = Join-Path $repoRoot '.local\build\lixteen-standalone'
 
-    Write-Host "=== Configuring Lixteen C++20 Core (Standalone: $BuildType) ==="
+    Write-Host "=== Configuring ViaLeap C++20 Core (Standalone: $BuildType) ==="
     & cmake -G Ninja -S $srcDir -B $buildDir "-DCMAKE_BUILD_TYPE=$BuildType"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Host '=== Building Lixteen C++20 Core ==='
+    Write-Host '=== Building ViaLeap C++20 Core ==='
     $buildArgs = @('--build', $buildDir)
     if ($Target -ne '') {
         $buildArgs += @('--target', $Target)
@@ -107,7 +107,7 @@ if (Test-Path -LiteralPath $versionFilePath) {
     }
 }
 
-Write-Host "=== Configuring KiCad 10.0.6 + Lixteen EDA ($BuildType, version $lixteenVer) ==="
+Write-Host "=== Configuring KiCad 10.0.6 + ViaLeap ($BuildType, version $lixteenVer) ==="
 $cmakeArgs = @(
     '-G', 'Ninja',
     '-S', $kicadSrc,
@@ -137,7 +137,7 @@ if ($Mode -eq 'ConfigureOnly') {
     exit 0
 }
 
-Write-Host "=== Building KiCad 10.0.6 + Lixteen EDA ($BuildType) ==="
+Write-Host "=== Building KiCad 10.0.6 + ViaLeap ($BuildType) ==="
 $buildArgs = @('--build', $buildDir)
 if ($Target -ne '') {
     $buildArgs += @('--target', $Target)

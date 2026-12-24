@@ -288,15 +288,15 @@ public:
             if (m_host->HasCloudSyncConflict())
                 m_subtitle = "云端冲突 · 请处理";
             else if (cfg.last_synced_revision > 0)
-                m_subtitle = "Lixteen 账号 · 已同步";
+                m_subtitle = "ViaLeap 账号 · 已同步";
             else
-                m_subtitle = "Lixteen 账号";
+                m_subtitle = "ViaLeap 账号";
             m_hasConflict = m_host->HasCloudSyncConflict();
             m_syncBusy    = m_host->IsCloudSyncBusy();
         }
         else
         {
-            m_displayName = "登录 Lixteen 账号";
+            m_displayName = "登录 ViaLeap 账号";
             m_email.clear();
             m_imageValue.clear();
             m_subtitle    = "与 Browser 同步头像与设置";
@@ -1123,7 +1123,7 @@ public:
                                 LIXTEEN_WORKBENCH_HOST* aHost,
                                 SettingsCenterScope aInitialScope,
                                 const std::string& aInitialPage)
-        : wxDialog(aParent, wxID_ANY, wxString::FromUTF8("Lixteen EDA 设置中心"),
+        : wxDialog(aParent, wxID_ANY, wxString::FromUTF8("ViaLeap 设置中心"),
                    wxDefaultPosition, wxDefaultSize,
                    wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxCLIP_CHILDREN)
         , m_host(aHost)

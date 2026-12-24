@@ -120,10 +120,11 @@ private:
         dc.Clear();
 
         const int dim = std::min(sz.x, sz.y);
-        if (!m_cachedBmp.IsOk() || m_cachedDim != dim)
+        if (!m_cachedBmp.IsOk() || m_cachedDim != dim || m_cachedMode != LixteenGetActiveThemeMode())
         {
             m_cachedBmp = lixteen::wb::RenderLixteenBrandBitmap(dim);
             m_cachedDim = dim;
+            m_cachedMode = LixteenGetActiveThemeMode();
         }
         if (m_cachedBmp.IsOk())
         {
@@ -131,6 +132,7 @@ private:
         }
     }
 
+    LIXTEEN_THEME_MODE m_cachedMode = LIXTEEN_THEME_MODE::LIGHT;
     wxBitmap m_cachedBmp;
     int      m_cachedDim = 0;
 };
@@ -472,7 +474,7 @@ void LIXTEEN_WELCOME_PANEL::buildContents()
 
     auto* heroTextCol  = new wxBoxSizer(wxVERTICAL);
     auto* heroTitleRow = new wxBoxSizer(wxHORIZONTAL);
-    m_titleText        = new wxStaticText(m_scroll, wxID_ANY, wxString::FromUTF8("Lixteen EDA"));
+    m_titleText        = new wxStaticText(m_scroll, wxID_ANY, wxString::FromUTF8("ViaLeap 跃迁"));
     LixteenSetWindowFontRole(m_titleText, LIXTEEN_FONT_ROLE::HERO_TITLE);
     heroTitleRow->Add(m_titleText, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(10));
 
@@ -486,7 +488,7 @@ void LIXTEEN_WELCOME_PANEL::buildContents()
     m_subtitleText = new wxStaticText(
         m_scroll, wxID_ANY,
         wxString::FromUTF8(
-            "原理图 · PCB · 3D 一体化设计（支持将外部工程文件或文件夹直接拖入窗口导入）"),
+            "从图到板，始终相连。   /   原理图 · PCB · 3D"),
         wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END | wxST_NO_AUTORESIZE);
     m_subtitleText->SetMinSize(wxSize(FromDIP(120), m_subtitleText->GetCharHeight() + FromDIP(2)));
     heroTextCol->Add(m_subtitleText, 0, wxEXPAND);
@@ -509,7 +511,7 @@ void LIXTEEN_WELCOME_PANEL::buildContents()
     heroRow->Add(m_helpCenterBtn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(10));
 
     m_cloudAccountBtn = new lixteen::wb::LixteenTopbarAvatarButton(m_scroll, true);
-    m_cloudAccountBtn->SetSignedOut(true, "登录 Lixteen 账号");
+    m_cloudAccountBtn->SetSignedOut(true, "登录 ViaLeap 账号");
     m_cloudAccountBtn->SetToolTip(wxString::FromUTF8("与 Lixteen Browser 共用账号与同步头像 · 点击打开账号卡片"));
     m_cloudAccountBtn->SetOnClick([this]()
     {
@@ -1318,12 +1320,12 @@ void LIXTEEN_WELCOME_PANEL::RefreshWelcomeState()
             const std::string suffix = m_host->HasCloudSyncConflict() ? " · 云端冲突" : " · 已同步";
             m_cloudAccountBtn->SetSignedIn(sess->user.name, sess->user.email, sess->user.image, tone, true, suffix);
             m_cloudAccountBtn->SetToolTip(wxString::FromUTF8(
-                "已登录 Lixteen 账号：" + sess->user.email + "\n" + m_host->GetCloudSyncStatusSummary() +
+                "已登录 ViaLeap 账号：" + sess->user.email + "\n" + m_host->GetCloudSyncStatusSummary() +
                 "\n头像与 Lixteen Browser 同步 · 点击打开账号卡片"));
         }
         else
         {
-            m_cloudAccountBtn->SetSignedOut(true, "登录 Lixteen 账号");
+            m_cloudAccountBtn->SetSignedOut(true, "登录 ViaLeap 账号");
             m_cloudAccountBtn->SetToolTip(wxString::FromUTF8(
                 "与 Lixteen Browser 共用账号与同步头像 · 登录开启设置与全域快捷键云同步"));
         }
@@ -1423,7 +1425,7 @@ void LIXTEEN_WELCOME_PANEL::openSelectedRecentProject()
     if (path.IsEmpty() || !wxFileExists(path))
     {
         LixteenShowMessageBox(wxString::FromUTF8("该最近工程文件已不存在：") + path,
-                     wxString::FromUTF8("Lixteen EDA"),
+                     wxString::FromUTF8("ViaLeap"),
                      wxOK | wxICON_WARNING, this);
         return;
     }

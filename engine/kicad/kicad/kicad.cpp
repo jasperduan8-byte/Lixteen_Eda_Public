@@ -69,6 +69,7 @@
 #include "kicad_manager_frame.h"
 #include <lixteen_perf_scope.h>
 #include "kicad_wb/lixteen_mac_widgets.h"
+#include "kicad_wb/vialeap_startup.h"
 #include "kicad_wb/lixteen_workbench_host.h"
 #include "lixteen/library/parts_database.h"
 #include <lixteen_theme_bridge.h>
@@ -395,7 +396,7 @@ bool PGM_KICAD::OnPgmInit()
 {
     LIXTEEN_PERF_SCOPE startup( "app.init" );
     ConfigureStandaloneEnvironmentFallback();
-    App().SetAppDisplayName( wxT( "Lixteen EDA" ) );
+    App().SetAppDisplayName( wxT( "ViaLeap" ) );
 
 #if defined(DEBUG)
     wxString absoluteArgv0 = wxStandardPaths::Get().GetExecutablePath();
@@ -498,7 +499,7 @@ bool PGM_KICAD::OnPgmInit()
     m_bm.Init();
     startup.Mark( "settings" );
 
-    LIXTEEN_THEME_MODE wantThemeMode = LIXTEEN_THEME_MODE::DARK;
+    LIXTEEN_THEME_MODE wantThemeMode = LIXTEEN_THEME_MODE::LIGHT;
     LIXTEEN_GRAPHICS_PERF_MODE wantGfxPerfMode = LIXTEEN_GRAPHICS_PERF_MODE::AUTO;
     {
         std::error_code ec;
@@ -548,6 +549,10 @@ bool PGM_KICAD::OnPgmInit()
             }
         }
     }
+    lixteen::wb::ViaLeapStartup branding;
+    if( appType == KICAD_MAIN_FRAME_T )
+        branding.Begin( wantThemeMode );
+
     const bool wantDarkUi = ( wantThemeMode == LIXTEEN_THEME_MODE::DARK );
 
     // Detect GPU capability once (DXGI) and apply effective 2D/3D graphics profile before any canvas is created.
@@ -643,7 +648,8 @@ bool PGM_KICAD::OnPgmInit()
 
     if( appType == KICAD_MAIN_FRAME_T )
     {
-        managerFrame = new KICAD_MANAGER_FRAME( nullptr, wxT( "Lixteen EDA" ), wxDefaultPosition,
+        branding.Status( "正在准备工作台…" );
+        managerFrame = new KICAD_MANAGER_FRAME( nullptr, wxT( "ViaLeap" ), wxDefaultPosition,
                                                 wxWindow::FromDIP( wxSize( 775, -1 ), NULL ) );
         frame = managerFrame;
 
@@ -681,10 +687,11 @@ bool PGM_KICAD::OnPgmInit()
             appExeForTaskbar = exeFn.GetFullPath();
     }
     KIPLATFORM::ENV::SetAppDetailsForWindow( frame, '"' + appExeForTaskbar + '"' + " -n",
-                                             wxS( "Lixteen EDA" ) );
+                                             wxS( "ViaLeap" ) );
 
     KICAD_SETTINGS* settings = static_cast<KICAD_SETTINGS*>( PgmSettings() );
 
+    branding.Status( "正在载入设计库…" );
     EnsureGlobalLibraryTablesSelfHealed( GetLibraryManager() );
     startup.Mark( "seed" );
     GetLibraryManager().LoadGlobalTables();
@@ -699,6 +706,7 @@ bool PGM_KICAD::OnPgmInit()
     wxString                           projToLoad;
     std::vector<std::filesystem::path> externalPathsToImport;
 
+    branding.Finish();
     HideSplash();
 
     if( playerFrame && parser.GetParamCount() )

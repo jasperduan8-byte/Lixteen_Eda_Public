@@ -714,9 +714,9 @@ int ShowManualUpdateHelp(const std::wstring& reason)
 {
     constexpr auto url = L"https://eda.lixteen.com/#download";
     const auto message = reason +
-        L"\n\n请前往 Lixteen EDA 官网下载最新安装包，手动完成更新。\n" +
+        L"\n\n请前往 ViaLeap 官网下载最新安装包，手动完成更新。\n" +
         url + L"\n\n是否打开官网下载页？";
-    if (::MessageBoxW(nullptr, message.c_str(), L"Lixteen EDA 更新提示",
+    if (::MessageBoxW(nullptr, message.c_str(), L"ViaLeap 更新提示",
                       MB_YESNO | MB_ICONWARNING) == IDYES)
     {
         ::ShellExecuteW(nullptr, L"open", url, nullptr, nullptr, SW_SHOWNORMAL);
@@ -919,7 +919,7 @@ int ApplySeamlessUpdateFromPlan(const std::filesystem::path& planPath)
         }
         else
         {
-            msgText = L"Lixteen EDA 自动更新安装未能完成（退出码：" +
+            msgText = L"ViaLeap 自动更新安装未能完成（退出码：" +
                       std::to_wstring(static_cast<int>(exitCode)) + L"）。\n\n";
             if (!errDetail.empty())
             {
@@ -983,14 +983,14 @@ int ApplySeamlessUpdateFromPlan(const std::filesystem::path& planPath)
         if (!rpi.dwProcessId)
         {
             AppendUpdateBootLog(bootLogPath, "RELAUNCH_FAILED");
-            return ShowManualUpdateHelp(L"安装后未能重新启动 Lixteen EDA，请尝试手动打开软件。");
+            return ShowManualUpdateHelp(L"安装后未能重新启动 ViaLeap，请尝试手动打开软件。");
         }
         AppendUpdateBootLog(bootLogPath, "RELAUNCH_OK exe=" + WideToUtf8L(plan.relaunch_exe.wstring()));
     }
 
     else if (!plan.relaunch_exe.empty())
     {
-        return ShowManualUpdateHelp(L"安装后未找到 Lixteen EDA 主程序。");
+        return ShowManualUpdateHelp(L"安装后未找到 ViaLeap 主程序。");
     }
 
     return 0;
@@ -1151,7 +1151,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int nShowCmd)
     {
         const std::wstring msg =
             L"未找到核心程序：\n" + targetExe.wstring() + L"\n\n请确认已解压完整发行包目录。";
-        ::MessageBoxW(nullptr, msg.c_str(), L"Lixteen EDA", MB_OK | MB_ICONERROR);
+        ::MessageBoxW(nullptr, msg.c_str(), L"ViaLeap", MB_OK | MB_ICONERROR);
         return 1;
     }
 
@@ -1267,8 +1267,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int nShowCmd)
     {
         const DWORD err = ::GetLastError();
         const std::wstring msg =
-            L"启动 Lixteen EDA 失败，Win32 错误码：" + std::to_wstring(err);
-        ::MessageBoxW(nullptr, msg.c_str(), L"Lixteen EDA", MB_OK | MB_ICONERROR);
+            L"启动 ViaLeap 失败，Win32 错误码：" + std::to_wstring(err);
+        ::MessageBoxW(nullptr, msg.c_str(), L"ViaLeap", MB_OK | MB_ICONERROR);
         return 1;
     }
 

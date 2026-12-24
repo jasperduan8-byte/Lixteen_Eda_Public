@@ -324,7 +324,7 @@ bool ParseEdaSyncPayloadJson(std::string_view raw_json,
     }
     if (j.value("schemaVersion", 0) != 1 || j.value("app", std::string()) != "lixteen-eda")
     {
-        if (err_out) *err_out = "同步载荷不是有效的 Lixteen EDA v1 配置包。";
+        if (err_out) *err_out = "同步载荷不是有效的 ViaLeap v1 配置包。";
         return false;
     }
 
@@ -574,7 +574,7 @@ bool ParseEdaSyncEnvelopeJson(std::string_view raw_json,
     {
         if (out_envelope.format != kEdaSyncPlainFormat)
         {
-            if (err_out) *err_out = "同步包格式标识不是 Lixteen EDA 同步包。";
+            if (err_out) *err_out = "同步包格式标识不是 ViaLeap 同步包。";
             return false;
         }
         if (!j.contains("payload") || !j["payload"].is_object())
@@ -691,7 +691,7 @@ CloudSyncOpResult PushEdaSyncOnline(std::string_view        sync_url,
     if (TrimAscii(bearer_token).empty())
     {
         res.status  = CloudSyncStatusKind::NotLoggedIn;
-        res.message = "请先登录 Lixteen 账号后再进行云同步。";
+        res.message = "请先登录 ViaLeap 账号后再进行云同步。";
         return res;
     }
 
@@ -825,7 +825,7 @@ CloudSyncOpResult PullEdaSyncOnline(std::string_view sync_url,
     if (TrimAscii(bearer_token).empty())
     {
         res.status  = CloudSyncStatusKind::NotLoggedIn;
-        res.message = "请先登录 Lixteen 账号后再拉取云端配置。";
+        res.message = "请先登录 ViaLeap 账号后再拉取云端配置。";
         return res;
     }
 
@@ -852,7 +852,7 @@ CloudSyncOpResult PullEdaSyncOnline(std::string_view sync_url,
     if (http.http_status == 404 || http.http_status == 204)
     {
         res.status  = CloudSyncStatusKind::NotFound;
-        res.message = "云端尚无 Lixteen EDA 同步记录，可先将当前设备设置上传至云端。";
+        res.message = "云端尚无 ViaLeap 同步记录，可先将当前设备设置上传至云端。";
         return res;
     }
     if (http.http_status < 200 || http.http_status >= 300)

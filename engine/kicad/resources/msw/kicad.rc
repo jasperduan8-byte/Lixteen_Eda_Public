@@ -3,6 +3,10 @@
 
 #include "resource.h"
 
+VIALEAP_DARK RCDATA "../../../assets/brand/start-dark.png"
+VIALEAP_LIGHT RCDATA "../../../assets/brand/start-light.png"
+VIALEAP_EYECARE RCDATA "../../../assets/brand/start-eyecare.png"
+
 #if KICAD_IS_NIGHTLY
 IDI_APP_KICAD_ICON ICON "../../../assets/icons/lixteen_app.ico"
 #else
@@ -15,7 +19,7 @@ IDI_FILE_SCHEMATIC_ICON ICON "../resources/bitmaps_png/icons/fileicon_schematic.
 IDI_FILE_SYMBOL_ICON ICON "../resources/bitmaps_png/icons/fileicon_symbol.ico"
 IDI_FILE_WORKSHEET_ICON ICON "../resources/bitmaps_png/icons/fileicon_worksheet.ico"
 
-#define RC_VER_FILE_DESCRIPTION "Lixteen EDA"
+#define RC_VER_FILE_DESCRIPTION "ViaLeap"
 #define RC_VER_INTERNALNAME "Lixteen-EDA"
 #define RC_VER_ORIGINALFILENAME "Lixteen-EDA.exe"
 #include "kiwin32.rc"

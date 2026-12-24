@@ -1,12 +1,16 @@
-# Lixteen EDA
+# ViaLeap 跃迁
 
-Native Windows x64 Electronic Design Automation (EDA) software built on top of open-source **KiCad 10.0.6** (C++20).
+ViaLeap (formerly Lixteen EDA) is a native Windows x64 electronic design automation suite based on **KiCad 10.0.6** and built with C++20.
 
-- **Version**: `1.0.24`
+- **Version**: `1.1.0`
 - **License**: GNU General Public License v3.0 or later ([LICENSE](./LICENSE))
 - **Website**: [eda.lixteen.com](https://eda.lixteen.com)
 
 ---
+
+## What changed in v1.1.0
+
+The startup screen, welcome panel, and account forms now follow the selected light, dark, or eye-care theme. New profiles start in light mode. Existing profiles keep their theme, project paths, and preferences. The repository name and internal Lixteen identifiers remain unchanged for compatibility.
 
 ## Core Capabilities
 
@@ -21,6 +25,7 @@ Native Windows x64 Electronic Design Automation (EDA) software built on top of o
 ```text
 Lixteen_Eda_Public/
 ├── assets/
+│   ├── brand/               # Startup artwork for all three themes
 │   ├── fonts/               # Bundled UI/canvas fonts (Resource Han Rounded CN, etc.) and licenses
 │   ├── help/                # Offline interactive help center (F1)
 │   └── icons/               # Application icon resources
@@ -32,7 +37,7 @@ Lixteen_Eda_Public/
 │   ├── bootstrap.ps1        # Windows x64 toolchain bootstrapper (SWIG / gettext / vcpkg)
 │   └── build.ps1            # Windows x64 CMake + Ninja build script
 ├── src/
-│   └── lixteen/             # Lixteen C++20 core, workbench UI, launcher, and MCP server
+│   └── lixteen/             # ViaLeap C++20 core, workbench UI, launcher, and MCP server
 ├── CMakePresets.json        # Standalone C++20 core CMake presets
 ├── VERSION                  # Release version string
 └── LICENSE                  # GNU GPLv3 license text
@@ -57,13 +62,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\bootstrap.ps1
 
 This verifies the Visual Studio 2022 MSVC x64 environment, downloads and verifies SWIG 4.3.1 and gettext 0.21 into `.local\toolchain\`, and initializes the pinned `vcpkg` baseline.
 
-### 2. Build Lixteen C++20 Core Standalone (Fast Check)
+### 2. Build ViaLeap C++20 Core Standalone (Fast Check)
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1 -Mode Standalone
 ```
 
-### 3. Build Full Engine (KiCad 10.0.6 + Lixteen Workbench)
+### 3. Build Full Engine (KiCad 10.0.6 + ViaLeap Workbench)
 
 ```powershell
 # Configure and install vcpkg dependencies only
@@ -79,4 +84,4 @@ Build outputs are placed under `.local\build\x64-Release\`.
 
 ## License
 
-Lixteen EDA is derived from **KiCad** and is distributed under the **GNU General Public License v3.0 or later (GPLv3)**. See [LICENSE](./LICENSE) for full terms. Third-party font licenses are included in [assets/fonts/LICENSE-FONTS.txt](./assets/fonts/LICENSE-FONTS.txt).
+ViaLeap is derived from **KiCad** and is distributed under the **GNU General Public License v3.0 or later (GPLv3)**. See [LICENSE](./LICENSE) for full terms. Third-party font licenses are included in [assets/fonts/LICENSE-FONTS.txt](./assets/fonts/LICENSE-FONTS.txt).

@@ -101,7 +101,7 @@ LIXTEEN_HELP_CENTER_DIALOG::LIXTEEN_HELP_CENTER_DIALOG(wxWindow*               a
                                                        LIXTEEN_WORKBENCH_HOST* aHost,
                                                        const std::string&      aInitialSection)
     : wxDialog(aParent, wxID_ANY,
-               Wx("Lixteen EDA 帮助中心与交互教程"),
+               Wx("ViaLeap 帮助中心与交互教程"),
                wxDefaultPosition, wxDefaultSize,
                wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxMAXIMIZE_BOX | wxMINIMIZE_BOX | wxCLIP_CHILDREN)
     , m_host(aHost)
@@ -568,7 +568,7 @@ void LIXTEEN_HELP_CENTER_DIALOG::ForceCloseForAppExit()
 std::string LIXTEEN_HELP_CENTER_DIALOG::buildFallbackSummaryText() const
 {
     std::ostringstream oss;
-    oss << "Lixteen EDA v" << lixteen::kVersion << " 帮助中心（离线文字回退模式）\n"
+    oss << "ViaLeap v" << lixteen::kVersion << " 帮助中心（离线文字回退模式）\n"
         << "（检测到当前系统未安装 Edge WebView2 运行时，以下为全模块文字指南与本机实时快捷键速查）\n\n";
 
     for (const auto& m : lixteen::workbench::BuiltinHelpCenterModules())

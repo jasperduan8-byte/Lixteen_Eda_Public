@@ -262,7 +262,7 @@ void LIXTEEN_WORKBENCH_HOST::registerBuiltinWorkbenchCommands()
         lixteen::contracts::CommandSpec cloudSpec;
         cloudSpec.id         = "workbench.cloud_account";
         cloudSpec.menu_group = "Settings";
-        cloudSpec.label      = "Lixteen 账号与云同步...";
+        cloudSpec.label      = "ViaLeap 账号与云同步...";
         cloudSpec.tooltip    = "登录与 Lixteen Browser 共用的云账号，同步工作台设置、全域快捷键与自定义提示词";
         cloudSpec.order      = 5;
         cloudSpec.doc_mask   = kDocAll;

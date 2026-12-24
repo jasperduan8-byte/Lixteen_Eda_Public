@@ -188,7 +188,7 @@ std::string EllipsizeProjectDisplayName(std::string_view aName, std::size_t aMax
 WorkbenchLayoutSpec DefaultWorkbenchSpec()
 {
     WorkbenchLayoutSpec spec;
-    spec.window_title = "Lixteen EDA";
+    spec.window_title = "ViaLeap";
 
     spec.docks = {
         {
@@ -387,7 +387,7 @@ std::string_view DockRegionName(DockRegion region) noexcept
 
 std::string FormatWorkbenchTitle(std::string_view project_name, std::string_view active_doc_label)
 {
-    std::string title = "Lixteen EDA";
+    std::string title = "ViaLeap";
     if (!project_name.empty())
     {
         title += " — ";

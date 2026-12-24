@@ -886,7 +886,7 @@ std::vector<SpotlightCommandItem> BuildSpotlightCommandCatalog(
 
     // 3. Project I/O, Smart Import, Gerber/BOM/CPL Export
     items.push_back({
-        "file.new", "工程管理", "新建 Lixteen EDA 工程",
+        "file.new", "工程管理", "新建 ViaLeap 工程",
         "new project create 新建 工程", "Ctrl+N", MacIconId::NewProject,
         [aHost]() { aHost->RunActiveEditorAction("kicad.Control.newProject"); }
     });

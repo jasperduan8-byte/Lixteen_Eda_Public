@@ -346,7 +346,7 @@ void populateMenuBarColumns( const std::function<void( ACTION_MENU* )>& aAddLang
                    wxString::FromUTF8( "关闭全部已打开工程" ),
                    ID_LIXTEEN_CLOSE_ALL_PROJECTS,
                    BITMAPS::trash );
-    fileMenu->AddQuitOrClose( nullptr, wxS( "Lixteen EDA" ) );
+    fileMenu->AddQuitOrClose( nullptr, wxS( "ViaLeap" ) );
 
     //-- Edit menu (AD + Allegro streamlined) --------------------------------
     editMenu->Add( wxString::FromUTF8( "撤销 (Ctrl+Z)" ),
@@ -1145,11 +1145,11 @@ void KICAD_MANAGER_FRAME::doReCreateMenuBar()
                    BITMAPS::hotkeys );
     helpMenu->AppendSeparator();
     helpMenu->Add( wxString::FromUTF8( "检查软件更新..." ),
-                   wxString::FromUTF8( "检查 Lixteen EDA 最新正式版本并自动下载升级" ),
+                   wxString::FromUTF8( "检查 ViaLeap 最新正式版本并自动下载升级" ),
                    ID_LIXTEEN_CHECK_UPDATES,
                    BITMAPS::reload );
-    helpMenu->Add( wxString::FromUTF8( "关于 Lixteen EDA..." ),
-                   wxString::FromUTF8( "查看 Lixteen EDA 版本与许可声明" ),
+    helpMenu->Add( wxString::FromUTF8( "关于 ViaLeap..." ),
+                   wxString::FromUTF8( "查看 ViaLeap 版本与许可声明" ),
                    ID_LIXTEEN_HELP_ABOUT,
                    BITMAPS::about );
     if( m_lixteenHost )

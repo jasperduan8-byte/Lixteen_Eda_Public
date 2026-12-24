@@ -11,6 +11,8 @@
 #include <wx/dcbuffer.h>
 #include <wx/dialog.h>
 #include <lixteen_ui_fonts.h>
+#include <wx/dcbuffer.h>
+#include <lixteen_theme_bridge.h>
 #include <wx/display.h>
 #include <wx/scrolwin.h>
 #include <wx/eventfilter.h>
@@ -36,6 +38,7 @@ namespace
 {
 
 using namespace lixteen::cloud;
+wxDEFINE_EVENT(EVT_ACCOUNT_CONTENT_RESIZED, wxCommandEvent);
 
 /// macOS Sequoia System Settings 28x28 rounded-square tinted icon tile (used in Apple Account list rows).
 class AppleRowIconBadge : public wxControl
@@ -437,7 +440,7 @@ void LixteenCloudAccountPanel::notifyAccountChanged()
 void LixteenCloudAccountPanel::relayoutCards()
 {
     for (wxWindow* w : std::initializer_list<wxWindow*>{
-             m_appleHeroPanel, m_guestCard, m_accountListCard, m_signedInPanel,
+             m_appleHeroPanel, m_guestPanel, m_guestCard, m_accountListCard, m_signedInPanel,
              m_profileEditorPanel, m_chgPwdPanel, m_serverRowPanel, m_e2eePanel, m_signOutCard})
     {
         if (w)
@@ -446,9 +449,15 @@ void LixteenCloudAccountPanel::relayoutCards()
             w->Layout();
         }
     }
+    InvalidateBestSize();
     Layout();
     FitInside();
     Refresh(false);
+    if (m_compactPopover)
+    {
+        wxCommandEvent resized(EVT_ACCOUNT_CONTENT_RESIZED);
+        GetEventHandler()->ProcessEvent(resized);
+    }
 }
 
 void LixteenCloudAccountPanel::buildGuestFormInto(wxWindow*   aParent,
@@ -460,6 +469,40 @@ void LixteenCloudAccountPanel::buildGuestFormInto(wxWindow*   aParent,
     m_guestPanel = new wxPanel(aParent, wxID_ANY);
     m_guestPanel->SetBackgroundColour(pal.cardBg);
     auto* gSz = new wxBoxSizer(wxVERTICAL);
+
+    // Both the flyout and the settings page use the same themed sign-in header.
+    auto* identity = new wxPanel(m_guestPanel, wxID_ANY);
+    identity->SetName(wxS("LixteenSkipTheme"));
+    identity->SetMinSize(FromDIP(wxSize(-1, LixteenScaleUiDip(48))));
+    identity->SetBackgroundStyle(wxBG_STYLE_PAINT);
+    identity->Bind(wxEVT_PAINT, [identity](wxPaintEvent&)
+    {
+        wxAutoBufferedPaintDC dc(identity);
+        const auto& colors = GetMacPalette(LixteenGetActiveThemeMode());
+        dc.SetBackground(wxBrush(identity->GetParent()->GetBackgroundColour()));
+        dc.Clear();
+        const auto size = identity->GetClientSize();
+        const int mark = identity->FromDIP(32);
+        dc.DrawBitmap(RenderLixteenBrandBitmap(mark), 0, (size.y - mark) / 2, true);
+        dc.SetFont(LixteenScaleFontForMemoryDC(
+            identity, dc, LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::BODY_PRIMARY, wxFONTWEIGHT_BOLD)));
+        dc.SetTextForeground(colors.textPrimary);
+        const auto title = wxString::FromUTF8("ViaLeap  跃迁");
+        const auto extent = dc.GetTextExtent(title);
+        dc.DrawText(title, mark + identity->FromDIP(9), (size.y - extent.y) / 2);
+        const int left = mark + extent.x + identity->FromDIP(26);
+        const int right = size.x - identity->FromDIP(12);
+        if (right - left > identity->FromDIP(40))
+        {
+            const int mid = size.y / 2;
+            dc.SetPen(wxPen(colors.hairline, identity->FromDIP(1)));
+            dc.DrawLine(left, mid, right - identity->FromDIP(28), mid);
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.SetBrush(wxBrush(colors.dark ? wxColour(255, 218, 38) : wxColour(240, 187, 0)));
+            dc.DrawCircle(right - identity->FromDIP(28), mid, identity->FromDIP(5));
+        }
+    });
+    gSz->Add(identity, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
 
     m_guestModeSeg = new MacSegmentedControl(
         m_guestPanel, wxID_ANY,
@@ -608,7 +651,7 @@ void LixteenCloudAccountPanel::buildGuestFormInto(wxWindow*   aParent,
         subActRow->AddStretchSpacer(1);
     }
     m_authSubmitBtn = new MacToolbarButton(
-        m_guestPanel, wxID_ANY, wxString::FromUTF8("登录 Lixteen 账号"),
+        m_guestPanel, wxID_ANY, wxString::FromUTF8("登录 ViaLeap 账号"),
         MacIconId::UserAccount, MacButtonVariant::PrimaryAccent);
     m_authSubmitBtn->SetUseParentBg(true);
     m_authSubmitBtn->SetMinHeightDip(30);
@@ -810,7 +853,7 @@ void LixteenCloudAccountPanel::buildUi()
         });
         heroSz->Add(m_heroAvatar, 0, wxALIGN_CENTER_HORIZONTAL | wxTOP | wxBOTTOM, FromDIP(6));
 
-        m_heroNameLbl = new wxStaticText(m_appleHeroPanel, wxID_ANY, wxString::FromUTF8("Lixteen 账号"),
+        m_heroNameLbl = new wxStaticText(m_appleHeroPanel, wxID_ANY, wxString::FromUTF8("ViaLeap 账号"),
                                          wxDefaultPosition, wxDefaultSize, wxALIGN_CENTER_HORIZONTAL);
         m_heroNameLbl->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_BOLD, 4.0));
         m_heroNameLbl->SetForegroundColour(pal.textPrimary);
@@ -844,7 +887,7 @@ void LixteenCloudAccountPanel::buildUi()
         wxBoxSizer* guestCardSz = nullptr;
         m_accountBadge = new MacStatusBadge(this, wxString::FromUTF8("未登录"), MacBadgeTone::Neutral, true);
         m_guestCard    = CreateSectionCard(
-            this, m_bodySizer, wxString::FromUTF8("登录或注册 Lixteen 账号（与 Lixteen Browser 共用）"),
+            this, m_bodySizer, wxString::FromUTF8("登录或注册 ViaLeap 账号（与 Lixteen Browser 共用）"),
             guestCardSz, m_accountBadge, 14);
         m_accountBadge->Reparent(m_guestCard);
         buildGuestFormInto(m_guestCard, guestCardSz, labelW, inputMin);
@@ -998,7 +1041,7 @@ void LixteenCloudAccountPanel::buildUi()
 
         wxBoxSizer* accCardSz = nullptr;
         auto*       accCard   = CreateSectionCard(
-            this, m_bodySizer, wxString::FromUTF8("Lixteen 账号"), accCardSz, accHeadAcc, 12);
+            this, m_bodySizer, wxString::FromUTF8("ViaLeap 账号"), accCardSz, accHeadAcc, 12);
         accHeadAcc->Reparent(accCard);
 
         // Collapsible server origin row
@@ -1371,7 +1414,7 @@ void LixteenCloudAccountPanel::buildUi()
         // Iconic Apple System Settings bottom centered soft-red Sign Out card
         wxBoxSizer* signOutCardSz = nullptr;
         m_signOutCard             = CreateSectionCard(this, m_bodySizer, wxEmptyString, signOutCardSz, nullptr, 10);
-        m_signOutBtn              = new MacToolbarButton(m_signOutCard, wxID_ANY, wxString::FromUTF8("退出 Lixteen 账号"),
+        m_signOutBtn              = new MacToolbarButton(m_signOutCard, wxID_ANY, wxString::FromUTF8("退出 ViaLeap 账号"),
                                                          MacIconId::None, MacButtonVariant::Capsule);
         m_signOutBtn->SetUseParentBg(true);
         m_signOutBtn->SetMinHeightDip(30);
@@ -1488,7 +1531,7 @@ void LixteenCloudAccountPanel::updateAuthPanelsVisibility()
         else
         {
             if (m_heroAvatar) m_heroAvatar->SetGuestPlaceholder(true);
-            if (m_heroNameLbl) m_heroNameLbl->SetLabel(wxString::FromUTF8("登录 Lixteen 账号"));
+            if (m_heroNameLbl) m_heroNameLbl->SetLabel(wxString::FromUTF8("登录 ViaLeap 账号"));
             if (m_heroEmailLbl)
             {
                 m_heroEmailLbl->SetLabel(
@@ -1601,7 +1644,7 @@ void LixteenCloudAccountPanel::updateGuestFormVisibility()
         switch (m_guestMode)
         {
             case GuestMode::LoginPassword:
-                m_authSubmitBtn->SetLabel(wxString::FromUTF8("登录 Lixteen 账号"));
+                m_authSubmitBtn->SetLabel(wxString::FromUTF8("登录 ViaLeap 账号"));
                 break;
             case GuestMode::LoginOtp:
                 m_authSubmitBtn->SetLabel(wxString::FromUTF8("验证码免密登录"));
@@ -1980,7 +2023,7 @@ void LixteenCloudAccountPanel::onPrimaryAuthSubmit()
             clearGuestDraft();
             RefreshFromHost();
             setInlineNotice(std::string(okHint) + "：" + sess.user.name + "（已同步浏览器头像）", false);
-            if (m_onToast) m_onToast("已登录 Lixteen 账号", MacBadgeTone::Success);
+            if (m_onToast) m_onToast("已登录 ViaLeap 账号", MacBadgeTone::Success);
             if (m_compactPopover && m_onRequestClose)
             {
                 auto alive   = m_alive;
@@ -2206,7 +2249,7 @@ void LixteenCloudAccountPanel::onSignOutClicked()
     if (m_guestModeSeg) m_guestModeSeg->SetSelectedIndex(0);
     clearGuestDraft();
     RefreshFromHost();
-    setInlineNotice("已退出 Lixteen 账号。", false);
+    setInlineNotice("已退出 ViaLeap 账号。", false);
     if (m_onToast) m_onToast("已退出账号", MacBadgeTone::Neutral);
 }
 
@@ -2330,7 +2373,7 @@ public:
                                      wxWindow*               aAnchor,
                                      LIXTEEN_WORKBENCH_HOST* aHost,
                                      std::function<void()>   aOnClosed)
-        : wxDialog(aParent, wxID_ANY, wxString::FromUTF8("Lixteen 账号"),
+        : wxDialog(aParent, wxID_ANY, wxString::FromUTF8("ViaLeap 账号"),
                    wxDefaultPosition, wxDefaultSize,
                    wxBORDER_NONE | wxFRAME_FLOAT_ON_PARENT | wxFRAME_NO_TASKBAR)
         , m_ownerFrame(aParent)
@@ -2379,8 +2422,8 @@ public:
         LixteenApplyUiFontToWindowTree(this);
         const wxSize best = m_panel->GetBestSize();
         const int popW = std::max(best.x, FromDIP(LixteenScaleUiDip(480)));
-        const int popH = std::max(best.y, FromDIP(LixteenScaleUiDip(500)));
-        m_panel->SetMinSize(wxSize(popW, popH));
+        const int popH = m_panel->GetSizer()->CalcMin().y;
+        m_panel->SetMinSize(wxSize(popW, wxDefaultCoord));
         auto* content = new wxBoxSizer(wxVERTICAL);
         content->Add(m_panel, 1, wxEXPAND);
         viewport->SetSizer(content);
@@ -2391,6 +2434,23 @@ public:
         sz->Add(viewport, 1, wxEXPAND);
         SetSizerAndFit(sz);
         viewport->FitInside();
+        // Password, OTP, registration and signed-in cards have different heights.
+        // Keep the full form accessible on short displays without a fixed empty footer.
+        m_panel->Bind(EVT_ACCOUNT_CONTENT_RESIZED, [this, viewport, area](wxCommandEvent&)
+        {
+            const int height = m_panel->GetSizer()->CalcMin().y;
+            const int limit = area.height - FromDIP(48);
+            const int wanted = std::min(height, limit);
+            if (wanted != viewport->GetMinSize().y)
+            {
+                viewport->SetMinSize(wxSize(viewport->GetMinSize().x, wanted));
+                SetMinSize(wxDefaultSize);
+                GetSizer()->SetSizeHints(this);
+                Layout();
+                RepositionUnderAnchor();
+            }
+            viewport->FitInside();
+        });
         Thaw();
 
         RepositionUnderAnchor();

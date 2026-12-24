@@ -1000,7 +1000,7 @@ LIXTEEN_CONTEXT_TOOLBAR::LIXTEEN_CONTEXT_TOOLBAR(wxWindow* aParent, LIXTEEN_WORK
 
     m_accountBtn = new lixteen::wb::LixteenTopbarAvatarButton(m_utilityTray, false);
     m_accountBtn->SetSignedOut(true, "登录");
-    m_accountBtn->SetToolTip(wxString::FromUTF8("Lixteen 账号（头像与 Lixteen Browser 实时同步）· 点击登录或管理云同步"));
+    m_accountBtn->SetToolTip(wxString::FromUTF8("ViaLeap 账号（头像与 Lixteen Browser 实时同步）· 点击登录或管理云同步"));
     m_accountBtn->SetOnClick([this]()
     {
         if (!m_host || !m_accountBtn) return;
@@ -1407,7 +1407,7 @@ void LIXTEEN_CONTEXT_TOOLBAR::SyncChromeState(bool aDeferLayout)
 
             m_accountBtn->SetSignedIn(sess->user.name, sess->user.email, sess->user.image, tone, showLabel);
             m_accountBtn->SetToolTip(wxString::FromUTF8(
-                "Lixteen 账号：" + (sess->user.name.empty() ? sess->user.email : sess->user.name) +
+                "ViaLeap 账号：" + (sess->user.name.empty() ? sess->user.email : sess->user.name) +
                 " (" + sess->user.email + ")\n" + m_host->GetCloudSyncStatusSummary() +
                 "\n头像与 Lixteen Browser 同步 · 点击打开账号卡片"));
         }
@@ -1415,7 +1415,7 @@ void LIXTEEN_CONTEXT_TOOLBAR::SyncChromeState(bool aDeferLayout)
         {
             m_accountBtn->SetSignedOut(showLabel, "登录");
             m_accountBtn->SetToolTip(wxString::FromUTF8(
-                "登录 Lixteen 账号（与 Lixteen Browser 共用头像与昵称），开启设置与快捷键云同步"));
+                "登录 ViaLeap 账号（与 Lixteen Browser 共用头像与昵称），开启设置与快捷键云同步"));
         }
         if (m_accountBtn->GetBestSize() != prevBest)
         {
@@ -2781,7 +2781,7 @@ void LIXTEEN_CONTEXT_TOOLBAR::buildGlobalSettingsEntries(std::vector<lixteen::wb
     LIXTEEN_WORKBENCH_HOST* const hostPtr = m_host;
     const LixteenUiPreferences&   prefs   = hostPtr->GetUiPreferences();
     aOut.push_back(MakeHeader("软件与编辑器设置", MacSemanticTint::Blue));
-    aOut.push_back(MakeAction("Lixteen 账号与云同步...", [h = hostPtr]() { h->OpenCloudAccountDialog(); },
+    aOut.push_back(MakeAction("ViaLeap 账号与云同步...", [h = hostPtr]() { h->OpenCloudAccountDialog(); },
                               MacIconId::CloudSync, MacSemanticTint::Blue));
     aOut.push_back(MakeAction("通用设置...", [h = hostPtr]() { h->OpenWorkbenchCommonPreferencesDialog(); },
                               MacIconId::SettingsGear, MacSemanticTint::None));

@@ -588,7 +588,8 @@ void MacToolbarButton::onPaint(wxPaintEvent&)
                 {
                     if (enabled)
                     {
-                        const wxColour pCol = hasTint ? tintMain : pal.accent;
+                        const bool eyeCare = pal.mode == LIXTEEN_THEME_MODE::EYECARE;
+                        const wxColour pCol = eyeCare ? wxColour(246, 219, 132) : wxColour(255, 218, 38);
                         drawFill     = true;
                         drawGradFill = true;
                         drawTopSheen = true;
@@ -598,7 +599,7 @@ void MacToolbarButton::onPaint(wxPaintEvent&)
                         gradTopCol   = baseCol.ChangeLightness(pressed ? 96 : 112);
                         gradBotCol   = baseCol.ChangeLightness(pressed ? 104 : 94);
                         fillCol      = baseCol;
-                        fgCol        = *wxWHITE;
+                        fgCol        = eyeCare ? wxColour(79, 100, 88) : wxColour(21, 21, 18);
                         drawEdge     = false;
                     }
                     else
@@ -851,16 +852,13 @@ void MacToolbarButton::onPaint(wxPaintEvent&)
                 const bool isActiveTinted = m_active && enabled && !isPrimary &&
                                             m_variant != MacButtonVariant::DangerSoft &&
                                             m_variant != MacButtonVariant::TintedAccent;
-                const bool isEyeMode = (pal.mode == LIXTEEN_THEME_MODE::EYECARE);
-                const wxColour activeIconCol = pal.dark
-                                                   ? wxColour(198, 228, 255)
-                                                   : (isEyeMode ? wxColour(12, 76, 178) : wxColour(0, 82, 204));
+                const wxColour activeIconCol = pal.accentSoftFg;
                 if (m_icon != MacIconId::None)
                 {
                     const wxColour iconCol = !enabled
                         ? pal.textSecondary
                         : (isPrimary
-                               ? *wxWHITE
+                               ? fgCol
                                : (isActiveTinted
                                       ? activeIconCol
                                       : (hasTint
@@ -1412,9 +1410,10 @@ void MacSegmentedControl::onPaint(wxPaintEvent&)
                 rendered = true;
                 gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
 
-                const wxColour trackBg = m_accentHighlight
-                                               ? (pal.dark ? wxColour(38, 42, 50) : wxColour(235, 237, 242))
-                                               : pal.pillSlotBg;
+                const wxColour trackBg = pal.pillSlotBg;
+                const bool eyeCare = pal.mode == LIXTEEN_THEME_MODE::EYECARE;
+                const wxColour activeBg = eyeCare ? pal.accentBlue : wxColour(255, 218, 38);
+                const wxColour activeInk = eyeCare ? *wxWHITE : wxColour(21, 21, 18);
                 const double trackRad = FromDIP(m_heightDip <= 26 ? 6 : 8);
                 const double thumbRad = FromDIP(m_heightDip <= 26 ? 4 : 6);
                 gc->SetBrush(gc->CreateBrush(wxBrush(trackBg)));
@@ -1456,18 +1455,18 @@ void MacSegmentedControl::onPaint(wxPaintEvent&)
                     const bool     active  = (i == m_selectedIndex);
                     const bool     hover   = (i == m_hoverIndex && !active);
                     const wxColour textCol = (active && m_accentHighlight)
-                                                 ? *wxWHITE
+                                                 ? activeInk
                                                  : (active ? pal.textPrimary : (hover ? pal.textPrimary : pal.textToolbarIdle));
                     const wxColour iconCol = (active && m_accentHighlight)
-                                                 ? *wxWHITE
+                                                 ? activeInk
                                                  : (active ? pal.accentBlue : textCol);
 
                     if (active)
                     {
                         if (m_accentHighlight)
                         {
-                            gc->SetBrush(gc->CreateBrush(wxBrush(pal.accentBlue)));
-                            gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(pal.accentBlue.ChangeLightness(92), 1.0)));
+                            gc->SetBrush(gc->CreateBrush(wxBrush(activeBg)));
+                            gc->SetPen(gc->CreatePen(wxGraphicsPenInfo(activeBg.ChangeLightness(92), 1.0)));
                             gc->DrawRoundedRectangle(rx + 0.5, inset + 0.3, segW - 1.0, segH - 0.8, thumbRad);
                         }
                         else

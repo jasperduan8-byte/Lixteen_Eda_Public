@@ -516,7 +516,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptExportDiagnosticsReport()
     else
     {
         LixteenShowMessageBox(wxString::FromUTF8("写入报告文件失败，请检查目标目录写入权限。"),
-                     wxString::FromUTF8("Lixteen EDA"),
+                     wxString::FromUTF8("ViaLeap"),
                      wxOK | wxICON_ERROR, m_managerFrame);
     }
 }
@@ -876,11 +876,11 @@ bool LIXTEEN_WORKBENCH_HOST::BindAntigravityGlobalMcpConfig()
     const std::filesystem::path cfgPath = cfgRoot / "mcp_config.json";
     const std::filesystem::path mcpExe  = FindMcpServerExePath();
     const wxString promptMsg = wxString::FromUTF8(
-        "将在保留现有其他 MCP 服务的基础上，把 Lixteen EDA 插件规则与 MCP 服务安装到：\n\n" +
+        "将在保留现有其他 MCP 服务的基础上，把 ViaLeap 插件规则与 MCP 服务安装到：\n\n" +
         PathToUtf8(cfgRoot / "plugins" / "lixteen-eda") + "\n" +
         PathToUtf8(cfgPath) +
         "\n\n绑定工具路径：\n" + PathToUtf8(mcpExe) +
-        "\n\n配置后无论是右侧栏 agy CLI 还是外部 Antigravity 桌面端均可直接识别并操控 Lixteen EDA 工程，是否继续？");
+        "\n\n配置后无论是右侧栏 agy CLI 还是外部 Antigravity 桌面端均可直接识别并操控 ViaLeap 工程，是否继续？");
 
     if (!IsOK(m_managerFrame, promptMsg))
     {
@@ -899,7 +899,7 @@ bool LIXTEEN_WORKBENCH_HOST::BindAntigravityGlobalMcpConfig()
     if (m_agentPane)
     {
         m_agentPane->AppendSystemLine(
-            "已绑定 Lixteen EDA 全局插件规则与 MCP 配置到：" + PathToUtf8(cfgRoot));
+            "已绑定 ViaLeap 全局插件规则与 MCP 配置到：" + PathToUtf8(cfgRoot));
     }
     return true;
 }
@@ -1047,7 +1047,7 @@ bool LIXTEEN_WORKBENCH_HOST::BindCodexGlobalMcpConfig()
     if (m_agentPane)
     {
         m_agentPane->AppendSystemLine(
-            "已同步 Lixteen EDA MCP 服务与操作规范到 Codex：" + PathToUtf8(codexHome / "config.toml"));
+            "已同步 ViaLeap MCP 服务与操作规范到 Codex：" + PathToUtf8(codexHome / "config.toml"));
     }
     return true;
 }

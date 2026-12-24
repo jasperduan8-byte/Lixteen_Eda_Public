@@ -91,13 +91,11 @@ LIXTEEN_UI_PALETTE BuildDarkPalette()
     p.mode = LIXTEEN_THEME_MODE::DARK;
     p.dark = true;
 
-    // Authentic macOS Sequoia Dark Mode neutral graphite surface hierarchy
-    // (all primary container surfaces strictly satisfy R<=40, G<=45, B<=55)
-    p.chromeBg         = wxColour( 34, 34, 36 );
-    p.subBarBg         = wxColour( 30, 30, 32 );
-    p.surfaceBg        = wxColour( 26, 26, 28 );
-    p.cardBg           = wxColour( 40, 40, 42 );
-    p.inputBg          = wxColour( 28, 28, 30 );
+    p.chromeBg         = wxColour( 34, 34, 32 );
+    p.subBarBg         = wxColour( 30, 30, 27 );
+    p.surfaceBg        = wxColour( 26, 26, 24 );
+    p.cardBg           = wxColour( 40, 40, 37 );
+    p.inputBg          = wxColour( 28, 28, 25 );
     p.pillSlotBg       = wxColour( 46, 46, 49 );
     p.pillActiveBg     = wxColour( 68, 68, 72 );
     p.pillActiveBorder = wxColour( 86, 86, 92 );
@@ -106,14 +104,14 @@ LIXTEEN_UI_PALETTE BuildDarkPalette()
     p.btnHoverBg       = wxColour( 54, 54, 58 );
     p.btnPressBg       = wxColour( 64, 64, 70 );
 
-    p.textPrimary     = wxColour( 250, 251, 254 );
-    p.textToolbarIdle = wxColour( 236, 238, 244 );
-    p.textSecondary   = wxColour( 190, 194, 202 );
-    p.hairline        = wxColour( 52, 52, 56 );
+    p.textPrimary     = wxColour( 255, 254, 247 );
+    p.textToolbarIdle = wxColour( 240, 239, 233 );
+    p.textSecondary   = wxColour( 201, 200, 192 );
+    p.hairline        = wxColour( 63, 63, 55 );
 
-    p.accentBlue       = wxColour( 10, 132, 255 );
-    p.accentBlueSoftBg = wxColour( 22, 46, 78 );
-    p.accentBlueSoftFg = wxColour( 140, 200, 255 );
+    p.accentBlue       = wxColour( 209, 183, 79 );
+    p.accentBlueSoftBg = wxColour( 65, 58, 33 );
+    p.accentBlueSoftFg = wxColour( 255, 228, 116 );
 
     // Restrained macOS Sequoia semantic tokens
     p.accentTeal       = wxColour( 100, 210, 255 );
@@ -148,14 +146,12 @@ LIXTEEN_UI_PALETTE BuildLightPalette()
     p.mode = LIXTEEN_THEME_MODE::LIGHT;
     p.dark = false;
 
-    // Authentic macOS Sequoia Light Mode layered depth:
-    // #F2F2F7 cool-neutral sidebar & toolbar chrome vs pure #FFFFFF elevated cards & canvas
-    p.chromeBg         = wxColour( 242, 242, 247 );
-    p.subBarBg         = wxColour( 249, 249, 251 );
-    p.surfaceBg        = wxColour( 255, 255, 255 );
+    p.chromeBg         = wxColour( 242, 242, 237 );
+    p.subBarBg         = wxColour( 250, 250, 246 );
+    p.surfaceBg        = wxColour( 251, 250, 248 );
     p.cardBg           = wxColour( 255, 255, 255 );
     p.inputBg          = wxColour( 255, 255, 255 );
-    p.pillSlotBg       = wxColour( 229, 229, 234 );
+    p.pillSlotBg       = wxColour( 233, 233, 226 );
     p.pillActiveBg     = wxColour( 255, 255, 255 );
     p.pillActiveBorder = wxColour( 214, 214, 220 );
     p.btnCapsuleBg     = wxColour( 255, 255, 255 );
@@ -163,14 +159,14 @@ LIXTEEN_UI_PALETTE BuildLightPalette()
     p.btnHoverBg       = wxColour( 232, 232, 238 );
     p.btnPressBg       = wxColour( 220, 220, 228 );
 
-    p.textPrimary     = wxColour( 12, 14, 18 );
-    p.textToolbarIdle = wxColour( 24, 26, 32 );
-    p.textSecondary   = wxColour( 66, 70, 78 );
-    p.hairline        = wxColour( 222, 222, 228 );
+    p.textPrimary     = wxColour( 21, 21, 18 );
+    p.textToolbarIdle = wxColour( 37, 37, 34 );
+    p.textSecondary   = wxColour( 82, 82, 76 );
+    p.hairline        = wxColour( 221, 221, 213 );
 
-    p.accentBlue       = wxColour( 0, 122, 255 );
-    p.accentBlueSoftBg = wxColour( 229, 241, 255 );
-    p.accentBlueSoftFg = wxColour( 0, 76, 176 );
+    p.accentBlue       = wxColour( 126, 97, 9 );
+    p.accentBlueSoftBg = wxColour( 255, 246, 204 );
+    p.accentBlueSoftFg = wxColour( 102, 80, 15 );
 
     p.accentTeal       = wxColour( 48, 126, 152 );
     p.accentTealSoftBg = wxColour( 232, 243, 248 );
@@ -204,29 +200,27 @@ LIXTEEN_UI_PALETTE BuildEyeCarePalette()
     p.mode = LIXTEEN_THEME_MODE::EYECARE;
     p.dark = false;
 
-    // Apple-calibrated low-saturation warm sage-mist palette
-    // (strictly satisfies 225<=R<=248, 232<=G<=252, 225<=B<=248, G>=R and G>=B on surfaces)
-    p.chromeBg         = wxColour( 227, 234, 229 );
-    p.subBarBg         = wxColour( 234, 240, 236 );
-    p.surfaceBg        = wxColour( 240, 245, 241 );
-    p.cardBg           = wxColour( 245, 249, 246 );
-    p.inputBg          = wxColour( 246, 250, 247 );
-    p.pillSlotBg       = wxColour( 212, 221, 215 );
-    p.pillActiveBg     = wxColour( 246, 250, 247 );
+    p.chromeBg         = wxColour( 233, 229, 212 );
+    p.subBarBg         = wxColour( 241, 239, 223 );
+    p.surfaceBg        = wxColour( 244, 241, 228 );
+    p.cardBg           = wxColour( 248, 246, 235 );
+    p.inputBg          = wxColour( 251, 249, 240 );
+    p.pillSlotBg       = wxColour( 227, 227, 211 );
+    p.pillActiveBg     = wxColour( 251, 249, 240 );
     p.pillActiveBorder = wxColour( 188, 200, 192 );
-    p.btnCapsuleBg     = wxColour( 243, 247, 244 );
+    p.btnCapsuleBg     = wxColour( 246, 244, 233 );
     p.btnCapsuleBorder = wxColour( 192, 204, 196 );
-    p.btnHoverBg       = wxColour( 218, 227, 221 );
-    p.btnPressBg       = wxColour( 206, 217, 210 );
+    p.btnHoverBg       = wxColour( 229, 231, 216 );
+    p.btnPressBg       = wxColour( 223, 227, 211 );
 
-    p.textPrimary     = wxColour( 14, 24, 18 );
-    p.textToolbarIdle = wxColour( 24, 38, 30 );
-    p.textSecondary   = wxColour( 52, 68, 58 );
-    p.hairline        = wxColour( 198, 209, 201 );
+    p.textPrimary     = wxColour( 79, 100, 88 );
+    p.textToolbarIdle = wxColour( 79, 100, 88 );
+    p.textSecondary   = wxColour( 88, 108, 96 );
+    p.hairline        = wxColour( 205, 206, 187 );
 
-    p.accentBlue       = wxColour( 24, 108, 220 );
-    p.accentBlueSoftBg = wxColour( 220, 234, 246 );
-    p.accentBlueSoftFg = wxColour( 10, 66, 154 );
+    p.accentBlue       = wxColour( 82, 111, 94 );
+    p.accentBlueSoftBg = wxColour( 225, 232, 220 );
+    p.accentBlueSoftFg = wxColour( 78, 103, 88 );
 
     p.accentTeal       = wxColour( 42, 114, 102 );
     p.accentTealSoftBg = wxColour( 220, 236, 231 );

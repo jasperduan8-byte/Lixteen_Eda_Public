@@ -1,4 +1,4 @@
-#define RC_VER_FILE_DESCRIPTION "Lixteen EDA Common"
+#define RC_VER_FILE_DESCRIPTION "ViaLeap Common"
 #define RC_VER_INTERNALNAME "kicommon.dll"
 #define RC_VER_ORIGINALFILENAME "kicommon.dll"
 #include "kiwin32-dll.rc"

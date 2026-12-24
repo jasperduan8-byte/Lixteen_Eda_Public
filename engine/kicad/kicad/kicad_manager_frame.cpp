@@ -257,7 +257,7 @@ KICAD_MANAGER_FRAME::KICAD_MANAGER_FRAME( wxWindow* parent, const wxString& titl
     const int defaultLeftWinWidth = FromDIP( 215 );
 
     m_leftWinWidth = defaultLeftWinWidth; // Default value
-    m_aboutTitle = "Lixteen EDA";
+    m_aboutTitle = "ViaLeap";
 
     // JPC: A very ugly hack to fix an issue on Linux: if the wxbase315u_xml_gcc_custom.so is
     // used **only** in PCM, it is not found in some cases at run time.
@@ -286,7 +286,7 @@ KICAD_MANAGER_FRAME::KICAD_MANAGER_FRAME( wxWindow* parent, const wxString& titl
     if( m_detachedStatusBar )
         m_detachedStatusBar->Hide();
 
-    // Set custom Lixteen EDA squircle icon bundle (16..256 px)
+    // Set custom ViaLeap squircle icon bundle (16..256 px)
     LixteenApplyAppWindowIcon( this );
 
     // Load the settings

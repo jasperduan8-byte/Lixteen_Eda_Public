@@ -499,7 +499,7 @@ void LIXTEEN_WORKBENCH_HOST::ShowAboutLixteenDialog()
     }
 
     const lixteen::wb::MacThemePalette pal = lixteen::wb::GetMacPalette(m_uiPrefs.dark_ui);
-    wxDialog dlg(m_managerFrame, wxID_ANY, wxString::FromUTF8("关于 Lixteen EDA"),
+    wxDialog dlg(m_managerFrame, wxID_ANY, wxString::FromUTF8("关于 ViaLeap"),
                  wxDefaultPosition,
                  wxSize(m_managerFrame->FromDIP(530), m_managerFrame->FromDIP(370)),
                  wxDEFAULT_DIALOG_STYLE);
@@ -517,7 +517,7 @@ void LIXTEEN_WORKBENCH_HOST::ShowAboutLixteenDialog()
 
     auto* titleCol = new wxBoxSizer(wxVERTICAL);
     auto* nameRow  = new wxBoxSizer(wxHORIZONTAL);
-    auto* nameLbl  = new wxStaticText(&dlg, wxID_ANY, wxString::FromUTF8("Lixteen EDA"));
+    auto* nameLbl  = new wxStaticText(&dlg, wxID_ANY, wxString::FromUTF8("ViaLeap"));
     LixteenSetWindowFontRole(nameLbl, LIXTEEN_FONT_ROLE::HERO_TITLE);
     nameLbl->SetForegroundColour(pal.textPrimary);
     nameLbl->SetBackgroundColour(pal.chromeBg);

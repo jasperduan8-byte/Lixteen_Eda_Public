@@ -468,7 +468,7 @@ bool LIXTEEN_AI_SETTINGS_DIALOG::persistSettings(bool aIncludePendingKey)
     if (m_config.base_url.empty() || m_config.model.empty())
     {
         LixteenShowMessageBox(wxString::FromUTF8("Base URL 与目标模型均不能为空。"),
-                     wxString::FromUTF8("Lixteen EDA"), wxOK | wxICON_WARNING, this);
+                     wxString::FromUTF8("ViaLeap"), wxOK | wxICON_WARNING, this);
         return false;
     }
 
@@ -480,7 +480,7 @@ bool LIXTEEN_AI_SETTINGS_DIALOG::persistSettings(bool aIncludePendingKey)
             if (!lixteen::ai::SaveApiKeyForProvider(m_config.provider, enteredKey, true))
             {
                 LixteenShowMessageBox(wxString::FromUTF8("写入 Windows 凭据管理器失败，请检查系统凭据服务权限。"),
-                             wxString::FromUTF8("Lixteen EDA"), wxOK | wxICON_ERROR, this);
+                             wxString::FromUTF8("ViaLeap"), wxOK | wxICON_ERROR, this);
                 return false;
             }
             m_apiKeyCtrl->Clear();
@@ -536,14 +536,14 @@ void LIXTEEN_AI_SETTINGS_DIALOG::onSaveAndRun(wxCommandEvent&)
     if (st == lixteen::ai::ModelApiKeyStatus::Disabled)
     {
         LixteenShowMessageBox(wxString::FromUTF8("当前服务商的通用 API 密钥处于「已禁用」状态，请先在「密钥库」页启用后再执行检查。"),
-                     wxString::FromUTF8("Lixteen EDA"), wxOK | wxICON_WARNING, this);
+                     wxString::FromUTF8("ViaLeap"), wxOK | wxICON_WARNING, this);
         switchTopTab(1);
         return;
     }
     if (st == lixteen::ai::ModelApiKeyStatus::NotStored)
     {
         LixteenShowMessageBox(wxString::FromUTF8("请先输入当前服务商的 API Key 并保存（一次保存通用于该服务商全部模型），然后再继续。"),
-                     wxString::FromUTF8("Lixteen EDA"), wxOK | wxICON_WARNING, this);
+                     wxString::FromUTF8("ViaLeap"), wxOK | wxICON_WARNING, this);
         return;
     }
     m_runImmediately = true;

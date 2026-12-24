@@ -396,7 +396,7 @@ std::string LIXTEEN_WORKBENCH_HOST::GetCloudSyncStatusSummary() const
     std::lock_guard<std::mutex> lock(m_cloudMutex);
     if (!m_cloudSession.has_value())
     {
-        return "未登录 Lixteen 账号";
+        return "未登录 ViaLeap 账号";
     }
     if (m_cloudSyncBusy.load())
     {
@@ -748,7 +748,7 @@ void LIXTEEN_WORKBENCH_HOST::TriggerCloudPushAsync(
     {
         CloudSyncOpResult r;
         r.status  = CloudSyncStatusKind::NotLoggedIn;
-        r.message = "请先登录 Lixteen 账号后再上传云同步。";
+        r.message = "请先登录 ViaLeap 账号后再上传云同步。";
         if (aInteractive && m_managerFrame)
         {
             LixteenShowMessageBox(
@@ -897,7 +897,7 @@ void LIXTEEN_WORKBENCH_HOST::TriggerCloudPullAsync(
     {
         CloudSyncOpResult r;
         r.status  = CloudSyncStatusKind::NotLoggedIn;
-        r.message = "请先登录 Lixteen 账号后再拉取云端配置。";
+        r.message = "请先登录 ViaLeap 账号后再拉取云端配置。";
         if (aInteractive && m_managerFrame)
         {
             LixteenShowMessageBox(
@@ -1071,7 +1071,7 @@ void LIXTEEN_WORKBENCH_HOST::RefreshCloudAccountProfileAsync(
     const auto sess = GetCloudAccountSession();
     if (!sess.has_value() || sess->session_token.empty())
     {
-        if (aOnDone) aOnDone(false, "未登录 Lixteen 账号。");
+        if (aOnDone) aOnDone(false, "未登录 ViaLeap 账号。");
         return;
     }
     if (m_cloudProfileBusy.exchange(true))
@@ -1190,10 +1190,10 @@ bool LIXTEEN_WORKBENCH_HOST::ExportOfflineCloudSyncFile(wxWindow* aParent)
 
     const std::string defName = "lixteen-eda-" + payload.device_label + ".lixteen-eda-sync.json";
     wxFileDialog      fd(parent,
-                         wxString::FromUTF8("导出 Lixteen EDA 同步包"),
+                         wxString::FromUTF8("导出 ViaLeap 同步包"),
                          wxEmptyString,
                          wxString::FromUTF8(defName),
-                         wxString::FromUTF8("Lixteen EDA 同步包 (*.lixteen-eda-sync.json;*.json)|*.lixteen-eda-sync.json;*.json"),
+                         wxString::FromUTF8("ViaLeap 同步包 (*.lixteen-eda-sync.json;*.json)|*.lixteen-eda-sync.json;*.json"),
                          wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
     if (fd.ShowModal() != wxID_OK) return false;
 
@@ -1212,10 +1212,10 @@ bool LIXTEEN_WORKBENCH_HOST::ImportOfflineCloudSyncFile(wxWindow* aParent)
 {
     wxWindow*    parent = aParent ? aParent : static_cast<wxWindow*>(m_managerFrame);
     wxFileDialog fd(parent,
-                    wxString::FromUTF8("导入 Lixteen EDA 同步包"),
+                    wxString::FromUTF8("导入 ViaLeap 同步包"),
                     wxEmptyString,
                     wxEmptyString,
-                    wxString::FromUTF8("Lixteen EDA 同步包 (*.lixteen-eda-sync.json;*.json)|*.lixteen-eda-sync.json;*.json"),
+                    wxString::FromUTF8("ViaLeap 同步包 (*.lixteen-eda-sync.json;*.json)|*.lixteen-eda-sync.json;*.json"),
                     wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (fd.ShowModal() != wxID_OK) return false;
 
