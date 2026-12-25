@@ -1,6 +1,6 @@
-# ViaLeap 跃迁
+# ViaLeap 跃迁 (`macos` Branch)
 
-ViaLeap (formerly Lixteen EDA) is a native Windows x64 electronic design automation suite based on **KiCad 10.0.6** and built with C++20.
+ViaLeap (formerly Lixteen EDA) is an electronic design automation suite based on **KiCad 10.0.6** and built with C++20. This `macos` branch syncs upstream **v1.1.0** (`eaae9bf1ea`) and adds native **macOS Apple Silicon (`arm64`)** GUI support along with native **PADS binary (`.pcb` / `.sch`)** direct import.
 
 - **Version**: `1.1.0`
 - **License**: GNU General Public License v3.0 or later ([LICENSE](./LICENSE))
@@ -8,14 +8,17 @@ ViaLeap (formerly Lixteen EDA) is a native Windows x64 electronic design automat
 
 ---
 
-## What changed in v1.1.0
+## What changed in v1.1.0 + `macos` Branch
 
-The startup screen, welcome panel, and account forms now follow the selected light, dark, or eye-care theme. New profiles start in light mode. Existing profiles keep their theme, project paths, and preferences. The repository name and internal Lixteen identifiers remain unchanged for compatibility.
+- **Upstream v1.1.0**: The startup screen, welcome panel, and account forms follow the selected light, dark, or eye-care theme. New profiles start in light mode. Existing profiles keep their theme, project paths, and preferences. The repository name and internal Lixteen identifiers remain unchanged for compatibility.
+- **Native macOS Apple Silicon (`arm64`) Port**: Single-window `NSView` editor embedding (`src/lixteen/kicad_wb/lixteen_macos_embed.{h,mm}`), wxWidgets 3.4 & Apple libc++ compatibility, bundled Fontconfig canvas font registration, and self-contained `.app` relocation + ad-hoc signing (`scripts/build-macos-gui.sh`).
+- **Native PADS Binary Direct Importer**: Backported official KiCad GPLv3 C++ PADS Layout binary (`.pcb`, versions `0x2017`–`0x2027`) and PADS Logic binary (`.sch`, versions `v12`/`v13`) importers, wired into ViaLeap Smart Import and Combined Import alongside ASCII PADS `.asc`/`.txt` with GB18030/CP936 decoding.
+- **OrCAD Importer Fixes**: Improved multi-page / off-page connector handling, named-pin preservation, and zero-length stub pin recovery.
 
 ## Core Capabilities
 
 - **Single-Window Multi-Document Workbench**: Embedded schematic, PCB, 3D viewer, project tree, property inspector, and diagnostics panes inside a unified desktop frame.
-- **Multi-Format Design Import**: Direct import support for Altium Designer, EasyEDA / LCSC (Standard & Pro), OrCAD, Allegro, PADS, Eagle, and native KiCad projects with self-contained project libraries.
+- **Multi-Format Design Import**: Direct import support for Altium Designer, EasyEDA / LCSC (Standard & Pro), OrCAD, Allegro, PADS (ASCII `.asc`/`.txt` & native binary `.pcb`/`.sch`), Eagle, and native KiCad projects with self-contained project libraries.
 - **Schematic, PCB & 3D Engineering Tools**: Unified library & part studio, stackup/impedance calculator, rigid-flex 3D modeling, DRC/ERC rule studio, one-click fabrication export (Gerber/Excellon/BOM/CPL), and optional AI/MCP integration.
 
 ---
@@ -35,13 +38,42 @@ Lixteen_Eda_Public/
 │   └── kicad/               # Customized KiCad 10.0.6 C++ engine source
 ├── scripts/
 │   ├── bootstrap.ps1        # Windows x64 toolchain bootstrapper (SWIG / gettext / vcpkg)
-│   └── build.ps1            # Windows x64 CMake + Ninja build script
+│   ├── build.ps1            # Windows x64 CMake + Ninja build script
+│   └── build-macos-gui.sh   # macOS Apple Silicon (arm64) in-tree GUI build, sign & DMG script
 ├── src/
 │   └── lixteen/             # ViaLeap C++20 core, workbench UI, launcher, and MCP server
 ├── CMakePresets.json        # Standalone C++20 core CMake presets
 ├── VERSION                  # Release version string
 └── LICENSE                  # GNU GPLv3 license text
 ```
+
+---
+
+## Building from Source (macOS Apple Silicon `arm64`)
+
+### Prerequisites
+
+- macOS 13.0+ on Apple Silicon (`arm64`)
+- Xcode Command Line Tools (`xcode-select --install`)
+- [Homebrew](https://brew.sh/) (`/opt/homebrew/bin/brew`)
+
+### Full Build, Install & DMG Package
+
+```bash
+git clone -b macos https://github.com/jasperduan8-byte/Lixteen_Eda_Public.git
+cd Lixteen_Eda_Public
+./scripts/build-macos-gui.sh
+```
+
+This installs Homebrew build dependencies, builds KiCad 10.0.6 + ViaLeap Workbench into `.local/build-macos-gui/`, relocates all dylibs into a standalone `Lixteen-EDA.app`, performs inside-out ad-hoc signing, installs via non-cloned `tar` copy to `/Applications/Lixteen-EDA.app`, runs smoke tests, and outputs `dist/ViaLeap-v1.1.0-macOS-arm64.dmg`.
+
+### Fast Incremental Rebuild (After Code Changes)
+
+```bash
+./scripts/build-macos-gui.sh --fast
+```
+
+Use `--no-install` to skip updating `/Applications/Lixteen-EDA.app`, or `--no-dmg` to skip DMG packaging.
 
 ---
 
