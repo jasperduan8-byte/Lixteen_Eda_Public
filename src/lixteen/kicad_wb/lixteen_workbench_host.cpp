@@ -3253,10 +3253,10 @@ bool LIXTEEN_WORKBENCH_HOST::SwitchToOrOpenPlayer(FRAME_T aFrameType)
         }
     }
 
-    return openOrEnsurePlayer(aFrameType, true);
+    return openOrEnsurePlayer(aFrameType, true, /*aPromptIfMissing=*/true);
 }
 
-bool LIXTEEN_WORKBENCH_HOST::openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusTab)
+bool LIXTEEN_WORKBENCH_HOST::openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusTab, bool aPromptIfMissing)
 {
     if (!m_managerFrame)
     {
@@ -3295,7 +3295,7 @@ bool LIXTEEN_WORKBENCH_HOST::openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusT
     const std::filesystem::path activeProjPath =
         ActiveWorkspaceProject()
             ? ActiveWorkspaceProject()->project_file
-            : std::filesystem::path(m_managerFrame->GetProjectFileName().wc_str());
+            : PathFromUtf8(SafeUtf8(m_managerFrame->GetProjectFileName()));
     if (!activeProjPath.empty() && (aFrameType == FRAME_SCH || aFrameType == FRAME_PCB_EDITOR))
     {
         std::filesystem::path desiredView;
@@ -3311,7 +3311,7 @@ bool LIXTEEN_WORKBENCH_HOST::openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusT
                 const wxString rootSch = m_managerFrame->SchFileName();
                 if (!rootSch.IsEmpty())
                 {
-                    desiredView = std::filesystem::path(rootSch.wc_str());
+                    desiredView = PathFromUtf8(SafeUtf8(rootSch));
                 }
             }
         }
@@ -3320,7 +3320,7 @@ bool LIXTEEN_WORKBENCH_HOST::openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusT
             const wxString rootPcb = m_managerFrame->PcbFileName();
             if (!rootPcb.IsEmpty())
             {
-                desiredView = std::filesystem::path(rootPcb.wc_str());
+                desiredView = PathFromUtf8(SafeUtf8(rootPcb));
             }
         }
         if (TryRestoreHotProjectDocument(aFrameType, activeProjPath, desiredView, aFocusTab))
@@ -3333,6 +3333,225 @@ bool LIXTEEN_WORKBENCH_HOST::openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusT
     if (!mgrToolMgr)
     {
         return false;
+    }
+
+    if (aFrameType != FRAME_SCH && aFrameType != FRAME_PCB_EDITOR)
+    {
+        return false;
+    }
+
+    const bool isSch = (aFrameType == FRAME_SCH);
+    const wxString defaultFile = isSch ? m_managerFrame->SchFileName() : m_managerFrame->PcbFileName();
+    const wxString legacyFile  = isSch ? m_managerFrame->SchLegacyFileName() : m_managerFrame->PcbLegacyFileName();
+
+    wxString targetFile;
+    if (!defaultFile.IsEmpty() && wxFileExists(defaultFile))
+    {
+        targetFile = defaultFile;
+    }
+    else if (!legacyFile.IsEmpty() && wxFileExists(legacyFile))
+    {
+        targetFile = legacyFile;
+    }
+    else
+    {
+        // Fallback: rescan the active project directory in case the schematic/PCB file has a
+        // different stem than the .kicad_pro filename (e.g. after import or rename).
+        if (m_activeWorkspaceIdx >= 0 &&
+            static_cast<size_t>(m_activeWorkspaceIdx) < m_workspaceProjects.size())
+        {
+            auto& activeEntry = m_workspaceProjects[static_cast<size_t>(m_activeWorkspaceIdx)];
+            scanWorkspaceProjectFiles(activeEntry);
+            std::error_code ec;
+            if (isSch)
+            {
+                if (!activeEntry.last_active_sch_file.empty() &&
+                    std::filesystem::exists(activeEntry.last_active_sch_file, ec))
+                {
+                    targetFile = PathToWx(activeEntry.last_active_sch_file);
+                }
+                else
+                {
+                    for (const auto& cand : activeEntry.schematic_files)
+                    {
+                        if (!cand.empty() && std::filesystem::exists(cand, ec))
+                        {
+                            targetFile = PathToWx(cand);
+                            break;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                for (const auto& cand : activeEntry.pcb_files)
+                {
+                    if (!cand.empty() && std::filesystem::exists(cand, ec))
+                    {
+                        targetFile = PathToWx(cand);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if (targetFile.IsEmpty())
+    {
+        const bool canPrompt =
+            aFocusTab && aPromptIfMissing && !m_appClosing &&
+            !IsProjectSwitchInProgress() && m_seamlessCurtainDepth == 0;
+        if (!canPrompt)
+        {
+            return false;
+        }
+
+        std::filesystem::path stubPath;
+        if (!defaultFile.IsEmpty())
+        {
+            stubPath = PathFromUtf8(SafeUtf8(defaultFile));
+        }
+        else if (!activeProjPath.empty())
+        {
+            stubPath = activeProjPath.parent_path() /
+                       PathFromUtf8(PathToUtf8(activeProjPath.stem()) +
+                                    (isSch ? ".kicad_sch" : ".kicad_pcb"));
+        }
+
+        const std::string expectedFileName =
+            !stubPath.empty() ? PathToUtf8(stubPath.filename())
+                              : (isSch ? "<工程名>.kicad_sch" : "<工程名>.kicad_pcb");
+
+        lixteen::wb::SequoiaActionDialogSpec spec;
+        spec.icon              = lixteen::wb::SequoiaDialogIcon::Info;
+        spec.primary_variant   = lixteen::wb::MacButtonVariant::PrimaryAccent;
+        spec.secondary_variant = lixteen::wb::MacButtonVariant::TintedAccent;
+        spec.cancel_label      = "取消";
+        spec.default_to_cancel = false;
+
+        if (isSch)
+        {
+            spec.title = "当前工程尚未包含原理图文件";
+            spec.message =
+                "当前工程目录中未找到原理图文件（" + expectedFileName + "）。\n\n"
+                "您可以新建一份空白原理图开始绘制，或将外部原理图（OrCAD .dsn / Altium / 立创 / PADS 等）补充导入到当前工程。";
+            spec.primary_label   = "新建空白原理图";
+            spec.secondary_label = "导入外部原理图...";
+        }
+        else
+        {
+            spec.title = "当前工程尚未包含 PCB 文件";
+            spec.message =
+                "当前工程目录中未找到 PCB 文件（" + expectedFileName + "）。\n\n"
+                "您可以新建一份空白 PCB 开始布局布线，或将外部 PCB（Allegro / Altium / PADS / 立创等）补充导入到当前工程。";
+            spec.primary_label   = "新建空白 PCB";
+            spec.secondary_label = "导入外部 PCB...";
+        }
+
+        const auto importCounts = m_messagesBoard.Counts(lixteen::workbench::DiagnosticSource::Import);
+        if (importCounts.errors > 0 || importCounts.warnings > 0)
+        {
+            spec.message += "\n\n提示：当前工程存在 " +
+                            std::to_string(importCounts.errors + importCounts.warnings) +
+                            " 条导入诊断记录。若此前导入外部" +
+                            std::string(isSch ? "原理图" : " PCB ") +
+                            "失败，可在底部「检查」面板查看具体原因。";
+        }
+
+        const auto choice = lixteen::wb::ShowSequoiaActionDialog(m_managerFrame, spec);
+        if (choice.action == lixteen::wb::SequoiaDialogAction::Secondary)
+        {
+            std::weak_ptr<std::atomic<bool>> aliveWeak = m_aliveFlag;
+            m_managerFrame->CallAfter([this, aliveWeak]()
+            {
+                const auto alive = aliveWeak.lock();
+                if (!alive || !alive->load() || !m_managerFrame || m_appClosing)
+                {
+                    return;
+                }
+                PromptMergeIntoActiveProject();
+            });
+            return false;
+        }
+        if (choice.action != lixteen::wb::SequoiaDialogAction::Primary)
+        {
+            return false;
+        }
+
+        if (stubPath.empty())
+        {
+            lixteen::wb::ShowSequoiaNotice(
+                m_managerFrame,
+                isSch ? "无法新建空白原理图" : "无法新建空白 PCB",
+                "未能确定当前工程目录路径，请重新打开工程后再试。",
+                lixteen::wb::SequoiaDialogIcon::Warning);
+            return false;
+        }
+
+        std::string stubContent;
+        if (isSch)
+        {
+            const std::string uuidStr = KIID().AsString().ToStdString();
+            stubContent =
+                "(kicad_sch\n"
+                "\t(version 20260306)\n"
+                "\t(generator \"eeschema\")\n"
+                "\t(generator_version \"10.0\")\n"
+                "\t(uuid \"" + uuidStr + "\")\n"
+                "\t(paper \"A4\")\n"
+                "\t(lib_symbols)\n"
+                "\t(sheet_instances\n"
+                "\t\t(path \"/\"\n"
+                "\t\t\t(page \"1\")\n"
+                "\t\t)\n"
+                "\t)\n"
+                "\t(embedded_fonts no)\n"
+                ")\n";
+        }
+        else
+        {
+            stubContent =
+                "(kicad_pcb\n"
+                "\t(version 20260206)\n"
+                "\t(generator \"pcbnew\")\n"
+                "\t(generator_version \"10.0\")\n"
+                ")\n";
+        }
+
+        std::error_code ec;
+        if (!stubPath.parent_path().empty())
+        {
+            std::filesystem::create_directories(stubPath.parent_path(), ec);
+        }
+        bool wroteOk = false;
+        if (!ec)
+        {
+            std::ofstream ofs(stubPath, std::ios::binary | std::ios::trunc);
+            if (ofs.is_open())
+            {
+                ofs.write(stubContent.data(), static_cast<std::streamsize>(stubContent.size()));
+                ofs.flush();
+                wroteOk = ofs.good() && std::filesystem::exists(stubPath, ec);
+            }
+        }
+        if (!wroteOk)
+        {
+            lixteen::wb::ShowSequoiaNotice(
+                m_managerFrame,
+                isSch ? "新建空白原理图失败" : "新建空白 PCB 失败",
+                "无法写入文件：\n" + PathToUtf8(stubPath) + "\n\n请检查工程目录写入权限。",
+                lixteen::wb::SequoiaDialogIcon::Warning);
+            return false;
+        }
+
+        if (m_activeWorkspaceIdx >= 0 &&
+            static_cast<size_t>(m_activeWorkspaceIdx) < m_workspaceProjects.size())
+        {
+            scanWorkspaceProjectFiles(m_workspaceProjects[static_cast<size_t>(m_activeWorkspaceIdx)]);
+        }
+        m_managerFrame->ReCreateTreePrj();
+        RefreshWelcomePanel();
+        targetFile = PathToWx(stubPath);
     }
 
     struct SuppressActivateGuard
@@ -3368,68 +3587,51 @@ bool LIXTEEN_WORKBENCH_HOST::openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusT
 
     std::optional<PcbStartupStatus> startupStatus;
     if (aFrameType == FRAME_PCB_EDITOR && aFocusTab)
-        startupStatus.emplace(wxFileName(m_managerFrame->PcbFileName()).GetFullName());
+        startupStatus.emplace(wxFileName(targetFile).GetFullName());
     else
         FlushUiBeforeBlockingLoad();
+
+    const bool isDefaultProjectFile =
+        (!defaultFile.IsEmpty() && targetFile == defaultFile) ||
+        (!legacyFile.IsEmpty() && targetFile == legacyFile);
 
     KIWAY_PLAYER* created = nullptr;
     {
         const ScopedSuppressRecordOpenSheet suppressDeferredRoot(
             m_suppressRecordOpenSheetDepth, hasDeferredSchJump);
 
-        if (aFrameType == FRAME_SCH)
+        if (standbyPlayer || !isDefaultProjectFile)
         {
-            const wxString schFile = wxFileExists(m_managerFrame->SchFileName())
-                                         ? m_managerFrame->SchFileName()
-                                         : (wxFileExists(m_managerFrame->SchLegacyFileName())
-                                                ? m_managerFrame->SchLegacyFileName()
-                                                : wxString());
-            if (schFile.IsEmpty())
+            KIWAY_PLAYER* targetPl = standbyPlayer;
+            if (!targetPl)
             {
-                return false;
-            }
-
-            if (standbyPlayer)
-            {
-                std::vector<wxString> files{schFile};
-                if (!standbyPlayer->OpenProjectFiles(files))
+                try
                 {
+                    targetPl = m_managerFrame->Kiway().Player(aFrameType, true);
+                }
+                catch (const IO_ERROR& err)
+                {
+                    wxLogError(wxString::FromUTF8("编辑器加载失败：\n") + err.What());
                     return false;
                 }
             }
-            else
+            if (!targetPl)
             {
-                mgrToolMgr->RunAction(KICAD_MANAGER_ACTIONS::editSchematic);
+                return false;
+            }
+            std::vector<wxString> files{targetFile};
+            if (!targetPl->OpenProjectFiles(files))
+            {
+                return false;
             }
         }
-        else if (aFrameType == FRAME_PCB_EDITOR)
+        else if (isSch)
         {
-            const wxString pcbFile = wxFileExists(m_managerFrame->PcbFileName())
-                                         ? m_managerFrame->PcbFileName()
-                                         : (wxFileExists(m_managerFrame->PcbLegacyFileName())
-                                                ? m_managerFrame->PcbLegacyFileName()
-                                                : wxString());
-            if (pcbFile.IsEmpty())
-            {
-                return false;
-            }
-
-            if (standbyPlayer)
-            {
-                std::vector<wxString> files{pcbFile};
-                if (!standbyPlayer->OpenProjectFiles(files))
-                {
-                    return false;
-                }
-            }
-            else
-            {
-                mgrToolMgr->RunAction(KICAD_MANAGER_ACTIONS::editPCB);
-            }
+            mgrToolMgr->RunAction(KICAD_MANAGER_ACTIONS::editSchematic);
         }
         else
         {
-            return false;
+            mgrToolMgr->RunAction(KICAD_MANAGER_ACTIONS::editPCB);
         }
 
         created = LoadedPlayer(aFrameType);
@@ -3445,6 +3647,10 @@ bool LIXTEEN_WORKBENCH_HOST::openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusT
             {
                 ActivatePlayer(created, aFrameType);
                 created->Raise();
+                if (isSch && !isDefaultProjectFile && !hasDeferredSchJump)
+                {
+                    RecordOpenSchematicSheet(PathFromUtf8(SafeUtf8(targetFile)));
+                }
                 if (const auto it = m_pendingCrossProbe.find(static_cast<int>(aFrameType));
                     it != m_pendingCrossProbe.end() && !it->second.empty())
                 {

@@ -997,7 +997,7 @@ private:
     friend struct LixteenAgentToolHandlers;
     wxString computeTabLabel(KIWAY_PLAYER* aPlayer, FRAME_T aFrameType) const;
     int findTabIndex(wxWindow* aPage) const;
-    bool openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusTab);
+    bool openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusTab, bool aPromptIfMissing = false);
     void syncEmbeddedPlayerChrome(KIWAY_PLAYER* aPlayer);
     void syncEmbeddedPlayerTheme(KIWAY_PLAYER* aPlayer, bool aDark);
     void flushPlayerThemeIfNeeded(KIWAY_PLAYER* aPlayer);

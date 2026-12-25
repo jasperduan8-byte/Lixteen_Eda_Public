@@ -2043,7 +2043,7 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspacePcb(const std::filesystem::path& aProj
     }
     else if (!ok)
     {
-        ok = openOrEnsurePlayer(FRAME_PCB_EDITOR, true);
+        ok = openOrEnsurePlayer(FRAME_PCB_EDITOR, true, !IsProjectSwitchInProgress() && !crossProj);
     }
 
     if (ok)
