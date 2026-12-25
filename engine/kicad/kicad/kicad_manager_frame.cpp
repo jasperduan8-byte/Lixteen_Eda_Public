@@ -47,6 +47,7 @@
 #include <lixteen_load_status_bridge.h>
 #include <widgets/wx_progress_reporters.h>
 #include <wx/msgdlg.h>
+#include <wx/timer.h>
 #include <eda_base_frame.h>
 #include <executable_names.h>
 #include <file_history.h>
@@ -1144,14 +1145,21 @@ bool KICAD_MANAGER_FRAME::canCloseWindow( wxCloseEvent& aEvent )
         if( HWND hwnd = static_cast<HWND>( GetHWND() ) )
             ::PostMessageW( hwnd, WM_CLOSE, 0, 0 );
 #else
-        const bool forceClose = !aEvent.CanVeto();
-        wxWeakRef<KICAD_MANAGER_FRAME> selfRef( this );
-        CallAfter(
-                [selfRef, forceClose]()
-                {
-                    if( selfRef && !selfRef->IsBeingDeleted() && !selfRef->m_isClosing )
-                        selfRef->Close( forceClose );
-                } );
+        struct DeferredCloseRetryTimer : public wxTimer
+        {
+            wxWeakRef<KICAD_MANAGER_FRAME> target;
+            bool                           force = false;
+
+            void Notify() override
+            {
+                if( target && !target->IsBeingDeleted() && !target->m_isClosing )
+                    target->Close( force );
+            }
+        };
+        static DeferredCloseRetryTimer s_retryTimer;
+        s_retryTimer.target = this;
+        s_retryTimer.force  = !aEvent.CanVeto();
+        s_retryTimer.StartOnce( 25 );
 #endif
         return false;
     }
@@ -1166,6 +1174,7 @@ bool KICAD_MANAGER_FRAME::canCloseWindow( wxCloseEvent& aEvent )
     if( m_lixteenHost && m_lixteenHost->IsPendingUpdateRestart() )
     {
         m_lixteenHost->SetAppClosing( true );
+        m_lixteenHost->DetachEmbeddedChildWindowsForExit();
         m_lixteenHost->SaveResumeSessionSnapshot( false, true );
         m_lixteenHost->SetSplitMode( lixteen::wb::WorkbenchSplitMode::Single );
         m_lixteenHost->ClearAllParkedHotDocuments();
@@ -1212,17 +1221,20 @@ bool KICAD_MANAGER_FRAME::canCloseWindow( wxCloseEvent& aEvent )
         m_lixteenHost->SetAppClosing( true );
 
         // All embedded schematic/PCB edits were already confirmed in ConfirmSaveModifiedDocumentsBeforeClose().
-        // When no standalone non-embedded sub-editor is open to show its own prompt, hide the main window
-        // and clear its taskbar button BEFORE tearing down large 14-layer boards / local history so closing
-        // feels instantaneous (< 50 ms) instead of freezing the UI during teardown.
+        // When no standalone non-embedded sub-editor is open to show its own prompt, detach any
+        // embedded macOS child windows and hide the main window BEFORE tearing down large boards /
+        // local history so closing feels instantaneous and never leaves orphaned child NSWindows.
         const bool hasStandaloneSubEditor =
                 Kiway().Player( FRAME_FOOTPRINT_EDITOR, false ) != nullptr
                 || Kiway().Player( FRAME_SCH_SYMBOL_EDITOR, false ) != nullptr
                 || Kiway().Player( FRAME_PL_EDITOR, false ) != nullptr
-                || Kiway().Player( FRAME_GERBER, false ) != nullptr;
+                || Kiway().Player( FRAME_GERBER, false ) != nullptr
+                || Kiway().Player( FRAME_SIMULATOR, false ) != nullptr
+                || Kiway().Player( FRAME_CVPCB, false ) != nullptr;
 
         if( !hasStandaloneSubEditor )
         {
+            m_lixteenHost->DetachEmbeddedChildWindowsForExit();
             hidEarlyForExit = true;
             Show( false );
 #ifdef __WXMSW__
@@ -1255,6 +1267,8 @@ bool KICAD_MANAGER_FRAME::canCloseWindow( wxCloseEvent& aEvent )
             if( HWND hwnd = static_cast<HWND>( GetHWND() ) )
                 ::ShowWindow( hwnd, SW_SHOW );
 #endif
+            if( m_lixteenHost )
+                m_lixteenHost->SyncActiveTabLayout( true );
         }
 
         if( aEvent.CanVeto() )
@@ -1434,8 +1448,34 @@ bool KICAD_MANAGER_FRAME::CloseProject( bool aSave )
                         std::filesystem::path( closedProjectFile.wc_str() ) );
             }
         }
-        if( !Kiway().PlayersClose( false ) )
+        if( appClosing && m_lixteenHost )
+        {
+            // Close non-embedded standalone editors first so unsaved standalone editors
+            // (Symbol/Footprint/Drawing Sheet/Simulator) can still prompt normally.
+            for( unsigned i = 0; i < KIWAY_PLAYER_COUNT; ++i )
+            {
+                const FRAME_T ft = FRAME_T( i );
+                if( m_lixteenHost->ShouldEmbedFrame( ft ) )
+                    continue;
+                if( !Kiway().PlayerClose( ft, false ) )
+                    return false;
+            }
+            // Embedded SCH/PCB save/discard decisions were already confirmed and committed in
+            // ConfirmSaveModifiedDocumentsBeforeClose(); detach macOS child windows and
+            // force-close them so they can never veto exit or pop a hidden prompt.
+            m_lixteenHost->DetachEmbeddedChildWindowsForExit();
+            for( unsigned i = 0; i < KIWAY_PLAYER_COUNT; ++i )
+            {
+                const FRAME_T ft = FRAME_T( i );
+                if( !m_lixteenHost->ShouldEmbedFrame( ft ) )
+                    continue;
+                (void) Kiway().PlayerClose( ft, true );
+            }
+        }
+        else if( !Kiway().PlayersClose( false ) )
+        {
             return false;
+        }
     }
 
     // Abort and synchronously join any in-progress background preload workers, since they touch

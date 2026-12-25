@@ -1,5 +1,6 @@
 #include <lixteen_perf_scope.h>
 #include "kicad_wb/lixteen_workbench_host_internal.h"
+#include "kicad_wb/lixteen_sequoia_confirm.h"
 #include "lixteen/workbench/auto_save_policy.h"
 #include <lixteen_vector_icons.h>
 #include <wx/dcbuffer.h>
@@ -1109,6 +1110,7 @@ int RunConfirmSaveModifiedDocsDialog(wxWindow* aParent,
     lixteen::wb::SyncWindowSubtreeExplorerTheme(&dlg, dark);
     dlg.Layout();
     dlg.CentreOnParent();
+    dlg.Raise();
 
     return dlg.ShowModal();
 }
@@ -1151,7 +1153,7 @@ bool LIXTEEN_WORKBENCH_HOST::ConfirmSaveModifiedDocumentsBeforeClose()
     for (FRAME_T ft : {FRAME_PCB_EDITOR, FRAME_SCH})
     {
         KIWAY_PLAYER* pl = m_managerFrame->Kiway().Player(ft, false);
-        if (!pl || !pl->HasLoadedProjectDocument())
+        if (!pl)
         {
             continue;
         }
@@ -1284,5 +1286,18 @@ bool LIXTEEN_WORKBENCH_HOST::ConfirmSaveModifiedDocumentsBeforeClose()
     }
 
     SyncAllPlayerTitles();
-    return allCommitted;
+    if (!allCommitted)
+    {
+        lixteen::wb::SequoiaActionDialogSpec spec;
+        spec.title             = "保存文档失败";
+        spec.message           = "部分修改文档未能成功写入磁盘（可能是目标文件只读或路径不可写）。\n是否放弃未保存修改并强制关闭软件？";
+        spec.icon              = lixteen::wb::SequoiaDialogIcon::Warning;
+        spec.primary_label     = "仍强制关闭";
+        spec.primary_variant   = lixteen::wb::MacButtonVariant::DangerSoft;
+        spec.cancel_label      = "取消";
+        spec.default_to_cancel = true;
+        const auto res = lixteen::wb::ShowSequoiaActionDialog(m_managerFrame, spec);
+        return res.action == lixteen::wb::SequoiaDialogAction::Primary;
+    }
+    return true;
 }

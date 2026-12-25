@@ -63,9 +63,19 @@ void LixteenMacDetachAndHideEmbeddedChildFrame(wxTopLevelWindow* aChildFrame)
         {
             [curParent removeChildWindow:childWin];
         }
-        if (NSView* contentView = [childWin contentView])
+        NSView* contentView = [childWin contentView];
+        if (contentView)
         {
             [contentView setHidden:YES];
+        }
+        NSView* wxView = (NSView*)aChildFrame->GetHandle();
+        if (wxView && wxView != contentView)
+        {
+            [wxView setHidden:YES];
+        }
+        if ([childWin isVisible])
+        {
+            [childWin orderOut:nil];
         }
     }
 
@@ -73,9 +83,20 @@ void LixteenMacDetachAndHideEmbeddedChildFrame(wxTopLevelWindow* aChildFrame)
     {
         aChildFrame->Show(false);
     }
-    else if (childWin && [childWin isVisible])
+
+    // EDA_BASE_FRAME::Show(false) skips wxFrame::Show(false) when embedded in the workbench,
+    // so unconditionally ensure the backing NSWindow is detached and ordered out afterwards too.
+    if (childWin)
     {
-        [childWin orderOut:nil];
+        NSWindow* curParent = [childWin parentWindow];
+        if (curParent)
+        {
+            [curParent removeChildWindow:childWin];
+        }
+        if ([childWin isVisible])
+        {
+            [childWin orderOut:nil];
+        }
     }
 }
 

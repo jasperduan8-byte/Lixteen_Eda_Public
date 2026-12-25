@@ -832,23 +832,38 @@ LIXTEEN_WORKBENCH_HOST::LIXTEEN_WORKBENCH_HOST(KICAD_MANAGER_FRAME* aManagerFram
         });
 }
 
+void LIXTEEN_WORKBENCH_HOST::DetachEmbeddedChildWindowsForExit()
+{
+#ifdef __WXOSX__
+    for (FRAME_T ft : {FRAME_SCH, FRAME_PCB_EDITOR})
+    {
+        KIWAY_PLAYER* tabPlayer = nullptr;
+        if (LIXTEEN_EDITOR_TAB_PANEL* tab = FindTabByFrameType(ft))
+        {
+            tabPlayer = tab->GetPlayer();
+            if (tabPlayer)
+            {
+                lixteen::wb::LixteenMacDetachAndHideEmbeddedChildFrame(tabPlayer);
+            }
+        }
+        if (m_managerFrame)
+        {
+            if (KIWAY_PLAYER* kiwayPlayer = m_managerFrame->Kiway().Player(ft, false);
+                kiwayPlayer && kiwayPlayer != tabPlayer)
+            {
+                lixteen::wb::LixteenMacDetachAndHideEmbeddedChildFrame(kiwayPlayer);
+            }
+        }
+    }
+#endif
+}
+
 void LIXTEEN_WORKBENCH_HOST::PrepareForWindowDestroy()
 {
     m_appClosing                  = true;
     m_suppressAutoActivateOnClose = true;
 
-#ifdef __WXOSX__
-    for (FRAME_T ft : {FRAME_SCH, FRAME_PCB_EDITOR})
-    {
-        if (LIXTEEN_EDITOR_TAB_PANEL* tab = FindTabByFrameType(ft))
-        {
-            if (KIWAY_PLAYER* pl = tab->GetPlayer())
-            {
-                lixteen::wb::LixteenMacDetachAndHideEmbeddedChildFrame(pl);
-            }
-        }
-    }
-#endif
+    DetachEmbeddedChildWindowsForExit();
 
     LixteenRegisterBottomLoadStatusSink({});
     if (m_loadStatusClearTimer)

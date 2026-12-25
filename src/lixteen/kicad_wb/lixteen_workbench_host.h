@@ -933,6 +933,7 @@ public:
     void OnManagerIdle();
     void SetAppClosing(bool aClosing) { m_appClosing = aClosing; }
     bool IsAppClosing() const { return m_appClosing; }
+    void DetachEmbeddedChildWindowsForExit();
     void PrepareForWindowDestroy();
 
 
