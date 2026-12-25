@@ -111,6 +111,11 @@ void OPENGL_COMPOSITOR::Initialize()
     {
     case GAL_ANTIALIASING_MODE::AA_FAST:
     {
+#ifdef __APPLE__
+        // On macOS Retina (2x HiDPI) OpenGL 2.1-over-Metal, avoid multi-attachment MSAA FBO
+        // glBlitFramebuffer resolves; native 2x Retina single-sample FBO is crisp and reliable.
+        m_antialiasing = std::make_unique<ANTIALIASING_NONE>( this );
+#else
         // Prefer hardware 4x MSAA over post-process SMAA in AA_FAST: SMAA's 5-pixel luma edge
         // filter smears high-contrast 1px schematic strokes & hinted glyphs, whereas hardware
         // 4x MSAA gives true 4-subsample geometric edge coverage at 1x fragment shading cost
@@ -131,6 +136,7 @@ void OPENGL_COMPOSITOR::Initialize()
         {
             m_antialiasing = std::make_unique<ANTIALIASING_SMAA>( this );
         }
+#endif
         break;
     }
     case GAL_ANTIALIASING_MODE::AA_HIGHQUALITY:

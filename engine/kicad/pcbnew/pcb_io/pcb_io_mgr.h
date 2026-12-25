@@ -72,6 +72,7 @@ public:
         IPC2581,
         ODBPP,
         PADS,
+        PADS_BINARY,
         // add your type here.
 
         // etc.

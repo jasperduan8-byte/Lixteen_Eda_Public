@@ -25,10 +25,20 @@ namespace lixteen::wb
 namespace
 {
 
-wxFont MakeStripFont(const wxWindow* aWin, const wxDC& aDc, wxFontWeight aWeight, int aDeltaPt = 0)
+wxFont MakeStripFont(const wxWindow* aWin, const BottomStripMeasureDC& aDc, wxFontWeight aWeight, int aDeltaPt = 0)
 {
-    return LixteenScaleFontForMemoryDC(
-        aWin, aDc, LixteenMakeUiFont(aWeight, static_cast<double>(aDeltaPt) - 0.5));
+    const wxFont base = LixteenMakeUiFont(aWeight, static_cast<double>(aDeltaPt) - 0.5);
+#ifdef __WXOSX__
+    (void)aWin;
+    (void)aDc;
+    return base;
+#else
+    if (const auto* fullDc = dynamic_cast<const wxDC*>(&aDc))
+    {
+        return LixteenScaleFontForMemoryDC(aWin, *fullDc, base);
+    }
+    return base;
+#endif
 }
 
 wxColour BlendColours(const wxColour& aA, const wxColour& aB, double aT)
@@ -216,7 +226,7 @@ void DrawSequoiaReadyCheckGlyph(wxGraphicsContext& aGc,
 }  // namespace
 
 int MeasureSequoiaBottomLoadPillWidth(wxWindow*                            aWin,
-                                      wxDC&                                aDc,
+                                      BottomStripMeasureDC&                aDc,
                                       const LIXTEEN_BOTTOM_LOAD_SNAPSHOT&  aSnap)
 {
     if (!aWin || (aSnap.phase != LIXTEEN_BOTTOM_LOAD_PHASE::Loading &&
@@ -731,7 +741,7 @@ void LIXTEEN_EDITOR_BOTTOM_STRIP::recomputeLayout()
     const int gap     = FromDIP(4);
     const int scrollW = FromDIP(LixteenScaleUiDip(22));
 
-    wxClientDC dc(this);
+    wxInfoDC dc(this);
     const wxFont boldF  = MakeStripFont(this, dc, wxFONTWEIGHT_BOLD, 0);
     const wxFont semiF  = MakeStripFont(this, dc, wxFONTWEIGHT_SEMIBOLD, 0);
     const wxFont smallF = MakeStripFont(this, dc, wxFONTWEIGHT_SEMIBOLD, -1);

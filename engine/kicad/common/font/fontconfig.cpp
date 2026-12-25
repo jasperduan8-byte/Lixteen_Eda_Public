@@ -37,6 +37,13 @@
 #include <filesystem>
 #include <mutex>
 #include <set>
+#elif defined( __APPLE__ )
+#include <mach-o/dyld.h>
+#include <cctype>
+#include <filesystem>
+#include <set>
+#include <string>
+#include <vector>
 #endif
 
 using namespace fontconfig;
@@ -221,6 +228,70 @@ static void registerBundledLixteenFonts()
         }
     } );
 }
+#elif defined( __APPLE__ )
+static void registerBundledLixteenFonts()
+{
+    static std::once_flag s_fontsOnce;
+    std::call_once( s_fontsOnce, []()
+    {
+        if( !g_fcInitSuccess )
+            return;
+
+        FcConfig* config = FcConfigGetCurrent();
+        if( !config )
+            return;
+
+        uint32_t          bufSize = 1024;
+        std::vector<char> exeBuf( bufSize, '\0' );
+        if( _NSGetExecutablePath( exeBuf.data(), &bufSize ) != 0 )
+        {
+            exeBuf.resize( bufSize + 1, '\0' );
+            if( _NSGetExecutablePath( exeBuf.data(), &bufSize ) != 0 )
+                return;
+        }
+
+        std::error_code             ec;
+        const std::filesystem::path exePath =
+                std::filesystem::weakly_canonical( std::filesystem::path( exeBuf.data() ), ec );
+        const std::filesystem::path exeDir = exePath.parent_path();
+
+        const std::filesystem::path candidateDirs[] = {
+            exeDir / ".." / "SharedSupport" / "fonts",
+            exeDir / ".." / "Resources" / "fonts",
+            exeDir / ".." / "share" / "kicad" / "fonts",
+            exeDir / ".." / ".." / "share" / "kicad" / "fonts",
+            exeDir / ".." / ".." / ".." / "assets" / "fonts"
+        };
+
+        std::set<std::string> seenFilenames;
+        for( const auto& rawDir : candidateDirs )
+        {
+            const std::filesystem::path dir = rawDir.lexically_normal();
+            if( !std::filesystem::exists( dir, ec ) || !std::filesystem::is_directory( dir, ec ) )
+                continue;
+
+            for( const auto& entry : std::filesystem::directory_iterator( dir, ec ) )
+            {
+                if( ec || !entry.is_regular_file( ec ) )
+                    continue;
+
+                std::string ext = entry.path().extension().string();
+                for( char& ch : ext )
+                    ch = static_cast<char>( std::tolower( static_cast<unsigned char>( ch ) ) );
+
+                if( ext != ".ttf" && ext != ".otf" && ext != ".ttc" )
+                    continue;
+
+                const std::string fname = entry.path().filename().string();
+                if( !seenFilenames.insert( fname ).second )
+                    continue;
+
+                const std::string fullPath = entry.path().lexically_normal().string();
+                FcConfigAppFontAddFile( config, reinterpret_cast<const FcChar8*>( fullPath.c_str() ) );
+            }
+        }
+    } );
+}
 #endif
 
 FONTCONFIG* Fontconfig()
@@ -232,7 +303,7 @@ FONTCONFIG* Fontconfig()
         ensureWindowsFontconfigEnv();
 #endif
         bootstrapFc();
-#ifdef __WIN32__
+#if defined( __WIN32__ ) || defined( __APPLE__ )
         registerBundledLixteenFonts();
 #endif
         g_config = new FONTCONFIG();

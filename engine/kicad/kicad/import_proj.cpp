@@ -386,7 +386,14 @@ void IMPORT_PROJ_HELPER::ImportPadsFiles()
     };
 
     copyAndImport( related.schematicFile, FRAME_SCH, SCH_IO_MGR::SCH_PADS );
-    copyAndImport( related.pcbFile, FRAME_PCB_EDITOR, PCB_IO_MGR::PADS );
+
+    if( !related.pcbFile.IsEmpty() )
+    {
+        const bool isBinaryPcb =
+                ( PADS_COMMON::DetectPadsFileType( related.pcbFile ) == PADS_COMMON::PADS_FILE_TYPE::PCB_BINARY );
+        copyAndImport( related.pcbFile, FRAME_PCB_EDITOR,
+                       isBinaryPcb ? PCB_IO_MGR::PADS_BINARY : PCB_IO_MGR::PADS );
+    }
 }
 
 

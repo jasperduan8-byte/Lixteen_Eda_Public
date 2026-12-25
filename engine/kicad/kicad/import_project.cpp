@@ -71,7 +71,7 @@ void KICAD_MANAGER_FRAME::ImportNonKiCadProject( const wxString& aWindowTitle,
         && PADS_COMMON::DetectPadsFileType( inputPath ) == PADS_COMMON::PADS_FILE_TYPE::UNKNOWN )
     {
         DisplayErrorMessage( this,
-                             _( "The selected file does not appear to be a PADS ASCII schematic or PCB." ) );
+                             _( "The selected file does not appear to be a PADS schematic or PCB." ) );
         return;
     }
 
@@ -267,12 +267,12 @@ void KICAD_MANAGER_FRAME::OnImportPadsProjectFiles( wxCommandEvent& event )
     if( m_lixteenHost )
     {
         m_lixteenHost->PromptSmartImportFormat( wxString::FromUTF8(
-                "PADS / PADS Logic (*.asc;*.txt)|*.asc;*.txt|All files (*.*)|*.*" ) );
+                "PADS / PADS Logic (*.pcb;*.sch;*.asc;*.txt)|*.pcb;*.sch;*.asc;*.txt|All files (*.*)|*.*" ) );
         return;
     }
 
     ImportNonKiCadProject( _( "Import PADS Project Files" ), FILEEXT::PADSProjectFilesWildcard(),
-                           { "asc", "txt" }, { "asc", "txt" }, SCH_IO_MGR::SCH_PADS,
+                           { "sch", "asc", "txt" }, { "pcb", "asc", "txt" }, SCH_IO_MGR::SCH_PADS,
                            PCB_IO_MGR::PADS );
 }
 

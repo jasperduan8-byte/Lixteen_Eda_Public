@@ -136,6 +136,14 @@ std::vector<lixteen::wb::LixteenMenuEntry> LIXTEEN_WORKBENCH_HOST::BuildProjectT
             ::wxExecute(wxString::Format(wxS("explorer.exe /select,\"%s\""), w), wxEXEC_ASYNC);
             return;
         }
+#elif defined(__WXOSX__)
+        if (!isCat && !isGrp && !isDir && !itemFsPath.empty() && std::filesystem::exists(itemFsPath, ec))
+        {
+            const std::string p = itemFsPath.lexically_normal().string();
+            const char* argv[]  = {"open", "-R", p.c_str(), nullptr};
+            ::wxExecute(const_cast<char**>(argv), wxEXEC_ASYNC);
+            return;
+        }
 #endif
         std::filesystem::path dirToOpen;
         if (!isCat && !isGrp && isDir && !itemFsPath.empty() && std::filesystem::exists(itemFsPath, ec))

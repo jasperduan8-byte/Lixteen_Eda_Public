@@ -305,7 +305,7 @@ wxString FILEEXT::EagleFilesWildcard()
 
 wxString FILEEXT::PADSProjectFilesWildcard()
 {
-    return _( "PADS ASCII files" ) + AddFileExtListToFilter( { "asc", "txt" } );
+    return _( "PADS files" ) + AddFileExtListToFilter( { "pcb", "sch", "asc", "txt" } );
 }
 
 

@@ -21,6 +21,7 @@ enum class DesignFormat
     OrCadSchematic,
     CadenceAllegro,
     PadsAscii,
+    PadsBinary,
     EagleXml,
     CadstarArchive,
 };

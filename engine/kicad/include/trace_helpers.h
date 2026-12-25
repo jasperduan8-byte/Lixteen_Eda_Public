@@ -283,6 +283,13 @@ extern KICOMMON_API const wxChar* const traceGit;
  */
 extern KICOMMON_API const wxChar* const traceEagleIo;
 
+/**
+ * Flag to enable PADS I/O debug tracing.
+ *
+ * Use "KICAD_PADS_IO" to enable.
+ */
+extern KICOMMON_API const wxChar* const tracePadsIo;
+
 /*
  * Flag to enable Design Block O debug tracing.
  *

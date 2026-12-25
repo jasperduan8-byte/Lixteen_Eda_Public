@@ -15,12 +15,15 @@
 #pragma warning(pop)
 #endif
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
 #include <bcrypt.h>
 #include <winhttp.h>
+#include <shellapi.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -36,7 +39,6 @@
 #include <vector>
 
 #ifdef _WIN32
-#include <shellapi.h>
 #include <wincrypt.h>
 #include <wintrust.h>
 #include <softpub.h>
@@ -45,7 +47,6 @@
 #pragma comment(lib, "crypt32.lib")
 #endif
 #endif
-
 namespace lixteen::update
 {
 namespace
@@ -54,6 +55,7 @@ namespace
 using lixteen::util::ToLowerAscii;
 using lixteen::util::TrimAscii;
 
+#ifdef _WIN32
 std::wstring Utf8ToWide(std::string_view aUtf8)
 {
     if (aUtf8.empty())
@@ -694,6 +696,168 @@ WinHttpGetOutcome ExecuteWinHttpGet(
 
     return out;
 }
+#else
+std::mutex& TestUpdateHostOverrideMutex()
+{
+    static std::mutex m;
+    return m;
+}
+
+std::string& TestUpdateHostOverrideAscii()
+{
+    static std::string host;
+    return host;
+}
+
+std::string NormalizeHexThumbprint(std::string_view aRaw)
+{
+    std::string out;
+    out.reserve(aRaw.size());
+    for (unsigned char ch : aRaw)
+    {
+        if (ch == ':' || ch == '-' || ch <= 0x20U)
+        {
+            continue;
+        }
+        if (!std::isxdigit(ch))
+        {
+            return {};
+        }
+        out.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    return out;
+}
+
+bool IsAllowedManifestOrDownloadUrlImpl(std::string_view aUrl,
+                                        bool             aAllowLoopbackForTesting,
+                                        std::string*     aOutReason)
+{
+    const std::string trimmed = TrimAscii(aUrl);
+    if (trimmed.empty())
+    {
+        if (aOutReason)
+        {
+            *aOutReason = "URL 不能为空";
+        }
+        return false;
+    }
+
+    const std::string low = ToLowerAscii(trimmed);
+    bool isHttps = false;
+    bool isHttp  = false;
+    std::size_t hostStart = 0;
+    if (low.rfind("https://", 0) == 0)
+    {
+        isHttps   = true;
+        hostStart = 8;
+    }
+    else if (low.rfind("http://", 0) == 0)
+    {
+        isHttp    = true;
+        hostStart = 7;
+    }
+    else
+    {
+        if (aOutReason)
+        {
+            *aOutReason = "URL 格式无效";
+        }
+        return false;
+    }
+
+    const std::size_t slashPos = low.find('/', hostStart);
+    const std::string authority =
+        (slashPos == std::string::npos) ? low.substr(hostStart) : low.substr(hostStart, slashPos - hostStart);
+    if (authority.find('@') != std::string::npos)
+    {
+        if (aOutReason)
+        {
+            *aOutReason = "更新地址不允许内嵌用户凭据";
+        }
+        return false;
+    }
+
+    std::string host = authority;
+    if (!host.empty() && host.front() == '[')
+    {
+        const std::size_t rb = host.find(']');
+        if (rb != std::string::npos)
+        {
+            host = host.substr(1, rb - 1);
+        }
+    }
+    else
+    {
+        const std::size_t colon = host.find(':');
+        if (colon != std::string::npos)
+        {
+            host = host.substr(0, colon);
+        }
+    }
+    if (host.empty())
+    {
+        if (aOutReason)
+        {
+            *aOutReason = "URL 格式无效";
+        }
+        return false;
+    }
+
+    if (host == "localhost" || host == "127.0.0.1" || host == "::1")
+    {
+        if (aAllowLoopbackForTesting && (isHttp || isHttps))
+        {
+            return true;
+        }
+        if (aOutReason)
+        {
+            *aOutReason = "当前策略未开启本地回环测试更新源";
+        }
+        return false;
+    }
+
+    if (!isHttps)
+    {
+        if (aOutReason)
+        {
+            *aOutReason = "更新地址必须使用 HTTPS 安全协议";
+        }
+        return false;
+    }
+
+    static constexpr std::string_view kOfficialUpdateHosts[] = {
+        "eda.lixteen.com",
+        "dl.lixteen.com",
+        "cdn.lixteen.com",
+        "api.lixteen.com",
+        "lixteen.com",
+    };
+    for (std::string_view allowed : kOfficialUpdateHosts)
+    {
+        if (host == allowed)
+        {
+            return true;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(TestUpdateHostOverrideMutex());
+        if (!TestUpdateHostOverrideAscii().empty() && host == TestUpdateHostOverrideAscii())
+        {
+            return true;
+        }
+    }
+    if (aOutReason)
+    {
+        *aOutReason = "更新下载地址不在官方受信域名白名单内";
+    }
+    return false;
+}
+
+bool IsAllowedManifestOrDownloadUrl(const std::string& aUrl, std::string* aOutReason = nullptr)
+{
+    return IsAllowedManifestOrDownloadUrlImpl(aUrl, true, aOutReason);
+}
+#endif
 
 bool ParseNonNegIntStrict(std::string_view aText, int& aOutVal)
 {
@@ -1051,6 +1215,7 @@ std::string ResolveUpdateManifestUrl(std::string_view aOverrideUrl)
     {
         return trimmed;
     }
+#ifdef _WIN32
     if (const wchar_t* envUrl = _wgetenv(L"LIXTEEN_UPDATE_MANIFEST_URL"))
     {
         const std::string fromEnv = TrimAscii(WideToUtf8(envUrl));
@@ -1059,6 +1224,16 @@ std::string ResolveUpdateManifestUrl(std::string_view aOverrideUrl)
             return fromEnv;
         }
     }
+#else
+    if (const char* envUrl = std::getenv("LIXTEEN_UPDATE_MANIFEST_URL"))
+    {
+        const std::string fromEnv = TrimAscii(envUrl);
+        if (!fromEnv.empty())
+        {
+            return fromEnv;
+        }
+    }
+#endif
     return std::string(kDefaultUpdateManifestUrl);
 }
 
@@ -1071,9 +1246,15 @@ bool IsAllowedUpdateUrl(std::string_view aUrl,
 
 void SetAllowedUpdateTestHostOverride(std::string_view aHost)
 {
+#ifdef _WIN32
     const std::wstring wideHost = Utf8ToWide(TrimAscii(aHost));
     std::lock_guard<std::mutex> lk(TestUpdateHostOverrideMutex());
     TestUpdateHostOverrideValue() = wideHost;
+#else
+    const std::string asciiHost = ToLowerAscii(TrimAscii(aHost));
+    std::lock_guard<std::mutex> lk(TestUpdateHostOverrideMutex());
+    TestUpdateHostOverrideAscii() = asciiHost;
+#endif
 }
 
 AuthenticodeVerifyResult VerifyPeAuthenticodeSignature(
@@ -1394,6 +1575,7 @@ bool ParseUpdateManifestJson(std::string_view aJsonText,
     return true;
 }
 
+#ifdef _WIN32
 namespace
 {
 template <std::size_t N>
@@ -1477,7 +1659,6 @@ bool VerifyUpdateManifestSignature(const UpdateManifest& m)
     BCryptDestroyKey(key);
     return BCRYPT_SUCCESS(status);
 }
-
 std::string ComputeFileSha256Hex(const std::filesystem::path& aFilePath,
                                  std::string*                 aOutError)
 {
@@ -3092,5 +3273,82 @@ bool LaunchSeamlessUpdateAndRestart(const UpdateInstallPlan&     aPlan,
     ::CloseHandle(pi.hProcess);
     return true;
 }
+#else
+bool VerifyUpdateManifestSignature(const UpdateManifest& aManifest)
+{
+    (void)aManifest;
+    return false;
+}
+
+std::string ComputeFileSha256Hex(const std::filesystem::path& aFilePath,
+                                 std::string*                 aOutError)
+{
+    (void)aFilePath;
+    if (aOutError)
+    {
+        *aOutError = "SHA-256 verification on POSIX uses CommonCrypto (macOS) / OpenSSL (Linux) via platform adapter";
+    }
+    return {};
+}
+
+UpdateCheckResult CheckForUpdates(std::string_view aCurrentVersion,
+                                  std::string_view aManifestUrlOverride,
+                                  int              aTimeoutMs,
+                                  int              aCurrentHotfixRev)
+{
+    (void)aTimeoutMs;
+    (void)aCurrentHotfixRev;
+    UpdateCheckResult res;
+    res.current_version       = TrimAscii(aCurrentVersion);
+    res.resolved_manifest_url = ResolveUpdateManifestUrl(aManifestUrlOverride);
+    res.error_message         = "Use Sparkle (macOS) or Colab/package updater on POSIX";
+    return res;
+}
+
+std::filesystem::path ResolveCachedInstallerPath(const UpdateManifest&        aManifest,
+                                                 const std::filesystem::path& aCacheDir)
+{
+    const std::string safeVer = SanitizeVersionForFileName(aManifest.version);
+#if defined(__APPLE__)
+    return aCacheDir / ("LixteenEDA-" + safeVer + ".dmg");
+#else
+    return aCacheDir / ("LixteenEDA-" + safeVer + ".tar.gz");
+#endif
+}
+
+DownloadVerifyResult DownloadAndVerifyInstaller(
+    const UpdateManifest&                               aManifest,
+    const std::filesystem::path&                        aCacheDir,
+    const std::function<void(const DownloadProgress&)>& aOnProgress,
+    const std::atomic<bool>*                            aCancelFlag)
+{
+    (void)aManifest;
+    (void)aCacheDir;
+    (void)aOnProgress;
+    (void)aCancelFlag;
+    DownloadVerifyResult out;
+    out.error_message = "Installer download is handled by Sparkle on macOS and package scripts on Linux";
+    return out;
+}
+
+std::string BuildUpdateBootstrapPowerShellScript(const UpdateInstallPlan& aPlan)
+{
+    (void)aPlan;
+    return {};
+}
+
+bool LaunchSeamlessUpdateAndRestart(const UpdateInstallPlan&     aPlan,
+                                    const std::filesystem::path& aScriptDir,
+                                    std::string*                 aOutError)
+{
+    (void)aPlan;
+    (void)aScriptDir;
+    if (aOutError)
+    {
+        *aOutError = "Windows PowerShell updater is not applicable on POSIX";
+    }
+    return false;
+}
+#endif
 
 } // namespace lixteen::update

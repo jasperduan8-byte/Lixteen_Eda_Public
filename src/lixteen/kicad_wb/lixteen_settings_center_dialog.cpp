@@ -2565,7 +2565,23 @@ private:
                                                    MacIconId::Refresh, MacButtonVariant::Capsule);
             btnAutoPy->SetMinHeightDip(27);
             btnAutoPy->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+#ifdef KICAD_IPC_API
                 const wxString found = PYTHON_MANAGER::FindPythonInterpreter();
+#else
+                wxString found;
+                for (const char* cand : {
+                         "/usr/bin/python3",
+                         "/opt/homebrew/bin/python3",
+                         "/usr/local/bin/python3",
+                     })
+                {
+                    if (wxFileName::IsFileExecutable(wxString::FromUTF8(cand)))
+                    {
+                        found = wxString::FromUTF8(cand);
+                        break;
+                    }
+                }
+#endif
                 if (!found.IsEmpty())
                 {
                     m_pythonPathInput->SetValue(found);

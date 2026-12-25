@@ -160,10 +160,19 @@ if( APPLE )
     target_link_libraries( kicad
         nlohmann_json
         common
+        gal
+        common
         pads_common
         kicommon
         core
+        lixteen_kicad_wb
+        lixteen_core
         ${wxWidgets_LIBRARIES}
+        )
+
+    target_include_directories( kicad PRIVATE
+        "${CMAKE_SOURCE_DIR}/../../src/lixteen"
+        "${CMAKE_SOURCE_DIR}/../../src/lixteen/include"
         )
 
     set_target_properties( kicad-cli PROPERTIES
@@ -172,6 +181,8 @@ if( APPLE )
 
     target_link_libraries( kicad-cli
         nlohmann_json
+        common
+        gal
         common
         pads_common
         ${wxWidgets_LIBRARIES}

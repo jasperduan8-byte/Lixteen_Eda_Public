@@ -1090,9 +1090,11 @@ if( WXWIDGETS_REQUESTED_TOOLKIT
 elseif( UNIX AND NOT APPLE )
     # Force the use of GTK3 on Linux
     set( wxWidgets_CONFIG_OPTIONS ${wxWidgets_CONFIG_OPTIONS} "--toolkit=gtk3" )
-else()
+elseif( WXPYTHON_TOOLKIT )
     # Use the same toolkit as wxPython otherwise there will be a symbol conflict
     set( wxWidgets_CONFIG_OPTIONS ${wxWidgets_CONFIG_OPTIONS} "--toolkit=${WXPYTHON_TOOLKIT}" )
+elseif( APPLE )
+    set( wxWidgets_CONFIG_OPTIONS ${wxWidgets_CONFIG_OPTIONS} "--toolkit=osx_cocoa" )
 endif()
 
 # Require the same wxWidgets version as is used by wxPython

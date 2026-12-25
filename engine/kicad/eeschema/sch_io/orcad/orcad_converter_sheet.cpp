@@ -6861,12 +6861,25 @@ void ORCAD_CONVERTER::placeOffpageConnectors( const ORCAD_RAW_PAGE& aPage, SCH_S
                                              offpage.x, offpage.y ) );
         }
 
-        // In Lixteen EDA, SCH_LABEL ("网络标号") already connects globally across all non-repeated
-        // sheets via CONNECTION_GRAPH::IsGlobalNetLabelSheet(). Adapt OrCAD Off-Page Connectors
-        // directly into native Lixteen global SCH_LABEL net labels instead of SCH_GLOBALLABEL
-        // port boxes so multi-page Cadence schematics use clean native global net labels.
-        SCH_LABEL* label = new SCH_LABEL( *position, FromOrcadString( net ) );
-        SPIN_STYLE spin = spinAwayFromWire( VECTOR2I( offpage.x, offpage.y ) );
+        // Preserve full OrCAD Off-Page Connector semantics (directional port shape, color, and
+        // cross-sheet references) using KiCad's native global label SCH_GLOBALLABEL.
+        SCH_GLOBALLABEL* label = new SCH_GLOBALLABEL( *position, FromOrcadString( net ) );
+        SPIN_STYLE       spin = spinAwayFromWire( VECTOR2I( offpage.x, offpage.y ) );
+        wxString         offpageSym = FromOrcadString( connector.name ).Upper();
+        LABEL_FLAG_SHAPE offpageShape = LABEL_FLAG_SHAPE::L_BIDI;
+
+        if( offpageSym.Contains( wxS( "BIDIR" ) ) || offpageSym.Contains( wxS( "_BI" ) ) )
+            offpageShape = LABEL_FLAG_SHAPE::L_BIDI;
+        else if( offpageSym.Contains( wxS( "TRISTATE" ) ) || offpageSym.Contains( wxS( "3STATE" ) ) )
+            offpageShape = LABEL_FLAG_SHAPE::L_TRISTATE;
+        else if( offpageSym.Contains( wxS( "LEFT-R" ) ) || offpageSym.Contains( wxS( "RIGHT-L" ) )
+                 || offpageSym.Contains( wxS( "INPUT" ) ) || offpageSym.EndsWith( wxS( "_IN" ) ) )
+            offpageShape = LABEL_FLAG_SHAPE::L_INPUT;
+        else if( offpageSym.Contains( wxS( "LEFT-L" ) ) || offpageSym.Contains( wxS( "RIGHT-R" ) )
+                 || offpageSym.Contains( wxS( "OUTPUT" ) ) || offpageSym.EndsWith( wxS( "_OUT" ) ) )
+            offpageShape = LABEL_FLAG_SHAPE::L_OUTPUT;
+
+        label->SetShape( offpageShape );
         label->SetSpinStyle( spin );
 
         const ORCAD_DISPLAY_PROP* displayedName = finishInterfaceLabel( connector, label, *sourceWires, aScreen );
@@ -6964,17 +6977,11 @@ void ORCAD_CONVERTER::placePorts( const ORCAD_RAW_PAGE& aPage, SCH_SCREEN* aScre
         SCH_LABEL_BASE* label;
 
         if( aHierarchical )
-        {
             label = new SCH_HIERLABEL( *position, FromOrcadString( net ) );
-            label->SetShape( shape );
-        }
         else
-        {
-            // Flat top-level OrCAD ports act as global off-page connections; adapt to native
-            // Lixteen global SCH_LABEL net labels as well.
-            label = new SCH_LABEL( *position, FromOrcadString( net ) );
-        }
+            label = new SCH_GLOBALLABEL( *position, FromOrcadString( net ) );
 
+        label->SetShape( shape );
         label->SetSpinStyle( spinAwayFromWire( pos ) );
         finishInterfaceLabel( port, label, *sourceWires, aScreen );
     }
@@ -7015,16 +7022,7 @@ const ORCAD_DISPLAY_PROP* ORCAD_CONVERTER::finishInterfaceLabel( const ORCAD_GRA
         return it != aGraphic.displayProps.end() ? &*it : nullptr;
     };
 
-    // Preserve native Lixteen theme-adaptive LAYER_LOCLABEL color for converted global net
-    // labels (SCH_LABEL), while keeping explicit OrCAD colors for hierarchical/global port boxes.
-    if( aLabel->Type() != SCH_LABEL_T )
-        aLabel->SetTextColor( OrcadColor( aGraphic.color ) );
-
-    if( SCH_GLOBALLABEL* global = dynamic_cast<SCH_GLOBALLABEL*>( aLabel ) )
-    {
-        if( SCH_FIELD* refs = global->GetField( FIELD_T::INTERSHEET_REFS ) )
-            refs->SetVisible( false );
-    }
+    aLabel->SetTextColor( OrcadColor( aGraphic.color ) );
 
     const ORCAD_DISPLAY_PROP* displayedName = findDisplay( "Name" );
     const ORCAD_DISPLAY_PROP* displayedIref = findDisplay( "IREF" );
@@ -7037,8 +7035,35 @@ const ORCAD_DISPLAY_PROP* ORCAD_CONVERTER::finishInterfaceLabel( const ORCAD_GRA
         applyFont( aLabel, fontId );
     }
 
-    if( storedIref != aGraphic.props.end() && displayedIref && OrcadDisplayPropVisible( *displayedIref ) )
+    bool placedStoredIref = false;
+
+    if( storedIref != aGraphic.props.end() && displayedIref && OrcadDisplayPropVisible( *displayedIref )
+        && !storedIref->second.empty() )
+    {
         placeGraphicDisplayText( aGraphic, *displayedIref, storedIref->second, aScreen );
+        placedStoredIref = true;
+    }
+
+    if( SCH_GLOBALLABEL* global = dynamic_cast<SCH_GLOBALLABEL*>( aLabel ) )
+    {
+        if( SCH_FIELD* refs = global->GetField( FIELD_T::INTERSHEET_REFS ) )
+            refs->SetVisible( !placedStoredIref );
+    }
+
+    // Preserve any additional visible display properties attached to the OrCAD connector.
+    for( const ORCAD_DISPLAY_PROP& dp : aGraphic.displayProps )
+    {
+        if( !OrcadDisplayPropVisible( dp ) || OrcadIEquals( dp.name, "Name" )
+            || OrcadIEquals( dp.name, "IREF" ) )
+        {
+            continue;
+        }
+
+        auto propIt = aGraphic.props.find( dp.name );
+
+        if( propIt != aGraphic.props.end() && !propIt->second.empty() )
+            placeGraphicDisplayText( aGraphic, dp, propIt->second, aScreen );
+    }
 
     appendPageItem( aScreen, aLabel );
     rememberInterfaceLabelSource( aScreen, aLabel, aSourceWires );

@@ -640,7 +640,7 @@ void LIXTEEN_PARTS_DB_DIALOG::promptExportPrecisionBom()
         const auto path = AssemblySavePath(this, dlg, dlg.GetFilterIndex() == 1 ? L".xlsx" : L".csv");
         if (path.empty()) return;
         if (ExportVerifiedSchematicBomCsv(path, isJlc))
-            setStatusMessage(Wx("已导出 BOM 文件 ") + wxString(path.filename().wstring()));
+            setStatusMessage(Wx("已导出 BOM 文件 ") + wxString::FromUTF8(lixteen::util::PathToUtf8(path.filename())));
         else
             setStatusMessage(Wx("BOM 导出失败，请检查保存路径或文件占用情况。"));
     };

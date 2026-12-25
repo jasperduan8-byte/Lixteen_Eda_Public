@@ -165,7 +165,7 @@ bool inspectSnapshot(const fs::path& dir, std::vector<fs::path>& docs, std::stri
         const auto mtime = fs::last_write_time(doc, ec);
         if (ec) return false;
         manifest += doc.filename().string() + " " + std::to_string(size) + " "
-                    + std::to_string(mtime.time_since_epoch().count()) + "\n";
+                    + std::to_string(static_cast<std::int64_t>(mtime.time_since_epoch().count())) + "\n";
     }
     if (!sealed) return true;
     if (fs::file_size(dir / marker, ec) != manifest.size() || ec) return false;

@@ -8,6 +8,7 @@
 #include <wx/menu.h>
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 
 namespace
@@ -666,11 +667,21 @@ void LIXTEEN_CANVAS_TOOL_DOCK::onPaint(wxPaintEvent&)
     }
 
     DockPaintCache& slot = m_paintCache[m_darkTheme ? 1 : 0];
+#ifdef __WXOSX__
+    const double contentScale = std::max(1.0, GetContentScaleFactor());
+    if (!slot.valid || !slot.bmp.IsOk() || slot.sz != sz ||
+        std::abs(slot.bmp.GetScaleFactor() - contentScale) > 0.01 ||
+        slot.activeMask != activeMask || slot.hoverIdx != m_hoverIndex ||
+        slot.pressIdx != m_pressedIndex)
+    {
+        slot.bmp.CreateWithDIPSize(sz, contentScale, wxBITMAP_SCREEN_DEPTH);
+#else
     if (!slot.valid || !slot.bmp.IsOk() || slot.sz != sz ||
         slot.activeMask != activeMask || slot.hoverIdx != m_hoverIndex ||
         slot.pressIdx != m_pressedIndex)
     {
         slot.bmp = wxBitmap(sz.x, sz.y, 24);
+#endif
         if (!slot.bmp.IsOk())
         {
             return;

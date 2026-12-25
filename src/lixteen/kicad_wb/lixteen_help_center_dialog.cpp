@@ -241,17 +241,26 @@ void LIXTEEN_HELP_CENTER_DIALOG::initWebViewDeferred()
     wxSizer* hostSizer = m_webHostPanel->GetSizer();
     bool     webViewCreated = false;
 #if wxUSE_WEBVIEW
-    if (!m_helpHtmlPath.empty() && wxWebView::IsBackendAvailable(wxWebViewBackendEdge))
+    if (!m_helpHtmlPath.empty())
     {
-        wxWebViewConfiguration cfg = SharedLixteenWebView2Config();
-        m_webView = wxWebView::New(cfg);
-        if (m_webView && m_webView->Create(m_webHostPanel, wxID_ANY, Wx("about:blank"),
-                                           wxDefaultPosition, wxDefaultSize, wxNO_BORDER))
+        bool syncReady = false;
+        m_webView = CreateLixteenWebView(m_webHostPanel, Wx("about:blank"), &syncReady);
+        if (m_webView)
         {
             m_webView->EnableContextMenu(false);
+#if wxCHECK_VERSION(3, 3, 0)
             m_webView->EnableBrowserAcceleratorKeys(true);
+#endif
             (void)m_webView->AddScriptMessageHandler(Wx("lixteenHelp"));
 
+            if (syncReady)
+            {
+                m_webViewReady = true;
+                EnableLixteenWebView2PasswordPersistence(m_webView, m_themeMode == LIXTEEN_THEME_MODE::DARK);
+                const std::string url = EncodeLocalFilePathToFileUrl(m_helpHtmlPath);
+                m_webView->LoadURL(Wx(url));
+            }
+#ifdef wxEVT_WEBVIEW_CREATED
             m_webView->Bind(wxEVT_WEBVIEW_CREATED, [this](wxWebViewEvent&) {
                 m_webViewReady = true;
                 if (m_closing || IsBeingDeleted())
@@ -267,6 +276,7 @@ void LIXTEEN_HELP_CENTER_DIALOG::initWebViewDeferred()
                     m_webView->LoadURL(Wx(url));
                 }
             });
+#endif
 
             m_webView->Bind(wxEVT_WEBVIEW_ERROR, [this](wxWebViewEvent&) {
                 if (!m_webViewReady) m_webViewCreateFailed = true;
@@ -327,11 +337,6 @@ void LIXTEEN_HELP_CENTER_DIALOG::initWebViewDeferred()
             if (hostSizer)
                 hostSizer->Add(m_webView, 1, wxEXPAND);
             webViewCreated = true;
-        }
-        else if (m_webView)
-        {
-            m_webView->Destroy();
-            m_webView = nullptr;
         }
     }
 #endif

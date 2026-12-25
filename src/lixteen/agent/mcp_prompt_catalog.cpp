@@ -23,6 +23,10 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+#ifdef _WIN32
 #include <windows.h>
 #endif
 
@@ -286,6 +290,19 @@ std::filesystem::path GetExeDirPath()
     if (len > 0 && len < static_cast<DWORD>(std::size(buf)))
     {
         return std::filesystem::path(buf, buf + len).parent_path();
+    }
+#elif defined(__APPLE__)
+    uint32_t sz = 0;
+    _NSGetExecutablePath(nullptr, &sz);
+    if (sz > 1)
+    {
+        std::string buf(sz, '\0');
+        if (_NSGetExecutablePath(buf.data(), &sz) == 0)
+        {
+            std::error_code ec;
+            auto p = std::filesystem::weakly_canonical(std::filesystem::path(buf.c_str()), ec);
+            return (ec ? std::filesystem::path(buf.c_str()) : p).parent_path();
+        }
     }
 #endif
     return {};

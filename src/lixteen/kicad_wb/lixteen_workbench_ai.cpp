@@ -2,6 +2,11 @@
 #include "kicad_wb/lixteen_sequoia_confirm.h"
 #include "lixteen/agent/agent_interaction.h"
 
+#ifndef __WXMSW__
+#include <cstdlib>
+#include <unistd.h>
+#endif
+
 using namespace lixteen::wb::host_detail;
 
 lixteen::ai::AiEndpointConfig LIXTEEN_WORKBENCH_HOST::LoadAiEndpointConfig() const
@@ -581,6 +586,7 @@ namespace
 
 std::filesystem::path ResolveWindowsUserHomeDir()
 {
+#ifdef _WIN32
     if (const wchar_t* up = _wgetenv(L"USERPROFILE"); up && *up)
     {
         return std::filesystem::path(up);
@@ -590,6 +596,12 @@ std::filesystem::path ResolveWindowsUserHomeDir()
         const wchar_t* hp = _wgetenv(L"HOMEPATH");
         return std::filesystem::path(std::wstring(hd) + (hp ? hp : L""));
     }
+#else
+    if (const char* home = std::getenv("HOME"); home && *home)
+    {
+        return std::filesystem::path(home);
+    }
+#endif
     return {};
 }
 
@@ -1020,10 +1032,17 @@ bool LIXTEEN_WORKBENCH_HOST::BindCodexGlobalMcpConfig()
     }
 
     std::filesystem::path codexHome;
+#ifdef _WIN32
     if (const wchar_t* ch = _wgetenv(L"CODEX_HOME"); ch && *ch)
     {
         codexHome = std::filesystem::path(ch);
     }
+#else
+    if (const char* ch = std::getenv("CODEX_HOME"); ch && *ch)
+    {
+        codexHome = std::filesystem::path(ch);
+    }
+#endif
     else if (const auto home = ResolveWindowsUserHomeDir(); !home.empty())
     {
         codexHome = home / ".codex";
@@ -1072,10 +1091,17 @@ bool LIXTEEN_WORKBENCH_HOST::SyncCodexMcpConfigSilent(std::string* aOutDiag)
     }
 
     std::filesystem::path codexHome;
+#ifdef _WIN32
     if (const wchar_t* ch = _wgetenv(L"CODEX_HOME"); ch && *ch)
     {
         codexHome = std::filesystem::path(ch);
     }
+#else
+    if (const char* ch = std::getenv("CODEX_HOME"); ch && *ch)
+    {
+        codexHome = std::filesystem::path(ch);
+    }
+#endif
     else if (const auto home = ResolveWindowsUserHomeDir(); !home.empty())
     {
         codexHome = home / ".codex";
@@ -1333,7 +1359,7 @@ void LIXTEEN_WORKBENCH_HOST::startMcpPipeServer()
 #ifdef __WXMSW__
         ::GetCurrentProcessId();
 #else
-        0UL;
+        static_cast<unsigned long>(::getpid());
 #endif
     m_mcpSessionToken       = lixteen::agent::GenerateSessionTokenHex(16);
     m_mcpSessionFilePath    = lixteen::agent::ResolveDefaultMcpSessionFilePath();
@@ -1384,6 +1410,8 @@ void LIXTEEN_WORKBENCH_HOST::startMcpPipeServer()
     lixteen::agent::WriteMcpSessionFile(m_mcpSessionFilePath, sess);
 #ifdef __WXMSW__
     SetEnvironmentVariableW(L"LIXTEEN_MCP_SESSION_FILE", m_mcpSessionFilePath.wstring().c_str());
+#else
+    ::setenv("LIXTEEN_MCP_SESSION_FILE", m_mcpSessionFilePath.string().c_str(), 1);
 #endif
     if (!isAutoTestModeActive())
     {
@@ -1398,7 +1426,7 @@ void LIXTEEN_WORKBENCH_HOST::stopMcpPipeServer()
 #ifdef __WXMSW__
         ::GetCurrentProcessId();
 #else
-        0UL;
+        static_cast<unsigned long>(::getpid());
 #endif
     if (!m_mcpSessionFilePath.empty() && !m_mcpSessionToken.empty())
     {
@@ -1406,6 +1434,8 @@ void LIXTEEN_WORKBENCH_HOST::stopMcpPipeServer()
     }
 #ifdef __WXMSW__
     SetEnvironmentVariableW(L"LIXTEEN_MCP_SESSION_FILE", nullptr);
+#else
+    ::unsetenv("LIXTEEN_MCP_SESSION_FILE");
 #endif
     m_mcpIpcServer.Stop();
 }

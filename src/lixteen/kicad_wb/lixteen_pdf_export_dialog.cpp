@@ -477,7 +477,7 @@ private:
         const int    gapX = FromDIP(6);
         const int    gapY = FromDIP(5);
 
-        wxClientDC dc(this);
+        wxInfoDC dc(this);
         dc.SetFont(LixteenMakeUiFont(wxFONTWEIGHT_SEMIBOLD, -0.9));
 
         int curY = FromDIP(2);

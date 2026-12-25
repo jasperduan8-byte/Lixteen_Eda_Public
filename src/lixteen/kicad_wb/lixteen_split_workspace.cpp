@@ -1,4 +1,5 @@
 #include "kicad_wb/lixteen_split_workspace.h"
+#include "kicad_wb/lixteen_macos_embed.h"
 
 #include <class_draw_panel_gal.h>
 #include <eda_draw_frame.h>
@@ -1913,6 +1914,8 @@ void LIXTEEN_WORKSPACE_STAGE::AttachLivePcbPlayer(KIWAY_PLAYER* aPcbPlayer)
             ::SetParent(hwnd, targetParent);
         }
     }
+#elif defined(__WXOSX__)
+    lixteen::wb::LixteenMacPrepareEmbeddedChildFrame(aPcbPlayer);
 #else
     if (aPcbPlayer->GetParent() != m_pcbEmbedSlot)
     {
@@ -1921,10 +1924,12 @@ void LIXTEEN_WORKSPACE_STAGE::AttachLivePcbPlayer(KIWAY_PLAYER* aPcbPlayer)
 #endif
 
     SyncChildBounds();
+#ifndef __WXOSX__
     if (!aPcbPlayer->IsShown())
     {
         aPcbPlayer->Show(true);
     }
+#endif
 
     if (EDA_DRAW_FRAME* drawFrame = dynamic_cast<EDA_DRAW_FRAME*>(aPcbPlayer))
     {
@@ -1961,6 +1966,8 @@ void LIXTEEN_WORKSPACE_STAGE::DetachLivePcbPlayer(KIWAY_PLAYER* aPcbPlayer, wxWi
                 ::SetParent(hwnd, targetParent);
             }
         }
+#elif defined(__WXOSX__)
+        lixteen::wb::LixteenMacDetachAndHideEmbeddedChildFrame(aPcbPlayer);
 #else
         if (aPcbPlayer->GetParent() != aRestoreTab)
         {
@@ -2173,11 +2180,22 @@ void LIXTEEN_WORKSPACE_STAGE::SyncChildBounds()
             const wxSize slotSz = m_pcbEmbedSlot->GetClientSize();
             if (slotSz.x > 0 && slotSz.y > 0)
             {
+#ifdef __WXOSX__
+                lixteen::wb::LixteenMacSyncEmbeddedChildFrame(
+                    m_pcbEmbedSlot, m_attachedPcbPlayer, wxRect(0, 0, slotSz.x, slotSz.y), true);
+#else
                 m_attachedPcbPlayer->SetSize(0, 0, slotSz.x, slotSz.y);
+#endif
                 m_attachedPcbPlayer->GetAuiManager().Update();
             }
         }
     }
+#ifdef __WXOSX__
+    else if (m_attachedPcbPlayer)
+    {
+        lixteen::wb::LixteenMacDetachAndHideEmbeddedChildFrame(m_attachedPcbPlayer);
+    }
+#endif
     Refresh();
 }
 

@@ -74,6 +74,29 @@ inline wxFont MakeUiFont(const wxWindow* /*aWin*/, wxFontWeight aWeight, int aDe
     return LixteenMakeUiFont(aWeight, static_cast<double>(aDeltaPt) - 0.8);
 }
 
+inline wxBitmap CreatePaintCacheBitmap(const wxWindow* aWin, const wxSize& aLogicalSize)
+{
+    wxBitmap bmp;
+#ifdef __WXOSX__
+    const double scale = aWin ? std::max(1.0, aWin->GetContentScaleFactor()) : 1.0;
+    bmp.CreateWithDIPSize(aLogicalSize, scale, wxBITMAP_SCREEN_DEPTH);
+#else
+    (void)aWin;
+    bmp.Create(aLogicalSize.x, aLogicalSize.y, 24);
+#endif
+    return bmp;
+}
+
+inline std::uint64_t PaintCacheScaleKey(const wxWindow* aWin)
+{
+#ifdef __WXOSX__
+    const double scale = aWin ? std::max(1.0, aWin->GetContentScaleFactor()) : 1.0;
+    return static_cast<std::uint64_t>(std::lround(scale * 100.0));
+#else
+    return aWin ? static_cast<std::uint64_t>(aWin->FromDIP(100)) : 100ULL;
+#endif
+}
+
 struct CrispTextRun
 {
     wxString text;

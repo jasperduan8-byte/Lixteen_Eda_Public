@@ -31,6 +31,15 @@
 #include <aclapi.h>
 #include <bcrypt.h>
 #include <sddl.h>
+#else
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
 #endif
 
 namespace lixteen::agent
@@ -1333,8 +1342,27 @@ struct LocalNamedPipeServer::Impl
     AgentToolDispatcher dispatcher;
 #ifdef _WIN32
     HANDLE              stop_event = nullptr;
+#else
+    int                 listen_fd = -1;
+    std::string         socket_path;
 #endif
 };
+
+#ifndef _WIN32
+namespace
+{
+std::string NormalizePosixSocketPath(std::string_view pipe_name)
+{
+    std::string s(pipe_name);
+    constexpr std::string_view kWinPrefix = "\\\\.\\pipe\\";
+    if (s.rfind(kWinPrefix, 0) == 0)
+    {
+        s = "/tmp/" + s.substr(kWinPrefix.size()) + ".sock";
+    }
+    return s;
+}
+}  // namespace
+#endif
 
 LocalNamedPipeServer::LocalNamedPipeServer() : m_impl(std::make_unique<Impl>()) {}
 
@@ -1665,10 +1693,162 @@ bool LocalNamedPipeServer::Start(
 
     return true;
 #else
-    (void)pipe_name;
-    (void)session_token;
-    (void)dispatcher;
-    return false;
+    if (pipe_name.empty() || session_token.empty() || !dispatcher)
+    {
+        return false;
+    }
+
+    const std::string sock_path = NormalizePosixSocketPath(pipe_name);
+    if (sock_path.size() >= sizeof(sockaddr_un::sun_path))
+    {
+        return false;
+    }
+
+    ::unlink(sock_path.c_str());
+
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+    {
+        return false;
+    }
+
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::strncpy(addr.sun_path, sock_path.c_str(), sizeof(addr.sun_path) - 1);
+
+    if (::bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0)
+    {
+        ::close(fd);
+        return false;
+    }
+    ::chmod(sock_path.c_str(), 0600);
+
+    if (::listen(fd, 8) != 0)
+    {
+        ::close(fd);
+        ::unlink(sock_path.c_str());
+        return false;
+    }
+
+    m_pipeName          = std::string(pipe_name);
+    m_sessionToken      = std::string(session_token);
+    m_impl->dispatcher  = std::move(dispatcher);
+    m_impl->listen_fd   = fd;
+    m_impl->socket_path = sock_path;
+    m_impl->running.store(true);
+
+    m_impl->worker = std::thread([this]()
+    {
+        while (m_impl->running.load())
+        {
+            pollfd pfd{};
+            pfd.fd     = m_impl->listen_fd;
+            pfd.events = POLLIN;
+            const int prc = ::poll(&pfd, 1, 100);
+            if (prc <= 0)
+            {
+                continue;
+            }
+            const int client_fd = ::accept(m_impl->listen_fd, nullptr, nullptr);
+            if (client_fd < 0)
+            {
+                if (!m_impl->running.load())
+                {
+                    break;
+                }
+                continue;
+            }
+
+            std::string req_line;
+            char buf[4096];
+            for (;;)
+            {
+                const ssize_t n = ::read(client_fd, buf, sizeof(buf));
+                if (n <= 0)
+                {
+                    break;
+                }
+                req_line.append(buf, static_cast<std::size_t>(n));
+                const std::size_t nl = req_line.find('\n');
+                if (nl != std::string::npos)
+                {
+                    req_line.resize(nl);
+                    break;
+                }
+                if (req_line.size() > 4 * 1024 * 1024)
+                {
+                    break;
+                }
+            }
+
+            const json req = json::parse(req_line.begin(), req_line.end(), nullptr, false);
+            AgentToolResult res;
+            if (req.is_discarded() || !req.is_object())
+            {
+                res = {
+                    false,
+                    json({{"ok", false}, {"error", "无效的 IPC 请求 JSON"}}).dump(),
+                    "IPC 请求错误",
+                };
+            }
+            else
+            {
+                const std::string token = SafeJsonStr(req, "token");
+                if (!ConstantTimeEquals(token, m_sessionToken))
+                {
+                    res = {
+                        false,
+                        json({{"ok", false}, {"error", "unauthorized mcp session token"}}).dump(),
+                        "MCP 鉴权拒绝",
+                    };
+                }
+                else
+                {
+                    const std::string tool_name = SafeJsonStr(req, "tool_name");
+                    std::string args_json = "{}";
+                    if (const auto argIt = req.find("arguments"); argIt != req.end() && !argIt->is_null())
+                    {
+                        args_json = argIt->is_string() ? argIt->get<std::string>() : argIt->dump();
+                    }
+                    try
+                    {
+                        res = m_impl->dispatcher(tool_name, args_json);
+                    }
+                    catch (const std::exception& ex)
+                    {
+                        res = {
+                            false,
+                            json({{"ok", false}, {"error", ex.what()}}).dump(),
+                            "工具执行异常",
+                        };
+                    }
+                }
+            }
+
+            const std::string reply_line =
+                json({
+                    {"ok", res.ok},
+                    {"content_json", res.content_json},
+                    {"summary_text", res.summary_text},
+                }).dump() +
+                "\n";
+
+            std::size_t written = 0;
+            while (written < reply_line.size())
+            {
+                const ssize_t w = ::write(client_fd, reply_line.data() + written, reply_line.size() - written);
+                if (w <= 0)
+                {
+                    break;
+                }
+                written += static_cast<std::size_t>(w);
+            }
+            ::close(client_fd);
+        }
+        m_impl->running.store(false);
+    });
+
+    return true;
 #endif
 }
 
@@ -1688,6 +1868,26 @@ void LocalNamedPipeServer::Stop()
     {
         ::CloseHandle(m_impl->stop_event);
         m_impl->stop_event = nullptr;
+    }
+#else
+    m_impl->running.store(false);
+    if (m_impl->listen_fd >= 0)
+    {
+        ::shutdown(m_impl->listen_fd, SHUT_RDWR);
+    }
+    if (m_impl->worker.joinable())
+    {
+        m_impl->worker.join();
+    }
+    if (m_impl->listen_fd >= 0)
+    {
+        ::close(m_impl->listen_fd);
+        m_impl->listen_fd = -1;
+    }
+    if (!m_impl->socket_path.empty())
+    {
+        ::unlink(m_impl->socket_path.c_str());
+        m_impl->socket_path.clear();
     }
 #endif
 }
@@ -1824,11 +2024,119 @@ AgentToolResult CallNamedPipeAgentTool(
         SafeJsonStr(parsed, "summary_text"),
     };
 #else
-    (void)session;
-    (void)tool_name;
-    (void)args_json;
-    (void)timeout_ms;
-    return {false, "{\"ok\":false,\"error\":\"unsupported platform\"}", "不支持的平台"};
+    if (session.pipe_name.empty() || session.session_token.empty())
+    {
+        return {
+            false,
+            json({{"ok", false}, {"error", "无效的 MCP 会话描述"}}).dump(),
+            "会话无效",
+        };
+    }
+
+    const std::string sock_path = NormalizePosixSocketPath(session.pipe_name);
+    if (sock_path.size() >= sizeof(sockaddr_un::sun_path))
+    {
+        return {
+            false,
+            json({{"ok", false}, {"error", "Unix Domain Socket 路径过长"}}).dump(),
+            "路径无效",
+        };
+    }
+
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+    {
+        return {
+            false,
+            json({{"ok", false}, {"error", "无法创建 Unix Domain Socket"}}).dump(),
+            "创建套接字失败",
+        };
+    }
+
+    timeval tv{};
+    const int clamped_ms = std::max(500, timeout_ms);
+    tv.tv_sec  = clamped_ms / 1000;
+    tv.tv_usec = (clamped_ms % 1000) * 1000;
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::strncpy(addr.sun_path, sock_path.c_str(), sizeof(addr.sun_path) - 1);
+
+    if (::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0)
+    {
+        const int err = errno;
+        ::close(fd);
+        return {
+            false,
+            json({
+                {"ok", false},
+                {"error", "无法连接运行中的 Lixteen EDA 实例（POSIX errno=" + std::to_string(err) + "）"},
+            }).dump(),
+            "连接实例失败",
+        };
+    }
+
+    json args_obj = ParseJsonObjectOrEmpty(args_json);
+    const std::string req_line =
+        json({
+            {"token", session.session_token},
+            {"tool_name", std::string(tool_name)},
+            {"arguments", args_obj},
+        }).dump() +
+        "\n";
+
+    std::size_t written = 0;
+    while (written < req_line.size())
+    {
+        const ssize_t w = ::write(fd, req_line.data() + written, req_line.size() - written);
+        if (w <= 0)
+        {
+            ::close(fd);
+            return {
+                false,
+                json({{"ok", false}, {"error", "写入 Unix Domain Socket 请求失败"}}).dump(),
+                "IPC 写入失败",
+            };
+        }
+        written += static_cast<std::size_t>(w);
+    }
+
+    std::string reply_line;
+    char buf[4096];
+    for (;;)
+    {
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n <= 0)
+        {
+            break;
+        }
+        reply_line.append(buf, static_cast<std::size_t>(n));
+        const std::size_t nl = reply_line.find('\n');
+        if (nl != std::string::npos)
+        {
+            reply_line.resize(nl);
+            break;
+        }
+    }
+    ::close(fd);
+
+    const json parsed = json::parse(reply_line.begin(), reply_line.end(), nullptr, false);
+    if (parsed.is_discarded() || !parsed.is_object())
+    {
+        return {
+            false,
+            json({{"ok", false}, {"error", "Lixteen EDA IPC 返回格式无效"}}).dump(),
+            "IPC 响应无效",
+        };
+    }
+
+    return {
+        SafeJsonBool(parsed, "ok", false),
+        SafeJsonStr(parsed, "content_json", "{}"),
+        SafeJsonStr(parsed, "summary_text"),
+    };
 #endif
 }
 

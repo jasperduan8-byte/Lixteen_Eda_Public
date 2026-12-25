@@ -20,6 +20,7 @@ SCH_IO_MGR::SCH_FILE_T MapSchImportPlugin(lixteen::import::DesignFormat fmt)
     case lixteen::import::DesignFormat::EasyEdaPro:      return SCH_IO_MGR::SCH_EASYEDAPRO;
     case lixteen::import::DesignFormat::EasyEdaStandard: return SCH_IO_MGR::SCH_EASYEDA;
     case lixteen::import::DesignFormat::PadsAscii:       return SCH_IO_MGR::SCH_PADS;
+    case lixteen::import::DesignFormat::PadsBinary:      return SCH_IO_MGR::SCH_PADS;
     case lixteen::import::DesignFormat::EagleXml:        return SCH_IO_MGR::SCH_EAGLE;
     case lixteen::import::DesignFormat::CadstarArchive:  return SCH_IO_MGR::SCH_CADSTAR_ARCHIVE;
     default:                                             return SCH_IO_MGR::SCH_FILE_UNKNOWN;
@@ -58,6 +59,7 @@ PCB_IO_MGR::PCB_FILE_T MapPcbImportPlugin(
     case lixteen::import::DesignFormat::EasyEdaPro:      return PCB_IO_MGR::EASYEDAPRO;
     case lixteen::import::DesignFormat::EasyEdaStandard: return PCB_IO_MGR::EASYEDA;
     case lixteen::import::DesignFormat::PadsAscii:       return PCB_IO_MGR::PADS;
+    case lixteen::import::DesignFormat::PadsBinary:      return PCB_IO_MGR::PADS_BINARY;
     case lixteen::import::DesignFormat::EagleXml:        return PCB_IO_MGR::EAGLE;
     case lixteen::import::DesignFormat::CadstarArchive:  return PCB_IO_MGR::CADSTAR_PCB_ARCHIVE;
     default:                                             return PCB_IO_MGR::PCB_FILE_UNKNOWN;
@@ -846,9 +848,13 @@ void LIXTEEN_WORKBENCH_HOST::applyUpdateCheckBadgeState(const lixteen::update::U
 
 void LIXTEEN_WORKBENCH_HOST::SyncUpdateNotificationBadge()
 {
+#ifdef __WXMSW__
     void* frameHwnd = (m_managerFrame && !m_managerFrame->IsBeingDeleted())
                           ? reinterpret_cast<void*>(m_managerFrame->GetHWND())
                           : nullptr;
+#else
+    void* frameHwnd = nullptr;
+#endif
     LixteenSetPendingUpdateBadge(frameHwnd, m_pendingUpdateBadgeActive);
 
     if (!m_managerFrame || m_managerFrame->IsBeingDeleted())
@@ -922,13 +928,13 @@ void LIXTEEN_WORKBENCH_HOST::StartStartupUpdateCheck()
     }
     m_startupUpdateChecked = true;
 
-    for (const wchar_t* envName : {
-             L"LIXTEEN_DISABLE_STARTUP_UPDATE_CHECK",
+    for (const char* envName : {
+             "LIXTEEN_DISABLE_STARTUP_UPDATE_CHECK",
          })
     {
-        if (const wchar_t* val = _wgetenv(envName))
+        if (const char* val = std::getenv(envName))
         {
-            if (val[0] != L'\0')
+            if (val[0] != '\0')
             {
                 return;
             }
@@ -2117,11 +2123,11 @@ void LIXTEEN_WORKBENCH_HOST::PromptSmartImportFile()
     }
 
     const wxString wildcard = wxString::FromUTF8(
-        "All Supported EDA Formats|*.PrjPcb;*.SchDoc;*.PcbDoc;*.IntLib;*.cspcbdoc;*.cmpcbdoc;*.swpcbdoc;*.epro;*.eprj;*.epro2;*.zip;*.json;*.opj;*.dsn;*.olb;*.brd;*.mcm;*.sip;*.asc;*.txt;*.epf;*.sch;*.csa;*.cpa|"
+        "All Supported EDA Formats|*.PrjPcb;*.SchDoc;*.PcbDoc;*.IntLib;*.cspcbdoc;*.cmpcbdoc;*.swpcbdoc;*.epro;*.eprj;*.epro2;*.zip;*.json;*.opj;*.dsn;*.olb;*.brd;*.mcm;*.sip;*.pcb;*.asc;*.txt;*.epf;*.sch;*.csa;*.cpa|"
         "Cadence (OrCAD + Allegro) (*.opj;*.dsn;*.olb;*.brd;*.mcm;*.sip)|*.opj;*.dsn;*.olb;*.brd;*.mcm;*.sip|"
         "Altium Designer (*.PrjPcb;*.SchDoc;*.PcbDoc;*.IntLib)|*.PrjPcb;*.SchDoc;*.PcbDoc;*.IntLib;*.cspcbdoc;*.cmpcbdoc;*.swpcbdoc|"
         "嘉立创 EDA (*.epro;*.eprj;*.epro2;*.zip;*.json)|*.epro;*.eprj;*.epro2;*.zip;*.json|"
-        "PADS / EAGLE / CADSTAR (*.asc;*.txt;*.epf;*.sch;*.brd;*.csa;*.cpa)|*.asc;*.txt;*.epf;*.sch;*.brd;*.csa;*.cpa|"
+        "PADS / EAGLE / CADSTAR (*.pcb;*.asc;*.txt;*.epf;*.sch;*.brd;*.csa;*.cpa)|*.pcb;*.asc;*.txt;*.epf;*.sch;*.brd;*.csa;*.cpa|"
         "All files (*.*)|*.*");
 
     PromptSmartImportFormat(wildcard);
@@ -2694,12 +2700,12 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
         const wxString wc = isCadence
                                 ? wxString::FromUTF8(
                                       "Cadence Allegro PCB (*.brd;*.mcm;*.sip)|*.brd;*.mcm;*.sip|"
-                                      "全部 PCB 格式 (*.brd;*.mcm;*.sip;*.PcbDoc;*.cspcbdoc;*.cmpcbdoc;*.swpcbdoc;*.asc;*.cpa;*.epro;*.eprj;*.epro2;*.zip;*.json)|"
-                                      "*.brd;*.mcm;*.sip;*.PcbDoc;*.cspcbdoc;*.cmpcbdoc;*.swpcbdoc;*.asc;*.cpa;*.epro;*.eprj;*.epro2;*.zip;*.json|"
+                                      "全部 PCB 格式 (*.brd;*.mcm;*.sip;*.PcbDoc;*.cspcbdoc;*.cmpcbdoc;*.swpcbdoc;*.pcb;*.asc;*.cpa;*.epro;*.eprj;*.epro2;*.zip;*.json)|"
+                                      "*.brd;*.mcm;*.sip;*.PcbDoc;*.cspcbdoc;*.cmpcbdoc;*.swpcbdoc;*.pcb;*.asc;*.cpa;*.epro;*.eprj;*.epro2;*.zip;*.json|"
                                       "All files (*.*)|*.*")
                                 : wxString::FromUTF8(
-                                      "全部 PCB 格式 (*.brd;*.mcm;*.sip;*.PcbDoc;*.cspcbdoc;*.cmpcbdoc;*.swpcbdoc;*.asc;*.cpa;*.epro;*.eprj;*.epro2;*.zip;*.json)|"
-                                      "*.brd;*.mcm;*.sip;*.PcbDoc;*.cspcbdoc;*.cmpcbdoc;*.swpcbdoc;*.asc;*.cpa;*.epro;*.eprj;*.epro2;*.zip;*.json|"
+                                      "全部 PCB 格式 (*.brd;*.mcm;*.sip;*.PcbDoc;*.cspcbdoc;*.cmpcbdoc;*.swpcbdoc;*.pcb;*.asc;*.cpa;*.epro;*.eprj;*.epro2;*.zip;*.json)|"
+                                      "*.brd;*.mcm;*.sip;*.PcbDoc;*.cspcbdoc;*.cmpcbdoc;*.swpcbdoc;*.pcb;*.asc;*.cpa;*.epro;*.eprj;*.epro2;*.zip;*.json|"
                                       "Cadence Allegro (*.brd;*.mcm;*.sip)|*.brd;*.mcm;*.sip|"
                                       "All files (*.*)|*.*");
         wxFileDialog fd(&dlg, wxString::FromUTF8("选择 PCB 源文件"), wxEmptyString, wxEmptyString,

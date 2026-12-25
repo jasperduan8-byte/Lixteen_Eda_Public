@@ -909,8 +909,10 @@ public:
 
     void ResetPendingQueue()
     {
+#ifdef __WXMSW__
         m_pendingCreateQueue.clear();
         m_createFlushScheduled = false;
+#endif
     }
 
 private:

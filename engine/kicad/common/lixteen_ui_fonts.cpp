@@ -6,10 +6,12 @@
 #include <wx/combobox.h>
 #include <wx/dataview.h>
 #include <wx/dc.h>
+#include <wx/display.h>
 #include <wx/fontutil.h>
 #include <wx/grid.h>
 #include <wx/listctrl.h>
 #include <wx/radiobut.h>
+#include <wx/settings.h>
 #include <wx/spinctrl.h>
 #include <wx/stattext.h>
 #include <wx/statusbr.h>
@@ -174,6 +176,8 @@ wxString LixteenGetUiFontFaceName()
     }
 #ifdef __WXMSW__
     return wxS( "Microsoft YaHei UI" );
+#elif defined( __WXOSX__ )
+    return wxS( "PingFang SC" );
 #else
     return wxEmptyString;
 #endif
@@ -193,6 +197,26 @@ wxString LixteenGetUiMediumFontFaceName()
 
 namespace
 {
+#ifdef __WXOSX__
+// Windows 96-DPI points render 1.333x larger in logical pixels than macOS 72-DPI points.
+// Scaling logical UI font points by 1.22 aligns Lixteen's 9..14pt hierarchy with native macOS
+// typography (~13pt body, ~12.5pt controls, ~14.5pt section titles) while fitting all FromDIP()
+// toolbar buttons and badges cleanly.
+constexpr double kMacPointScale = 1.22;
+#else
+constexpr double kMacPointScale = 1.0;
+#endif
+
+double ToNativePointSize( double aLogicalPt )
+{
+    return aLogicalPt * kMacPointScale;
+}
+
+double FromNativePointSize( double aNativePt )
+{
+    return aNativePt / kMacPointScale;
+}
+
 std::pair<int, int> QueryPhysicalMonitorResolution( wxWindow* aRefWindow )
 {
 #ifdef __WXMSW__
@@ -227,6 +251,18 @@ std::pair<int, int> QueryPhysicalMonitorResolution( wxWindow* aRefWindow )
     }
     return { std::max( 1, ::GetSystemMetrics( SM_CXSCREEN ) ),
              std::max( 1, ::GetSystemMetrics( SM_CYSCREEN ) ) };
+#elif defined( __WXOSX__ )
+    const int dispIdx = aRefWindow ? wxDisplay::GetFromWindow( aRefWindow ) : 0;
+    wxDisplay disp( dispIdx != wxNOT_FOUND ? dispIdx : 0 );
+    const wxRect geom = disp.GetGeometry();
+    const double scale = aRefWindow ? std::max( 1.0, aRefWindow->GetContentScaleFactor() )
+                                    : std::max( 1.0, disp.GetScaleFactor() );
+    if( geom.width > 0 && geom.height > 0 )
+    {
+        return { static_cast<int>( std::lround( geom.width * scale ) ),
+                 static_cast<int>( std::lround( geom.height * scale ) ) };
+    }
+    return { 2560, 1600 };
 #else
     (void)aRefWindow;
     return { 1920, 1080 };
@@ -471,7 +507,7 @@ void RegisterWindowFontOverride( wxWindow* aWin, double aDeltaPt, wxFontWeight a
 wxFont MakeCachedUiFont( double aTargetPt, wxFontWeight aWeight, wxFontStyle aStyle )
 {
     LixteenEnsurePrivateUiFontsLoaded();
-    const double clampedPt = std::max( 8.0, aTargetPt );
+    const double clampedPt = ToNativePointSize( std::max( 8.0, aTargetPt ) );
     const int    ptTenths  = std::clamp( static_cast<int>( std::lround( clampedPt * 10.0 ) ), 80, 400 );
     const bool   useNativeMedium =
         g_roundedMediumLoaded.load( std::memory_order_acquire ) &&
@@ -585,6 +621,14 @@ wxFont LixteenMakeUiFontForBasePt( double aBasePt, wxFontWeight aWeight, double 
 
 wxFont LixteenScaleFontForMemoryDC( const wxWindow* aWin, const wxDC& aMemDc, const wxFont& aFont )
 {
+#ifdef __WXOSX__
+    // On macOS Cocoa, logical coordinates and wxFont point sizes are already in 72-DPI points
+    // and CoreGraphics applies the Retina backing scale factor automatically. Scaling by
+    // GetDPI()/GetPPI() would double-scale fonts (2x) on Retina displays.
+    (void)aWin;
+    (void)aMemDc;
+    return aFont;
+#else
     if( !aWin || !aFont.IsOk() )
         return aFont;
     const int winDpi = aWin->GetDPI().y;
@@ -624,6 +668,7 @@ wxFont LixteenScaleFontForMemoryDC( const wxWindow* aWin, const wxDC& aMemDc, co
         return scaled;
     }
     return aFont;
+#endif
 }
 
 wxFont LixteenMakeRoleFont( LIXTEEN_FONT_ROLE aRole, wxFontWeight aWeightOverride )
@@ -665,16 +710,22 @@ void LixteenApplyUiFontToWindowTree( wxWindow* aRoot )
     if( !aRoot )
         return;
 
+#ifndef __WXOSX__
     // An embedded editor is still hidden on its initial pass. Recursively
     // sending WM_SETREDRAW to hundreds of invisible HWNDs buys no repaint.
     wxWindowUpdateLocker freezeGuard;
     if( aRoot->IsShownOnScreen() && !aRoot->IsFrozen() )
         freezeGuard.Lock( aRoot );
+#endif
 
     const double   basePt    = LixteenGetUiBaseFontPt();
     const wxString face      = LixteenGetUiFontFaceName();
     const wxString medFace   = LixteenGetUiMediumFontFaceName();
     const bool     hasNativeMedium = g_roundedMediumLoaded.load( std::memory_order_acquire );
+    const wxFont   sysGuiFont      = wxSystemSettings::GetFont( wxSYS_DEFAULT_GUI_FONT );
+    const double   sysDefaultPt    = ( sysGuiFont.IsOk() && sysGuiFont.GetFractionalPointSize() > 5.0 )
+                                         ? sysGuiFont.GetFractionalPointSize()
+                                         : 9.5;
 
     auto walk = [&]( wxWindow* aWin, auto& self ) -> void
     {
@@ -707,17 +758,18 @@ void LixteenApplyUiFontToWindowTree( wxWindow* aRoot )
                 !curFace.IsEmpty() &&
                 ( ( !face.IsEmpty() && curFace.CmpNoCase( face ) == 0 ) ||
                   ( !medFace.IsEmpty() && curFace.CmpNoCase( medFace ) == 0 ) );
-            const double curPt = cur.IsOk() ? cur.GetFractionalPointSize() : 0.0;
+            const double curPt        = cur.IsOk() ? cur.GetFractionalPointSize() : 0.0;
+            const double curLogicalPt = FromNativePointSize( curPt );
 
             if( wxDynamicCast( aWin, wxStatusBar ) )
             {
                 deltaPt = LixteenGetFontRoleDeltaPt( LIXTEEN_FONT_ROLE::BODY_SECONDARY );
             }
-            else if( alreadyLixteenFace && curPt >= 6.5 && std::abs( curPt - basePt ) >= 0.2 )
+            else if( alreadyLixteenFace && curLogicalPt >= 6.5 && std::abs( curLogicalPt - basePt ) >= 0.2 )
             {
                 // Preserve BOTH intentional positive headings and negative secondary/caption deltas
                 // already set via LixteenMakeUiFont / LixteenMakeRoleFont before tree sync.
-                deltaPt = std::clamp( curPt - basePt, -3.5, 8.0 );
+                deltaPt = std::clamp( curLogicalPt - basePt, -3.5, 8.0 );
             }
             else if( wxDynamicCast( aWin, wxButton ) ||
                      wxDynamicCast( aWin, wxChoice ) ||
@@ -748,26 +800,26 @@ void LixteenApplyUiFontToWindowTree( wxWindow* aRoot )
                 {
                     deltaPt = LixteenGetFontRoleDeltaPt( LIXTEEN_FONT_ROLE::BODY_SECONDARY );
                 }
-                else if( curPt >= 12.5 )
+                else if( curPt >= sysDefaultPt + 3.0 )
                 {
-                    deltaPt = std::clamp( curPt - 9.5, 2.0, 8.0 );
+                    deltaPt = std::clamp( FromNativePointSize( curPt - sysDefaultPt ), 2.0, 8.0 );
                 }
-                else if( curPt >= 11.0 && wt >= wxFONTWEIGHT_SEMIBOLD )
+                else if( curPt >= sysDefaultPt + 1.5 && wt >= wxFONTWEIGHT_SEMIBOLD )
                 {
-                    deltaPt = std::clamp( curPt - 9.5, 0.5, 3.0 );
+                    deltaPt = std::clamp( FromNativePointSize( curPt - sysDefaultPt ), 0.5, 3.0 );
                 }
                 else
                 {
                     deltaPt = LixteenGetFontRoleDeltaPt( LIXTEEN_FONT_ROLE::BODY_PRIMARY );
                 }
             }
-            else if( curPt >= 12.5 )
+            else if( curPt >= sysDefaultPt + 3.0 )
             {
-                deltaPt = std::clamp( curPt - 9.5, 2.0, 8.0 );
+                deltaPt = std::clamp( FromNativePointSize( curPt - sysDefaultPt ), 2.0, 8.0 );
             }
-            else if( curPt >= 11.0 && wt >= wxFONTWEIGHT_SEMIBOLD )
+            else if( curPt >= sysDefaultPt + 1.5 && wt >= wxFONTWEIGHT_SEMIBOLD )
             {
-                deltaPt = std::clamp( curPt - 9.5, 0.5, 3.0 );
+                deltaPt = std::clamp( FromNativePointSize( curPt - sysDefaultPt ), 0.5, 3.0 );
             }
 
             if( std::abs( deltaPt - ( -0.5 ) ) >= 0.01 )

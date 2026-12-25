@@ -63,10 +63,11 @@ class DIALOG_BOARD_SETUP;
 class PCB_DESIGN_BLOCK_PANE;
 class WX_INFOBAR;
 
+#include <lixteen/sch/sch_titleblock_engine.h>
+
 #ifdef KICAD_IPC_API
 class KICAD_API_SERVER;
 class API_HANDLER_PCB;
-#include <lixteen/sch/sch_titleblock_engine.h>
 class API_HANDLER_COMMON;
 #endif
 

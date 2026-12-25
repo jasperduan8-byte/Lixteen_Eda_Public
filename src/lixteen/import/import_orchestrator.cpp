@@ -1859,7 +1859,9 @@ bool IsSameDesignFamily(DesignFormat a, DesignFormat b) noexcept
 {
     return (a == b) ||
            (a == DesignFormat::OrCadSchematic && b == DesignFormat::CadenceAllegro) ||
-           (a == DesignFormat::CadenceAllegro && b == DesignFormat::OrCadSchematic);
+           (a == DesignFormat::CadenceAllegro && b == DesignFormat::OrCadSchematic) ||
+           (a == DesignFormat::PadsBinary && b == DesignFormat::PadsAscii) ||
+           (a == DesignFormat::PadsAscii && b == DesignFormat::PadsBinary);
 }
 
 bool TryResolveCrossDirManifestDoc(
@@ -2453,6 +2455,36 @@ FormatDetectionResult DetectFormatFromBuffer(
         }
     }
 
+    // 3b. Mentor / Siemens PADS binary SDB database (.pcb Layout 0x00 0xFF, .sch Logic 0x00 0xFE)
+    if (header.size() >= 4 && header[0] == 0x00 && (header[1] == 0xFF || header[1] == 0xFE))
+    {
+        const std::uint16_t ver = static_cast<std::uint16_t>(header[2]) |
+                                  (static_cast<std::uint16_t>(header[3]) << 8);
+        const std::string_view raw_view(reinterpret_cast<const char*>(header.data()), header.size());
+        if (header[1] == 0xFF)
+        {
+            const bool has_footer_guid =
+                raw_view.find("{2FE18320-6448-11d1-A412-000000000000}") != std::string_view::npos;
+            const bool known_pcb_ver =
+                ver == 0x2017 || ver == 0x2019 || ver == 0x2021 || ver == 0x2022 ||
+                ver == 0x2024 || ver == 0x2025 || ver == 0x2026 || ver == 0x2027;
+            if (has_footer_guid || (known_pcb_ver && (ext_lower == ".pcb" || ext_lower.empty())))
+            {
+                return {DesignFormat::PadsBinary, true, "PADS Layout binary PCB (.pcb)", ArtifactRole::Pcb};
+            }
+        }
+        else
+        {
+            const bool has_footer_guid =
+                raw_view.find("{F4997D70-AF8A-11D0-A373-000000000000}") != std::string_view::npos;
+            const bool known_sch_ver = (ver == 0x000C || ver == 0x000D);
+            if (has_footer_guid || (known_sch_ver && (ext_lower == ".sch" || ext_lower.empty())))
+            {
+                return {DesignFormat::PadsBinary, true, "PADS Logic binary schematic (.sch)", ArtifactRole::Schematic};
+            }
+        }
+    }
+
     constexpr std::size_t kMaxManifestScanBytes = 256 * 1024;
     const std::string text_scan = ExtractTrimmedAsciiPrefix(header, kMaxManifestScanBytes);
     if (text_scan.empty())
@@ -2683,9 +2715,22 @@ FormatDetectionResult DetectFormatFromFile(const std::filesystem::path& file_pat
                         StartsWithBytes(buf, kZipEmptyMagic) ||
                         StartsWithBytes(buf, kZipSpannedMagic);
     const bool is_allegro = HasAllegroBinaryMagic(buf);
+    const bool is_pads_binary = buf.size() >= 4 && buf[0] == 0x00 && (buf[1] == 0xFF || buf[1] == 0xFE);
 
+    // PADS binary SDB files store a fixed 38-byte GUID in their trailing 42-byte footer.
+    // Append the last 64 bytes so DetectFormatFromBuffer can validate the footer GUID directly.
+    if (is_pads_binary && file_size > initial_cap)
+    {
+        const std::size_t tail_len = static_cast<std::size_t>(std::min<std::uintmax_t>(file_size, 64));
+        const std::size_t old_size = buf.size();
+        buf.resize(old_size + tail_len);
+        file.clear();
+        file.seekg(static_cast<std::streamoff>(file_size - tail_len), std::ios::beg);
+        file.read(reinterpret_cast<char*>(buf.data() + old_size), static_cast<std::streamsize>(tail_len));
+        buf.resize(old_size + static_cast<std::size_t>(file.gcount()));
+    }
     // Bounded full container read up to 32 MiB so OLE2 CFB FAT chains or ZIP EOCD/CD can be inspected reliably.
-    if ((is_ole2 || is_zip) && file_size > initial_cap && file_size <= 32ULL * 1024ULL * 1024ULL)
+    else if ((is_ole2 || is_zip) && file_size > initial_cap && file_size <= 32ULL * 1024ULL * 1024ULL)
     {
         buf.resize(static_cast<std::size_t>(file_size));
         file.seekg(0, std::ios::beg);
@@ -2704,7 +2749,7 @@ FormatDetectionResult DetectFormatFromFile(const std::filesystem::path& file_pat
             buf.resize(static_cast<std::size_t>(file.gcount()));
         }
     }
-    else if (!is_ole2 && !is_zip && !is_allegro && file_size > initial_cap)
+    else if (!is_ole2 && !is_zip && !is_allegro && !is_pads_binary && file_size > initial_cap)
     {
         const bool has_utf16_bom =
             buf.size() >= 2 &&
@@ -3500,6 +3545,7 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
         case DesignFormat::EasyEdaPro:      return bonus + 85;
         case DesignFormat::OrCadSchematic:  return bonus + 80;
         case DesignFormat::CadenceAllegro:  return bonus + 75;
+        case DesignFormat::PadsBinary:      return bonus + 72;
         case DesignFormat::PadsAscii:       return bonus + 70;
         case DesignFormat::EagleXml:        return bonus + 65;
         case DesignFormat::EasyEdaStandard: return bonus + 60;
@@ -3579,7 +3625,8 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
     {
         const bool compatible =
             (vf.det.format == chosen) ||
-            (paired_orcad_allegro && vf.det.format == DesignFormat::CadenceAllegro);
+            (paired_orcad_allegro && vf.det.format == DesignFormat::CadenceAllegro) ||
+            IsSameDesignFamily(vf.det.format, chosen);
         if (!compatible)
         {
             result.ignored_noise_notes.push_back(
@@ -3779,7 +3826,9 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
         {
             const auto adet = DetectFormatFromFile(aux);
             if (adet.magic_confirmed && adet.role == ArtifactRole::Pcb &&
-                (adet.format == chosen || (paired_orcad_allegro && adet.format == DesignFormat::CadenceAllegro)))
+                (adet.format == chosen ||
+                 (paired_orcad_allegro && adet.format == DesignFormat::CadenceAllegro) ||
+                 IsSameDesignFamily(adet.format, chosen)))
             {
                 dir_pcbs.push_back(aux);
             }
@@ -3961,6 +4010,7 @@ DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem:
         case DesignFormat::EasyEdaPro:      return bonus + 85;
         case DesignFormat::OrCadSchematic:  return bonus + 80;
         case DesignFormat::CadenceAllegro:  return bonus + 75;
+        case DesignFormat::PadsBinary:      return bonus + 72;
         case DesignFormat::PadsAscii:       return bonus + 70;
         case DesignFormat::EagleXml:        return bonus + 65;
         case DesignFormat::EasyEdaStandard: return bonus + 60;
@@ -4369,6 +4419,7 @@ std::string_view FormatDisplayName(DesignFormat format) noexcept
     case DesignFormat::OrCadSchematic:  return "OrCAD Capture";
     case DesignFormat::CadenceAllegro:  return "Cadence Allegro";
     case DesignFormat::PadsAscii:       return "Mentor PADS ASCII";
+    case DesignFormat::PadsBinary:      return "Mentor PADS Binary";
     case DesignFormat::EagleXml:        return "Autodesk Eagle XML";
     case DesignFormat::CadstarArchive:  return "Zuken CADSTAR Archive";
     case DesignFormat::Unknown:         return "Unknown";

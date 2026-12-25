@@ -518,7 +518,7 @@ void MacToolbarButton::onPaint(wxPaintEvent&)
     MixHash64(key, static_cast<std::uint64_t>(m_minHeightDip));
     MixHash64(key, static_cast<std::uint64_t>(m_fontDeltaPt + 32));
     MixHash64(key, m_forceBold ? 1ULL : 0ULL);
-    MixHash64(key, static_cast<std::uint64_t>(FromDIP(100)));
+    MixHash64(key, PaintCacheScaleKey(this));
     MixHash64(key, static_cast<std::uint64_t>(LixteenGetUiFontTenths()));
     if (m_customDotColour.IsOk())
     {
@@ -531,7 +531,7 @@ void MacToolbarButton::onPaint(wxPaintEvent&)
     PaintCacheSlot& slot     = m_paintCache[cacheIdx];
     if (!slot.valid || !slot.bmp.IsOk() || slot.sz != sz || slot.key != key)
     {
-        slot.bmp = wxBitmap(sz.x, sz.y, 24);
+        slot.bmp = CreatePaintCacheBitmap(this, sz);
         if (!slot.bmp.IsOk())
         {
             return;
@@ -1376,7 +1376,7 @@ void MacSegmentedControl::onPaint(wxPaintEvent&)
     MixHash64(key, static_cast<std::uint64_t>(m_minSegWidthDip));
     MixHash64(key, static_cast<std::uint64_t>(m_heightDip));
     MixHash64(key, static_cast<std::uint64_t>(m_items.size()));
-    MixHash64(key, static_cast<std::uint64_t>(FromDIP(100)));
+    MixHash64(key, PaintCacheScaleKey(this));
     MixHash64(key, static_cast<std::uint64_t>(LixteenGetUiFontTenths()));
     MixHash64(key, m_proportionalSegments ? 1ULL : 0ULL);
 
@@ -1393,7 +1393,7 @@ void MacSegmentedControl::onPaint(wxPaintEvent&)
     m_nextCacheSlot    = (m_nextCacheSlot + 1) % 4;
     if (!slot.valid || !slot.bmp.IsOk() || slot.sz != sz || slot.key != key)
     {
-        slot.bmp = wxBitmap(sz.x, sz.y, 24);
+        slot.bmp = CreatePaintCacheBitmap(this, sz);
         if (!slot.bmp.IsOk())
         {
             return;
@@ -1675,7 +1675,14 @@ void MacCardPanel::onPaint(wxPaintEvent&)
     const int patchSz   = radPx + 4;
     const int spriteMid = 8;
     const int refDim    = patchSz * 2 + spriteMid;
+#ifdef __WXMSW__
     const bool use9Slice = (sz.x >= refDim && sz.y >= refDim);
+#else
+    (void)patchSz;
+    (void)spriteMid;
+    (void)refDim;
+    const bool use9Slice = false;
+#endif
     const wxSize cacheSz = use9Slice ? wxSize(refDim, refDim) : sz;
 
     std::uint64_t key = 14695981039346656037ULL;
@@ -1683,12 +1690,13 @@ void MacCardPanel::onPaint(wxPaintEvent&)
     MixHash64(key, PackColourRgba(m_fillColour));
     MixHash64(key, PackColourRgba(m_borderColour));
     MixHash64(key, static_cast<std::uint64_t>(radPx));
+    MixHash64(key, PaintCacheScaleKey(this));
     MixHash64(key, use9Slice ? 1ULL : 0ULL);
 
     auto& slot = m_paintCache;
     if (!slot.valid || !slot.bmp.IsOk() || slot.sz != cacheSz || slot.key != key)
     {
-        slot.bmp   = wxBitmap(cacheSz.x, cacheSz.y, 24);
+        slot.bmp   = CreatePaintCacheBitmap(this, cacheSz);
         slot.valid = false;
         if (!slot.bmp.IsOk())
         {
@@ -1973,14 +1981,14 @@ void MacStatusBadge::onPaint(wxPaintEvent&)
     MixHash64(key, static_cast<std::uint64_t>(m_tone));
     MixHash64(key, m_showDot ? 1ULL : 0ULL);
     MixHash64(key, static_cast<std::uint64_t>(m_fontDeltaPt + 32));
-    MixHash64(key, static_cast<std::uint64_t>(FromDIP(100)));
+    MixHash64(key, PaintCacheScaleKey(this));
     MixHash64(key, static_cast<std::uint64_t>(LixteenGetUiFontTenths()));
 
     const size_t    modeIdx = static_cast<size_t>(pal.mode) < 3 ? static_cast<size_t>(pal.mode) : 0;
     BadgeCacheSlot& slot    = m_paintCache[modeIdx];
     if (!slot.valid || !slot.bmp.IsOk() || slot.sz != sz || slot.key != key)
     {
-        slot.bmp = wxBitmap(sz.x, sz.y, 24);
+        slot.bmp = CreatePaintCacheBitmap(this, sz);
         if (!slot.bmp.IsOk())
         {
             return;
@@ -2642,7 +2650,7 @@ void MacDropdownButton::onPaint(wxPaintEvent&)
     MixHash64(key, PackColourRgba(parentBg));
     MixHash64(key, swatch.IsOk() ? PackColourRgba(swatch) : 0ULL);
     MixHash64(key, static_cast<std::uint64_t>(m_selected + 2));
-    MixHash64(key, static_cast<std::uint64_t>(FromDIP(100)));
+    MixHash64(key, PaintCacheScaleKey(this));
     MixHash64(key, static_cast<std::uint64_t>(LixteenGetUiFontTenths()));
     for (wxUniChar ch : label)
     {
@@ -2656,7 +2664,7 @@ void MacDropdownButton::onPaint(wxPaintEvent&)
         return;
     }
 
-    slot.bmp   = wxBitmap(sz.x, sz.y, 24);
+    slot.bmp   = CreatePaintCacheBitmap(this, sz);
     slot.valid = false;
     if (!slot.bmp.IsOk())
     {

@@ -26,6 +26,8 @@
 #endif
 #include <windows.h>
 #include <winhttp.h>
+#elif defined(LIXTEEN_HAS_CURL) && LIXTEEN_HAS_CURL
+#include <curl/curl.h>
 #endif
 
 #include <algorithm>
@@ -261,9 +263,117 @@ SimpleHttpResult HttpRequestWinHttp(const wchar_t*     method,
     res.ok   = (res.status_code >= 200 && res.status_code < 300);
     if (!res.ok) res.error = "HTTP " + std::to_string(res.status_code);
     return res;
+#elif defined(LIXTEEN_HAS_CURL) && LIXTEEN_HAS_CURL
+    std::string ssrfErr;
+    if (!lixteen::ai::IsPublicHttpUrlForAiFetch(url, &ssrfErr))
+    {
+        res.error = ssrfErr.empty() ? "安全策略已阻止不安全的网络地址" : ssrfErr;
+        return res;
+    }
+    if (url.rfind("https://", 0) != 0)
+    {
+        res.error = "仅允许使用安全 HTTPS 地址: " + url;
+        return res;
+    }
+
+    struct CurlGlobalInit
+    {
+        CurlGlobalInit() { curl_global_init(CURL_GLOBAL_DEFAULT); }
+    };
+    static CurlGlobalInit s_curlInit;
+
+    CURL* curl = curl_easy_init();
+    if (!curl)
+    {
+        res.error = "curl_easy_init 失败";
+        return res;
+    }
+
+    struct WriteCtx
+    {
+        std::string* body      = nullptr;
+        std::size_t  max_bytes = 0;
+        bool         oversized = false;
+    };
+    std::string body;
+    WriteCtx    wctx{&body, max_bytes, false};
+
+    auto writeCb = +[](char* ptr, std::size_t size, std::size_t nmemb, void* userdata) -> std::size_t
+    {
+        const std::size_t bytes = size * nmemb;
+        auto* ctx = static_cast<WriteCtx*>(userdata);
+        if (!ctx || !ctx->body) return 0;
+        if (ctx->body->size() >= ctx->max_bytes || bytes > ctx->max_bytes - ctx->body->size())
+        {
+            ctx->oversized = true;
+            return 0;
+        }
+        ctx->body->append(ptr, bytes);
+        return bytes;
+    };
+
+    curl_slist* hdrs = nullptr;
+    hdrs = curl_slist_append(hdrs, "Accept: application/json, text/plain, */*");
+    hdrs = curl_slist_append(hdrs, "Accept-Encoding: identity");
+    if (content_type && content_type[0] != L'\0')
+    {
+        std::string ct;
+        for (const wchar_t* p = content_type; *p; ++p)
+        {
+            ct.push_back(static_cast<char>(*p & 0x7F));
+        }
+        hdrs = curl_slist_append(hdrs, ("Content-Type: " + ct).c_str());
+    }
+
+    const bool isPost = (method && method[0] == L'P');
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "LixteenEDA/1.0 (macOS/Linux)");
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(std::max(1000, timeout_ms)));
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(std::max(1000, std::min(timeout_ms, 15000))));
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &wctx);
+    if (isPost)
+    {
+        curl_easy_setopt(curl, CURLOPT_POST, 1L);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, post_body.data());
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(post_body.size()));
+    }
+
+    const CURLcode cc = curl_easy_perform(curl);
+    long httpCode = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+    char* respCt = nullptr;
+    if (curl_easy_getinfo(curl, CURLINFO_CONTENT_TYPE, &respCt) == CURLE_OK && respCt)
+    {
+        res.content_type = respCt;
+    }
+
+    curl_slist_free_all(hdrs);
+    curl_easy_cleanup(curl);
+
+    if (wctx.oversized)
+    {
+        res.error = "服务器响应体积超出限制";
+        return res;
+    }
+    if (cc != CURLE_OK)
+    {
+        res.error = std::string("libcurl 请求失败: ") + curl_easy_strerror(cc);
+        return res;
+    }
+
+    res.status_code = static_cast<int>(httpCode);
+    res.body        = std::move(body);
+    res.ok          = (res.status_code >= 200 && res.status_code < 300);
+    if (!res.ok) res.error = "HTTP " + std::to_string(res.status_code);
+    return res;
 #else
     (void)method; (void)url; (void)content_type; (void)post_body; (void)timeout_ms; (void)max_bytes;
-    res.error = "当前平台未启用 WinHTTP";
+    res.error = "当前平台未启用 WinHTTP 或 libcurl";
     return res;
 #endif
 }

@@ -102,11 +102,20 @@ private:
         }
         const MacThemePalette pal    = lixteen::wb::GetMacPalette(m_dark);
         const int             slot   = std::clamp(static_cast<int>(pal.mode), 0, 2);
-        const int             dpi100 = FromDIP(100);
+#ifdef __WXOSX__
+        const double          contentScale = std::max(1.0, GetContentScaleFactor());
+        const int             dpi100       = static_cast<int>(std::lround(contentScale * 100.0));
+#else
+        const int             dpi100       = FromDIP(100);
+#endif
         auto&                 c      = m_cache[slot];
         if (!c.bmp.IsOk() || c.sz != sz || c.dpi100 != dpi100)
         {
+#ifdef __WXOSX__
+            c.bmp.CreateWithDIPSize(sz, contentScale, wxBITMAP_SCREEN_DEPTH);
+#else
             c.bmp    = wxBitmap(sz.x, sz.y, 24);
+#endif
             c.sz     = sz;
             c.dpi100 = dpi100;
             if (c.bmp.IsOk())
@@ -168,11 +177,20 @@ private:
         }
         const MacThemePalette pal    = lixteen::wb::GetMacPalette(m_dark);
         const int             slot   = std::clamp(static_cast<int>(pal.mode), 0, 2);
-        const int             dpi100 = FromDIP(100);
+#ifdef __WXOSX__
+        const double          contentScale = std::max(1.0, GetContentScaleFactor());
+        const int             dpi100       = static_cast<int>(std::lround(contentScale * 100.0));
+#else
+        const int             dpi100       = FromDIP(100);
+#endif
         auto&                 c      = m_cache[slot];
         if (!c.bmp.IsOk() || c.sz != sz || c.dpi100 != dpi100)
         {
+#ifdef __WXOSX__
+            c.bmp.CreateWithDIPSize(sz, contentScale, wxBITMAP_SCREEN_DEPTH);
+#else
             c.bmp    = wxBitmap(sz.x, sz.y, 24);
+#endif
             c.sz     = sz;
             c.dpi100 = dpi100;
             if (c.bmp.IsOk())

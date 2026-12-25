@@ -649,90 +649,145 @@ L_read:
 
             head = cur;
 
-            while( head<limit )
+            std::string openLine;
+            int         openLineNum = 0;
+            int         openErrOff  = 0;
+            int         contLines   = 0;
+
+            for( ;; )
             {
-                // ESCAPE SEQUENCES:
-                if( *head =='\\' )
+                while( head < limit )
                 {
-                    char    tbuf[8];
-                    char    c;
-                    int     i;
-
-                    if( ++head >= limit )
-                        break;  // throw exception at L_unterminated
-
-                    switch( *head++ )
+                    // ESCAPE SEQUENCES:
+                    if( *head == '\\' )
                     {
-                    case '"':
-                    case '\\':  c = head[-1];   break;
-                    case 'a':   c = '\x07';     break;
-                    case 'b':   c = '\x08';     break;
-                    case 'f':   c = '\x0c';     break;
-                    case 'n':   c = '\n';       break;
-                    case 'r':   c = '\r';       break;
-                    case 't':   c = '\x09';     break;
-                    case 'v':   c = '\x0b';     break;
+                        char    tbuf[8];
+                        char    c;
+                        int     i;
 
-                    case 'x':   // 1 or 2 byte hex escape sequence
-                        for( i = 0; i < 2; ++i )
+                        if( ++head >= limit )
                         {
-                            if( !isxdigit( head[i] ) )
-                                break;
-
-                            tbuf[i] = head[i];
+                            wxString errtxt( _( "Unterminated delimited string" ) );
+                            THROW_PARSE_ERROR( errtxt, CurSource(),
+                                               contLines > 0 ? openLine.c_str() : CurLine(),
+                                               contLines > 0 ? openLineNum : CurLineNumber(),
+                                               contLines > 0 ? openErrOff
+                                                             : static_cast<int>( cur - start + curText.length() ) );
                         }
 
-                        tbuf[i] = '\0';
-
-                        if( i > 0 )
-                            c = (char) strtoul( tbuf, nullptr, 16 );
-                        else
-                            c = 'x';   // a goofed hex escape sequence, interpret as 'x'
-
-                        head += i;
-                        break;
-
-                    default:    // 1-3 byte octal escape sequence
-                        --head;
-
-                        for( i=0; i<3; ++i )
+                        switch( *head++ )
                         {
-                            if( head[i] < '0' || head[i] > '7' )
-                                break;
+                        case '"':
+                        case '\\':  c = head[-1];   break;
+                        case 'a':   c = '\x07';     break;
+                        case 'b':   c = '\x08';     break;
+                        case 'f':   c = '\x0c';     break;
+                        case 'n':   c = '\n';       break;
+                        case 'r':   c = '\r';       break;
+                        case 't':   c = '\x09';     break;
+                        case 'v':   c = '\x0b';     break;
 
-                            tbuf[i] = head[i];
+                        case 'x':   // 1 or 2 byte hex escape sequence
+                            for( i = 0; i < 2; ++i )
+                            {
+                                if( !isxdigit( head[i] ) )
+                                    break;
+
+                                tbuf[i] = head[i];
+                            }
+
+                            tbuf[i] = '\0';
+
+                            if( i > 0 )
+                                c = (char) strtoul( tbuf, nullptr, 16 );
+                            else
+                                c = 'x';   // a goofed hex escape sequence, interpret as 'x'
+
+                            head += i;
+                            break;
+
+                        default:    // 1-3 byte octal escape sequence
+                            --head;
+
+                            for( i = 0; i < 3; ++i )
+                            {
+                                if( head[i] < '0' || head[i] > '7' )
+                                    break;
+
+                                tbuf[i] = head[i];
+                            }
+
+                            tbuf[i] = '\0';
+
+                            if( i > 0 )
+                                c = (char) strtoul( tbuf, nullptr, 8 );
+                            else
+                                c = '\\';   // a goofed octal escape sequence, interpret as '\'
+
+                            head += i;
+                            break;
                         }
 
-                        tbuf[i] = '\0';
-
-                        if( i > 0 )
-                            c = (char) strtoul( tbuf, nullptr, 8 );
-                        else
-                            c = '\\';   // a goofed octal escape sequence, interpret as '\'
-
-                        head += i;
-                        break;
+                        curText += c;
                     }
 
-                    curText += c;
-                }
+                    else if( *head == '"' )     // end of the non-specctraMode DSN_STRING
+                    {
+                        curTok = DSN_STRING;
+                        ++head;                 // omit this trailing double quote
+                        goto exit;
+                    }
 
-                else if( *head == '"' )     // end of the non-specctraMode DSN_STRING
+                    else
+                    {
+                        if( *head == '\r' && ( head + 1 < limit ) && head[1] == '\n' )
+                            ++head;             // normalize CRLF inside multi-line strings to LF
+                        curText += *head++;
+                    }
+                }   // while
+
+                // Reached end of line inside a quoted string. Safely tolerate literal multi-line
+                // strings (e.g. raw newlines inside "(text \"...\")" or "(property ...)") while
+                // still catching genuinely unclosed quotes before a new S-expression tag or EOF.
+                if( contLines == 0 )
                 {
-                    curTok = DSN_STRING;
-                    ++head;                 // omit this trailing double quote
-                    goto exit;
+                    openLineNum = CurLineNumber();
+                    openLine    = CurLine() ? CurLine() : "";
+                    openErrOff  = static_cast<int>( cur - start + curText.length() );
                 }
 
-                else
-                    curText += *head++;
+                if( contLines >= 128 )
+                    break;
 
-            }   // while
+                if( readLine() == 0 )
+                    break;
+
+                ++contLines;
+                cur  = start;
+                head = start;
+
+                const char* p = start;
+                while( p < limit && isSpace( *p ) )
+                    ++p;
+
+                if( p < limit && *p == '(' )
+                {
+                    const char* k = p + 1;
+                    while( k < limit && ( ( *k >= 'a' && *k <= 'z' ) || *k == '_' ) )
+                        ++k;
+
+                    if( k > p + 1 && ( k >= limit || isSpace( *k ) || *k == ')' ) )
+                        break;
+                }
+            }
 
             // L_unterminated:
             wxString errtxt( _( "Unterminated delimited string" ) );
-            THROW_PARSE_ERROR( errtxt, CurSource(), CurLine(), CurLineNumber(),
-                               cur - start + curText.length() );
+            THROW_PARSE_ERROR( errtxt, CurSource(),
+                               contLines > 0 ? openLine.c_str() : CurLine(),
+                               contLines > 0 ? openLineNum : CurLineNumber(),
+                               contLines > 0 ? openErrOff
+                                             : static_cast<int>( cur - start + curText.length() ) );
         }
     }
     else    // is specctraMode, tests in this block should not occur in KiCad mode.

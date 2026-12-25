@@ -24,6 +24,9 @@
 #include <iomanip>
 #include <fstream>
 #include <exception>
+#include <algorithm>
+#include <cmath>
+#include <limits>
 
 
 #include <cstddef>
@@ -105,10 +108,41 @@ KIID GenerateDeterministicUuid( const std::string& aIdentifier )
 
 PADS_FILE_TYPE DetectPadsFileType( const wxString& aFilePath )
 {
-    std::ifstream file( aFilePath.fn_str() );
+    std::ifstream file( aFilePath.fn_str(), std::ios::binary );
 
     if( !file.is_open() )
         return PADS_FILE_TYPE::UNKNOWN;
+
+    // Check PADS binary SDB headers (0x00 0xFF = Layout PCB, 0x00 0xFE = Logic Schematic)
+    // and verify the fixed 38-byte footer GUID in the trailing 42 bytes.
+    char hdr[4] = {};
+    file.read( hdr, sizeof( hdr ) );
+
+    if( file.gcount() >= 4 && static_cast<unsigned char>( hdr[0] ) == 0x00
+        && ( static_cast<unsigned char>( hdr[1] ) == 0xFF
+             || static_cast<unsigned char>( hdr[1] ) == 0xFE ) )
+    {
+        const bool isPcb = ( static_cast<unsigned char>( hdr[1] ) == 0xFF );
+        file.seekg( 0, std::ios::end );
+        const std::streamoff fileSize = file.tellg();
+
+        if( fileSize >= 64 )
+        {
+            const std::streamoff tailLen = std::min<std::streamoff>( fileSize, 64 );
+            std::string          tail( static_cast<size_t>( tailLen ), '\0' );
+            file.seekg( fileSize - tailLen, std::ios::beg );
+            file.read( tail.data(), tailLen );
+
+            if( isPcb && tail.find( "{2FE18320-6448-11d1-A412-000000000000}" ) != std::string::npos )
+                return PADS_FILE_TYPE::PCB_BINARY;
+
+            if( !isPcb && tail.find( "{F4997D70-AF8A-11D0-A373-000000000000}" ) != std::string::npos )
+                return PADS_FILE_TYPE::SCHEMATIC_BINARY;
+        }
+    }
+
+    file.clear();
+    file.seekg( 0, std::ios::beg );
 
     std::string line;
 
@@ -159,10 +193,15 @@ RELATED_FILES FindRelatedPadsFiles( const wxString& aFilePath )
     if( sourceType == PADS_FILE_TYPE::UNKNOWN )
         return result;
 
+    const bool sourceIsPcb = ( sourceType == PADS_FILE_TYPE::PCB_ASCII
+                               || sourceType == PADS_FILE_TYPE::PCB_BINARY );
+    const bool sourceIsSch = ( sourceType == PADS_FILE_TYPE::SCHEMATIC_ASCII
+                               || sourceType == PADS_FILE_TYPE::SCHEMATIC_BINARY );
+
     // Set the source file in the appropriate field
-    if( sourceType == PADS_FILE_TYPE::PCB_ASCII )
+    if( sourceIsPcb )
         result.pcbFile = aFilePath;
-    else if( sourceType == PADS_FILE_TYPE::SCHEMATIC_ASCII )
+    else if( sourceIsSch )
         result.schematicFile = aFilePath;
 
     wxString sourceDir = sourceFn.GetPath();
@@ -175,8 +214,9 @@ RELATED_FILES FindRelatedPadsFiles( const wxString& aFilePath )
         return result;
 
     // Common PADS file extensions to check
-    static const std::vector<wxString> extensions = { wxS( "asc" ), wxS( "ASC" ), wxS( "txt" ),
-                                                      wxS( "TXT" ) };
+    static const std::vector<wxString> extensions = { wxS( "pcb" ), wxS( "PCB" ), wxS( "sch" ),
+                                                      wxS( "SCH" ), wxS( "asc" ), wxS( "ASC" ),
+                                                      wxS( "txt" ), wxS( "TXT" ) };
 
     wxString filename;
     bool cont = dir.GetFirst( &filename );
@@ -216,10 +256,13 @@ RELATED_FILES FindRelatedPadsFiles( const wxString& aFilePath )
         bool matchingBase = ( candidateFn.GetName() == sourceBase );
 
         PADS_FILE_TYPE candidateType = DetectPadsFileType( candidatePath );
+        const bool     candidateIsPcb = ( candidateType == PADS_FILE_TYPE::PCB_ASCII
+                                          || candidateType == PADS_FILE_TYPE::PCB_BINARY );
+        const bool     candidateIsSch = ( candidateType == PADS_FILE_TYPE::SCHEMATIC_ASCII
+                                          || candidateType == PADS_FILE_TYPE::SCHEMATIC_BINARY );
 
         // If we imported PCB, look for schematic
-        if( sourceType == PADS_FILE_TYPE::PCB_ASCII
-            && candidateType == PADS_FILE_TYPE::SCHEMATIC_ASCII )
+        if( sourceIsPcb && candidateIsSch )
         {
             if( matchingBase || result.schematicFile.IsEmpty() )
             {
@@ -234,8 +277,7 @@ RELATED_FILES FindRelatedPadsFiles( const wxString& aFilePath )
             }
         }
         // If we imported schematic, look for PCB
-        else if( sourceType == PADS_FILE_TYPE::SCHEMATIC_ASCII
-                 && candidateType == PADS_FILE_TYPE::PCB_ASCII )
+        else if( sourceIsSch && candidateIsPcb )
         {
             if( matchingBase || result.pcbFile.IsEmpty() )
             {
@@ -471,6 +513,61 @@ LINE_STYLE PadsLineStyleToKiCad( int aPadsStyle )
     case -5:  return LINE_STYLE::DASHDOTDOT;
     default:  return LINE_STYLE::SOLID;
     }
+}
+
+
+
+void DecodeJustification( int aJustification, GR_TEXT_H_ALIGN_T& aHJustify,
+                          GR_TEXT_V_ALIGN_T& aVJustify )
+{
+    int hCode = 0;
+    int vGroup = 0;
+
+    if( aJustification >= 8 )
+    {
+        vGroup = 2;  // middle
+        hCode = aJustification - 8;
+    }
+    else if( aJustification >= 2 )
+    {
+        vGroup = 1;  // top
+        hCode = aJustification - 2;
+    }
+    else
+    {
+        vGroup = 0;  // bottom
+        hCode = aJustification;
+    }
+
+    switch( hCode )
+    {
+    default:
+    case 0: aHJustify = GR_TEXT_H_ALIGN_LEFT;   break;
+    case 1: aHJustify = GR_TEXT_H_ALIGN_RIGHT;  break;
+    case 4: aHJustify = GR_TEXT_H_ALIGN_CENTER; break;
+    }
+
+    switch( vGroup )
+    {
+    default:
+    case 0: aVJustify = GR_TEXT_V_ALIGN_BOTTOM; break;
+    case 1: aVJustify = GR_TEXT_V_ALIGN_TOP;    break;
+    case 2: aVJustify = GR_TEXT_V_ALIGN_CENTER; break;
+    }
+}
+
+
+int PadsScaleCoord( double aVal, bool aIsX, double aOriginX, double aOriginY, double aScaleFactor )
+{
+    double origin = aIsX ? aOriginX : aOriginY;
+
+    long long origin_nm = static_cast<long long>( std::round( origin * aScaleFactor ) );
+    long long val_nm = static_cast<long long>( std::round( aVal * aScaleFactor ) );
+
+    long long result = aIsX ? ( val_nm - origin_nm ) : ( origin_nm - val_nm );
+
+    return static_cast<int>( std::clamp<long long>( result, std::numeric_limits<int>::min(),
+                                                    std::numeric_limits<int>::max() ) );
 }
 
 } // namespace PADS_COMMON

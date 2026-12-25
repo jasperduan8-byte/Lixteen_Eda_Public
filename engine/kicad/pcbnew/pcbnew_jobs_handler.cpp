@@ -2873,6 +2873,9 @@ int PCBNEW_JOBS_HANDLER::JobImport( JOB* aJob )
     prefix.resize( count );
     if( prefix.rfind( "\xEF\xBB\xBF", 0 ) == 0 )
         prefix.erase( 0, 3 );
+    const bool padsBinary = prefix.size() >= 4
+                            && static_cast<unsigned char>( prefix[0] ) == 0x00
+                            && static_cast<unsigned char>( prefix[1] ) == 0xFF;
     const bool pads = prefix.rfind( "!PADS-POWERPCB-", 0 ) == 0 || prefix.rfind( "!PADS-PCB-", 0 ) == 0;
     const bool eagle = prefix.find( "<eagle" ) != std::string::npos
                        && ( prefix.find( "<board>" ) != std::string::npos
@@ -2883,8 +2886,10 @@ int PCBNEW_JOBS_HANDLER::JobImport( JOB* aJob )
     switch( job->m_format )
     {
     case JOB_PCB_IMPORT::FORMAT::AUTO:
-        fileType = pads ? PCB_IO_MGR::PADS : eagle ? PCB_IO_MGR::EAGLE
-                                                  : PCB_IO_MGR::FindPluginTypeFromBoardPath( job->m_inputFile );
+        fileType = padsBinary ? PCB_IO_MGR::PADS_BINARY
+                              : pads ? PCB_IO_MGR::PADS
+                                     : eagle ? PCB_IO_MGR::EAGLE
+                                             : PCB_IO_MGR::FindPluginTypeFromBoardPath( job->m_inputFile );
         break;
 
     case JOB_PCB_IMPORT::FORMAT::PADS_ASCII:
@@ -2918,6 +2923,7 @@ int PCBNEW_JOBS_HANDLER::JobImport( JOB* aJob )
 
     if( fileType == PCB_IO_MGR::PCB_FILE_UNKNOWN || fileType == PCB_IO_MGR::FILE_TYPE_NONE
         || ( fileType == PCB_IO_MGR::PADS && !pads )
+        || ( fileType == PCB_IO_MGR::PADS_BINARY && !padsBinary )
         || ( fileType == PCB_IO_MGR::EAGLE && prefix.find( "<eagle" ) == std::string::npos ) )
         return failure( wxString::Format( _( "Unable to determine file format for '%s'\n" ),
                                           job->m_inputFile ) );

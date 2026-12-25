@@ -120,7 +120,7 @@ public:
         if (!aTooltip.empty())
             SetToolTip(wxString::FromUTF8(aTooltip));
 
-        wxClientDC dc(this);
+        wxInfoDC dc(this);
         dc.SetFont(LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CONTROL, wxFONTWEIGHT_SEMIBOLD));
         int tw = 0, th = 0;
         dc.GetTextExtent(m_label, &tw, &th);
@@ -647,7 +647,9 @@ void LixteenDrcConfigDialog::syncGroupsScrollLayout()
     if (!sz)
         return;
 
+#ifndef __WXOSX__
     wxWindowUpdateLocker lock(m_groupsScroll);
+#endif
     const auto view = m_groupsScroll->GetViewStart();
     const wxSize csz = m_groupsScroll->GetClientSize();
     if (csz.x <= 32)

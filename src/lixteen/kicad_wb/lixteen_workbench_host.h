@@ -119,6 +119,7 @@ public:
 
 private:
     void onSize(wxSizeEvent& aEvent);
+    void onMove(wxMoveEvent& aEvent);
     void onShow(wxShowEvent& aEvent);
 
     FRAME_T                                   m_frameType;
@@ -135,6 +136,9 @@ private:
     int                                       m_lastSyncedLinkH = -1;
     int                                       m_lastSyncedBottomH = -1;
     wxSize                                    m_lastSyncedSize{-1, -1};
+#ifdef __WXOSX__
+    wxPoint                                   m_lastSyncedScreenPos{-100000, -100000};
+#endif
 };
 
 

@@ -27,7 +27,7 @@ namespace lixteen::wb
 namespace
 {
 
-void ConfigureClickThroughOverlayHwnd(wxWindow* aWin, bool aRoundedCorners, BYTE aAlpha = 255)
+void ConfigureClickThroughOverlayHwnd(wxWindow* aWin, bool aRoundedCorners, unsigned char aAlpha = 255)
 {
 #ifdef __WXMSW__
     if (!aWin)

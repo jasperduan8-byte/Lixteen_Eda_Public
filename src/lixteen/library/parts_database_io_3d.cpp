@@ -1474,7 +1474,10 @@ bool ExportBuiltinStockLibraries(const std::filesystem::path& share_kicad_root,
         if (std::filesystem::is_regular_file(dbFile, dbEc))
         {
             const auto sz = std::filesystem::file_size(dbFile, dbEc);
-            const auto mt = std::filesystem::last_write_time(dbFile, dbEc).time_since_epoch().count();
+            const auto mt = static_cast<long long>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::filesystem::last_write_time(dbFile, dbEc).time_since_epoch())
+                    .count());
             ss << "|db=" << sz << ":" << mt;
         }
         else
@@ -1484,7 +1487,10 @@ bool ExportBuiltinStockLibraries(const std::filesystem::path& share_kicad_root,
         if (std::filesystem::is_regular_file(walFile, dbEc))
         {
             const auto wsz = std::filesystem::file_size(walFile, dbEc);
-            const auto wmt = std::filesystem::last_write_time(walFile, dbEc).time_since_epoch().count();
+            const auto wmt = static_cast<long long>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::filesystem::last_write_time(walFile, dbEc).time_since_epoch())
+                    .count());
             ss << "|wal=" << wsz << ":" << wmt;
         }
         return ss.str();

@@ -39,6 +39,9 @@
 #ifdef _MSC_VER
 #pragma comment(lib, "dbghelp.lib")
 #endif
+#else
+#include <cstdlib>
+#include <unistd.h>
 #endif
 
 namespace lixteen::workbench
@@ -52,9 +55,9 @@ using json = nlohmann::json;
 std::mutex               g_diagMutex;
 CrashDiagnosticsConfig   g_diagCfg;
 std::vector<std::string> g_breadcrumbs;
-std::atomic<bool>        g_crashHandlerInstalled{false};
-std::atomic<bool>        g_inCrashHandler{false};
 #ifdef _WIN32
+std::atomic<bool>            g_crashHandlerInstalled{false};
+std::atomic<bool>            g_inCrashHandler{false};
 LPTOP_LEVEL_EXCEPTION_FILTER g_prevUnhandledFilter = nullptr;
 #endif
 
@@ -290,6 +293,11 @@ std::filesystem::path ResolveDefaultDiagnosticsDir()
             return std::filesystem::path(localApp) / L"LixteenEDA" / L"diagnostics";
         }
     }
+#elif defined(__APPLE__)
+    if (const char* home = std::getenv("HOME"); home && home[0] != '\0')
+    {
+        return lixteen::util::PathFromUtf8(home) / "Library" / "Logs" / "LixteenEDA" / "diagnostics";
+    }
 #endif
     std::error_code ec;
     return std::filesystem::temp_directory_path(ec) / "LixteenEDA" / "diagnostics";
@@ -344,8 +352,14 @@ std::string QuerySystemOsDescription()
         }
     }
     return "Windows x64";
+#elif defined(__APPLE__)
+#if defined(__arm64__) || defined(__aarch64__)
+    return "macOS (arm64)";
 #else
-    return "Non-Windows";
+    return "macOS (x86_64)";
+#endif
+#else
+    return "Linux/POSIX";
 #endif
 }
 
@@ -651,7 +665,7 @@ std::filesystem::path ExportDiagnosticReportSummary(const std::filesystem::path&
 #ifdef _WIN32
         static_cast<std::uint64_t>(::GetCurrentProcessId());
 #else
-        0ULL;
+        static_cast<std::uint64_t>(::getpid());
 #endif
 
     json summary = {

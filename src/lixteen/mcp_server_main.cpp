@@ -27,8 +27,13 @@ bool RunMcpBridgeSelfTest()
 {
     using namespace lixteen::agent;
 
+#ifdef _WIN32
     const std::string pipe_name =
         "\\\\.\\pipe\\lixteen-eda-mcp-selftest-" + GenerateSessionTokenHex(6);
+#else
+    const std::string pipe_name =
+        "/tmp/lixteen-eda-mcp-selftest-" + GenerateSessionTokenHex(6) + ".sock";
+#endif
     const std::string good_token = GenerateSessionTokenHex(16);
 
     LocalNamedPipeServer server;
@@ -128,12 +133,13 @@ bool RunMcpBridgeSelfTest()
 namespace
 {
 
-std::string ReadEnvVarCopy(const char* name)
+[[maybe_unused]] std::string ReadEnvVarCopy(const char* name)
 {
     if (!name || !*name)
     {
         return {};
     }
+#ifdef _WIN32
     char* raw = nullptr;
     std::size_t len = 0;
     if (_dupenv_s(&raw, &len, name) != 0 || !raw)
@@ -143,6 +149,10 @@ std::string ReadEnvVarCopy(const char* name)
     std::string out(raw);
     std::free(raw);
     return out;
+#else
+    const char* raw = std::getenv(name);
+    return raw ? std::string(raw) : std::string{};
+#endif
 }
 
 #ifdef _WIN32

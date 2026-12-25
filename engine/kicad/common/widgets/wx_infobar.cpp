@@ -307,7 +307,7 @@ void ApplySequoiaStyleToInfoBar( WX_INFOBAR* aBar, int aFlags )
     {
         for( wxWindow* child : aWin->GetChildren() )
         {
-            if( !child )
+            if( !child || ( child->GetId() == wxID_CLOSE && !child->IsShown() ) )
                 continue;
             if( auto* stTxt = dynamic_cast<wxStaticText*>( child ) )
             {
@@ -428,6 +428,13 @@ WX_INFOBAR::WX_INFOBAR( wxWindow* aParent, wxAuiManager* aMgr, wxWindowID aWinid
 #else
     // Infobar freezes canvas on Windows with the effect, and GTK looks bad with it
     SetShowHideEffects( wxSHOW_EFFECT_NONE, wxSHOW_EFFECT_NONE );
+#endif
+
+#if wxCHECK_VERSION( 3, 3, 0 )
+    // wxWidgets 3.3+ keeps a private m_button (wxID_CLOSE) accessed by UpdateCloseButtonBackground()
+    // during SetBackgroundColour() and wxEVT_SYS_COLOUR_CHANGED. Detach & hide it instead of
+    // deleting it out from under wxInfoBarGeneric (which causes a use-after-free SIGSEGV).
+    ShowCloseButton( ShowButton::No );
 #endif
 
     // Forcefully remove all existing buttons added by the wx constructors.
@@ -573,20 +580,21 @@ void WX_INFOBAR::onSize( wxSizeEvent& aEvent )
     // wx3.3 moved the sizer we previously wanted deeper into sizers...
     // do we actually still need this for wx3.3?
     #if wxCHECK_VERSION( 3, 3, 0 )
-    wxSizerItem* outerSizer = sizer->GetItem( (size_t) 0 );
+    wxSizerItem* outerSizer = sizer->GetItemCount() > 0 ? sizer->GetItem( (size_t) 0 ) : nullptr;
     wxSizerItem* textSizer = nullptr;
 
-    if (outerSizer->IsSizer())
+    if( outerSizer && outerSizer->IsSizer() )
     {
         wxBoxSizer* innerSizer1 = dynamic_cast<wxBoxSizer*>( outerSizer->GetSizer() );
-        wxBoxSizer* innerSizer2 =
-                dynamic_cast<wxBoxSizer*>( innerSizer1->GetItem((size_t)0)->GetSizer() );
+        wxBoxSizer* innerSizer2 = ( innerSizer1 && innerSizer1->GetItemCount() > 0 )
+                ? dynamic_cast<wxBoxSizer*>( innerSizer1->GetItem( (size_t) 0 )->GetSizer() )
+                : nullptr;
 
-        if( innerSizer2 )
+        if( innerSizer2 && innerSizer2->GetItemCount() > 1 )
             textSizer = innerSizer2->GetItem( 1 );
     }
     #else
-    wxSizerItem* textSizer = sizer->GetItem( 1 );
+    wxSizerItem* textSizer = sizer->GetItemCount() > 1 ? sizer->GetItem( 1 ) : nullptr;
     #endif
 
     if( textSizer )
@@ -621,9 +629,8 @@ void WX_INFOBAR::onSize( wxSizeEvent& aEvent )
             textCtrl->Wrap( -1 );
             wxString wrapped_text = textCtrl->GetLabel();
             int line_count = wrapped_text.Freq( '\n' ) + 1;
-            int txt_h, txt_v;
-            wxWindowDC dc( textCtrl );
-            dc.GetTextExtent( wxT( "Xp" ), &txt_h, &txt_v );
+            int txt_h = 0, txt_v = 0;
+            textCtrl->GetTextExtent( wxT( "Xp" ), &txt_h, &txt_v );
 
             int      height  = txt_v * line_count;
             int      margins = std::max( txt_v - 1, FromDIP( 14 ) );
@@ -727,22 +734,36 @@ void WX_INFOBAR::RemoveAllButtons()
 {
     wxSizer* sizer = GetSizer();
 
-    if( sizer->GetItemCount() == 0 )
+    if( !sizer || sizer->GetItemCount() == 0 )
         return;
 
-    // The last item is already the spacer
-    if( sizer->GetItem( sizer->GetItemCount() - 1 )->IsSpacer() )
+    // The last item is already the spacer (wx3.2) or inner defaultControlSizer (wx3.3+)
+    wxSizerItem* lastItem = sizer->GetItem( sizer->GetItemCount() - 1 );
+    if( !lastItem || lastItem->IsSpacer() || lastItem->IsSizer() )
         return;
 
     for( int i = sizer->GetItemCount() - 1; i >= 0; i-- )
     {
         wxSizerItem* sItem = sizer->GetItem( i );
 
-        // The spacer is the end of the custom buttons
-        if( sItem->IsSpacer() )
+        // The spacer (wx3.2) or nested defaultControlSizer (wx3.3+) is the end of custom buttons
+        if( !sItem || sItem->IsSpacer() || sItem->IsSizer() )
             break;
 
-        delete sItem->GetWindow();
+        wxWindow* win = sItem->GetWindow();
+        if( !win )
+            continue;
+
+        // Never destroy wxInfoBarGeneric's internal wxID_CLOSE button (m_button);
+        // wx3.3+ dereferences it in UpdateCloseButtonBackground() on theme/scale changes.
+        if( win->GetId() == wxID_CLOSE )
+        {
+            sizer->Detach( win );
+            win->Hide();
+            continue;
+        }
+
+        delete win;
     }
 }
 
@@ -763,12 +784,12 @@ wxBitmapButton* WX_INFOBAR::GetCloseButton() const
     if( sizer->GetItemCount() == 0 )
         return nullptr;
 
-    if( sizer->GetItem( sizer->GetItemCount() - 1 )->IsSpacer() )
-        return nullptr;
-
     wxSizerItem* item = sizer->GetItem( sizer->GetItemCount() - 1 );
 
-    if( item && item->GetWindow() && item->GetWindow()->GetId() == ID_CLOSE_INFOBAR )
+    if( !item || item->IsSpacer() || item->IsSizer() )
+        return nullptr;
+
+    if( item->GetWindow() && item->GetWindow()->GetId() == ID_CLOSE_INFOBAR )
         return static_cast<wxBitmapButton*>( item->GetWindow() );
 
     return nullptr;

@@ -34,6 +34,7 @@ inline wxString ResolveLixteenWebViewUserDataDir()
 
 #if wxUSE_WEBVIEW
 
+#if defined(__WXMSW__) && wxCHECK_VERSION(3, 3, 0)
 namespace detail
 {
 
@@ -67,6 +68,55 @@ inline wxWebViewConfiguration SharedLixteenWebView2Config()
 inline void ResetSharedLixteenWebView2Config()
 {
     detail::SharedWebView2ConfigSlot().reset();
+}
+#else
+inline void ResetSharedLixteenWebView2Config() {}
+#endif
+
+/// Creates a platform-appropriate embedded wxWebView:
+/// - Windows (wx >= 3.3): Edge WebView2 with shared configuration (async wxEVT_WEBVIEW_CREATED).
+/// - macOS / POSIX: native WKWebView / WebKit via wxWebViewBackendDefault (synchronously ready).
+inline wxWebView* CreateLixteenWebView(wxWindow* aParent,
+                                       const wxString& aInitialUrl,
+                                       bool* aOutSyncReady = nullptr)
+{
+    if (aOutSyncReady)
+    {
+        *aOutSyncReady = false;
+    }
+#if defined(__WXMSW__) && wxCHECK_VERSION(3, 3, 0)
+    if (wxWebView::IsBackendAvailable(wxWebViewBackendEdge))
+    {
+        wxWebViewConfiguration cfg = SharedLixteenWebView2Config();
+        wxWebView* wv = wxWebView::New(cfg);
+        if (wv && wv->Create(aParent, wxID_ANY, aInitialUrl,
+                             wxDefaultPosition, wxDefaultSize, wxNO_BORDER))
+        {
+            return wv;
+        }
+        if (wv)
+        {
+            wv->Destroy();
+        }
+    }
+    return nullptr;
+#else
+    const wxString backend = wxWebView::IsBackendAvailable(wxWebViewBackendWebKit)
+                                 ? wxString(wxWebViewBackendWebKit)
+                                 : wxString(wxWebViewBackendDefault);
+    if (!wxWebView::IsBackendAvailable(backend))
+    {
+        return nullptr;
+    }
+    wxWebView* wv = wxWebView::New(aParent, wxID_ANY, aInitialUrl,
+                                   wxDefaultPosition, wxDefaultSize,
+                                   backend, wxNO_BORDER);
+    if (wv && aOutSyncReady)
+    {
+        *aOutSyncReady = true;
+    }
+    return wv;
+#endif
 }
 
 /// Enables Edge WebView2 password autosave, autofill, and preferred color scheme on a created wxWebView.
@@ -129,9 +179,11 @@ inline bool ExecuteWebView2ScriptFireAndForget(wxWebView* aWebView, const wxStri
     auto* core = static_cast<ICoreWebView2*>(aWebView->GetNativeBackend());
     if (!core) return false;
     return SUCCEEDED(core->ExecuteScript(aScript.wc_str(), nullptr));
-#else
+#elif wxCHECK_VERSION(3, 1, 6)
     aWebView->RunScriptAsync(aScript);
     return true;
+#else
+    return aWebView->RunScript(aScript);
 #endif
 }
 

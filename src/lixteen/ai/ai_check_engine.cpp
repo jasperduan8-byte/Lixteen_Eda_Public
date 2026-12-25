@@ -48,6 +48,8 @@
 #include <bcrypt.h>
 #include <wincred.h>
 #include <winhttp.h>
+#elif defined(LIXTEEN_HAS_CURL) && LIXTEEN_HAS_CURL
+#include <curl/curl.h>
 #endif
 
 namespace lixteen::ai
@@ -2374,10 +2376,140 @@ AiHttpResponse DefaultWinHttpTransport(
 {
     AiHttpResponse resp;
 #ifndef _WIN32
+#if defined(LIXTEEN_HAS_CURL) && LIXTEEN_HAS_CURL
+    if (cancel_flag && cancel_flag->load())
+    {
+        resp.cancelled     = true;
+        resp.error_message = "cancelled";
+        return resp;
+    }
+    if (req.url.empty())
+    {
+        resp.error_message = "Invalid empty URL";
+        return resp;
+    }
+    if (req.public_internet_only && !req.allow_trusted_internal_hosts)
+    {
+        std::string ssrfErr;
+        if (!IsPublicHttpUrlForAiFetch(req.url, &ssrfErr))
+        {
+            resp.error_message = ssrfErr.empty() ? "Blocked by SSRF policy" : ssrfErr;
+            return resp;
+        }
+    }
+
+    struct CurlGlobalInit
+    {
+        CurlGlobalInit() { curl_global_init(CURL_GLOBAL_DEFAULT); }
+    };
+    static CurlGlobalInit s_aiCurlInit;
+
+    CURL* curl = curl_easy_init();
+    if (!curl)
+    {
+        resp.error_message = "curl_easy_init failed";
+        return resp;
+    }
+
+    struct StreamCtx
+    {
+        std::string*                         body        = nullptr;
+        const std::function<void(std::string_view)>* on_chunk = nullptr;
+        const std::atomic<bool>*             cancel_flag = nullptr;
+        bool                                 cancelled   = false;
+    };
+    StreamCtx sctx{&resp.body, &req.on_stream_chunk, cancel_flag, false};
+
+    auto writeCb = +[](char* ptr, std::size_t size, std::size_t nmemb, void* userdata) -> std::size_t
+    {
+        auto* ctx = static_cast<StreamCtx*>(userdata);
+        if (!ctx) return 0;
+        if (ctx->cancel_flag && ctx->cancel_flag->load())
+        {
+            ctx->cancelled = true;
+            return 0;
+        }
+        const std::size_t bytes = size * nmemb;
+        if (ctx->body) ctx->body->append(ptr, bytes);
+        if (ctx->on_chunk && *ctx->on_chunk) (*ctx->on_chunk)(std::string_view(ptr, bytes));
+        return bytes;
+    };
+
+    auto xferCb = +[](void* clientp, curl_off_t, curl_off_t, curl_off_t, curl_off_t) -> int
+    {
+        auto* ctx = static_cast<StreamCtx*>(clientp);
+        if (ctx && ctx->cancel_flag && ctx->cancel_flag->load())
+        {
+            ctx->cancelled = true;
+            return 1;
+        }
+        return 0;
+    };
+
+    curl_slist* hdrs = nullptr;
+    for (const auto& [k, v] : req.headers)
+    {
+        hdrs = curl_slist_append(hdrs, (k + ": " + v).c_str());
+    }
+
+    curl_easy_setopt(curl, CURLOPT_URL, req.url.c_str());
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "LixteenEDA-AI/1.0 (macOS/Linux)");
+    if (hdrs) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, static_cast<long>(std::max(10, req.timeout_seconds)));
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, req.public_internet_only ? 0L : 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sctx);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, xferCb);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &sctx);
+
+    const std::string method = req.method.empty() ? std::string("POST") : req.method;
+    if (method == "POST")
+    {
+        curl_easy_setopt(curl, CURLOPT_POST, 1L);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, req.body.data());
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(req.body.size()));
+    }
+    else if (method != "GET")
+    {
+        curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
+        if (!req.body.empty())
+        {
+            curl_easy_setopt(curl, CURLOPT_POSTFIELDS, req.body.data());
+            curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(req.body.size()));
+        }
+    }
+
+    const CURLcode cc = curl_easy_perform(curl);
+    long httpCode = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+    curl_slist_free_all(hdrs);
+    curl_easy_cleanup(curl);
+
+    if (sctx.cancelled || (cancel_flag && cancel_flag->load()))
+    {
+        resp.cancelled     = true;
+        resp.error_message = "cancelled";
+        return resp;
+    }
+    if (cc != CURLE_OK)
+    {
+        resp.error_message = std::string("libcurl transport error: ") + curl_easy_strerror(cc);
+        return resp;
+    }
+
+    resp.status_code  = static_cast<int>(httpCode);
+    resp.transport_ok = true;
+    return resp;
+#else
     (void)req;
     (void)cancel_flag;
-    resp.error_message = "DefaultWinHttpTransport requires Windows";
+    resp.error_message = "HTTP transport requires Windows WinHTTP or POSIX libcurl (LIXTEEN_HAS_CURL=1)";
     return resp;
+#endif
 #else
     if (cancel_flag && cancel_flag->load())
     {

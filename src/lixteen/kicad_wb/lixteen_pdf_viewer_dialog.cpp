@@ -164,78 +164,78 @@ LIXTEEN_PDF_VIEWER_DIALOG::LIXTEEN_PDF_VIEWER_DIALOG(wxWindow*               aPa
         root->Add(bar, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(10));
     }
 
-    // Embedded Edge WebView2 PDF Canvas (reuses process-wide shared WebView2 environment)
+    // Embedded WebView PDF Canvas (Edge WebView2 on Windows, WKWebView on macOS)
     {
         bool created = false;
 #if wxUSE_WEBVIEW
-        if (wxWebView::IsBackendAvailable(wxWebViewBackendEdge))
+        bool syncReady = false;
+        m_webView = CreateLixteenWebView(this, wxString::FromUTF8("about:blank"), &syncReady);
+        if (m_webView)
         {
-            wxWebViewConfiguration cfg = SharedLixteenWebView2Config();
-            m_webView = wxWebView::New(cfg);
-            if (m_webView && m_webView->Create(this, wxID_ANY, wxString::FromUTF8("about:blank"),
-                                               wxDefaultPosition, wxDefaultSize, wxNO_BORDER))
+            m_webView->EnableContextMenu(true);
+#if wxCHECK_VERSION(3, 3, 0)
+            m_webView->EnableBrowserAcceleratorKeys(true);
+#endif
+            if (syncReady)
             {
-                m_webView->EnableContextMenu(true);
-                m_webView->EnableBrowserAcceleratorKeys(true);
-                m_webView->Bind(wxEVT_WEBVIEW_CREATED, [this](wxWebViewEvent&) {
-                    m_webViewReady = true;
-                    if (m_closing || IsBeingDeleted())
-                    {
-                        CallAfter([this]() { finishSafeClose(); });
-                        return;
-                    }
-                    EnableLixteenWebView2PasswordPersistence(m_webView, m_themeMode == LIXTEEN_THEME_MODE::DARK);
-                });
-                m_webView->Bind(wxEVT_WEBVIEW_NAVIGATING, [this](wxWebViewEvent& ev) {
-                    if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted())
-                    {
-                        ev.Veto();
-                        return;
-                    }
-                    const std::string targetUrl = TrimAscii(SafeUtf8(ev.GetURL()));
-                    if (!IsAllowedPdfWebViewUrl(targetUrl, !m_cachedLocalPath.empty()))
-                    {
-                        ev.Veto();
-                        setStatus(Wx("已阻止不安全链接或文件访问"), true);
-                    }
-                });
-                m_webView->Bind(wxEVT_WEBVIEW_NEWWINDOW, [this](wxWebViewEvent& ev) {
-                    const std::string targetUrl = TrimAscii(SafeUtf8(ev.GetURL()));
+                m_webViewReady = true;
+                EnableLixteenWebView2PasswordPersistence(m_webView, m_themeMode == LIXTEEN_THEME_MODE::DARK);
+            }
+#ifdef wxEVT_WEBVIEW_CREATED
+            m_webView->Bind(wxEVT_WEBVIEW_CREATED, [this](wxWebViewEvent&) {
+                m_webViewReady = true;
+                if (m_closing || IsBeingDeleted())
+                {
+                    CallAfter([this]() { finishSafeClose(); });
+                    return;
+                }
+                EnableLixteenWebView2PasswordPersistence(m_webView, m_themeMode == LIXTEEN_THEME_MODE::DARK);
+            });
+#endif
+            m_webView->Bind(wxEVT_WEBVIEW_NAVIGATING, [this](wxWebViewEvent& ev) {
+                if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted())
+                {
                     ev.Veto();
-                    if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted()) return;
-                    if (IsSafeExternalWebUrl(targetUrl))
-                    {
-                        // Defer navigation out of WebView2's synchronous OnNewWindowRequested COM callback
-                        PostToUiIfAlive(m_uiAlive, this, [targetUrl](LIXTEEN_PDF_VIEWER_DIALOG* self) {
-                            if (!self->m_closing && self->m_webView)
-                            {
-                                self->m_webView->LoadURL(Wx(targetUrl));
-                            }
-                        });
-                    }
-                });
-                m_webView->Bind(wxEVT_WEBVIEW_ERROR, [this](wxWebViewEvent& ev) {
-                    if (!m_webViewReady) m_webViewCreateFailed = true;
-                    if (m_closing || IsBeingDeleted())
-                    {
-                        CallAfter([this]() { finishSafeClose(); });
-                        return;
-                    }
-                    setStatus(Wx("页面加载异常，可点击右上角「外部打开」查看：" + SafeUtf8(ev.GetString())), true);
-                });
-                m_webView->Bind(wxEVT_WEBVIEW_LOADED, [this](wxWebViewEvent&) {
-                    if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted()) return;
-                    EnableLixteenWebView2PasswordPersistence(m_webView, m_themeMode == LIXTEEN_THEME_MODE::DARK);
-                    setStatus(Wx("已加载规格书（按 Ctrl+F 可页内检索引脚与参数）"));
-                });
-                root->Add(m_webView, 1, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(10));
-                created = true;
-            }
-            else if (m_webView)
-            {
-                m_webView->Destroy();
-                m_webView = nullptr;
-            }
+                    return;
+                }
+                const std::string targetUrl = TrimAscii(SafeUtf8(ev.GetURL()));
+                if (!IsAllowedPdfWebViewUrl(targetUrl, !m_cachedLocalPath.empty()))
+                {
+                    ev.Veto();
+                    setStatus(Wx("已阻止不安全链接或文件访问"), true);
+                }
+            });
+            m_webView->Bind(wxEVT_WEBVIEW_NEWWINDOW, [this](wxWebViewEvent& ev) {
+                const std::string targetUrl = TrimAscii(SafeUtf8(ev.GetURL()));
+                ev.Veto();
+                if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted()) return;
+                if (IsSafeExternalWebUrl(targetUrl))
+                {
+                    // Defer navigation out of WebView2's synchronous OnNewWindowRequested COM callback
+                    PostToUiIfAlive(m_uiAlive, this, [targetUrl](LIXTEEN_PDF_VIEWER_DIALOG* self) {
+                        if (!self->m_closing && self->m_webView)
+                        {
+                            self->m_webView->LoadURL(Wx(targetUrl));
+                        }
+                    });
+                }
+            });
+            m_webView->Bind(wxEVT_WEBVIEW_ERROR, [this](wxWebViewEvent& ev) {
+                if (!m_webViewReady) m_webViewCreateFailed = true;
+                if (m_closing || IsBeingDeleted())
+                {
+                    CallAfter([this]() { finishSafeClose(); });
+                    return;
+                }
+                setStatus(Wx("页面加载异常，可点击右上角「外部打开」查看：" + SafeUtf8(ev.GetString())), true);
+            });
+            m_webView->Bind(wxEVT_WEBVIEW_LOADED, [this](wxWebViewEvent&) {
+                if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted()) return;
+                EnableLixteenWebView2PasswordPersistence(m_webView, m_themeMode == LIXTEEN_THEME_MODE::DARK);
+                setStatus(Wx("已加载规格书（按 Cmd/Ctrl+F 可页内检索引脚与参数）"));
+            });
+            root->Add(m_webView, 1, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(10));
+            created = true;
         }
 #endif
         if (!created)
@@ -243,7 +243,7 @@ LIXTEEN_PDF_VIEWER_DIALOG::LIXTEEN_PDF_VIEWER_DIALOG(wxWindow*               aPa
             m_webViewCreateFailed = true;
             m_fallbackLbl = new wxStaticText(
                 this, wxID_ANY,
-                Wx("当前系统未检测到 Microsoft Edge WebView2 运行时，无法内嵌渲染 PDF。\n请点击上方「外部打开」使用系统默认阅读器查看。"),
+                Wx("当前系统未检测到内置 WebView 运行时，无法内嵌渲染 PDF。\n请点击上方「外部打开」使用系统默认阅读器查看。"),
                 wxDefaultPosition, wxDefaultSize, wxALIGN_CENTRE_HORIZONTAL);
             root->Add(m_fallbackLbl, 1, wxEXPAND | wxALL, FromDIP(32));
         }

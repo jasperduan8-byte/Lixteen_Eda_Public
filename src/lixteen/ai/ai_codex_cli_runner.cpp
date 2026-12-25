@@ -147,7 +147,8 @@ CodexCliCapabilities ProbeCodexCliCapabilities(std::string_view cli_path_utf8)
     if (std::filesystem::exists(cliP, ec))
     {
         const auto mtime = std::filesystem::last_write_time(cliP, ec);
-        cacheKey += "|" + std::to_string(mtime.time_since_epoch().count());
+        cacheKey += "|" + std::to_string(static_cast<long long>(
+                              std::chrono::duration_cast<std::chrono::nanoseconds>(mtime.time_since_epoch()).count()));
     }
 
     static std::mutex s_codexCapMutex;

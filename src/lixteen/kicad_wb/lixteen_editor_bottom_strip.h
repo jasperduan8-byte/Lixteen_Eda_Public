@@ -3,6 +3,7 @@
 #include <frame_type.h>
 #include <lixteen_load_status_bridge.h>
 #include <lixteen_theme_bridge.h>
+#include <wx/dc.h>
 #include <wx/panel.h>
 #include <wx/timer.h>
 
@@ -16,8 +17,14 @@ class LIXTEEN_WORKBENCH_HOST;
 namespace lixteen::wb
 {
 
+#if wxCHECK_VERSION(3, 3, 0)
+using BottomStripMeasureDC = wxReadOnlyDC;
+#else
+using BottomStripMeasureDC = wxDC;
+#endif
+
 int  MeasureSequoiaBottomLoadPillWidth(wxWindow*                            aWin,
-                                       wxDC&                                aDc,
+                                       BottomStripMeasureDC&                aDc,
                                        const LIXTEEN_BOTTOM_LOAD_SNAPSHOT&  aSnap);
 void DrawSequoiaBottomLoadPill(wxWindow*                            aWin,
                                wxDC&                                aDc,

@@ -7,6 +7,15 @@
 #include <vector>
 #ifdef _WIN32
 #include <wincred.h>
+#else
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sys/stat.h>
+#if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <Security/Security.h>
+#endif
 #endif
 
 namespace lixteen::ai
@@ -520,6 +529,217 @@ std::vector<ModelApiKeyInfo> ListProviderCredsLocked()
 }
 #endif
 
+#ifndef _WIN32
+std::mutex& PosixCredMutex()
+{
+    static std::mutex m;
+    return m;
+}
+
+std::string& PosixTestTarget()
+{
+    static std::string t;
+    return t;
+}
+
+std::filesystem::path PosixCredVaultPathLocked()
+{
+    if (!PosixTestTarget().empty())
+    {
+        std::string safe = PosixTestTarget();
+        for (char& c : safe)
+        {
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') c = '_';
+        }
+        return std::filesystem::path("/tmp") / ("lixteen_cred_test_" + safe + ".json");
+    }
+    if (const char* envPath = std::getenv("LIXTEEN_CRED_FILE"); envPath && *envPath)
+    {
+        return std::filesystem::path(envPath);
+    }
+    const char* home = std::getenv("HOME");
+    const std::filesystem::path base = home ? std::filesystem::path(home) : std::filesystem::path("/tmp");
+    return base / ".config" / "lixteen-eda" / "credentials_v2.json";
+}
+
+nlohmann::json LoadPosixVaultLocked()
+{
+    const auto p = PosixCredVaultPathLocked();
+    std::ifstream ifs(p, std::ios::binary);
+    if (!ifs.is_open()) return nlohmann::json::object();
+    nlohmann::json j = nlohmann::json::parse(ifs, nullptr, false);
+    return (j.is_object()) ? j : nlohmann::json::object();
+}
+
+bool SavePosixVaultLocked(const nlohmann::json& j)
+{
+    const auto p = PosixCredVaultPathLocked();
+    std::error_code ec;
+    std::filesystem::create_directories(p.parent_path(), ec);
+    const auto tmp = p.string() + ".tmp";
+    {
+        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) return false;
+        ofs << j.dump(2);
+    }
+    ::chmod(tmp.c_str(), 0600);
+    std::filesystem::rename(tmp, p, ec);
+    if (ec) return false;
+    ::chmod(p.c_str(), 0600);
+    return true;
+}
+
+#if defined(__APPLE__)
+constexpr const char* kMacKeychainService = "com.lixteen.eda.v2";
+
+bool ShouldUseMacFileVaultFallbackLocked()
+{
+    if (!PosixTestTarget().empty()) return true;
+    const char* envPath = std::getenv("LIXTEEN_CRED_FILE");
+    return envPath && *envPath;
+}
+
+std::string MacKeychainAccountForProvider(AiProviderKind provider)
+{
+    if (!PosixTestTarget().empty())
+    {
+        return PosixTestTarget() + "/" + std::string(ProviderSlug(provider));
+    }
+    return "AiProviderKey/" + std::string(ProviderSlug(provider));
+}
+
+bool MacKeychainWrite(const std::string& account, const std::string& secret, bool enabled)
+{
+    if (ShouldUseMacFileVaultFallbackLocked())
+    {
+        nlohmann::json vault = LoadPosixVaultLocked();
+        vault[account] = {{"key", secret}, {"enabled", enabled}};
+        return SavePosixVaultLocked(vault);
+    }
+    CFStringRef cfService = CFStringCreateWithCString(
+        kCFAllocatorDefault, kMacKeychainService, kCFStringEncodingUTF8);
+    CFStringRef cfAccount = CFStringCreateWithBytes(
+        kCFAllocatorDefault,
+        reinterpret_cast<const UInt8*>(account.data()),
+        static_cast<CFIndex>(account.size()),
+        kCFStringEncodingUTF8,
+        false);
+    const std::string payload = (enabled ? "1:" : "0:") + secret;
+    CFDataRef cfData = CFDataCreate(
+        kCFAllocatorDefault,
+        reinterpret_cast<const UInt8*>(payload.data()),
+        static_cast<CFIndex>(payload.size()));
+
+    CFMutableDictionaryRef query = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+    CFDictionarySetValue(query, kSecAttrService, cfService);
+    CFDictionarySetValue(query, kSecAttrAccount, cfAccount);
+
+    SecItemDelete(query);
+    CFDictionarySetValue(query, kSecValueData, cfData);
+    CFDictionarySetValue(query, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlock);
+    const OSStatus st = SecItemAdd(query, nullptr);
+
+    CFRelease(query);
+    CFRelease(cfData);
+    CFRelease(cfAccount);
+    CFRelease(cfService);
+    return st == errSecSuccess;
+}
+
+bool MacKeychainRead(const std::string& account, std::string* out_secret, bool* out_enabled)
+{
+    if (ShouldUseMacFileVaultFallbackLocked())
+    {
+        const nlohmann::json vault = LoadPosixVaultLocked();
+        if (!vault.contains(account) || !vault[account].is_object()) return false;
+        const std::string key = vault[account].value("key", std::string());
+        if (key.empty()) return false;
+        if (out_enabled) *out_enabled = vault[account].value("enabled", true);
+        if (out_secret) *out_secret = key;
+        return true;
+    }
+    CFStringRef cfService = CFStringCreateWithCString(
+        kCFAllocatorDefault, kMacKeychainService, kCFStringEncodingUTF8);
+    CFStringRef cfAccount = CFStringCreateWithBytes(
+        kCFAllocatorDefault,
+        reinterpret_cast<const UInt8*>(account.data()),
+        static_cast<CFIndex>(account.size()),
+        kCFStringEncodingUTF8,
+        false);
+
+    CFMutableDictionaryRef query = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+    CFDictionarySetValue(query, kSecAttrService, cfService);
+    CFDictionarySetValue(query, kSecAttrAccount, cfAccount);
+    CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
+    CFDictionarySetValue(query, kSecMatchLimit, kSecMatchLimitOne);
+
+    CFTypeRef result = nullptr;
+    const OSStatus st = SecItemCopyMatching(query, &result);
+    bool ok = false;
+    if (st == errSecSuccess && result && CFGetTypeID(result) == CFDataGetTypeID())
+    {
+        CFDataRef data = static_cast<CFDataRef>(result);
+        const auto* ptr = reinterpret_cast<const char*>(CFDataGetBytePtr(data));
+        const std::size_t len = static_cast<std::size_t>(CFDataGetLength(data));
+        if (ptr && len >= 2 && (ptr[0] == '0' || ptr[0] == '1') && ptr[1] == ':')
+        {
+            if (out_enabled) *out_enabled = (ptr[0] == '1');
+            if (out_secret) out_secret->assign(ptr + 2, len - 2);
+            ok = true;
+        }
+        else if (ptr && len > 0)
+        {
+            if (out_enabled) *out_enabled = true;
+            if (out_secret) out_secret->assign(ptr, len);
+            ok = true;
+        }
+    }
+    if (result) CFRelease(result);
+    CFRelease(query);
+    CFRelease(cfAccount);
+    CFRelease(cfService);
+    return ok;
+}
+
+bool MacKeychainDelete(const std::string& account)
+{
+    if (ShouldUseMacFileVaultFallbackLocked())
+    {
+        nlohmann::json vault = LoadPosixVaultLocked();
+        vault.erase(account);
+        return SavePosixVaultLocked(vault);
+    }
+    CFStringRef cfService = CFStringCreateWithCString(
+        kCFAllocatorDefault, kMacKeychainService, kCFStringEncodingUTF8);
+    CFStringRef cfAccount = CFStringCreateWithBytes(
+        kCFAllocatorDefault,
+        reinterpret_cast<const UInt8*>(account.data()),
+        static_cast<CFIndex>(account.size()),
+        kCFStringEncodingUTF8,
+        false);
+
+    CFMutableDictionaryRef query = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+    CFDictionarySetValue(query, kSecAttrService, cfService);
+    CFDictionarySetValue(query, kSecAttrAccount, cfAccount);
+
+    const OSStatus st = SecItemDelete(query);
+    CFRelease(query);
+    CFRelease(cfAccount);
+    CFRelease(cfService);
+    return st == errSecSuccess || st == errSecItemNotFound;
+}
+#endif
+#endif
+
 }  // namespace
 
 void SetCredentialTargetForTesting(std::string_view target_utf8)
@@ -533,7 +753,8 @@ void SetCredentialTargetForTesting(std::string_view target_utf8)
         IsTestingCredentialTargetActive() = true;
     }
 #else
-    (void)target_utf8;
+    std::lock_guard<std::mutex> lock(PosixCredMutex());
+    PosixTestTarget() = std::string(target_utf8);
 #endif
 }
 
@@ -543,6 +764,9 @@ void ResetCredentialTarget()
     std::lock_guard<std::mutex> lock(CredentialMutex());
     ActiveCredentialTarget()          = kDefaultCredentialTarget;
     IsTestingCredentialTargetActive() = false;
+#else
+    std::lock_guard<std::mutex> lock(PosixCredMutex());
+    PosixTestTarget().clear();
 #endif
 }
 
@@ -550,7 +774,6 @@ bool SaveApiKeyForProvider(AiProviderKind provider,
                            std::string_view api_key,
                            bool enabled)
 {
-#ifdef _WIN32
     if (IsKeylessSubscriptionProvider(provider))
     {
         return false;
@@ -560,26 +783,33 @@ bool SaveApiKeyForProvider(AiProviderKind provider,
     {
         return false;
     }
+#ifdef _WIN32
     std::lock_guard<std::mutex> lock(CredentialMutex());
     EnsureLegacyKeysMigratedToProviderLocked();
     const std::wstring target  = ResolveTargetForProviderLocked(provider);
     const std::wstring comment = FormatProviderCredComment(provider, enabled);
     return WriteCredTargetLocked(target, trimmed, comment);
+#elif defined(__APPLE__)
+    std::lock_guard<std::mutex> lock(PosixCredMutex());
+    return MacKeychainWrite(MacKeychainAccountForProvider(provider), trimmed, enabled);
 #else
-    (void)provider;
-    (void)api_key;
-    (void)enabled;
-    return false;
+    std::lock_guard<std::mutex> lock(PosixCredMutex());
+    nlohmann::json vault = LoadPosixVaultLocked();
+    vault[std::string(ProviderSlug(provider))] = {
+        {"key", trimmed},
+        {"enabled", enabled},
+    };
+    return SavePosixVaultLocked(vault);
 #endif
 }
 
 ModelApiKeyStatus GetProviderApiKeyStatus(AiProviderKind provider)
 {
-#ifdef _WIN32
     if (IsKeylessSubscriptionProvider(provider))
     {
         return ModelApiKeyStatus::NotStored;
     }
+#ifdef _WIN32
     std::lock_guard<std::mutex> lock(CredentialMutex());
     EnsureLegacyKeysMigratedToProviderLocked();
     const std::wstring target  = ResolveTargetForProviderLocked(provider);
@@ -593,19 +823,31 @@ ModelApiKeyStatus GetProviderApiKeyStatus(AiProviderKind provider)
         return ModelApiKeyStatus::NotStored;
     }
     return enabled ? ModelApiKeyStatus::Enabled : ModelApiKeyStatus::Disabled;
+#elif defined(__APPLE__)
+    std::lock_guard<std::mutex> lock(PosixCredMutex());
+    bool enabled = true;
+    if (!MacKeychainRead(MacKeychainAccountForProvider(provider), nullptr, &enabled))
+    {
+        return ModelApiKeyStatus::NotStored;
+    }
+    return enabled ? ModelApiKeyStatus::Enabled : ModelApiKeyStatus::Disabled;
 #else
-    (void)provider;
-    return ModelApiKeyStatus::NotStored;
+    std::lock_guard<std::mutex> lock(PosixCredMutex());
+    const nlohmann::json vault = LoadPosixVaultLocked();
+    const std::string slug(ProviderSlug(provider));
+    if (!vault.contains(slug) || !vault[slug].is_object()) return ModelApiKeyStatus::NotStored;
+    if (vault[slug].value("key", std::string()).empty()) return ModelApiKeyStatus::NotStored;
+    return vault[slug].value("enabled", true) ? ModelApiKeyStatus::Enabled : ModelApiKeyStatus::Disabled;
 #endif
 }
 
 bool SetProviderApiKeyEnabled(AiProviderKind provider, bool enabled)
 {
-#ifdef _WIN32
     if (IsKeylessSubscriptionProvider(provider))
     {
         return false;
     }
+#ifdef _WIN32
     std::lock_guard<std::mutex> lock(CredentialMutex());
     EnsureLegacyKeysMigratedToProviderLocked();
     const std::wstring target = ResolveTargetForProviderLocked(provider);
@@ -618,10 +860,20 @@ bool SetProviderApiKeyEnabled(AiProviderKind provider, bool enabled)
     const bool         ok      = WriteCredTargetLocked(target, secret, comment);
     std::fill(secret.begin(), secret.end(), '\0');
     return ok;
+#elif defined(__APPLE__)
+    std::lock_guard<std::mutex> lock(PosixCredMutex());
+    std::string secret;
+    if (!MacKeychainRead(MacKeychainAccountForProvider(provider), &secret, nullptr)) return false;
+    const bool ok = MacKeychainWrite(MacKeychainAccountForProvider(provider), secret, enabled);
+    std::fill(secret.begin(), secret.end(), '\0');
+    return ok;
 #else
-    (void)provider;
-    (void)enabled;
-    return false;
+    std::lock_guard<std::mutex> lock(PosixCredMutex());
+    nlohmann::json vault = LoadPosixVaultLocked();
+    const std::string slug(ProviderSlug(provider));
+    if (!vault.contains(slug) || !vault[slug].is_object()) return false;
+    vault[slug]["enabled"] = enabled;
+    return SavePosixVaultLocked(vault);
 #endif
 }
 
@@ -630,11 +882,11 @@ bool LoadApiKeyForProvider(AiProviderKind provider,
                            bool require_enabled)
 {
     out_key.clear();
-#ifdef _WIN32
     if (IsKeylessSubscriptionProvider(provider))
     {
         return false;
     }
+#ifdef _WIN32
     std::lock_guard<std::mutex> lock(CredentialMutex());
     EnsureLegacyKeysMigratedToProviderLocked();
     const std::wstring target  = ResolveTargetForProviderLocked(provider);
@@ -656,10 +908,27 @@ bool LoadApiKeyForProvider(AiProviderKind provider,
         return ReadCredTargetLocked(ActiveCredentialTarget(), out_key);
     }
     return false;
+#elif defined(__APPLE__)
+    std::lock_guard<std::mutex> lock(PosixCredMutex());
+    bool enabled = true;
+    std::string secret;
+    if (!MacKeychainRead(MacKeychainAccountForProvider(provider), &secret, &enabled)) return false;
+    if (require_enabled && !enabled)
+    {
+        std::fill(secret.begin(), secret.end(), '\0');
+        return false;
+    }
+    out_key = std::move(secret);
+    return !out_key.empty();
 #else
-    (void)provider;
-    (void)require_enabled;
-    return false;
+    std::lock_guard<std::mutex> lock(PosixCredMutex());
+    const nlohmann::json vault = LoadPosixVaultLocked();
+    const std::string slug(ProviderSlug(provider));
+    if (!vault.contains(slug) || !vault[slug].is_object()) return false;
+    const bool enabled = vault[slug].value("enabled", true);
+    if (require_enabled && !enabled) return false;
+    out_key = vault[slug].value("key", std::string());
+    return !out_key.empty();
 #endif
 }
 
@@ -680,9 +949,15 @@ bool DeleteApiKeyForProvider(AiProviderKind provider)
     const bool ok = DeleteCredTargetLocked(ResolveTargetForProviderLocked(provider));
     DeleteLegacyCredsForProviderLocked(provider);
     return ok;
+#elif defined(__APPLE__)
+    std::lock_guard<std::mutex> lock(PosixCredMutex());
+    return MacKeychainDelete(MacKeychainAccountForProvider(provider));
 #else
-    (void)provider;
-    return false;
+    std::lock_guard<std::mutex> lock(PosixCredMutex());
+    nlohmann::json vault = LoadPosixVaultLocked();
+    const std::string slug(ProviderSlug(provider));
+    vault.erase(slug);
+    return SavePosixVaultLocked(vault);
 #endif
 }
 
@@ -692,7 +967,25 @@ std::vector<ModelApiKeyInfo> ListStoredProviderApiKeys()
     std::lock_guard<std::mutex> lock(CredentialMutex());
     return ListProviderCredsLocked();
 #else
-    return {};
+    constexpr AiProviderKind kAllProviders[] = {
+        AiProviderKind::GoogleGemini,
+        AiProviderKind::DeepSeek,
+        AiProviderKind::OpenAiCompatible,
+        AiProviderKind::AnthropicClaude,
+    };
+    std::vector<ModelApiKeyInfo> out;
+    for (AiProviderKind p : kAllProviders)
+    {
+        const auto st = GetProviderApiKeyStatus(p);
+        if (st != ModelApiKeyStatus::NotStored)
+        {
+            ModelApiKeyInfo info;
+            info.provider = p;
+            info.enabled  = (st == ModelApiKeyStatus::Enabled);
+            out.push_back(std::move(info));
+        }
+    }
+    return out;
 #endif
 }
 
@@ -762,8 +1055,7 @@ bool SaveApiKey(std::string_view api_key)
         trimmed,
         FormatProviderCredComment(AiProviderKind::GoogleGemini, true));
 #else
-    (void)api_key;
-    return false;
+    return SaveApiKeyForProvider(AiProviderKind::GoogleGemini, api_key, true);
 #endif
 }
 
@@ -801,6 +1093,13 @@ bool LoadApiKey(std::string& out_key)
     }
     return false;
 #else
+    for (const auto& it : ListStoredProviderApiKeys())
+    {
+        if (it.enabled && LoadApiKeyForProvider(it.provider, out_key, true))
+        {
+            return true;
+        }
+    }
     return false;
 #endif
 }
@@ -819,7 +1118,7 @@ bool HasStoredApiKey()
     }
     return !ListProviderCredsLocked().empty();
 #else
-    return false;
+    return !ListStoredProviderApiKeys().empty();
 #endif
 }
 
@@ -860,7 +1159,7 @@ bool DeleteApiKey()
     DeleteLegacyCredsForProviderLocked(AiProviderKind::GoogleGemini);
     return ok;
 #else
-    return false;
+    return DeleteApiKeyForProvider(AiProviderKind::GoogleGemini);
 #endif
 }
 

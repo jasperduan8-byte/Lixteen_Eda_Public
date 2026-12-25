@@ -15,6 +15,12 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <cstdlib>
+#include <dlfcn.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 namespace lixteen::sim
@@ -136,6 +142,8 @@ struct NgspiceDllState
     NgspiceCaptureCtx* active_ctx = nullptr;
 #ifdef _WIN32
     HMODULE          hmod = nullptr;
+#else
+    void*            dl_handle = nullptr;
 #endif
     FnNgSpiceInit    pInit    = nullptr;
     FnNgSpiceCirc    pCirc    = nullptr;
@@ -236,8 +244,78 @@ struct NgspiceDllState
         loaded = true;
         return true;
 #else
-        errOut = "Dynamic ngspice.dll loader is implemented for Windows x64";
-        return false;
+        std::vector<std::string> candidates;
+        if (const char* envLib = std::getenv("LIXTEEN_NGSPICE_LIB"); envLib && *envLib)
+        {
+            candidates.emplace_back(envLib);
+        }
+#if defined(__APPLE__)
+        {
+            uint32_t bufSz = 4096;
+            std::string exeBuf(bufSz, '\0');
+            if (_NSGetExecutablePath(exeBuf.data(), &bufSz) == 0)
+            {
+                std::error_code ec;
+                const auto exeDir = std::filesystem::weakly_canonical(std::filesystem::path(exeBuf.c_str()), ec).parent_path();
+                if (!exeDir.empty())
+                {
+                    candidates.emplace_back((exeDir / "lib" / "libngspice.0.dylib").string());
+                    candidates.emplace_back((exeDir / "lib" / "libngspice.dylib").string());
+                    candidates.emplace_back((exeDir / "libngspice.0.dylib").string());
+                }
+            }
+        }
+        candidates.emplace_back("@executable_path/lib/libngspice.0.dylib");
+        candidates.emplace_back("@executable_path/../Frameworks/libngspice.0.dylib");
+        candidates.emplace_back("@executable_path/../Frameworks/libngspice.dylib");
+        candidates.emplace_back("/opt/homebrew/lib/libngspice.0.dylib");
+        candidates.emplace_back("/opt/homebrew/lib/libngspice.dylib");
+        candidates.emplace_back("/usr/local/lib/libngspice.0.dylib");
+        candidates.emplace_back("/usr/local/lib/libngspice.dylib");
+        candidates.emplace_back("libngspice.0.dylib");
+        candidates.emplace_back("libngspice.dylib");
+#else
+        candidates.emplace_back("libngspice.so.0");
+        candidates.emplace_back("libngspice.so");
+        candidates.emplace_back("/usr/lib/x86_64-linux-gnu/libngspice.so.0");
+        candidates.emplace_back("/usr/lib/aarch64-linux-gnu/libngspice.so.0");
+        candidates.emplace_back("/usr/local/lib/libngspice.so.0");
+#endif
+        for (const auto& c : candidates)
+        {
+            void* handle = ::dlopen(c.c_str(), RTLD_NOW | RTLD_LOCAL);
+            if (handle)
+            {
+                dl_handle = handle;
+                dll_path  = c;
+                break;
+            }
+        }
+        if (!dl_handle)
+        {
+            errOut = "Unable to locate or load libngspice shared library (install libngspice0 / brew install ngspice)";
+            return false;
+        }
+        pInit    = reinterpret_cast<FnNgSpiceInit>(::dlsym(dl_handle, "ngSpice_Init"));
+        pCirc    = reinterpret_cast<FnNgSpiceCirc>(::dlsym(dl_handle, "ngSpice_Circ"));
+        pCmd     = reinterpret_cast<FnNgSpiceCommand>(::dlsym(dl_handle, "ngSpice_Command"));
+        pVecInfo = reinterpret_cast<FnNgGetVecInfo>(::dlsym(dl_handle, "ngGet_Vec_Info"));
+        pCurPlot = reinterpret_cast<FnNgSpiceCurPlot>(::dlsym(dl_handle, "ngSpice_CurPlot"));
+        pAllVecs = reinterpret_cast<FnNgSpiceAllVecs>(::dlsym(dl_handle, "ngSpice_AllVecs"));
+        if (!pInit || !pCirc || !pCmd || !pVecInfo)
+        {
+            errOut = "Loaded libngspice is missing required sharedspice exports";
+            return false;
+        }
+        if (!initialized)
+        {
+            ScopedCLocale cloc;
+            pInit(&StaticSendChar, &CbSendStat, &StaticControlledExit,
+                  &CbSendData, &CbSendInitData, &CbBGThreadRunning, this);
+            initialized = true;
+        }
+        loaded = true;
+        return true;
 #endif
     }
 };

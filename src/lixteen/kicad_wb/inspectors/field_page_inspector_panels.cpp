@@ -187,7 +187,7 @@ private:
         const wxFont valF = LixteenMakeUiFont(wxFONTWEIGHT_BOLD, +0.0);
         const wxFont subF = LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.5);
 
-        wxClientDC     dc(this);
+        wxInfoDC     dc(this);
         const wxString sample = wxString::FromUTF8("器件 09Ag²");
         int            w = 0, lh = 0, vh = 0, sh = 0;
         dc.SetFont(lblF);
@@ -378,7 +378,7 @@ public:
 private:
     void syncMetrics()
     {
-        wxClientDC dc(this);
+        wxInfoDC dc(this);
         dc.SetFont(LixteenMakeUiFont(wxFONTWEIGHT_BOLD, -0.5));
         int w = 0, th = 0;
         dc.GetTextExtent(wxString::FromUTF8("当前活动层 Top"), &w, &th);
@@ -501,7 +501,7 @@ public:
 private:
     void syncMetrics()
     {
-        wxClientDC dc(this);
+        wxInfoDC dc(this);
         dc.SetFont(LixteenMakeUiFont(wxFONTWEIGHT_BOLD, -1.0));
         int w = 0, th = 0;
         dc.GetTextExtent(wxString::FromUTF8("布通 100%"), &w, &th);

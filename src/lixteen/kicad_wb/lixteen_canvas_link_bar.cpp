@@ -1,6 +1,7 @@
 #include "kicad_wb/lixteen_canvas_link_bar.h"
 
 #include "kicad_wb/lixteen_mac_widgets.h"
+#include "kicad_wb/lixteen_macos_embed.h"
 #include "kicad_wb/lixteen_split_workspace.h"
 #include "kicad_wb/lixteen_workbench_host.h"
 
@@ -229,6 +230,8 @@ public:
             ::SetWindowLongPtrW(hwnd, GWL_EXSTYLE,
                                 ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT);
         }
+#elif defined(__WXOSX__)
+        lixteen::wb::LixteenMacMakeTooltipNonActivatingClickThrough(this);
 #endif
         Bind(wxEVT_PAINT, &LixteenToolbarTooltipPopup::onPaint, this);
         Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
@@ -3183,7 +3186,12 @@ void LIXTEEN_CANVAS_LINK_BAR::onPaint(wxPaintEvent&)
 
     const MacThemePalette pal       = GetMacPalette(m_dark);
     const int             themeMode = static_cast<int>(pal.mode);
-    const int             dpi100    = FromDIP(100) * 256 + LixteenGetUiFontTenths();
+#ifdef __WXOSX__
+    const double          contentScale = std::max(1.0, GetContentScaleFactor());
+    const int             dpi100       = static_cast<int>(std::lround(contentScale * 100.0)) * 256 + LixteenGetUiFontTenths();
+#else
+    const int             dpi100       = FromDIP(100) * 256 + LixteenGetUiFontTenths();
+#endif
     const bool            filterActiveNow = m_host && m_host->IsActiveSelectionFilterShown();
     const std::string     shuttleScNow =
         m_host ? m_host->GetEffectiveShortcut("lixteen.cross_probe_shuttle") : std::string("F4");
@@ -3206,10 +3214,18 @@ void LIXTEEN_CANVAS_LINK_BAR::onPaint(wxPaintEvent&)
         return;
     }
 
+#ifdef __WXOSX__
+    if (!m_paintCacheBmp.IsOk() || m_paintCacheBmp.GetDIPSize() != sz ||
+        std::abs(m_paintCacheBmp.GetScaleFactor() - contentScale) > 0.01)
+    {
+        m_paintCacheBmp.CreateWithDIPSize(sz, contentScale, wxBITMAP_SCREEN_DEPTH);
+    }
+#else
     if (!m_paintCacheBmp.IsOk() || m_paintCacheBmp.GetSize() != sz)
     {
         m_paintCacheBmp = wxBitmap(sz.x, sz.y, 24);
     }
+#endif
     if (!m_paintCacheBmp.IsOk())
     {
         return;

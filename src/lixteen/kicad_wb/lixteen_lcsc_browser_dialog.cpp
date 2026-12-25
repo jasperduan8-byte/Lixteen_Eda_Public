@@ -291,152 +291,152 @@ LIXTEEN_LCSC_BROWSER_DIALOG::LIXTEEN_LCSC_BROWSER_DIALOG(wxWindow*              
         root->Add(m_batchCard, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(6));
     }
 
-    // Row 3: Embedded Edge WebView2 Browser (shares process-wide ICoreWebView2Environment)
+    // Row 3: Embedded WebView Browser (Edge WebView2 on Windows, WKWebView on macOS)
     {
         bool created = false;
 #if wxUSE_WEBVIEW
-        if (wxWebView::IsBackendAvailable(wxWebViewBackendEdge))
+        bool syncReady = false;
+        m_webView = CreateLixteenWebView(this, Wx("about:blank"), &syncReady);
+        if (m_webView)
         {
-            wxWebViewConfiguration cfg = SharedLixteenWebView2Config();
-            m_webView = wxWebView::New(cfg);
-            if (m_webView && m_webView->Create(this, wxID_ANY, Wx("about:blank"),
-                                               wxDefaultPosition, wxDefaultSize, wxNO_BORDER))
+            m_webView->EnableContextMenu(true);
+#if wxCHECK_VERSION(3, 3, 0)
+            m_webView->EnableBrowserAcceleratorKeys(true);
+#endif
+            (void)m_webView->AddScriptMessageHandler(Wx("lxBatch"));
+
+            if (syncReady)
             {
-                m_webView->EnableContextMenu(true);
-                m_webView->EnableBrowserAcceleratorKeys(true);
-                (void)m_webView->AddScriptMessageHandler(Wx("lxBatch"));
+                m_webViewReady = true;
+                EnableLixteenWebView2PasswordPersistence(m_webView, m_themeMode == LIXTEEN_THEME_MODE::DARK);
+            }
+#ifdef wxEVT_WEBVIEW_CREATED
+            m_webView->Bind(wxEVT_WEBVIEW_CREATED, [this](wxWebViewEvent&) {
+                m_webViewReady = true;
+                if (m_closing || IsBeingDeleted())
+                {
+                    CallAfter([this]() { finishSafeClose(); });
+                    return;
+                }
+                if (m_webView) (void)m_webView->AddScriptMessageHandler(Wx("lxBatch"));
+                EnableLixteenWebView2PasswordPersistence(m_webView, m_themeMode == LIXTEEN_THEME_MODE::DARK);
+            });
+#endif
 
-                m_webView->Bind(wxEVT_WEBVIEW_CREATED, [this](wxWebViewEvent&) {
-                    m_webViewReady = true;
-                    if (m_closing || IsBeingDeleted())
-                    {
-                        CallAfter([this]() { finishSafeClose(); });
-                        return;
-                    }
-                    if (m_webView) (void)m_webView->AddScriptMessageHandler(Wx("lxBatch"));
-                    EnableLixteenWebView2PasswordPersistence(m_webView, m_themeMode == LIXTEEN_THEME_MODE::DARK);
-                });
+            m_webView->Bind(wxEVT_WEBVIEW_ERROR, [this](wxWebViewEvent&) {
+                if (!m_webViewReady) m_webViewCreateFailed = true;
+                if (m_closing || IsBeingDeleted())
+                {
+                    CallAfter([this]() { finishSafeClose(); });
+                }
+            });
 
-                m_webView->Bind(wxEVT_WEBVIEW_ERROR, [this](wxWebViewEvent&) {
-                    if (!m_webViewReady) m_webViewCreateFailed = true;
-                    if (m_closing || IsBeingDeleted())
+            m_webView->Bind(wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, [this](wxWebViewEvent& ev) {
+                if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted() ||
+                    !m_webView || ev.GetMessageHandler() != Wx("lxBatch"))
+                {
+                    return;
+                }
+                if (!IsTrustedLcscOriginUrl(SafeUtf8(m_webView->GetCurrentURL()))) return;
+                const std::string raw = TrimAscii(SafeUtf8(ev.GetString()));
+                if (raw.empty()) return;
+                try
+                {
+                    auto j = nlohmann::json::parse(raw);
+                    if (j.is_string()) j = nlohmann::json::parse(j.get<std::string>());
+                    if (!j.is_object()) return;
+                    const std::string action = j.value("action", std::string());
+                    if (action == "toggle")
                     {
-                        CallAfter([this]() { finishSafeClose(); });
-                    }
-                });
-
-                m_webView->Bind(wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, [this](wxWebViewEvent& ev) {
-                    if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted() ||
-                        !m_webView || ev.GetMessageHandler() != Wx("lxBatch"))
-                    {
-                        return;
-                    }
-                    if (!IsTrustedLcscOriginUrl(SafeUtf8(m_webView->GetCurrentURL()))) return;
-                    const std::string raw = TrimAscii(SafeUtf8(ev.GetString()));
-                    if (raw.empty()) return;
-                    try
-                    {
-                        auto j = nlohmann::json::parse(raw);
-                        if (j.is_string()) j = nlohmann::json::parse(j.get<std::string>());
-                        if (!j.is_object()) return;
-                        const std::string action = j.value("action", std::string());
-                        if (action == "toggle")
+                        const std::string code    = library::ExtractLcscCodeFromInput(j.value("code", std::string()));
+                        const bool        checked = j.value("checked", true);
+                        if (!code.empty())
                         {
-                            const std::string code    = library::ExtractLcscCodeFromInput(j.value("code", std::string()));
-                            const bool        checked = j.value("checked", true);
-                            if (!code.empty())
-                            {
-                                toggleBatchCode(code, true, checked);
-                            }
-                        }
-                        else if (action == "probe")
-                        {
-                            const std::string code   = j.value("code", std::string());
-                            const std::string title  = j.value("title", std::string());
-                            const std::string pdfRaw = j.value("pdf", std::string());
-                            const std::string pdf    = IsSafeExternalWebUrl(pdfRaw) ? pdfRaw : std::string();
-                            if (!code.empty())
-                            {
-                                setDetectedProduct(code, title, pdf);
-                            }
-                            else if (!pdf.empty() && m_detectedPdfUrl.empty())
-                            {
-                                m_detectedPdfUrl = pdf;
-                                if (m_viewPdfBtn && !m_busy.load()) m_viewPdfBtn->Enable(true);
-                            }
+                            toggleBatchCode(code, true, checked);
                         }
                     }
-                    catch (...) {}
-                });
-
-                m_webView->Bind(wxEVT_WEBVIEW_NAVIGATING, [this](wxWebViewEvent& ev) {
-                    if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted())
+                    else if (action == "probe")
                     {
-                        ev.Veto();
-                        return;
+                        const std::string code   = j.value("code", std::string());
+                        const std::string title  = j.value("title", std::string());
+                        const std::string pdfRaw = j.value("pdf", std::string());
+                        const std::string pdf    = IsSafeExternalWebUrl(pdfRaw) ? pdfRaw : std::string();
+                        if (!code.empty())
+                        {
+                            setDetectedProduct(code, title, pdf);
+                        }
+                        else if (!pdf.empty() && m_detectedPdfUrl.empty())
+                        {
+                            m_detectedPdfUrl = pdf;
+                            if (m_viewPdfBtn && !m_busy.load()) m_viewPdfBtn->Enable(true);
+                        }
                     }
-                    const std::string targetUrl = TrimAscii(SafeUtf8(ev.GetURL()));
-                    if (!IsAllowedLcscWebViewNavigation(targetUrl))
-                    {
-                        ev.Veto();
-                        setStatus(Wx("已阻止不安全链接跳转"), true);
-                    }
-                });
+                }
+                catch (...) {}
+            });
 
-                m_webView->Bind(wxEVT_WEBVIEW_NEWWINDOW, [this](wxWebViewEvent& ev) {
-                    // Always veto WebView2's native popup creation first so wxWebViewEdgeImpl
-                    // never allocates an orphaned childWebView with an uncompleted COM deferral.
+            m_webView->Bind(wxEVT_WEBVIEW_NAVIGATING, [this](wxWebViewEvent& ev) {
+                if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted())
+                {
                     ev.Veto();
-                    if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted()) return;
+                    return;
+                }
+                const std::string targetUrl = TrimAscii(SafeUtf8(ev.GetURL()));
+                if (!IsAllowedLcscWebViewNavigation(targetUrl))
+                {
+                    ev.Veto();
+                    setStatus(Wx("已阻止不安全链接跳转"), true);
+                }
+            });
 
-                    const std::string targetUrl = TrimAscii(SafeUtf8(ev.GetURL()));
-                    if (targetUrl.empty() || !IsSafeExternalWebUrl(targetUrl))
-                    {
-                        return;
-                    }
-                    if (LooksLikePdfUrl(targetUrl))
-                    {
-                        // CRITICAL: Never invoke ShowModal() synchronously inside WebView2's
-                        // OnNewWindowRequested COM callback (causes re-entrancy crash).
-                        const std::string titleCopy = m_detectedTitle;
-                        PostToUiIfAlive(m_uiAlive, this, [targetUrl, titleCopy](LIXTEEN_LCSC_BROWSER_DIALOG* self) {
-                            self->openPdfModalSafe(targetUrl, titleCopy);
-                        });
-                        return;
-                    }
-                    // Defer in-place navigation until OnNewWindowRequested returns S_OK.
-                    PostToUiIfAlive(m_uiAlive, this, [targetUrl](LIXTEEN_LCSC_BROWSER_DIALOG* self) {
-                        if (!self->m_closing && self->m_webView)
-                        {
-                            self->m_webView->LoadURL(Wx(targetUrl));
-                        }
+            m_webView->Bind(wxEVT_WEBVIEW_NEWWINDOW, [this](wxWebViewEvent& ev) {
+                // Always veto WebView2's native popup creation first so wxWebViewEdgeImpl
+                // never allocates an orphaned childWebView with an uncompleted COM deferral.
+                ev.Veto();
+                if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted()) return;
+
+                const std::string targetUrl = TrimAscii(SafeUtf8(ev.GetURL()));
+                if (targetUrl.empty() || !IsSafeExternalWebUrl(targetUrl))
+                {
+                    return;
+                }
+                if (LooksLikePdfUrl(targetUrl))
+                {
+                    // CRITICAL: Never invoke ShowModal() synchronously inside WebView2's
+                    // OnNewWindowRequested COM callback (causes re-entrancy crash).
+                    const std::string titleCopy = m_detectedTitle;
+                    PostToUiIfAlive(m_uiAlive, this, [targetUrl, titleCopy](LIXTEEN_LCSC_BROWSER_DIALOG* self) {
+                        self->openPdfModalSafe(targetUrl, titleCopy);
                     });
+                    return;
+                }
+                // Defer in-place navigation until OnNewWindowRequested returns S_OK.
+                PostToUiIfAlive(m_uiAlive, this, [targetUrl](LIXTEEN_LCSC_BROWSER_DIALOG* self) {
+                    if (!self->m_closing && self->m_webView)
+                    {
+                        self->m_webView->LoadURL(Wx(targetUrl));
+                    }
                 });
+            });
 
-                m_webView->Bind(wxEVT_WEBVIEW_NAVIGATED, [this](wxWebViewEvent&) {
-                    if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted()) return;
-                    probeActivePageForLcscCode();
-                    injectBatchCheckboxesJs();
-                });
-                m_webView->Bind(wxEVT_WEBVIEW_TITLE_CHANGED, [this](wxWebViewEvent&) {
-                    if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted()) return;
-                    probeActivePageForLcscCode();
-                });
-                m_webView->Bind(wxEVT_WEBVIEW_LOADED, [this](wxWebViewEvent&) {
-                    if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted()) return;
-                    EnableLixteenWebView2PasswordPersistence(m_webView, m_themeMode == LIXTEEN_THEME_MODE::DARK);
-                    probeActivePageForLcscCode();
-                    injectBatchCheckboxesJs();
-                });
+            m_webView->Bind(wxEVT_WEBVIEW_NAVIGATED, [this](wxWebViewEvent&) {
+                if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted()) return;
+                probeActivePageForLcscCode();
+                injectBatchCheckboxesJs();
+            });
+            m_webView->Bind(wxEVT_WEBVIEW_TITLE_CHANGED, [this](wxWebViewEvent&) {
+                if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted()) return;
+                probeActivePageForLcscCode();
+            });
+            m_webView->Bind(wxEVT_WEBVIEW_LOADED, [this](wxWebViewEvent&) {
+                if (m_closing || !m_uiAlive || !m_uiAlive->IsAlive() || IsBeingDeleted()) return;
+                EnableLixteenWebView2PasswordPersistence(m_webView, m_themeMode == LIXTEEN_THEME_MODE::DARK);
+                probeActivePageForLcscCode();
+                injectBatchCheckboxesJs();
+            });
 
-                root->Add(m_webView, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
-                created = true;
-            }
-            else if (m_webView)
-            {
-                m_webView->Destroy();
-                m_webView = nullptr;
-            }
+            root->Add(m_webView, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
+            created = true;
         }
 #endif
         if (!created)
@@ -444,7 +444,7 @@ LIXTEEN_LCSC_BROWSER_DIALOG::LIXTEEN_LCSC_BROWSER_DIALOG(wxWindow*              
             m_webViewCreateFailed = true;
             m_fallbackLbl = new wxStaticText(
                 this, wxID_ANY,
-                Wx("未检测到 Edge WebView2 运行时，请点击右上角「编号直导」使用内置立创检索与导入。"),
+                Wx("未检测到内置 WebView 运行时，请点击右上角「编号直导」使用内置立创检索与导入。"),
                 wxDefaultPosition, wxDefaultSize, wxALIGN_CENTRE_HORIZONTAL);
             root->Add(m_fallbackLbl, 1, wxEXPAND | wxALL, FromDIP(32));
         }
