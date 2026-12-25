@@ -1,3 +1,4 @@
+#include <lixteen/import/import_folder.h>
 #include "kicad_wb/lixteen_workbench_host_internal.h"
 #include <wx/dcbuffer.h>
 #include <wx/graphics.h>
@@ -75,6 +76,12 @@ FileDigest ComputeFileDigest(const std::filesystem::path& filePath)
 
 std::map<std::string, FileDigest> SnapshotSourceDigests(const std::filesystem::path& sourcePath)
 {
+    return SnapshotSourceDigests(sourcePath, {});
+}
+
+std::map<std::string, FileDigest> SnapshotSourceDigests(const std::filesystem::path& sourcePath,
+                                                        std::stop_token stop)
+{
     std::map<std::string, FileDigest> snap;
     std::error_code ec;
     if (!std::filesystem::exists(sourcePath, ec) || ec)
@@ -95,6 +102,8 @@ std::map<std::string, FileDigest> SnapshotSourceDigests(const std::filesystem::p
         auto end = std::filesystem::recursive_directory_iterator();
         for (; !ec && it != end; it.increment(ec))
         {
+            if (stop.stop_requested())
+                return {};
             if (it->is_directory(ec))
             {
                 std::string dirLower = PathToUtf8(it->path().filename());
@@ -106,7 +115,7 @@ std::map<std::string, FileDigest> SnapshotSourceDigests(const std::filesystem::p
                     dirLower == ".git" || dirLower == ".svn" || dirLower == ".history" ||
                     dirLower == ".local" || dirLower == "node_modules" ||
                     dirLower == "__pycache__" || dirLower == "fp-info-cache" ||
-                    dirLower.find("_lixteen_kicad") != std::string::npos ||
+                    lixteen::import::IsImportFolderName(dirLower) ||
                     (dirLower.size() >= 7 && dirLower.rfind(".pretty") == dirLower.size() - 7) ||
                     (dirLower.size() >= 9 && dirLower.rfind(".3dshapes") == dirLower.size() - 9))
                 {

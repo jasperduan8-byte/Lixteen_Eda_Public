@@ -38,6 +38,7 @@
 #include <pcb_tablecell.h>
 #include <pcb_dimension.h>
 #include <board_commit.h>
+#include <lixteen/dynamic_copper.h>
 #include <eda_group.h>
 #include <layer_ids.h>
 #include <optional>
@@ -2452,6 +2453,9 @@ void PNS_KICAD_IFACE_BASE::SyncWorld( PNS::NODE *aWorld )
 
 void PNS_KICAD_IFACE::EraseView()
 {
+    if( m_dragPreview )
+        m_dragPreview->Clear();
+
     for( BOARD_ITEM* item : m_hiddenItems )
         m_view->SetVisible( item, true );
 
@@ -2516,6 +2520,16 @@ void PNS_KICAD_IFACE::DisplayItem( const PNS::ITEM* aItem, int aClearance, bool 
             pitem->ShowClearance( false );
             break;
         }
+    }
+
+    if( m_dragPreview && aEdit && aItem->OfKind( PNS::ITEM::SEGMENT_T | PNS::ITEM::ARC_T
+                                               | PNS::ITEM::VIA_T ) )
+    {
+        std::unique_ptr<PNS::ITEM> copy( aItem->Clone() );
+        std::unique_ptr<BOARD_CONNECTED_ITEM> geometry( createBoardItem( copy.get(), true ) );
+
+        if( geometry )
+            m_dragPreview->Add( geometry.get(), static_cast<PCB_LAYER_ID>( m_view->GetTopLayer() ) );
     }
 
     m_previewItems->Add( pitem );
@@ -2757,7 +2771,7 @@ void PNS_KICAD_IFACE_BASE::AddItem( PNS::ITEM* aItem )
 }
 
 
-BOARD_CONNECTED_ITEM* PNS_KICAD_IFACE::createBoardItem( PNS::ITEM* aItem )
+BOARD_CONNECTED_ITEM* PNS_KICAD_IFACE::createBoardItem( PNS::ITEM* aItem, bool aPreview )
 {
     BOARD_CONNECTED_ITEM* newBoardItem = nullptr;
     NETINFO_ITEM* net = static_cast<NETINFO_ITEM*>( aItem->Net() );
@@ -2868,7 +2882,7 @@ BOARD_CONNECTED_ITEM* PNS_KICAD_IFACE::createBoardItem( PNS::ITEM* aItem )
         return nullptr;
     }
 
-    if( net->GetNetCode() <= 0 )
+    if( !aPreview && net->GetNetCode() <= 0 )
     {
         NETINFO_ITEM* newNetInfo = newBoardItem->GetNet();
 
@@ -2876,7 +2890,7 @@ BOARD_CONNECTED_ITEM* PNS_KICAD_IFACE::createBoardItem( PNS::ITEM* aItem )
         newNetInfo->SetNetClass( m_board->GetDesignSettings().m_NetSettings->GetDefaultNetclass() );
     }
 
-    if( newBoardItem )
+    if( newBoardItem && !aPreview )
     {
         if( aItem->IsLocked() )
             newBoardItem->SetLocked( true );
@@ -2956,7 +2970,8 @@ void PNS_KICAD_IFACE::Commit()
     m_itemGroups.clear();
     m_replacementMap.clear();
 
-    m_commit->Push( _( "Routing" ), m_commitFlags | SKIP_ENTERED_GROUP );
+    m_commit->Push( _( "Routing" ), m_commitFlags | SKIP_ENTERED_GROUP
+                                    | ( m_dragPreview ? LIXTEEN_REFILL_MOVED_COPPER : 0 ) );
     m_commit = std::make_unique<BOARD_COMMIT>( m_tool );
 }
 

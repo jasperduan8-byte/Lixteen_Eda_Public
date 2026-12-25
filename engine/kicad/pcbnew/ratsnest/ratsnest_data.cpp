@@ -42,6 +42,7 @@ using namespace std::placeholders;
 #include <cassert>
 #include <limits>
 #include <list>
+#include <map>
 
 #include <delaunator.hpp>
 
@@ -138,7 +139,21 @@ void RN_NET::kruskalMST( const std::vector<CN_EDGE> &aEdges )
 class RN_NET::TRIANGULATOR_STATE
 {
 private:
-    std::multiset<std::shared_ptr<CN_ANCHOR>, CN_PTR_CMP> m_allNodes;
+    // A via, pad and several track ends can coincide. The triangulation uses
+    // one representative per coordinate, so break ties independently of insertion.
+    struct ANCHOR_LESS
+    {
+        bool operator()( const std::shared_ptr<CN_ANCHOR>& a,
+                         const std::shared_ptr<CN_ANCHOR>& b ) const
+        {
+            if( a->Pos() != b->Pos() )
+                return CN_PTR_CMP()( a, b );
+
+            return a->Parent()->m_Uuid < b->Parent()->m_Uuid;
+        }
+    };
+
+    std::multiset<std::shared_ptr<CN_ANCHOR>, ANCHOR_LESS> m_allNodes;
 
 
     // Checks if all nodes in aNodes lie on a single line. Requires the nodes to
@@ -262,11 +277,22 @@ public:
             if( chain.size() < 2 )
                 continue;
 
-            std::sort( chain.begin(), chain.end(),
-                    [] ( const std::shared_ptr<CN_ANCHOR>& a, const std::shared_ptr<CN_ANCHOR>& b )
-                    {
-                        return a->GetCluster().get() < b->GetCluster().get();
-                    } );
+            // Group zero-weight edges by cluster, keeping clusters in first-ID
+            // order rather than sorting by their temporary allocation addresses.
+            std::map<const void*, size_t> clusterOrder;
+
+            for( const auto& anchor : chain )
+                clusterOrder.emplace( anchor->GetCluster().get(), clusterOrder.size() );
+
+            if( clusterOrder.size() > 1 )
+            {
+                std::stable_sort( chain.begin(), chain.end(),
+                        [&]( const auto& a, const auto& b )
+                        {
+                            return clusterOrder.at( a->GetCluster().get() )
+                                   < clusterOrder.at( b->GetCluster().get() );
+                        } );
+            }
 
             for( unsigned int j = 1; j < chain.size(); j++ )
             {
@@ -336,7 +362,8 @@ void RN_NET::compute()
     for( const CN_EDGE& e : m_boardEdges )
         triangEdges.emplace_back( e );
 
-    std::sort( triangEdges.begin(), triangEdges.end() );
+    // Equal length candidate edges retain the deterministic triangulation order.
+    std::stable_sort( triangEdges.begin(), triangEdges.end() );
 
 // Get the minimal spanning tree
 #ifdef PROFILE

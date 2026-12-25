@@ -556,9 +556,9 @@ public:
             auto* r = new wxBoxSizer(wxHORIZONTAL);
             outInp = MakeRoundedInput(propCard, m_dark, "mm", [this, k = std::string(jsonKey), &outInp]() {
                 double v = 0.0;
-                if (ParseDoubleFlexible(SafeUtf8(outInp.ctrl->GetValue()), v) && v > 0.0)
+                if (lixteen::units::ParseLengthText(SafeUtf8(outInp.ctrl->GetValue()), m_imperial, v) && v > 0.0)
                 {
-                    const double mm = m_imperial ? (v * 0.0254) : v;
+                    const double mm = v;
                     nlohmann::json p;
                     p[k] = mm;
                     sendRoutingPatch(p);
@@ -612,9 +612,9 @@ public:
             cBox->Add(cap, 0, wxBOTTOM, FromDIP(1));
             outBox = MakeRoundedInput(m_diffRowPanel, m_dark, "mm", [this, k = std::string(jsonKey), &outBox]() {
                 double v = 0.0;
-                if (ParseDoubleFlexible(SafeUtf8(outBox.ctrl->GetValue()), v) && v > 0.0)
+                if (lixteen::units::ParseLengthText(SafeUtf8(outBox.ctrl->GetValue()), m_imperial, v) && v > 0.0)
                 {
-                    const double mm = m_imperial ? (v * 0.0254) : v;
+                    const double mm = v;
                     nlohmann::json p;
                     p[k] = mm;
                     sendRoutingPatch(p);

@@ -12,6 +12,7 @@
 #include <zone.h>
 
 #include <cmath>
+#include "lixteen/pcb/drc_run_record.h"
 #include <cstdio>
 
 using namespace lixteen::wb::host_detail;
@@ -26,34 +27,13 @@ std::filesystem::path ResolveActiveProjectFilePath(KICAD_MANAGER_FRAME* aManager
     return std::filesystem::path(aManagerFrame->GetProjectFileName().wc_str());
 }
 
-void EnsurePersistedProjectDrcProfileLoaded(KICAD_MANAGER_FRAME*        aManagerFrame,
-                                            lixteen::pcb::DrcRunProfile& aInOutProfile,
-                                            bool                        aForceReload = false)
+void EnsurePersistedProjectDrcProfileLoaded(KICAD_MANAGER_FRAME* aManagerFrame,
+                                            lixteen::pcb::DrcRunProfile& aInOutProfile)
 {
-    static std::filesystem::path s_loadedProject;
-    const std::filesystem::path  projFile = ResolveActiveProjectFilePath(aManagerFrame);
-    if (projFile.empty())
-        return;
-
-    if (!aForceReload && projFile == s_loadedProject)
-        return;
-
-    lixteen::pcb::DrcRunProfile persisted = lixteen::pcb::MakeStandardDrcProfile();
-    if (lixteen::wb::LixteenDrcConfigDialog::LoadPersistedProfile(persisted, projFile))
-    {
-        aInOutProfile = persisted;
-    }
-    s_loadedProject = projFile;
-}
-
-void MarkProjectDrcProfileSynced(KICAD_MANAGER_FRAME* aManagerFrame)
-{
-    EnsurePersistedProjectDrcProfileLoaded(aManagerFrame,
-                                           *[]() -> lixteen::pcb::DrcRunProfile* {
-                                               static lixteen::pcb::DrcRunProfile s_dummy;
-                                               return &s_dummy;
-                                           }(),
-                                           false);
+    const auto projFile = ResolveActiveProjectFilePath(aManagerFrame);
+    aInOutProfile = lixteen::pcb::MakeStandardDrcProfile();
+    if (!projFile.empty())
+        lixteen::wb::LixteenDrcConfigDialog::LoadPersistedProfile(aInOutProfile, projFile);
 }
 
 void AppendRigidFlexDrcEntries(KICAD_MANAGER_FRAME*                             aManagerFrame,
@@ -246,10 +226,42 @@ void AppendRigidFlexDrcEntries(KICAD_MANAGER_FRAME*                             
 
 void LIXTEEN_WORKBENCH_HOST::RunLiveChecks(bool aRunErc, bool aRunDrc, bool aShowInspectorPane)
 {
-    if (!m_managerFrame)
+    runChecksWithProfile(aRunErc, aRunDrc, aShowInspectorPane, nullptr);
+}
+
+std::string LIXTEEN_WORKBENCH_HOST::LastDrcRunRecord()
+{
+    if (m_lastDrcRecord.empty())
+        return R"({"engine_finished":false,"complete":false,"error":"没有运行记录"})";
+    auto record = nlohmann::json::parse(m_lastDrcRecord);
+    if (!record.contains("board_revision"))
+        return m_lastDrcRecord;
+    auto* frame = dynamic_cast<PCB_BASE_FRAME*>(LoadedPlayer(FRAME_PCB_EDITOR));
+    BOARD* board = frame ? frame->GetBoard() : nullptr;
+    const auto rules = std::filesystem::u8path(record.at("rules_path").get<std::string>());
+    std::error_code ec;
+    const auto stamp = std::filesystem::last_write_time(rules, ec);
+    const bool stale = !board || !m_managerFrame || !m_managerFrame->IsProjectActive() ||
+            record.at("project") != m_managerFrame->GetProjectFileName().ToStdString(wxConvUTF8) ||
+            record.at("board") != board->GetFileName().ToStdString(wxConvUTF8) ||
+            record.at("board_revision") != board->GetTimeStamp() ||
+            record.at("rules_revision") != (ec ? 0 : stamp.time_since_epoch().count());
+    record["stale"] = stale;
+    if (stale)
     {
-        return;
+        record["complete"] = false;
+        record["full_scope"] = false;
     }
+    return record.dump();
+}
+
+void LIXTEEN_WORKBENCH_HOST::runChecksWithProfile(bool aRunErc, bool aRunDrc, bool aShowInspectorPane,
+                                                  const lixteen::pcb::DrcRunProfile* aOnce)
+{
+    if (aRunDrc)
+        m_lastDrcRecord.clear();
+    if (!m_managerFrame)
+        return;
 
     if (!m_managerFrame->IsProjectActive())
     {
@@ -268,26 +280,58 @@ void LIXTEEN_WORKBENCH_HOST::RunLiveChecks(bool aRunErc, bool aRunDrc, bool aSho
 
     const int previousTabSelection = m_notebook ? m_notebook->GetSelection() : wxNOT_FOUND;
 
+    bool ercDone = !aRunErc, drcDone = !aRunDrc, fullScope = !aRunDrc;
     if (aRunErc && openOrEnsurePlayer(FRAME_SCH, false))
     {
         std::string payload;
         m_managerFrame->Kiway().ExpressMail(FRAME_SCH, MAIL_LIXTEEN_RUN_CHECK,
                                              payload, m_managerFrame);
+        ercDone = payload.rfind("LIXTEEN_DIAG_V1\n", 0) == 0;
         auto ercEntries = lixteen::workbench::DeserializeEntriesPayload(payload);
         m_messagesBoard.ReplaceSource(lixteen::workbench::DiagnosticSource::Erc,
                                       std::move(ercEntries));
     }
 
-    if (aRunDrc && openOrEnsurePlayer(FRAME_PCB_EDITOR, false))
+    if (aRunDrc)
     {
-        EnsurePersistedProjectDrcProfileLoaded(m_managerFrame, m_pcbDrcProfile);
-        std::string payload = "LIXTEEN_RUN_PCB_DRC:" + lixteen::pcb::SerializeDrcRunProfileJson(m_pcbDrcProfile);
-        m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK,
-                                             payload, m_managerFrame);
+        if (aOnce)
+            m_pcbDrcProfile = *aOnce;
+        else
+            EnsurePersistedProjectDrcProfileLoaded(m_managerFrame, m_pcbDrcProfile);
+        std::string payload;
+        nlohmann::json record;
+        try
+        {
+            if (openOrEnsurePlayer(FRAME_PCB_EDITOR, false))
+            {
+                payload = "LIXTEEN_RUN_PCB_DRC:" + lixteen::pcb::SerializeDrcRunProfileJson(m_pcbDrcProfile);
+                m_managerFrame->Kiway().ExpressMail(FRAME_PCB_EDITOR, MAIL_LIXTEEN_RUN_CHECK,
+                                                    payload, m_managerFrame);
+                if (payload.rfind("LIXTEEN_DIAG_V1\n", 0) == 0)
+                    record = lixteen::pcb::ExtractDrcRunRecord(payload);
+            }
+        }
+        catch (const std::exception&)
+        {
+            record = nullptr;
+            payload.clear();
+        }
         auto drcEntries = lixteen::workbench::DeserializeEntriesPayload(payload);
-        AppendRigidFlexDrcEntries(m_managerFrame, LoadedPlayer(FRAME_PCB_EDITOR), drcEntries);
-        m_messagesBoard.ReplaceSource(lixteen::workbench::DiagnosticSource::Drc,
-                                      std::move(drcEntries));
+        if (record.is_object())
+        {
+            record["project"] = m_managerFrame->GetProjectFileName().ToStdString(wxConvUTF8);
+            drcDone = record.value("complete", false);
+            fullScope = record.value("full_scope", false);
+            AppendRigidFlexDrcEntries(m_managerFrame, LoadedPlayer(FRAME_PCB_EDITOR), drcEntries);
+        }
+        else
+        {
+            const std::string reason = drcEntries.empty() ? "PCB 编辑器或 DRC 引擎未返回运行记录"
+                                                          : drcEntries.front().title;
+            record = {{"complete", false}, {"engine_finished", false}, {"error", reason}};
+        }
+        m_lastDrcRecord = record.dump();
+        m_messagesBoard.ReplaceSource(lixteen::workbench::DiagnosticSource::Drc, std::move(drcEntries));
     }
 
     if (m_notebook && previousTabSelection != wxNOT_FOUND &&
@@ -298,7 +342,7 @@ void LIXTEEN_WORKBENCH_HOST::RunLiveChecks(bool aRunErc, bool aRunDrc, bool aSho
         OnNotebookPageChanged();
     }
 
-    if (m_checkInspectorPane)
+    if (m_checkInspectorPane && ercDone && drcDone)
     {
         m_checkInspectorPane->MarkChecksExecuted();
     }
@@ -310,7 +354,8 @@ void LIXTEEN_WORKBENCH_HOST::RunLiveChecks(bool aRunErc, bool aRunDrc, bool aSho
                    ? m_messagesBoard.Counts(lixteen::workbench::DiagnosticSource::Drc)
                    : lixteen::workbench::CountInspectionDiagnostics(m_messagesBoard));
     const size_t warnTotal = counts.warnings + counts.unconnected;
-    const std::string checkTitle =
+    const bool incomplete = !ercDone || !drcDone;
+    const std::string checkTitle = incomplete ? "规则检查未完成" :
         (aRunErc && aRunDrc) ? "ERC + DRC 规则检查完成"
                              : (aRunErc ? "原理图 ERC 检查完成" : "PCB DRC 检查完成");
     const std::string checkDetail =
@@ -319,11 +364,12 @@ void LIXTEEN_WORKBENCH_HOST::RunLiveChecks(bool aRunErc, bool aRunDrc, bool aSho
         " · 未连接: " + std::to_string(counts.unconnected) +
         (counts.info > 0 ? (" · AI/提示: " + std::to_string(counts.info)) : "");
     const auto sumSev =
-        counts.errors > 0 ? lixteen::workbench::DiagnosticSeverity::Error
+        incomplete || counts.errors > 0 ? lixteen::workbench::DiagnosticSeverity::Error
                           : (warnTotal > 0 ? lixteen::workbench::DiagnosticSeverity::Warning
                                            : lixteen::workbench::DiagnosticSeverity::Info);
     const std::string sumCode =
-        (counts.errors == 0 && warnTotal == 0) ? "check_summary_clean" : "check_summary";
+        incomplete ? "check_summary_incomplete" :
+        (fullScope && counts.errors == 0 && warnTotal == 0) ? "check_summary_clean" : "check_summary";
     AppendSystemConsoleMessage(sumSev, sumCode, checkTitle, checkDetail);
 
     if (aShowInspectorPane)
@@ -333,7 +379,7 @@ void LIXTEEN_WORKBENCH_HOST::RunLiveChecks(bool aRunErc, bool aRunDrc, bool aSho
     RefreshDiagnosticViews();
 
     const wxString summary = wxString::FromUTF8(
-        std::string("检查完成 — 错误: ") + std::to_string(counts.errors) +
+        std::string(incomplete ? "检查未完成 — 错误: " : "检查完成 — 错误: ") + std::to_string(counts.errors) +
         " | 警告: " + std::to_string(counts.warnings) +
         " | 未连接: " + std::to_string(counts.unconnected));
     m_managerFrame->SetStatusText(summary, 0);
@@ -363,7 +409,6 @@ void LIXTEEN_WORKBENCH_HOST::OpenPcbDrcConfigDialog()
     if (action == lixteen::wb::LixteenDrcConfigDialog::ResultAction::RunDrc)
     {
         m_pcbDrcProfile = dlg.GetProfile();
-        MarkProjectDrcProfileSynced(m_managerFrame);
         RunPcbDrcWithProfile(m_pcbDrcProfile, true);
     }
     else if (action == lixteen::wb::LixteenDrcConfigDialog::ResultAction::OpenBoardRules)
@@ -379,13 +424,12 @@ void LIXTEEN_WORKBENCH_HOST::OpenPcbDrcConfigDialog()
 void LIXTEEN_WORKBENCH_HOST::RunPcbDrcWithProfile(const lixteen::pcb::DrcRunProfile& aProfile,
                                                   bool                               aShowInspectorPane)
 {
-    MarkProjectDrcProfileSynced(m_managerFrame);
-    m_pcbDrcProfile = aProfile;
-    RunLiveChecks(false, true, aShowInspectorPane);
+    runChecksWithProfile(false, true, aShowInspectorPane, &aProfile);
 }
 
 void LIXTEEN_WORKBENCH_HOST::SyncExistingPcbDrcToSidebar(bool aShowInspectorPane)
 {
+    m_lastDrcRecord.clear();
     if (!m_managerFrame || !LoadedPlayer(FRAME_PCB_EDITOR))
     {
         return;
@@ -542,6 +586,7 @@ void LIXTEEN_WORKBENCH_HOST::ClearInspectionDiagnostics()
 
 void LIXTEEN_WORKBENCH_HOST::ClearPcbOnlineDrc()
 {
+    m_lastDrcRecord.clear();
     if (LoadedPlayer(FRAME_PCB_EDITOR))
     {
         std::string payload = "LIXTEEN_CLEAR_PCB_DRC";

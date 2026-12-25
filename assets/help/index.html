@@ -696,6 +696,18 @@ code {
   .stepper-tabs { grid-template-columns: 1fr 1fr; }
   .content-scroll { padding: 15px; }
 }
+.vlsteps{min-width:0;text-align:left}
+.vlsteps details{border-top:1px solid var(--line,#bbb7);padding:0}
+.vlsteps summary{cursor:pointer;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:1em;padding:1.05em 0;line-height:1.55;list-style:none}
+.vlsteps summary::-webkit-details-marker{display:none}
+.vlsteps summary:after{content:"＋";font-size:1.18em}
+.vlsteps details[open] summary:after{content:"−"}
+.vlsteps p{margin:0 0 1.15em;line-height:1.85;color:var(--dim,var(--text-secondary,inherit))}
+.vlsteps .vltable{overflow:auto}
+.vlsteps table{border-collapse:collapse;width:100%;font-size:.95em;margin-bottom:1em}
+.vlsteps td,.vlsteps th{text-align:left;border-bottom:1px solid var(--line,#bbb7);padding:.7em .35em;font-variant-numeric:tabular-nums}
+.vlsteps th{background:#ffcf2326}
+.vlsteps{padding:4px 22px 14px;font-size:15px}
 </style>
 </head>
 <body>
@@ -1392,9 +1404,10 @@ code {
           <div class="card">
             <div class="card-header">
               <div><h2 class="card-title">4. 如何铺铜（动态/静态铜皮、修边切分与参数含义）</h2><p class="card-subtitle">点击顶部「覆铜」右侧预设抽屉免弹窗直画，支持动态实时重铺、边界修边、一刀切分与单块冻结</p></div>
-              <span class="tag tag-amber">B 全铺 / Shift+B 局铺</span>
+              <span class="tag tag-amber">B 全铺 / Alt+B 局铺</span>
             </div>
-            <p style="margin:0 0 10px; font-size:13px; color:var(--text-secondary);"><strong>常用操作：</strong>选「动态铜皮」自动拾取起点网络画闭合框（闭合瞬间自动局部填充）；画好后选中铜皮可在右侧极简卡一键改铜层、勾选「冻结」防止被 <kbd>B</kbd> 重铺覆盖；需要改形状时直接用「自由修边」或画线「一刀切分」把整块铜皮拆成两块分别赋网（如拆出 <code>AGND</code> / <code>DGND</code>）。</p>
+                          <p class="card-subtitle">默认 AD 键位下，<kbd>Alt+Z</kbd> 画动态覆铜，<kbd>Alt+P</kbd> 画静态铜皮。移动走线或过孔时，已填充的动态铜区预览避让。落点后按受影响的完整铜区重铺，取消移动会清除预览。冻结的铜区不参与自动重铺。</p>
+              <p class="card-subtitle"><kbd>Alt+E</kbd> 修边，<kbd>Alt+X</kbd> 切分，<kbd>Shift+Z</kbd> 冻结或解冻。<kbd>Shift+B</kbd> 只切换填充与轮廓显示，<kbd>Alt+B</kbd> 重铺选区，<kbd>B</kbd> 全板重铺。<kbd>Ctrl+B</kbd> 会清空填充。</p>
             <div class="data-table-wrap">
               <table class="data-table">
                 <thead><tr><th style="width:170px;">铺铜参数</th><th style="width:140px;">常用推荐值</th><th>参数含义与工程注意点</th></tr></thead>
@@ -1512,17 +1525,54 @@ code {
             <div>
               <span class="hero-badge">规则中心与自动体检</span>
               <h1 class="hero-h1">DRC / ERC 规则中心与检查体检</h1>
-              <p class="hero-desc">用可视化规则树、实时冲突试算器、类间爬电矩阵与 2×3 芯片卡检查中心管理电气与工艺底线，出厂前把隐患查清。</p>
+              <p class="hero-desc">在 PCB 设计规则与板级设置中管理网络类、布线尺寸和安全间距。保存后运行检查，结合覆盖范围和违规详情核对设计。</p>
             </div>
             <div class="hero-actions">
               <button class="btn btn-primary" onclick="sendHostAction('open_checks')">运行检查中心 (F7)</button>
             </div>
           </div>
 
+          <div class="card">
+            <div class="card-header"><div><h2 class="card-title">PCB 设计规则设置指南</h2>
+            <p class="card-subtitle">从默认类到 BGA 局部例外，按需展开</p></div></div>
+<div class="vlsteps">
+ <details open>
+  <summary>01　先建网络类，再分配网络</summary>
+  <p>在 PCB 编辑器打开「设计规则与板级设置」。新工程从「默认」开始。点「新建网络类」，例如命名为 BGA 数据。双击类名，分别筛选非成员与成员，选中后用箭头移入或移出。通过「全部网络」可以跨类检查归属。已有单网设置会保留。</p>
+  <p>点颜色标记可分别设置类颜色和单网颜色。需要复杂匹配、多个类叠加或由原理图标签指定归属时，先在「高级设置」核对原有分配。</p>
+ </details>
+ <details>
+  <summary>02　用名称分配线宽和过孔</summary>
+  <p>先在「过孔尺寸」新增规格，填写外径和钻径。再到「线宽与过孔」新增线宽类型，填入最小、推荐和最大值。未填写最大值表示不设上限。在规则表里为类选择线宽类型和过孔名，也可以按单一网络设置例外。</p>
+  <p>推荐值用于布线，最小和最大值用于范围检查。过孔规格用于选择布线尺寸，仍受工艺下限约束。切换 mm 与 mil 后无需重新录入。过流工具是估算，需结合铜厚、层位和允许温升核对。</p>
+ </details>
+ <details>
+  <summary>03　BGA 区内走线密，区外留更大间距</summary>
+  <p>先在 PCB 上画出并命名规则区域，例如 U1 扇出区。在「安全间距 → 间距类型」建立两套类型，分别填写走线、过孔、焊盘和铺铜组合。再到「分配网络类」选择板上区域，将常规类型分给整条网络，扇出类型分给区内。</p>
+  <div class="vltable"><table><thead><tr><th>同类不同网的示例</th><th>区外或跨界</th><th>两者均在区内</th></tr></thead><tbody><tr><td>走线与走线</td><td>0.20 mm</td><td>0.127 mm</td></tr><tr><td>走线与铺铜</td><td>0.30 mm</td><td>0.24 mm</td></tr></tbody></table></div>
+  <p>上表仅演示分配逻辑。跨类默认取两边对应对象的较大值，也可为一对类单独指定类型。局部规则要求两个对象都完全位于区域内。大铜区横跨边界时仍用区外值。工艺下限始终有效，手写规则和其他约束请用实际 DRC 复核。</p>
+ </details>
+ <details>
+  <summary>04　选择叠构，核对铜厚与阻焊</summary>
+  <p>自定义板厚可按 0.2 mm 选择或直接输入。嘉立创向导按目录联动层数、板厚、外铜和内铜，选型后对照压合厚度与上下阻焊。载入草稿后仍可逐层修改。板厂未提供的材料参数需另行确认。</p>
+  <p>在线更新只查询公开叠构目录。网络失败时使用本地快照。固定费以人民币显示，未提供的费用不等于免费，订单总价以板厂报价为准。减少铜层或编辑多片介质请使用高级设置。</p>
+ </details>
+ <details>
+  <summary>05　设置差分、阻抗和 xSignal 等长组</summary>
+  <p>在「差分与阻抗」新增阻抗类，指定类或单网、目标、信号层和参考层。工程共用阻抗误差百分比。换层后请先应用叠构，再核对层号。阻抗工具仅在支持的几何条件下估算，具体参数请与板厂确认。</p>
+  <p>在「xSignal 路径」先选起点器件和网络，再选终点。多选候选路径后可以命名等长组。跨电阻、电容或磁珠的候选需要逐条核对器件用途与实装状态。路径匹配不能证明两个端点已经布通。</p>
+ </details>
+ <details>
+  <summary>06　保存、复查和处理例外</summary>
+  <p>点击「应用并保存规则」，核对网络变化并确认，然后保存 PCB。重新打开设置核对数值，运行 DRC 查看实际命中规则。快速检查只覆盖选中的项目。</p>
+  <p>「高级设置」保留规则文本、违规级别和详细工艺配置。打开前先保存当前草稿。新版中泪滴与网格的类参数随方案记录，实际几何调整请用高级设置。独立板文件、只读工程或缺少 WebView2 时请使用原生设置。</p>
+ </details>
+</div>
+          </div>
           <!-- Interactive Demo: Rule Conflict Evaluator -->
           <div class="card">
             <div class="card-header">
-              <div><h2 class="card-title">交互演示 8：DRC 规则优先级冲突试算器</h2><p class="card-subtitle">任选两条网络与所在板区，立即查看最终生效规则、安全间距与命中优先级</p></div>
+              <div><h2 class="card-title">优先级示例练习（不读取当前工程）</h2><p class="card-subtitle">任选两条网络与所在板区，立即查看最终生效规则、安全间距与命中优先级</p></div>
               <span class="tag tag-blue" id="ruleWinTag">命中优先级 #1</span>
             </div>
             <div class="demo-stage">
@@ -1651,7 +1701,11 @@ code {
           </div>
 
           <div class="card">
-            <div class="demo-controls" style="border-bottom:none; margin-bottom:8px; padding-bottom:0;">
+                        <h2 class="card-title">先选编辑器，再找命令</h2>
+            <p class="card-subtitle">输入 <kbd>PCB 过孔</kbd> 限定范围，输入 <kbd>bx</kbd> 查布线，输入 <kbd>Shift+B</kbd> 查完整组合键。空格分开的条件要同时满足。快捷键中心仅在无直接结果时显示少量近似候选。</p>
+            <p class="card-subtitle">默认 AD 方案下，<kbd>F6</kbd> 打开当前原理图或 PCB 规则，<kbd>F11</kbd> 打开工程计算器。原理图中 <kbd>Shift+A</kbd> 自动编号，PCB 中同一个键打开对齐工具。表格以本机绑定为准。</p>
+            <p class="card-subtitle">PCB 常用操作包括 <kbd>X</kbd> 布线、<kbd>V</kbd> 放置过孔、<kbd>Alt+V</kbd> 缝合过孔、<kbd>Alt+Y</kbd> 屏蔽地孔墙、<kbd>Alt+O</kbd> 板框、<kbd>Alt+U</kbd> 板内开槽。请先让画布获得焦点。</p>
+<div class="demo-controls" style="border-bottom:none; margin-bottom:8px; padding-bottom:0;">
               <div class="search-box" style="flex:1; min-width:220px;">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
                 <input id="scSearchInput" class="search-input" type="text" placeholder="搜索快捷键，如：布线、铺铜、过孔、Tab、F4、等长、3D..." autocomplete="off" />
@@ -1746,7 +1800,21 @@ const FALLBACK_SHORTCUTS = [
   { id:'help.pcb.width_popup', scope:'pcb', scope_label:'PCB 版图', category:'PCB · 布线与选网', title:'布线中光标处线宽 / 差分浮单', description:'走线期间即时切换线宽或差分阻抗规格', shortcut:'Shift+W', default_shortcut:'Shift+W', customized:false, keywords:'width 线宽 差分' },
   { id:'help.pcb.layer_direct', scope:'pcb', scope_label:'PCB 版图', category:'PCB · 布线与选网', title:'数字键直切铜层并自动打孔', description:'按 1~9 直切第 N 层铜皮并插入过孔（小键盘 * 切下一层）', shortcut:'1 ~ 9 / Num *', default_shortcut:'1 ~ 9 / Num *', customized:false, keywords:'layer via 换层 打孔' },
   { id:'help.pcb.meander_wave', scope:'pcb', scope_label:'PCB 版图', category:'PCB · 高速等长', title:'蛇形等长切波型 / 拾取参考长', description:'Space 切圆弧/45° 锯齿波，S 切单双侧，R 拾取悬停网长', shortcut:'Space / S / R', default_shortcut:'Space / S / R', customized:false, keywords:'meander 等长 蛇形' },
-  { id:'pcb.fill', scope:'pcb', scope_label:'PCB 版图', category:'PCB · 铺铜与布局', title:'全板重铺铜皮 / 局部区域重铺', description:'B 重铺全板铜皮，Shift+B 仅重铺框选区域铜皮', shortcut:'B / Shift+B', default_shortcut:'B / Shift+B', customized:false, keywords:'zone copper fill 铜皮 铺铜' },
+  {"id": "lixteen.open_active_setup", "scope": "global", "scope_label": "全局与工作台", "category": "全局与工作台", "title": "当前文档规则", "description": "AD 默认方案", "shortcut": "F6", "default_shortcut": "F6", "customized": false, "keywords": "规则"},
+  {"id": "lixteen.open_engineering_calculator", "scope": "global", "scope_label": "全局与工作台", "category": "全局与工作台", "title": "硬件工程计算器", "description": "AD 默认方案", "shortcut": "F11", "default_shortcut": "F11", "customized": false, "keywords": "calculator"},
+  {"id": "eeschema.EditorControl.annotate", "scope": "schematic", "scope_label": "原理图", "category": "原理图", "title": "自动编号", "description": "AD 默认方案", "shortcut": "Shift+A", "default_shortcut": "Shift+A", "customized": false, "keywords": "位号"},
+  {"id": "pcb.fill", "scope": "pcb", "scope_label": "PCB 版图", "category": "PCB 版图", "title": "全板重铺", "description": "AD 默认方案", "shortcut": "B", "default_shortcut": "B", "customized": false, "keywords": "铺铜 覆铜"},
+  {"id": "pcb.region", "scope": "pcb", "scope_label": "PCB 版图", "category": "PCB 版图", "title": "选区局部重铺", "description": "AD 默认方案", "shortcut": "Alt+B", "default_shortcut": "Alt+B", "customized": false, "keywords": "铺铜 覆铜"},
+  {"id": "pcb.display", "scope": "pcb", "scope_label": "PCB 版图", "category": "PCB 版图", "title": "切换填充与轮廓显示", "description": "AD 默认方案", "shortcut": "Shift+B", "default_shortcut": "Shift+B", "customized": false, "keywords": "铺铜 覆铜"},
+  {"id": "pcb.zone", "scope": "pcb", "scope_label": "PCB 版图", "category": "PCB 版图", "title": "动态覆铜", "description": "AD 默认方案", "shortcut": "Alt+Z", "default_shortcut": "Alt+Z", "customized": false, "keywords": "铜皮 铺铜"},
+  {"id": "pcb.static", "scope": "pcb", "scope_label": "PCB 版图", "category": "PCB 版图", "title": "静态铜皮", "description": "AD 默认方案", "shortcut": "Alt+P", "default_shortcut": "Alt+P", "customized": false, "keywords": "铜皮"},
+  {"id": "pcb.boundary", "scope": "pcb", "scope_label": "PCB 版图", "category": "PCB 版图", "title": "铜皮修边", "description": "AD 默认方案", "shortcut": "Alt+E", "default_shortcut": "Alt+E", "customized": false, "keywords": "铜皮"},
+  {"id": "pcb.slice", "scope": "pcb", "scope_label": "PCB 版图", "category": "PCB 版图", "title": "切分铜皮", "description": "AD 默认方案", "shortcut": "Alt+X", "default_shortcut": "Alt+X", "customized": false, "keywords": "铜皮"},
+  {"id": "pcb.freeze", "scope": "pcb", "scope_label": "PCB 版图", "category": "PCB 版图", "title": "冻结或解冻铜皮", "description": "AD 默认方案", "shortcut": "Shift+Z", "default_shortcut": "Shift+Z", "customized": false, "keywords": "铜皮"},
+  {"id": "pcb.stitch", "scope": "pcb", "scope_label": "PCB 版图", "category": "PCB 版图", "title": "缝合过孔", "description": "AD 默认方案", "shortcut": "Alt+V", "default_shortcut": "Alt+V", "customized": false, "keywords": "via"},
+  {"id": "pcb.shield", "scope": "pcb", "scope_label": "PCB 版图", "category": "PCB 版图", "title": "屏蔽地孔墙", "description": "AD 默认方案", "shortcut": "Alt+Y", "default_shortcut": "Alt+Y", "customized": false, "keywords": "过孔 via"},
+  {"id": "pcb.outline", "scope": "pcb", "scope_label": "PCB 版图", "category": "PCB 版图", "title": "绘制板框", "description": "AD 默认方案", "shortcut": "Alt+O", "default_shortcut": "Alt+O", "customized": false, "keywords": "outline"},
+  {"id": "pcb.cutout", "scope": "pcb", "scope_label": "PCB 版图", "category": "PCB 版图", "title": "板内开槽", "description": "AD 默认方案", "shortcut": "Alt+U", "default_shortcut": "Alt+U", "customized": false, "keywords": "cutout"},
   { id:'pcb.move_cmd', scope:'pcb', scope_label:'PCB 版图', category:'PCB · 铺铜与布局', title:'打开左下角 M 精准坐标命令行', description:'输入 ix / iy / xy / r / flip 精准移动、旋转与翻转', shortcut:'M', default_shortcut:'M', customized:false, keywords:'move ix iy 命令行 坐标' },
   { id:'pcb.grid', scope:'pcb', scope_label:'PCB 版图', category:'PCB · 铺铜与布局', title:'快速切换栅格 / 自定义栅格', description:'G 键循环切常用栅格，Shift+G 打开自定义栅格设置', shortcut:'G / Shift+G', default_shortcut:'G / Shift+G', customized:false, keywords:'grid 栅格' },
 
@@ -1929,9 +1997,7 @@ function runGlobalSearch(q) {
     const hay = `${s.title} ${s.demo} ${s.group} ${pageEl ? pageEl.textContent : ''}`;
     if (matchAll(hay)) modHits.push(s);
   }
-  const scHits = state.shortcuts.filter(sc =>
-    matchAll(`${sc.title} ${sc.description} ${sc.shortcut} ${sc.category} ${sc.scope_label} ${sc.keywords || ''}`)
-  );
+  const scHits = state.shortcuts.filter(sc => shortcutMatches(sc, tokens));
 
   document.querySelectorAll('.section-page').forEach(p => p.classList.remove('active'));
   document.getElementById('searchResultsView').classList.add('active');
@@ -2510,17 +2576,29 @@ function renderRuleEval() {
 // =========================================================================
 // 12. Shortcuts Reference Table Renderer
 // =========================================================================
+function shortcutMatches(sc, tokens) {
+  const key = (sc.shortcut || '').toLowerCase().split(/\s*\/\s*/);
+  const fields = [sc.title, sc.keywords].map(t => (t || '').toLowerCase());
+  const aliases = {bx:'布线', gk:'过孔', cf:'差分', dc:'等长', cl:'测量', zx:'走线', jsq:'计算器', pt:'铺铜', ft:'覆铜'};
+  return tokens.every(token => {
+    if (key.includes(token)) return true;
+    if (token === 'pcb') return sc.scope === 'pcb';
+    if (token === 'sch' || token === '原理图') return sc.scope === 'schematic';
+    if (token.includes('+') || /^[a-z0-9]$|^f\d+$/.test(token)) return false;
+    const t = aliases[token] || token;
+    return fields.some(text => /^[a-z0-9]+$/.test(t)
+      ? text.split(/[^a-z0-9]+/).some(w => w === t || (t.length >= 3 && w.startsWith(t)))
+      : text.includes(t));
+  });
+}
+
 function renderShortcutsTable() {
   const tbody = document.getElementById('scTableBody');
   const tokens = (state.scQuery || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
   const filtered = state.shortcuts.filter(sc => {
     if (state.scScope !== 'all' && sc.scope !== state.scScope) return false;
     if (state.scOnlyCustom && !sc.customized) return false;
-    if (tokens.length) {
-      const hay = `${sc.title} ${sc.description} ${sc.shortcut} ${sc.category} ${sc.scope_label} ${sc.keywords || ''}`.toLowerCase();
-      if (!tokens.every(t => hay.includes(t))) return false;
-    }
-    return true;
+    return shortcutMatches(sc, tokens);
   });
   document.getElementById('scCountBadge').textContent = `显示 ${filtered.length} / ${state.shortcuts.length} 条`;
   if (!filtered.length) {

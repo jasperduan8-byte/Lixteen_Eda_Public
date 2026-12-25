@@ -277,6 +277,8 @@ enum class LcResSolveMode : int
     ReverseC  = 2,  ///< Given f0, L -> solve C
 };
 
+enum class LcTopology { Series, Parallel };
+
 struct LcResInput
 {
     LcResSolveMode mode      = LcResSolveMode::ForwardF0;
@@ -284,6 +286,8 @@ struct LcResInput
     double         c_f       = 100e-9;
     double         f0_hz     = 159154.94;
     double         r_ser_ohm = 1.0;
+    LcTopology     topology = LcTopology::Series; // Existing calls used a series resistance.
+    double         r_parallel_ohm = 10e3;         // Shunt loss across the ideal parallel tank.
 };
 
 struct LcResResult

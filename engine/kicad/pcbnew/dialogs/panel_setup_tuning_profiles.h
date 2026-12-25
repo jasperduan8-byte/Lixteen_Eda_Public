@@ -107,8 +107,8 @@ private:
     void highlightSelectedXSignalOnBoard();
     void autoSyncStackupDelayProfile();
     void loadXSignalGroupsFromDisk();
-    void saveXSignalGroupsToDisk() const;
-    void syncXSignalsToCustomDru() const;
+    bool saveXSignalGroupsToDisk() const;
+    bool syncXSignalsToCustomDru() const;
     wxString resolveXSignalsJsonPath() const;
 
     std::shared_ptr<TUNING_PROFILES> m_tuningProfileParameters;

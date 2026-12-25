@@ -22,6 +22,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  */
 
+#include <wx/app.h>
 #include <macros.h>             // arrayDim definition
 #include <pcb_edit_frame.h>
 #include <board.h>
@@ -2029,7 +2030,8 @@ bool PANEL_SETUP_BOARD_STACKUP::commitInlineEditor( bool aApply )
 
             case VirtualEditCol::Thickness:
             {
-                const int newThick = m_frame->ValueFromString( rawTxt );
+                const int newThick = EDA_UNIT_UTILS::UI::ValueFromString(
+                        m_frame->GetIuScale(), m_lastUnits, rawTxt );
                 if( newThick < 0 )
                 {
                     wxMessageBox( _( "A layer thickness is < 0. Fix it" ), _( "Errors" ) );

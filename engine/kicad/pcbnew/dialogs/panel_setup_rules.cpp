@@ -21,6 +21,9 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  */
 
+#include <lixteen/util/length_text.h>
+#include <lixteen/pcb/drc_draft_files.h>
+#include <wx/file.h>
 #include <bitmaps.h>
 #include <common.h>
 #include <confirm.h>
@@ -1704,25 +1707,25 @@ void PANEL_SETUP_RULES::OnErrorLinkClicked( wxHtmlLinkEvent& event )
 bool PANEL_SETUP_RULES::TransferDataToWindow()
 {
     m_textEditor->ClearAll();
-    wxFileName rulesFile( m_frame->GetDesignRulesPath() );
+    wxFileName rulesFile( wxString( lixteen::pcb::DrcDraftPath( m_frame->GetDesignRulesPath().ToStdWstring() ).wstring() ) );
 
     if( rulesFile.FileExists() )
     {
-        wxTextFile file( rulesFile.GetFullPath() );
-
-        if( file.Open() )
-        {
-            for ( wxString str = file.GetFirstLine(); !file.Eof(); str = file.GetNextLine() )
-            {
-                ConvertSmartQuotesAndDashes( &str );
-                m_textEditor->AddText( str << '\n' );
-            }
-
-            m_textEditor->EmptyUndoBuffer();
-
-            wxCommandEvent dummy;
-            OnCompile( dummy );
-        }
+        // Read the actual UTF-8 bytes. wxTextFile splits mixed CR/CRLF
+        // sequences into extra empty lines, making an unchanged block dirty.
+        std::ifstream input( std::filesystem::path( rulesFile.GetFullPath().ToStdWstring() ),
+                             std::ios::binary );
+        if( !input )
+            return false;
+        const std::string raw{ std::istreambuf_iterator<char>( input ),
+                               std::istreambuf_iterator<char>() };
+        const wxString text = wxString::FromUTF8( raw );
+        if( input.bad() || text.ToStdString( wxConvUTF8 ) != raw )
+            return false;
+        m_textEditor->SetText( text );
+        m_textEditor->EmptyUndoBuffer();
+        wxCommandEvent dummy;
+        OnCompile( dummy );
     }
     else
     {
@@ -1750,30 +1753,34 @@ bool PANEL_SETUP_RULES::TransferDataFromWindow()
     if( m_frame->Prj().IsNullProject() )
         return true;
 
+    // If this page made no edit, the shared draft already contains all other
+    // pages' changes. Do not normalize its CRLFs or reinsert managed blocks.
+    if( m_originalText == m_textEditor->GetText() )
+        return true;
+
     // Preserve any managed blocks freshly updated by Constraints / ClassMatrix / xSignal panels in this dialog session
     SyncManagedBlocksFromDisk();
 
     if( m_originalText == m_textEditor->GetText() )
         return true;
 
-    wxString rulesFilepath = m_frame->GetDesignRulesPath();
+    wxString rulesFilepath = wxString( lixteen::pcb::DrcDraftPath( m_frame->GetDesignRulesPath().ToStdWstring() ).wstring() );
 
+    const wxString text = m_textEditor->GetText();
     try
     {
-        if( m_textEditor->SaveFile( rulesFilepath ) )
-        {
-            m_frame->GetBoard()->GetDesignSettings().m_DRCEngine->InitEngine( rulesFilepath );
-            return true;
-        }
+        std::vector<std::shared_ptr<DRC_RULE>> rules;
+        DRC_RULES_PARSER parser( m_frame->GetBoard()->ConvertCrossReferencesToKIIDs( text ),
+                                 _( "DRC rules" ) );
+        parser.Parse( rules, nullptr );
     }
-    catch( PARSE_ERROR& )
+    catch( const PARSE_ERROR& )
     {
-        // Don't lock them in to the Setup dialog if they have bad rules.  They've already
-        // saved them so we can allow an exit.
-        return true;
+        return false;
     }
-
-    return false;
+    const std::string utf8 = text.ToStdString( wxConvUTF8 );
+    wxTempFile file( rulesFilepath );
+    return file.IsOpened() && file.Write( utf8.data(), utf8.size() ) && file.Commit();
 }
 
 
@@ -2264,7 +2271,9 @@ void PANEL_SETUP_RULES::buildVisualRuleStudioUi()
     wxBoxSizer* br3 = new wxBoxSizer( wxHORIZONTAL );
     m_visValLbl = new wxStaticText( m_subBuilderPane, wxID_ANY, _( "最小间距 (mm):" ) );
     br3->Add( m_visValLbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 4 ) );
-    m_visValCtrl = new wxTextCtrl( m_subBuilderPane, wxID_ANY, wxS( "0.25" ),
+    m_visValueImperial = isImperial();
+    m_visValCtrl = new wxTextCtrl( m_subBuilderPane, wxID_ANY,
+            wxString::FromUTF8( lixteen::units::LengthText( 0.25, m_visValueImperial ) ),
                                    wxDefaultPosition, wxSize( FromDIP( 84 ), -1 ) );
     br3->Add( m_visValCtrl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP( 8 ) );
 
@@ -2505,8 +2514,17 @@ void PANEL_SETUP_RULES::buildVisualRuleStudioUi()
             return;
         lixteen::pcb::StudioRuleEntry copy = m_doc.user_rules_priority_order[static_cast<size_t>( idx )];
         copy.name += "_Copy";
-        copy.raw_sexpr.clear();
-        m_doc.user_rules_priority_order.insert( m_doc.user_rules_priority_order.begin() + idx, std::move( copy ) );
+        // BuildRuleSExpr preserves the body and replaces only the name.
+        const int position = idx - static_cast<int>( m_doc.user_rules_priority_order.size() );
+        for( const auto& slot : m_doc.slots )
+        {
+            if( slot.index == position )
+            {
+                m_doc.source.insert( slot.end, "\n" + lixteen::pcb::BuildRuleSExpr( copy ) );
+                m_doc = lixteen::pcb::ParseDruRuleDocument( m_doc.source );
+                break;
+            }
+        }
         commitDocumentToEditor( true );
     } );
     m_btnRuleDelete->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
@@ -2514,7 +2532,17 @@ void PANEL_SETUP_RULES::buildVisualRuleStudioUi()
         const int idx = getSelectedUserRuleIndex();
         if( idx < 0 || static_cast<size_t>( idx ) >= m_doc.user_rules_priority_order.size() )
             return;
-        m_doc.user_rules_priority_order.erase( m_doc.user_rules_priority_order.begin() + idx );
+        // Removing a low-priority rule must not slide another rule across a matrix.
+        const int position = idx - static_cast<int>( m_doc.user_rules_priority_order.size() );
+        for( const auto& slot : m_doc.slots )
+        {
+            if( slot.index == position )
+            {
+                m_doc.source.erase( slot.begin, slot.end - slot.begin );
+                m_doc = lixteen::pcb::ParseDruRuleDocument( m_doc.source );
+                break;
+            }
+        }
         commitDocumentToEditor( true );
     } );
     m_btnRuleHighlight->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { highlightSelectedVisualRuleOnCanvas(); } );
@@ -2531,6 +2559,8 @@ void PANEL_SETUP_RULES::buildVisualRuleStudioUi()
         const int idx = getSelectedUserRuleIndex();
         if( idx < 0 || static_cast<size_t>( idx ) >= m_doc.user_rules_priority_order.size() )
             return;
+        if( m_doc.user_rules_priority_order[idx].constraint_kind == lixteen::pcb::StudioConstraintKind::CustomRaw )
+            return; // Complex expressions are editable only in the source editor.
         const size_t prevSz = m_doc.user_rules_priority_order.size();
         if( AddVisualRuleFromBuilder() && m_doc.user_rules_priority_order.size() == prevSz + 1 )
         {
@@ -2707,12 +2737,28 @@ void PANEL_SETUP_RULES::SyncManagedBlocksFromDisk()
     if( !m_frame || m_frame->Prj().IsNullProject() || !m_textEditor )
         return;
 
-    const std::string diskText = ReadDruFileUtf8( m_frame->GetDesignRulesPath() );
+    // Selecting a deferred page can fire before its first data transfer.
+    // Never build a new document from just the managed sections in that case.
+    if( m_originalText.empty() && m_textEditor->GetText().empty() )
+        return;
+
+    const std::string diskText = ReadDruFileUtf8( wxString( lixteen::pcb::DrcDraftPath( m_frame->GetDesignRulesPath().ToStdWstring() ).wstring() ) );
     if( diskText.empty() )
         return;
 
+    auto normalizeLines = []( std::string text )
+    {
+        std::erase( text, '\r' );
+        while( !text.empty() && text.back() == '\n' )
+            text.pop_back();
+        return text;
+    };
+    if( normalizeLines( diskText ) == normalizeLines( m_originalText.ToStdString( wxConvUTF8 ) ) )
+        return;
+    if( normalizeLines( diskText ) == normalizeLines( m_textEditor->GetText().ToStdString( wxConvUTF8 ) ) )
+        return;
     const auto  diskDoc = lixteen::pcb::ParseDruRuleDocument( diskText );
-    std::string curText = m_textEditor->GetText().ToStdString();
+    std::string curText = std::string( m_textEditor->GetText().ToUTF8() );
     if( curText.empty() )
         curText = "(version 1)\n";
 
@@ -2737,7 +2783,7 @@ void PANEL_SETUP_RULES::syncDocumentFromEditor()
 {
     if( !m_textEditor )
         return;
-    m_doc = lixteen::pcb::ParseDruRuleDocument( m_textEditor->GetText().ToStdString() );
+    m_doc = lixteen::pcb::ParseDruRuleDocument( std::string( m_textEditor->GetText().ToUTF8() ) );
     refreshVisualRuleGrid();
     if( m_showConflictTab )
         RunConflictSimulation();
@@ -2750,6 +2796,7 @@ void PANEL_SETUP_RULES::commitDocumentToEditor( bool aCompile )
         return;
     const std::string serialized = lixteen::pcb::SerializeDruRuleDocument( m_doc );
     m_textEditor->SetText( wxString::FromUTF8( serialized ) );
+    m_doc = lixteen::pcb::ParseDruRuleDocument( serialized );
     m_textEditor->Colourise( 0, -1 );
     if( auto* dlg = PAGED_DIALOG::GetDialog( this ) )
         dlg->SetModified();
@@ -2777,6 +2824,10 @@ void PANEL_SETUP_RULES::refreshVisualRuleGrid()
         m_priorityDiagram->SetStats( enabledUser, m_doc.user_rules_priority_order.size(),
                                      m_doc.managed_rules_priority_order.size() );
 
+    // Rebuilding rows also produces selection events. Only an actual selection
+    // should load a rule into the editor and replace its uncommitted draft.
+    wxEventBlocker selectionBlocker( m_visualRulesGrid, wxEVT_GRID_SELECT_CELL );
+    const int selectedRow = m_visualRulesGrid->GetGridCursorRow();
     m_visualRulesGrid->BeginBatch();
     if( m_visualRulesGrid->GetNumberRows() > 0 )
         m_visualRulesGrid->DeleteRows( 0, m_visualRulesGrid->GetNumberRows() );
@@ -2830,6 +2881,8 @@ void PANEL_SETUP_RULES::refreshVisualRuleGrid()
         }
     }
 
+    if( selectedRow >= 0 && selectedRow < m_visualRulesGrid->GetNumberRows() )
+        m_visualRulesGrid->SetGridCursor( selectedRow, 0 );
     m_visualRulesGrid->EndBatch();
     m_visualRulesGrid->ForceRefresh();
 }
@@ -3138,8 +3191,8 @@ void PANEL_SETUP_RULES::loadSelectedRuleIntoBuilder()
     if( m_visValCtrl && !r.IsUnitless() )
     {
         const double v = r.has_min ? r.min_val : ( r.has_max ? r.max_val : r.opt_val );
-        m_visValCtrl->SetValue( isImperial() ? wxString::Format( wxS( "%.1f" ), v / 0.0254 )
-                                             : wxString::Format( wxS( "%.3f" ), v ) );
+        m_visValCtrl->ChangeValue( wxString::FromUTF8(
+                lixteen::units::LengthText( v, isImperial() ) ) );
     }
     else if( m_visValCtrl && r.constraint_kind != lixteen::pcb::StudioConstraintKind::Disallow )
     {
@@ -3257,7 +3310,8 @@ void PANEL_SETUP_RULES::RunConflictSimulation()
     {
         const int r = m_simResultGrid->GetNumberRows();
         m_simResultGrid->AppendRows( 1 );
-        const wxString st = c.is_winner ? _( "★ 最终生效" )
+        const wxString st = res.indeterminate && ( c.matched || c.reason == "无法判定，请用实际对象校验" )
+                            ? _( "无法判定" ) : c.is_winner ? _( "★ 最终生效" )
                             : ( c.is_overridden ? _( "被高优先覆盖" ) : _( "未命中" ) );
         m_simResultGrid->SetCellValue( r, 0, st );
         m_simResultGrid->SetCellValue( r, 1, wxString::FromUTF8( c.rule_name ) );
@@ -3274,13 +3328,15 @@ void PANEL_SETUP_RULES::RunConflictSimulation()
 
     {
         const int  r      = m_simResultGrid->GetNumberRows();
-        const bool fbWins = ( res.winner_index < 0 );
+        const bool fbWins = !res.indeterminate && res.winner_index < 0;
         m_simResultGrid->AppendRows( 1 );
-        m_simResultGrid->SetCellValue( r, 0, fbWins ? _( "★ 默认兜底生效" ) : _( "已被上方规则覆盖" ) );
+        m_simResultGrid->SetCellValue( r, 0, res.indeterminate ? _( "无法判定" ) :
+                                              fbWins ? _( "★ 默认兜底生效" ) : _( "已被上方规则覆盖" ) );
         m_simResultGrid->SetCellValue( r, 1, _( "(板设置 / 网络类默认)" ) );
         m_simResultGrid->SetCellValue( r, 2, wxString::FromUTF8( res.fallback_summary ) );
         m_simResultGrid->SetCellValue( r, 3, _( "板级默认" ) );
-        m_simResultGrid->SetCellValue( r, 4, fbWins ? _( "无自定义规则命中，回退默认" ) : _( "由高优先级规则接管" ) );
+        m_simResultGrid->SetCellValue( r, 4, res.indeterminate ? _( "请用实际对象校验" ) :
+                                              fbWins ? _( "无自定义规则命中，回退默认" ) : _( "由高优先级规则接管" ) );
         for( int col = 0; col < 5; ++col )
         {
             m_simResultGrid->SetCellBackgroundColour( r, col, fbWins ? winBg : pal.cardBg );
@@ -3291,7 +3347,13 @@ void PANEL_SETUP_RULES::RunConflictSimulation()
     m_simResultGrid->EndBatch();
     m_simResultGrid->ForceRefresh();
 
-    if( res.winner_index >= 0 && static_cast<size_t>( res.winner_index ) < res.candidates.size() )
+    if( res.indeterminate )
+    {
+        m_lastConflictWinner.clear();
+        if( m_simSummaryLbl )
+            m_simSummaryLbl->SetLabel( _( "无法判定，请用实际对象校验" ) );
+    }
+    else if( res.winner_index >= 0 && static_cast<size_t>( res.winner_index ) < res.candidates.size() )
     {
         const auto& w = res.candidates[static_cast<size_t>( res.winner_index )];
         m_lastConflictWinner = wxString::FromUTF8( w.rule_name );
@@ -3379,6 +3441,21 @@ void PANEL_SETUP_RULES::highlightSelectedVisualRuleOnCanvas()
 
 void PANEL_SETUP_RULES::onUnitsChanged( wxCommandEvent& aEvent )
 {
+    const bool mil = isImperial();
+    if( m_visValCtrl && m_visConstraintChoice && mil != m_visValueImperial )
+    {
+        lixteen::pcb::StudioRuleEntry entry;
+        entry.constraint_kind = static_cast<lixteen::pcb::StudioConstraintKind>(
+                std::max( 0, m_visConstraintChoice->GetSelection() ) );
+        double value = 0.0;
+        if( !entry.IsUnitless() && entry.constraint_kind != lixteen::pcb::StudioConstraintKind::Disallow
+            && m_visValCtrl->GetValue().ToCDouble( &value ) )
+        {
+            const double mm = m_visValueImperial ? value * 0.0254 : value;
+            m_visValCtrl->ChangeValue( wxString::FromUTF8( lixteen::units::LengthText( mm, mil ) ) );
+        }
+        m_visValueImperial = mil;
+    }
     updateVisualBuilderFieldsForConstraint();
     refreshVisualRuleGrid();
     if( m_showConflictTab )

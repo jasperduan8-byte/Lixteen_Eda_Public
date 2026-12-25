@@ -78,7 +78,7 @@ private:
                                    PCB_LAYER_ID refLayer, PCB_LAYER_ID targetLayer );
 
     bool checkMaskAperture( BOARD_ITEM* aMaskItem, BOARD_ITEM* aTestItem, PCB_LAYER_ID aTestLayer,
-                            int aTestNet, BOARD_ITEM** aCollidingItem );
+                            int aTestNet );
 
     bool checkItemMask( BOARD_ITEM* aItem, int aTestNet );
 
@@ -102,7 +102,6 @@ private:
     //
     // When "report all track errors" is enabled, we store all items per net so we can report
     // violations for each pair of items from different nets.
-    std::mutex                                                           m_netMapMutex;
     std::unordered_map<PTR_LAYER_CACHE_KEY, std::pair<BOARD_ITEM*, int>> m_maskApertureNetMap;
 
     // Extended storage for "report all track errors" mode: stores all items per net per aperture
@@ -117,6 +116,7 @@ private:
         int          collidingNet;
         VECTOR2I     pos;
         PCB_LAYER_ID layer;
+        PCB_LAYER_ID testLayer;
     };
 
     std::mutex                                            m_collisionMutex;
@@ -331,8 +331,7 @@ bool isMaskAperture( BOARD_ITEM* aItem )
 
 
 bool DRC_TEST_PROVIDER_SOLDER_MASK::checkMaskAperture( BOARD_ITEM* aMaskItem, BOARD_ITEM* aTestItem,
-                                                       PCB_LAYER_ID aTestLayer, int aTestNet,
-                                                       BOARD_ITEM** aCollidingItem )
+                                                       PCB_LAYER_ID aTestLayer, int aTestNet )
 {
     if( aTestLayer == F_Mask && !aTestItem->IsOnLayer( F_Cu ) )
         return false;
@@ -353,7 +352,6 @@ bool DRC_TEST_PROVIDER_SOLDER_MASK::checkMaskAperture( BOARD_ITEM* aMaskItem, BO
     int                 encounteredItemNet = -1;
 
     {
-        std::lock_guard<std::mutex> lock( m_netMapMutex );
         auto ii = m_maskApertureNetMap.find( key );
 
         if( ii == m_maskApertureNetMap.end() )
@@ -416,7 +414,6 @@ bool DRC_TEST_PROVIDER_SOLDER_MASK::checkMaskAperture( BOARD_ITEM* aMaskItem, BO
         }
     }
 
-    *aCollidingItem = alreadyEncounteredItem;
     return true;
 }
 
@@ -489,6 +486,15 @@ void DRC_TEST_PROVIDER_SOLDER_MASK::testItemAgainstItems( BOARD_ITEM* aItem, con
 
                 if( isNPTHPadWithNoCopper( other ) )
                     return false;
+
+                // Only mask-to-mask queries are symmetric. Let the same item
+                // own the pair on every run, including the collision position.
+                // Zones are only targets here, never entries in test_items.
+                if( aRefLayer == aTargetLayer && other->Type() != PCB_ZONE_T
+                    && other->m_Uuid < aItem->m_Uuid )
+                {
+                    return false;
+                }
 
                 if( itemFP && itemFP == other->GetParentFootprint() )
                 {
@@ -608,7 +614,6 @@ void DRC_TEST_PROVIDER_SOLDER_MASK::testItemAgainstItems( BOARD_ITEM* aItem, con
                     }
 
                     wxString    msg;
-                    BOARD_ITEM* colliding = nullptr;
 
                     if( aTargetLayer == F_Mask )
                         msg = _( "Front solder mask aperture bridges items with different nets" );
@@ -620,25 +625,13 @@ void DRC_TEST_PROVIDER_SOLDER_MASK::testItemAgainstItems( BOARD_ITEM* aItem, con
                     // two distinct nets.
                     if( isMaskAperture( aItem ) )
                     {
-                        if( checkMaskAperture( aItem, other, aRefLayer, otherNet, &colliding ) )
-                        {
-                            // Store collision info for deferred reporting after all threads complete.
-                            // This avoids race conditions where some items haven't been added yet.
-                            std::lock_guard<std::mutex> lock( m_collisionMutex );
-
-                            m_pendingCollisions.push_back( { aItem, other, otherNet, pos, aTargetLayer } );
-                        }
+                        std::lock_guard<std::mutex> lock( m_collisionMutex );
+                        m_pendingCollisions.push_back( { aItem, other, otherNet, pos, aTargetLayer, aRefLayer } );
                     }
                     else if( isMaskAperture( other ) )
                     {
-                        if( checkMaskAperture( other, aItem, aRefLayer, itemNet, &colliding ) )
-                        {
-                            // Store collision info for deferred reporting after all threads complete.
-                            // This avoids race conditions where some items haven't been added yet.
-                            std::lock_guard<std::mutex> lock( m_collisionMutex );
-
-                            m_pendingCollisions.push_back( { other, aItem, itemNet, pos, aTargetLayer } );
-                        }
+                        std::lock_guard<std::mutex> lock( m_collisionMutex );
+                        m_pendingCollisions.push_back( { other, aItem, itemNet, pos, aTargetLayer, aRefLayer } );
                     }
                     else if( checkItemMask( other, itemNet ) )
                     {
@@ -704,7 +697,6 @@ void DRC_TEST_PROVIDER_SOLDER_MASK::testMaskItemAgainstZones( BOARD_ITEM* aItem,
                                                   &actual, &pos ) )
         {
             wxString    msg;
-            BOARD_ITEM* colliding = nullptr;
 
             if( aMaskLayer == F_Mask )
                 msg = _( "Front solder mask aperture bridges items with different nets" );
@@ -715,15 +707,8 @@ void DRC_TEST_PROVIDER_SOLDER_MASK::testMaskItemAgainstZones( BOARD_ITEM* aItem,
             // a bridge when they expose other copper items having at least two distinct nets.
             if( isMaskAperture( aItem ) && zoneNet >= 0 )
             {
-                if( checkMaskAperture( aItem, zone, aTargetLayer, zoneNet, &colliding ) )
-                {
-                    std::shared_ptr<DRC_ITEM> drce = DRC_ITEM::Create( DRCE_SOLDERMASK_BRIDGE );
-
-                    drce->SetErrorMessage( msg );
-                    drce->SetItems( aItem, colliding, zone );
-                    drce->SetViolatingRule( &m_bridgeRule );
-                    reportViolation( drce, pos, aTargetLayer );
-                }
+                std::lock_guard<std::mutex> lock( m_collisionMutex );
+                m_pendingCollisions.push_back( { aItem, zone, zoneNet, pos, aMaskLayer, aTargetLayer } );
             }
             else
             {
@@ -813,7 +798,31 @@ void DRC_TEST_PROVIDER_SOLDER_MASK::testMaskBridges()
     // This ensures we have the complete list of items for each aperture.
     std::set<std::tuple<BOARD_ITEM*, BOARD_ITEM*, BOARD_ITEM*>> reportedTriplets;
 
-    for( const MASK_APERTURE_COLLISION& collision : m_pendingCollisions )
+    // The first net exposed by an aperture determines how subsequent hits are
+    // classified. Replay the observations in stable order after the parallel
+    // searches, including zone hits that used to bypass deferred reporting.
+    std::sort( m_pendingCollisions.begin(), m_pendingCollisions.end(),
+               []( const auto& a, const auto& b )
+               {
+                   return std::tie( a.aperture->m_Uuid, a.layer, a.collidingItem->m_Uuid, a.pos.x, a.pos.y )
+                          < std::tie( b.aperture->m_Uuid, b.layer, b.collidingItem->m_Uuid, b.pos.x, b.pos.y );
+               } );
+
+    std::vector<MASK_APERTURE_COLLISION> bridges;
+
+    for( const auto& hit : m_pendingCollisions )
+    {
+        if( m_drcEngine->IsCancelled() )
+            return;
+
+        if( checkMaskAperture( hit.aperture, hit.collidingItem, hit.testLayer,
+                               hit.collidingNet ) )
+        {
+            bridges.push_back( hit );
+        }
+    }
+
+    for( const MASK_APERTURE_COLLISION& collision : bridges )
     {
         if( m_drcEngine->IsErrorLimitExceeded( DRCE_SOLDERMASK_BRIDGE ) )
             break;
@@ -821,15 +830,7 @@ void DRC_TEST_PROVIDER_SOLDER_MASK::testMaskBridges()
         PCB_LAYER_ID maskLayer = IsFrontLayer( collision.layer ) ? F_Mask : B_Mask;
         PTR_LAYER_CACHE_KEY key = { collision.aperture, maskLayer };
 
-        std::vector<std::pair<BOARD_ITEM*, int>> itemsInAperture;
-
-        {
-            std::lock_guard<std::mutex> lock( m_netMapMutex );
-            auto it = m_maskApertureNetMapAll.find( key );
-
-            if( it != m_maskApertureNetMapAll.end() )
-                itemsInAperture = it->second;
-        }
+        const auto& itemsInAperture = m_maskApertureNetMapAll.at( key );
 
         wxString msg;
 

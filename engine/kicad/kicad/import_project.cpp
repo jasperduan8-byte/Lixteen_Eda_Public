@@ -267,12 +267,12 @@ void KICAD_MANAGER_FRAME::OnImportPadsProjectFiles( wxCommandEvent& event )
     if( m_lixteenHost )
     {
         m_lixteenHost->PromptSmartImportFormat( wxString::FromUTF8(
-                "PADS / PADS Logic (*.asc;*.txt)|*.asc;*.txt|All files (*.*)|*.*" ) );
+                "PADS / PADS Logic (*.asc;*.pcb;*.txt)|*.asc;*.pcb;*.txt|All files (*.*)|*.*" ) );
         return;
     }
 
     ImportNonKiCadProject( _( "Import PADS Project Files" ), FILEEXT::PADSProjectFilesWildcard(),
-                           { "asc", "txt" }, { "asc", "txt" }, SCH_IO_MGR::SCH_PADS,
+                           { "asc", "txt" }, { "asc", "txt", "pcb" }, SCH_IO_MGR::SCH_PADS,
                            PCB_IO_MGR::PADS );
 }
 

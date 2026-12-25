@@ -61,6 +61,7 @@ KIID GenerateDeterministicUuid( const std::string& aIdentifier );
 enum class PADS_FILE_TYPE
 {
     UNKNOWN,
+    PCB_BINARY,      ///< PADS Layout binary (.pcb)
     PCB_ASCII,       ///< PADS PowerPCB ASCII (.asc)
     SCHEMATIC_ASCII  ///< PADS Logic ASCII (.asc or .txt)
 };

@@ -22,6 +22,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  */
 
+#include <lixteen/import/import_folder.h>
 #include <algorithm>
 #include <cctype>
 #include <functional>
@@ -34,6 +35,8 @@
 #include <io/altium/altium_binary_parser.h>
 #include <io/altium/altium_ascii_parser.h>
 #include <io/altium/altium_parser_utils.h>
+#include <io/altium/altium_props_utils.h>
+#include <trigo.h>
 #include <io/altium/altium_project_variants.h>
 #include <sch_io/altium/sch_io_altium.h>
 
@@ -76,6 +79,7 @@
 #include <wx/wfstream.h>
 #include <magic_enum.hpp>
 #include "sch_io_altium.h"
+#include "altium_title_block_filter.h"
 
 
 // Harness port object itself does not contain color information about itself
@@ -522,6 +526,7 @@ SCH_SHEET* SCH_IO_ALTIUM::LoadSchematicFile( const wxString& aFileName, SCHEMATI
     {
         m_projectDir.Clear();
         m_projectSchFiles.clear();
+        m_parameterSheetIndex = 0;
 
         if( aProperties )
         {
@@ -530,6 +535,10 @@ SCH_SHEET* SCH_IO_ALTIUM::LoadSchematicFile( const wxString& aFileName, SCHEMATI
                 wxFileName prjFn( aProperties->at( "project_file" ).wx_str() );
                 prjFn.Normalize( wxPATH_NORM_DOTS | wxPATH_NORM_ABSOLUTE );
                 m_projectDir = prjFn.GetPath();
+
+                auto& vars = m_schematic->Project().GetTextVars();
+                for( const auto& [name, value] : ParseAltiumProjectParameters( prjFn.GetFullPath() ) )
+                    vars.try_emplace( name, value == "*" ? wxString() : value );
             }
 
             for( const auto& [key, filestring] : *aProperties )
@@ -1313,14 +1322,15 @@ wxFileName SCH_IO_ALTIUM::ResolveSheetFileName( const wxString& aParentPath,
             return bestFn;
     }
 
-    // 2. Recursive directory & subdirectory fallback (skipping History / __Previews / Backup / .git / *_lixteen_kicad*)
+    // 2. Recursive directory & subdirectory fallback (skipping History / __Previews / Backup / .git / previous imports)
     auto shouldSkipSubdir = []( const wxString& aDirName ) -> bool
     {
         const wxString low = aDirName.Lower();
         if( low.IsEmpty() || low.StartsWith( wxS( "." ) ) )
             return true;
 
-        if( low.Contains( wxS( "_lixteen_kicad" ) ) || low.EndsWith( wxS( ".pretty" ) )
+        if( lixteen::import::IsImportFolderName( low.ToStdString( wxConvUTF8 ) )
+            || low.EndsWith( wxS( ".pretty" ) )
             || low.EndsWith( wxS( ".3dshapes" ) ) )
         {
             return true;
@@ -1556,6 +1566,10 @@ void SCH_IO_ALTIUM::NormalizeRepeatedSheetInstances()
 
 void SCH_IO_ALTIUM::ParseAltiumSch( const wxString& aFileName )
 {
+    m_altiumSheet.reset();
+    m_sheetParameters.clear();
+    m_parameterLabels.clear();
+
     // Load path may be different from the project path.
     wxFileName parentFileName( aFileName );
 
@@ -1601,6 +1615,9 @@ void SCH_IO_ALTIUM::ParseAltiumSch( const wxString& aFileName )
 
     SCH_SCREEN* currentScreen = getCurrentScreen();
     wxCHECK( currentScreen, /* void */ );
+
+    // Parameters can follow their labels. Bind before recursing into the next sheet.
+    bindSheetParameters();
 
     // Descend the sheet hierarchy.
     for( SCH_ITEM* item : currentScreen->Items().OfType( SCH_SHEET_T ) )
@@ -1820,13 +1837,28 @@ void SCH_IO_ALTIUM::ParseFileHeader( const ALTIUM_COMPOUND_FILE& aAltiumSchFile 
 
     m_currentTitleBlock = std::make_unique<TITLE_BLOCK>();
 
+    ALTIUM_TITLE_BLOCK_FILTER titleFilter;
+    auto flushTitle = [&] {
+        const int skipped = titleFilter.Flush( [&]( int idx, auto& props ) {
+            ParseRecord( idx, props, streamName );
+        } );
+        if( skipped )
+            m_errorMessages.emplace(
+                    wxString::Format( wxString::FromUTF8( "AD 手绘签字栏与模板标题栏重叠，保留手绘栏及外框，未导入模板标题栏内的 %d 项图文。原模板仍在源文件中。" ),
+                                      skipped ),
+                    RPT_SEVERITY_WARNING );
+    };
+
     // index is required to resolve OWNERINDEX
     for( int index = 0; reader.GetRemainingBytes() > 0; index++ )
     {
         std::map<wxString, wxString> properties = reader.ReadProperties();
 
-        ParseRecord( index, properties, streamName );
+        if( !titleFilter.Defer( index, properties ) )
+            ParseRecord( index, properties, streamName );
     }
+
+    flushTitle();
 
     if( reader.HasParsingError() )
         THROW_IO_ERROR( "stream was not parsed correctly!" );
@@ -1921,6 +1953,18 @@ void SCH_IO_ALTIUM::ParseASCIISchematic( const wxString& aFileName )
 
     m_currentTitleBlock = std::make_unique<TITLE_BLOCK>();
 
+    ALTIUM_TITLE_BLOCK_FILTER titleFilter;
+    auto flushTitle = [&] {
+        const int skipped = titleFilter.Flush( [&]( int idx, auto& props ) {
+            ParseRecord( idx, props, aFileName );
+        } );
+        if( skipped )
+            m_errorMessages.emplace(
+                    wxString::Format( wxString::FromUTF8( "AD 手绘签字栏与模板标题栏重叠，保留手绘栏及外框，未导入模板标题栏内的 %d 项图文。原模板仍在源文件中。" ),
+                                      skipped ),
+                    RPT_SEVERITY_WARNING );
+    };
+
     // index is required to resolve OWNERINDEX
     int index = 0;
 
@@ -1931,15 +1975,19 @@ void SCH_IO_ALTIUM::ParseASCIISchematic( const wxString& aFileName )
         // Reset index at headers
         if( properties.find( wxS( "HEADER" ) ) != properties.end() )
         {
+            flushTitle();
             index = 0;
             continue;
         }
 
-        if( properties.find( wxS( "RECORD" ) ) != properties.end() )
+        if( properties.find( wxS( "RECORD" ) ) != properties.end() &&
+            !titleFilter.Defer( index, properties ) )
             ParseRecord( index, properties, aFileName );
 
         index++;
     }
+
+    flushTitle();
 
     if( reader.HasParsingError() )
         THROW_IO_ERROR( "stream was not parsed correctly!" );
@@ -2631,7 +2679,9 @@ void SetTextPositioning( EDA_TEXT* text, ASCH_LABEL_JUSTIFICATION justification,
         break;
 
     case ASCH_RECORD_ORIENTATION::LEFTWARDS:
+        // Keeping text upright reverses both axes about the original anchor.
         hjustify *= -1;
+        vjustify *= -1;
         angle = ANGLE_HORIZONTAL;
         break;
 
@@ -2641,6 +2691,7 @@ void SetTextPositioning( EDA_TEXT* text, ASCH_LABEL_JUSTIFICATION justification,
 
     case ASCH_RECORD_ORIENTATION::DOWNWARDS:
         hjustify *= -1;
+        vjustify *= -1;
         angle = ANGLE_VERTICAL;
         break;
     }
@@ -2651,63 +2702,38 @@ void SetTextPositioning( EDA_TEXT* text, ASCH_LABEL_JUSTIFICATION justification,
 }
 
 
-// Altium text orientation and justification are in absolute (page) coordinates. KiCad stores
-// field text properties relative to the parent symbol and applies the symbol's transform at
-// render time. This function adjusts the field's stored text angle and justification to
-// compensate for the symbol's orientation so that the final rendered appearance matches the
-// original Altium layout.
-//
-// The compensation follows the same logic as SCH_FIELD::Rotate() but applied in the
-// inverse direction to undo the symbol's rotation effect on text properties.
-void AdjustFieldForSymbolOrientation( SCH_FIELD* aField, const ASCH_SYMBOL& aSymbol )
+// AD field angles and anchors are absolute. Map the two text axes independently
+// through the final symbol transform, including mirrors, as SCH_FIELD does.
+static void setImportedFieldStyle( SCH_FIELD* aField, const SCH_SYMBOL& aSymbol,
+                                   const ASCH_SHEET* aSheet, int aFontId )
 {
-    bool isHorizontal = aField->GetTextAngle().IsHorizontal();
-
-    // Altium orientation 0 (RIGHTWARDS) maps to KiCad SYM_ORIENT_0 (identity). No rotation
-    // compensation needed.
-
-    // Altium orientation 1 (UPWARDS) maps to KiCad SYM_ORIENT_90 (CCW). To compensate,
-    // apply CW 90-degree rotation to text properties. Per SCH_FIELD::Rotate(), CW rotation
-    // of horizontal text flips justification; CW rotation of vertical text does not.
-    if( aSymbol.orientation == 1 )
+    if( aSheet && aFontId > 0 && static_cast<size_t>( aFontId ) <= aSheet->fonts.size() )
     {
-        if( isHorizontal )
-        {
-            aField->SetHorizJustify(
-                    static_cast<GR_TEXT_H_ALIGN_T>( -aField->GetHorizJustify() ) );
-        }
+        const auto& font = aSheet->fonts[aFontId - 1];
 
-        aField->SetTextAngle( isHorizontal ? ANGLE_VERTICAL : ANGLE_HORIZONTAL );
-    }
-    // Altium orientation 2 (LEFTWARDS) maps to KiCad SYM_ORIENT_180 (two CCW rotations). The
-    // transform [-1,0,0,-1] negates both X and Y, flipping horizontal justification. Apply
-    // one correction for the full 180 degrees regardless of text angle.
-    else if( aSymbol.orientation == 2 )
-    {
-        aField->SetHorizJustify(
-                static_cast<GR_TEXT_H_ALIGN_T>( -aField->GetHorizJustify() ) );
-    }
-    // Altium orientation 3 (DOWNWARDS) maps to KiCad SYM_ORIENT_270 (CW). To compensate,
-    // apply CCW 90-degree rotation to text properties. Per SCH_FIELD::Rotate(), CCW rotation
-    // of vertical text flips justification; CCW rotation of horizontal text does not.
-    else if( aSymbol.orientation == 3 )
-    {
-        if( !isHorizontal )
-        {
-            aField->SetHorizJustify(
-                    static_cast<GR_TEXT_H_ALIGN_T>( -aField->GetHorizJustify() ) );
-        }
+        if( font.Size > 1 )
+            aField->SetTextSize( { font.Size / 2, font.Size / 2 } );
 
-        aField->SetTextAngle( isHorizontal ? ANGLE_VERTICAL : ANGLE_HORIZONTAL );
+        aField->SetBold( font.Bold );
+        aField->SetItalic( font.Italic );
     }
 
-    // Mirror-Y in KiCad negates the X component of the bounding box, which effectively
-    // flips horizontal justification. Compensate so the rendered text matches Altium.
-    if( aSymbol.isMirrored )
-    {
-        aField->SetHorizJustify(
-                static_cast<GR_TEXT_H_ALIGN_T>( -aField->GetHorizJustify() ) );
-    }
+    const auto& transform = aSymbol.GetTransform();
+    const bool vertical = aField->GetTextAngle().IsVertical();
+    const auto angle = vertical != ( transform.y1 != 0 ) ? ANGLE_VERTICAL : ANGLE_HORIZONTAL;
+    aField->SetTextAngle( angle );
+
+    VECTOR2I along( 1, 0 ), down( 0, 1 );
+    RotatePoint( along, angle );
+    RotatePoint( down, angle );
+    along = transform.TransformCoordinate( along );
+    down = transform.TransformCoordinate( down );
+
+    if( ( vertical ? -along.y : along.x ) < 0 )
+        aField->SetHorizJustify( static_cast<GR_TEXT_H_ALIGN_T>( -aField->GetHorizJustify() ) );
+
+    if( ( vertical ? down.x : down.y ) < 0 )
+        aField->SetVertJustify( static_cast<GR_TEXT_V_ALIGN_T>( -aField->GetVertJustify() ) );
 }
 
 
@@ -2793,6 +2819,9 @@ void SCH_IO_ALTIUM::ParseLabel( const std::map<wxString, wxString>& aProperties,
 
         SCH_SCREEN* screen = getCurrentScreen();
         wxCHECK( screen, /* void */ );
+
+        if( elem.text.StartsWith( "=" ) && kicadText.Contains( "${" ) )
+            m_parameterLabels.emplace_back( textItem, m_altiumTemplates.count( elem.ownerindex ) != 0 );
 
         screen->Append( textItem );
     }
@@ -5130,17 +5159,13 @@ void SCH_IO_ALTIUM::ParseDesignator( const std::map<wxString, wxString>& aProper
     // I have examples with this criteria fully incorrect.
     bool visible = !emptyRef;
 
-    symbol->GetField( FIELD_T::VALUE )->SetVisible( visible );
-
+    // A preceding Comment parameter may already have hidden the value.
     SCH_FIELD* field = symbol->GetField( FIELD_T::REFERENCE );
-    field->SetVisible( visible );
+    field->SetVisible( visible && !ALTIUM_PROPS_UTILS::ReadBool( aProperties, "ISHIDDEN", false ) );
     field->SetPosition( elem.location + m_sheetOffset );
     SetTextPositioning( field, elem.justification, elem.orientation );
 
-    const auto& altiumSymIt = m_altiumComponents.find( elem.ownerindex );
-
-    if( altiumSymIt != m_altiumComponents.end() )
-        AdjustFieldForSymbolOrientation( field, altiumSymIt->second );
+    setImportedFieldStyle( field, *symbol, m_altiumSheet.get(), elem.fontId );
 }
 
 
@@ -5190,11 +5215,99 @@ void SCH_IO_ALTIUM::ParseBusEntry( const std::map<wxString, wxString>& aProperti
 }
 
 
+void SCH_IO_ALTIUM::bindSheetParameters()
+{
+    auto& vars = m_schematic->Project().GetTextVars();
+    // Native title tokens resolve before project variables. Apply project
+    // defaults only to missing page values, after all records have been read.
+    SCH_SCREEN* screen = getCurrentScreen();
+    TITLE_BLOCK title = screen->GetTitleBlock();
+    if( title.GetTitle().empty() && vars.count( "TITLE" ) )
+        title.SetTitle( vars.at( "TITLE" ) );
+    if( title.GetRevision().empty() && vars.count( "REVISION" ) )
+        title.SetRevision( vars.at( "REVISION" ) );
+    if( title.GetDate().empty() && vars.count( "DATE" ) )
+        title.SetDate( vars.at( "DATE" ) );
+    if( title.GetCompany().empty() && vars.count( "COMPANYNAME" ) )
+        title.SetCompany( vars.at( "COMPANYNAME" ) );
+    screen->SetTitleBlock( title );
+
+    const auto prefix = wxString::Format( "AD_SHEET_%u_", ++m_parameterSheetIndex );
+    std::map<wxString, wxString> aliases;
+
+    for( const auto& [name, value] : m_sheetParameters )
+    {
+        if( value.empty() )
+            continue;
+
+        // Never publish a sheet-local override as the project default.
+        wxString key = prefix + name;
+        for( unsigned i = 2; vars.count( key ); ++i )
+            key = prefix + name + wxString::Format( "_%u", i );
+
+        vars.emplace( key, value );
+        aliases.emplace( name, key );
+    }
+
+    static const std::set<wxString> native = {
+        "#", "##", "KICAD_VERSION", "TITLE", "REVISION", "ISSUE_DATE", "CURRENT_DATE",
+        "COMPANY", "FILENAME", "FILEPATH", "PROJECTNAME", "SHEETNAME", "SHEETPATH"
+    };
+
+    for( auto [label, inTemplate] : m_parameterLabels )
+    {
+        wxString text = label->GetText();
+        size_t pos = 0;
+
+        while( ( pos = text.find( "${", pos ) ) != wxString::npos )
+        {
+            const size_t end = text.find( '}', pos + 2 );
+            if( end == wxString::npos )
+                break;
+
+            wxString name = text.Mid( pos + 2, end - pos - 2 );
+            pos = end + 1;
+
+            if( native.count( name ) || name.empty() )
+                continue;
+
+            auto it = aliases.find( name );
+            if( it != aliases.end() )
+            {
+                text.replace( end - name.length(), name.length(), it->second );
+                pos = end - name.length() + it->second.length() + 1;
+            }
+            else if( !vars.count( name ) )
+            {
+                // Keep unsupported expressions intact. Empty template entries stay editable.
+                if( ( inTemplate || m_sheetParameters.count( name ) )
+                    && name.find_first_not_of( "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_" ) == wxString::npos )
+                {
+                    vars.emplace( name, wxString() );
+                    m_errorMessages.emplace( wxString::Format( _( "Empty Altium template field: %s" ),
+                                                               name ), RPT_SEVERITY_WARNING );
+                }
+                else
+                {
+                    m_errorMessages.emplace( wxString::Format( _( "Unresolved Altium variable: %s" ),
+                                                               name ), RPT_SEVERITY_WARNING );
+                }
+            }
+        }
+
+        if( text != label->GetText() )
+            label->SetText( text );
+    }
+
+    m_parameterLabels.clear();
+}
+
+
 void SCH_IO_ALTIUM::ParseParameter( const std::map<wxString, wxString>& aProperties )
 {
     ASCH_PARAMETER elem( aProperties );
 
-    // TODO: fill in replacements from variant, sheet and project
+    // Component parameter names which would collide with native fields.
     static const std::map<wxString, wxString> variableMap = {
         { "COMMENT", "VALUE"        },
         { "VALUE",   "ALTIUM_VALUE" },
@@ -5203,10 +5316,15 @@ void SCH_IO_ALTIUM::ParseParameter( const std::map<wxString, wxString>& aPropert
     if( elem.ownerindex <= 0 )
     {
         // This is some sheet parameter
-        if( elem.text == "*" )
-            return; // indicates parameter not set?
-
         wxString paramName = elem.name.Upper();
+        if( paramName.empty() )
+            return;
+
+        if( elem.text == "*" || elem.text.empty() )
+        {
+            m_sheetParameters.try_emplace( paramName, wxString() );
+            return;
+        }
 
         if( paramName == "SHEETNUMBER" )
         {
@@ -5230,7 +5348,7 @@ void SCH_IO_ALTIUM::ParseParameter( const std::map<wxString, wxString>& aPropert
         }
         else
         {
-            m_schematic->Project().GetTextVars()[ paramName ] = elem.text;
+            m_sheetParameters[paramName] = elem.text;
         }
     }
     else
@@ -5282,10 +5400,7 @@ void SCH_IO_ALTIUM::ParseParameter( const std::map<wxString, wxString>& aPropert
         field->SetNameShown( elem.isShowName );
         SetTextPositioning( field, elem.justification, elem.orientation );
 
-        const auto& altiumSymIt = m_altiumComponents.find( elem.ownerindex );
-
-        if( altiumSymIt != m_altiumComponents.end() )
-            AdjustFieldForSymbolOrientation( field, altiumSymIt->second );
+        setImportedFieldStyle( field, *symbol, m_altiumSheet.get(), elem.fontId );
     }
 }
 

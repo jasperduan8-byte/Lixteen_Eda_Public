@@ -17,6 +17,7 @@
  * with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <filesystem>
 #include <io/pads/pads_common.h>
 
 #include <cstdint>
@@ -105,20 +106,31 @@ KIID GenerateDeterministicUuid( const std::string& aIdentifier )
 
 PADS_FILE_TYPE DetectPadsFileType( const wxString& aFilePath )
 {
-    std::ifstream file( aFilePath.fn_str() );
-
-    if( !file.is_open() )
+    std::ifstream file( std::filesystem::u8path( aFilePath.ToStdString( wxConvUTF8 ) ),
+                        std::ios::binary );
+    char prefix[128]{};
+    file.read( prefix, sizeof( prefix ) );
+    const std::string line( prefix, static_cast<size_t>( file.gcount() ) );
+    if( line.size() < 4 )
         return PADS_FILE_TYPE::UNKNOWN;
-
-    std::string line;
-
-    if( !std::getline( file, line ) )
+    if( line[0] == 0 && static_cast<unsigned char>( line[1] ) == 0xff && line[3] == 0x20 )
+    {
+        if( line[2] != 0x21 && line[2] != 0x25 && line[2] != 0x26 && line[2] != 0x27 )
+            return PADS_FILE_TYPE::UNKNOWN;
+        file.clear();
+        file.seekg( -42, std::ios::end );
+        char guid[38]{};
+        file.read( guid, sizeof( guid ) );
+        if( file && std::string( guid, sizeof( guid ) ) == "{2FE18320-6448-11d1-A412-000000000000}" )
+            return PADS_FILE_TYPE::PCB_BINARY;
         return PADS_FILE_TYPE::UNKNOWN;
+    }
 
     // PADS PowerPCB (PCB) files start with *PADS-POWERPCB or !PADS-POWERPCB,
     // optionally followed by a version and code page suffix before the
     // closing asterisk.
-    if( line.rfind( "*PADS-POWERPCB", 0 ) == 0
+    if( line.rfind( "*PADS-PCB", 0 ) == 0 || line.rfind( "!PADS-PCB", 0 ) == 0
+        || line.rfind( "*PADS-POWERPCB", 0 ) == 0
         || line.rfind( "!PADS-POWERPCB", 0 ) == 0 )
         return PADS_FILE_TYPE::PCB_ASCII;
 
@@ -160,7 +172,7 @@ RELATED_FILES FindRelatedPadsFiles( const wxString& aFilePath )
         return result;
 
     // Set the source file in the appropriate field
-    if( sourceType == PADS_FILE_TYPE::PCB_ASCII )
+    if( ( sourceType == PADS_FILE_TYPE::PCB_ASCII || sourceType == PADS_FILE_TYPE::PCB_BINARY ) )
         result.pcbFile = aFilePath;
     else if( sourceType == PADS_FILE_TYPE::SCHEMATIC_ASCII )
         result.schematicFile = aFilePath;
@@ -176,7 +188,7 @@ RELATED_FILES FindRelatedPadsFiles( const wxString& aFilePath )
 
     // Common PADS file extensions to check
     static const std::vector<wxString> extensions = { wxS( "asc" ), wxS( "ASC" ), wxS( "txt" ),
-                                                      wxS( "TXT" ) };
+                                                      wxS( "TXT" ), wxS( "pcb" ), wxS( "PCB" ) };
 
     wxString filename;
     bool cont = dir.GetFirst( &filename );
@@ -218,7 +230,7 @@ RELATED_FILES FindRelatedPadsFiles( const wxString& aFilePath )
         PADS_FILE_TYPE candidateType = DetectPadsFileType( candidatePath );
 
         // If we imported PCB, look for schematic
-        if( sourceType == PADS_FILE_TYPE::PCB_ASCII
+        if( ( sourceType == PADS_FILE_TYPE::PCB_ASCII || sourceType == PADS_FILE_TYPE::PCB_BINARY )
             && candidateType == PADS_FILE_TYPE::SCHEMATIC_ASCII )
         {
             if( matchingBase || result.schematicFile.IsEmpty() )
@@ -235,7 +247,7 @@ RELATED_FILES FindRelatedPadsFiles( const wxString& aFilePath )
         }
         // If we imported schematic, look for PCB
         else if( sourceType == PADS_FILE_TYPE::SCHEMATIC_ASCII
-                 && candidateType == PADS_FILE_TYPE::PCB_ASCII )
+                 && ( candidateType == PADS_FILE_TYPE::PCB_ASCII || candidateType == PADS_FILE_TYPE::PCB_BINARY ) )
         {
             if( matchingBase || result.pcbFile.IsEmpty() )
             {

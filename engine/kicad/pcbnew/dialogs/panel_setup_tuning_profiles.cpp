@@ -21,6 +21,9 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  */
 
+#include <lixteen/util/length_text.h>
+#include <lixteen/pcb/drc_draft_files.h>
+#include <wx/file.h>
 #include <dialogs/panel_setup_tuning_profiles.h>
 #include <dialogs/panel_setup_tuning_profile_info.h>
 #include <board_stackup_manager/panel_board_stackup.h>
@@ -1495,7 +1498,7 @@ void PANEL_SETUP_TUNING_PROFILES::refreshActiveGroupGrid()
     if( m_cbBridgePassives ) m_cbBridgePassives->SetValue( grp.bridgePassive );
     if( m_cbIncludeViaZ )    m_cbIncludeViaZ->SetValue( grp.includeViaZ );
     if( m_cbEnableDrc )      m_cbEnableDrc->SetValue( grp.enableDrc );
-    if( m_tolMmCtrl )        m_tolMmCtrl->ChangeValue( wxString::Format( wxS( "%.2f" ), grp.toleranceMm ) );
+    if( m_tolMmCtrl )        m_tolMmCtrl->ChangeValue( wxString::FromUTF8( lixteen::units::LengthText( grp.toleranceMm, false ) ) );
     if( m_maxViasCtrl )      m_maxViasCtrl->ChangeValue( wxString::Format( wxS( "%d" ), grp.maxVias ) );
     if( m_xsignalDiagram )
     {
@@ -1715,7 +1718,7 @@ void PANEL_SETUP_TUNING_PROFILES::autoSyncStackupDelayProfile()
 void PANEL_SETUP_TUNING_PROFILES::loadXSignalGroupsFromDisk()
 {
     m_matchGroups.clear();
-    wxString path = resolveXSignalsJsonPath();
+    wxString path = wxString( lixteen::pcb::DrcDraftPath( resolveXSignalsJsonPath().ToStdWstring() ).wstring() );
     if( ( path.IsEmpty() || !wxFileName::FileExists( path ) )
         && m_frame && !m_frame->Prj().IsNullProject() && !m_frame->Prj().GetProjectFullName().IsEmpty() )
     {
@@ -1777,11 +1780,11 @@ void PANEL_SETUP_TUNING_PROFILES::loadXSignalGroupsFromDisk()
 }
 
 
-void PANEL_SETUP_TUNING_PROFILES::saveXSignalGroupsToDisk() const
+bool PANEL_SETUP_TUNING_PROFILES::saveXSignalGroupsToDisk() const
 {
-    const wxString path = resolveXSignalsJsonPath();
+    const wxString path = wxString( lixteen::pcb::DrcDraftPath( resolveXSignalsJsonPath().ToStdWstring() ).wstring() );
     if( path.IsEmpty() )
-        return;
+        return true;
 
     try
     {
@@ -1826,22 +1829,24 @@ void PANEL_SETUP_TUNING_PROFILES::saveXSignalGroupsToDisk() const
         // Serialize to in-memory UTF-8 string FIRST (never throw on invalid bytes, never truncate target early!)
         const std::string payload = root.dump( 2, ' ', false, nlohmann::json::error_handler_t::replace ) + "\n";
         if( !payload.empty() )
-            (void)WriteTextFileAtomicUtf8( std::filesystem::path( path.ToStdWstring() ), payload );
+            return WriteTextFileAtomicUtf8( std::filesystem::path( path.ToStdWstring() ), payload );
     }
     catch( ... )
     {
+        return false;
     }
+    return true;
 }
 
 
-void PANEL_SETUP_TUNING_PROFILES::syncXSignalsToCustomDru() const
+bool PANEL_SETUP_TUNING_PROFILES::syncXSignalsToCustomDru() const
 {
     if( !m_frame || m_frame->Prj().IsNullProject() )
-        return;
+        return true;
 
-    const wxString druPath = m_frame->GetDesignRulesPath();
+    const wxString druPath = wxString( lixteen::pcb::DrcDraftPath( m_frame->GetDesignRulesPath().ToStdWstring() ).wstring() );
     if( druPath.IsEmpty() )
-        return;
+        return true;
 
     const bool boardCountsViaHeight = m_board && m_board->GetDesignSettings().m_UseHeightForLengthCalcs;
 
@@ -1900,11 +1905,13 @@ void PANEL_SETUP_TUNING_PROFILES::syncXSignalsToCustomDru() const
                 block );
 
         if( updated != existing && !updated.empty() )
-            (void)WriteTextFileAtomicUtf8( fsPath, updated );
+            return WriteTextFileAtomicUtf8( fsPath, updated );
     }
     catch( ... )
     {
+        return false;
     }
+    return true;
 }
 
 
@@ -1969,9 +1976,7 @@ bool PANEL_SETUP_TUNING_PROFILES::TransferDataFromWindow()
         m_tuningProfileParameters->AddTuningProfile( std::move( profile ) );
     }
 
-    saveXSignalGroupsToDisk();
-    syncXSignalsToCustomDru();
-    return true;
+    return saveXSignalGroupsToDisk() && syncXSignalsToCustomDru();
 }
 
 

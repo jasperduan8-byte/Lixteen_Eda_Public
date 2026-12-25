@@ -411,6 +411,7 @@ public:
     std::string ActiveProjectDisplayName() const;
     int ActiveProjectColorSlot() const;
     void SnapshotActiveWorkspaceProject();
+    bool IsImportInProgress() const;
     void SetProjectSwitchInProgress(bool aInProgress);
     bool IsProjectSwitchInProgress() const { return m_projectSwitchDepth > 0; }
     void RegisterOrActivateWorkspaceProject(const std::filesystem::path& aProjectFile);
@@ -722,6 +723,7 @@ public:
     void ToggleMessagesPane();
     bool HandleWorkbenchKeyEvent(wxKeyEvent& aEvent);
 
+    std::string LastDrcRunRecord();
     void RunLiveChecks(bool aRunErc, bool aRunDrc, bool aShowInspectorPane = true);
     void OpenInteractiveDrcDialog();
     void OpenInteractiveErcDialog();
@@ -990,6 +992,7 @@ public:
 
 private:
     friend struct LixteenAgentToolHandlers;
+    bool switchWorkspaceProjectImpl(const std::filesystem::path& aProjectFile, bool aRestoreLastDoc);
     wxString computeTabLabel(KIWAY_PLAYER* aPlayer, FRAME_T aFrameType) const;
     int findTabIndex(wxWindow* aPage) const;
     bool openOrEnsurePlayer(FRAME_T aFrameType, bool aFocusTab);
@@ -1333,4 +1336,8 @@ private:
     void                                               joinCloudBgThread();
     void                                               notifyCloudUiStateChanged();
     void                                               showCloudSyncConflictDialog(const lixteen::cloud::CloudSyncOpResult& aConflict);
+    void runChecksWithProfile(bool aRunErc, bool aRunDrc, bool aShowInspectorPane,
+                              const lixteen::pcb::DrcRunProfile* aOnce);
+    std::string m_lastDrcRecord;
+
 };

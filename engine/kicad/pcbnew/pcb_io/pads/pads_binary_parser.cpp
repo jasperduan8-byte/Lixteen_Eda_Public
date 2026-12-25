@@ -21,6 +21,8 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  */
 
+#include <filesystem>
+#include <io/pads/pads_common.h>
 #include "pads_binary_parser.h"
 
 #include <algorithm>
@@ -55,36 +57,22 @@ BINARY_PARSER::~BINARY_PARSER() = default;
 
 bool BINARY_PARSER::IsBinaryPadsFile( const wxString& aFileName )
 {
-    std::ifstream file( aFileName.fn_str(), std::ios::binary );
-
-    if( !file.is_open() )
-        return false;
-
-    uint8_t header[4];
-    file.read( reinterpret_cast<char*>( header ), 4 );
-
-    if( file.gcount() < 4 )
-        return false;
-
-    // Magic bytes: 0x00 0xFF
-    if( header[0] != 0x00 || header[1] != 0xFF )
-        return false;
-
-    uint16_t version = static_cast<uint16_t>( header[2] ) | ( static_cast<uint16_t>( header[3] ) << 8 );
-
-    return version == 0x2021 || version == 0x2025 || version == 0x2026 || version == 0x2027;
+    return PADS_COMMON::DetectPadsFileType( aFileName ) == PADS_COMMON::PADS_FILE_TYPE::PCB_BINARY;
 }
 
 
 void BINARY_PARSER::Parse( const wxString& aFileName )
 {
-    std::ifstream file( aFileName.fn_str(), std::ios::binary | std::ios::ate );
+    std::ifstream file( std::filesystem::u8path( aFileName.ToStdString( wxConvUTF8 ) ), std::ios::binary | std::ios::ate );
 
     if( !file.is_open() )
         THROW_IO_ERROR( "Cannot open file" );
 
     std::streamsize fileSize = file.tellg();
     file.seekg( 0, std::ios::beg );
+
+    if( fileSize < HEADER_SIZE + FOOTER_SIZE || fileSize > UINT32_MAX )
+        THROW_IO_ERROR( "Invalid PADS binary file size" );
 
     m_data.resize( static_cast<size_t>( fileSize ) );
     file.read( reinterpret_cast<char*>( m_data.data() ), fileSize );
@@ -98,8 +86,13 @@ void BINARY_PARSER::Parse( const wxString& aFileName )
     parseBoardSetup();
     parseStringPool();
     parseMetadataRegion();
-    parsePartPlacements();
-    parseSection19Parts();
+    // Version 0x2021 does not yet have a decoded Y coordinate. Do not
+    // manufacture a row of components at Y=0.
+    if( !isOldFormat() )
+    {
+        parsePartPlacements();
+        parseSection19Parts();
+    }
     parsePadStacks();
     parsePartDecals();
     parseFootprintDefs();
@@ -236,8 +229,7 @@ void BINARY_PARSER::parseFooter()
 
     if( sizeCheck != expected )
     {
-        wxLogWarning( "PADS binary footer size mismatch: stored=%u, expected=%u",
-                      sizeCheck, expected );
+        THROW_IO_ERROR( "Invalid PADS binary footer size" );
     }
 }
 
@@ -247,7 +239,7 @@ void BINARY_PARSER::parseDirectory()
     size_t dirStart = HEADER_SIZE;
     size_t dirSize = static_cast<size_t>( m_numDirEntries ) * DIR_ENTRY_SIZE;
 
-    if( dirStart + dirSize > m_data.size() )
+    if( dirStart + dirSize > m_data.size() - FOOTER_SIZE )
         THROW_IO_ERROR( "File too small for section directory" );
 
     uint32_t dataOffset = static_cast<uint32_t>( dirStart + dirSize );
@@ -272,6 +264,9 @@ void BINARY_PARSER::parseDirectory()
 
             if( entry.count > 0 && entry.totalBytes > 0 )
                 entry.perItem = entry.totalBytes / entry.count;
+
+            if( entry.totalBytes > m_data.size() - FOOTER_SIZE - dataOffset )
+                THROW_IO_ERROR( "PADS binary section exceeds file size" );
 
             dataOffset += entry.totalBytes;
         }
@@ -398,26 +393,10 @@ void BINARY_PARSER::parsePartPlacements()
     if( !data )
         return;
 
-    bool isOld = isOldFormat();
-    uint32_t recSize = entry->perItem;
-
-    // Field offsets differ between versions
-    int nameOff = 0, xOff = 0, yOff = 0, angleOff = 0;
-
-    if( isOld )
-    {
-        nameOff = 76;
-        xOff = 92;
-        yOff = -1;
-        angleOff = 4;
-    }
-    else
-    {
-        nameOff = 44;
-        xOff = 60;
-        yOff = 64;
-        angleOff = 68;
-    }
+    const uint32_t recSize = entry->perItem;
+    constexpr int nameOff = 44, xOff = 60, yOff = 64, angleOff = 68;
+    if( recSize < angleOff + 4 )
+        return;
 
     for( uint32_t i = 0; i < entry->count; ++i )
     {
@@ -434,8 +413,7 @@ void BINARY_PARSER::parsePartPlacements()
 
         int32_t x = readI32( base + xOff );
 
-        // v0x2021 Y coordinate encoding is not yet solved. Use 0 as placeholder.
-        int32_t y = ( yOff >= 0 ) ? readI32( base + yOff ) : 0;
+        int32_t y = readI32( base + yOff );
         int32_t angleRaw = readI32( base + angleOff );
 
         PART part;
@@ -455,26 +433,7 @@ void BINARY_PARSER::parseSection19Parts()
 {
     // Part records can be embedded in sections other than section 22.
     // Scan sections 19 (design_rules) and 21 (board_outline) for FEFF-delimited part records.
-    bool isOld = isOldFormat();
-    int nameOff = 0, xOff = 0, yOff = 0, angleOff = 0, feffOff = 0;
-
-    if( isOld )
-    {
-        nameOff = 76;
-        xOff = 92;
-        yOff = -1;
-        angleOff = 4;
-        feffOff = 28;
-    }
-    else
-    {
-        nameOff = 44;
-        xOff = 60;
-        yOff = 64;
-        angleOff = 68;
-        feffOff = 92;
-    }
-
+    constexpr int nameOff = 44, xOff = 60, yOff = 64, angleOff = 68, feffOff = 92;
     int recSize = feffOff + 2;
 
     std::set<std::string> existingRefs;
@@ -515,7 +474,7 @@ void BINARY_PARSER::parseSection19Parts()
                 continue;
 
             int32_t x = readI32( base + xOff );
-            int32_t y = ( yOff >= 0 ) ? readI32( base + yOff ) : 0;
+            int32_t y = readI32( base + yOff );
             int32_t angleRaw = readI32( base + angleOff );
 
             PART part;
@@ -748,7 +707,7 @@ void BINARY_PARSER::parseLineVertices()
         return;
 
     m_lineVertices.clear();
-    m_lineVertices.reserve( entry->count );
+    m_lineVertices.reserve( std::min( entry->count, entry->totalBytes / 12u ) );
 
     for( uint32_t i = 0; i < entry->count; ++i )
     {

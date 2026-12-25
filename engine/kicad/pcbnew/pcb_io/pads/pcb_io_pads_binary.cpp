@@ -103,7 +103,7 @@ BOARD* PCB_IO_PADS_BINARY::LoadBoard( const wxString& aFileName, BOARD* aAppendT
 {
     LOCALE_IO setlocale;
 
-    std::unique_ptr<BOARD> board( aAppendToMe ? aAppendToMe : new BOARD() );
+    std::unique_ptr<BOARD> board( aAppendToMe ? nullptr : new BOARD() );
 
     if( m_reporter )
         m_reporter->Report( _( "Starting PADS binary PCB import" ), RPT_SEVERITY_INFO );
@@ -122,7 +122,17 @@ BOARD* PCB_IO_PADS_BINARY::LoadBoard( const wxString& aFileName, BOARD* aAppendT
         THROW_IO_ERROR( wxString::Format( "Error parsing PADS binary file: %s", e.what() ) );
     }
 
-    m_loadBoard = board.get();
+    if( parser.GetParts().empty() && parser.GetBoardOutlines().empty()
+        && parser.GetRoutes().empty() && parser.GetPours().empty() )
+        THROW_IO_ERROR( _( "No supported PADS board geometry. Export PADS ASCII and retry." ) );
+
+    if( m_reporter )
+        m_reporter->Report( _( "Partial PADS binary import. Footprints do not contain pads or pad nets. "
+                               "Legacy placements, board outlines, copper and rules may be missing. "
+                               "Use PADS ASCII to check against the source before fabrication." ),
+                            RPT_SEVERITY_WARNING );
+
+    m_loadBoard = aAppendToMe ? aAppendToMe : board.get();
     m_parser = &parser;
 
     try
@@ -141,6 +151,9 @@ BOARD* PCB_IO_PADS_BINARY::LoadBoard( const wxString& aFileName, BOARD* aAppendT
         loadTracksAndVias();
         loadTexts();
         loadZones();
+        if( !aAppendToMe && m_loadBoard->Footprints().empty() && m_loadBoard->Tracks().empty()
+            && m_loadBoard->Drawings().empty() && !m_loadBoard->GetAreaCount() )
+            THROW_IO_ERROR( _( "No usable objects in PADS binary file." ) );
 
         reportStatistics();
     }
@@ -151,7 +164,7 @@ BOARD* PCB_IO_PADS_BINARY::LoadBoard( const wxString& aFileName, BOARD* aAppendT
     }
 
     clearLoadingState();
-    return board.release();
+    return aAppendToMe ? aAppendToMe : board.release();
 }
 
 
@@ -277,7 +290,6 @@ void PCB_IO_PADS_BINARY::loadNets()
 
 void PCB_IO_PADS_BINARY::loadFootprints()
 {
-    const auto& decals = m_parser->GetPartDecals();
     const auto& parts = m_parser->GetParts();
 
     for( const auto& padsPart : parts )

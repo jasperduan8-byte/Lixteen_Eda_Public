@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -23,6 +24,7 @@ enum class DesignFormat
     PadsAscii,
     EagleXml,
     CadstarArchive,
+    PadsBinary,
 };
 
 enum class ArtifactRole
@@ -90,8 +92,15 @@ FormatDetectionResult DetectFormatFromFile(const std::filesystem::path& file_pat
 /// rejects non-EDA noise (Gerber, OOXML BOMs, History ZIPs, Specctra, LTSpice), and surfaces warnings.
 DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source_path);
 
+/// Content-confirmed standalone Altium documents never imply consent to import adjacent files.
+bool IsAltiumDocument(const FormatDetectionResult& detection);
+
 /// Pairs one or more explicitly chosen EDA files (e.g. an OrCAD .dsn + an Allegro .brd from
 /// different folders, or Ctrl-multi-selected files) into a single unified import plan.
+/// Explicit Altium documents stay scoped to the selection. Select a manifest or folder
+/// to expand a project. Cancellation discards the partial plan.
+DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem::path>& source_paths,
+                                             std::stop_token stop);
 DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem::path>& source_paths);
 
 struct CompanionCandidate

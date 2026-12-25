@@ -158,10 +158,9 @@ EDA_TEXT& EDA_TEXT::operator=( const EDA_TEXT& aText )
     m_pos = aText.m_pos;
     m_visible = aText.m_visible;
 
-    m_render_cache.reset();
-
     {
         std::scoped_lock<std::mutex, std::mutex> bboxLock( m_bbox_cacheMutex, aText.m_bbox_cacheMutex );
+        m_render_cache.reset();
         m_bbox_cache = aText.m_bbox_cache;
     }
 
@@ -494,7 +493,9 @@ bool EDA_TEXT::ResolveFont( const std::vector<wxString>* aEmbeddedFonts )
     {
         m_attributes.m_Font = KIFONT::FONT::GetFont( m_unresolvedFontName, IsBold(), IsItalic(), aEmbeddedFonts );
 
-        if( m_render_cache && !m_render_cache->glyphs.empty() )
+        std::lock_guard<std::mutex> cacheLock( m_bbox_cacheMutex );
+
+        if( m_render_cache && !m_render_cache->glyphs->empty() )
             m_render_cache->font = m_attributes.m_Font;
 
         m_unresolvedFontName = wxEmptyString;
@@ -582,9 +583,15 @@ void EDA_TEXT::Offset( const VECTOR2I& aOffset )
 
     m_pos += aOffset;
 
+    std::lock_guard<std::mutex> cacheLock( m_bbox_cacheMutex );
+
+    // Do not move glyphs in place while a geometry reader holds a snapshot.
+    if( m_render_cache && m_render_cache->glyphs.use_count() > 1 )
+        m_render_cache.reset();
+
     if( m_render_cache )
     {
-        for( std::unique_ptr<KIFONT::GLYPH>& glyph : m_render_cache->glyphs )
+        for( std::unique_ptr<KIFONT::GLYPH>& glyph : *m_render_cache->glyphs )
         {
             if( KIFONT::OUTLINE_GLYPH* outline = dynamic_cast<KIFONT::OUTLINE_GLYPH*>( glyph.get() ) )
                 outline->Move( aOffset );
@@ -593,7 +600,7 @@ void EDA_TEXT::Offset( const VECTOR2I& aOffset )
         }
     }
 
-    ClearBoundingBoxCache();
+    m_bbox_cache.clear();
 }
 
 
@@ -658,6 +665,7 @@ const KIFONT::METRICS& EDA_TEXT::getFontMetrics() const
 
 void EDA_TEXT::ClearRenderCache()
 {
+    std::lock_guard<std::mutex> cacheLock( m_bbox_cacheMutex );
     m_render_cache.reset();
 }
 
@@ -672,36 +680,46 @@ void EDA_TEXT::ClearBoundingBoxCache()
 std::vector<std::unique_ptr<KIFONT::GLYPH>>*
 EDA_TEXT::GetRenderCache( const KIFONT::FONT* aFont, const wxString& forResolvedText, const VECTOR2I& aOffset ) const
 {
+    return GetRenderCacheSnapshot( aFont, forResolvedText, aOffset ).get();
+}
+
+
+std::shared_ptr<TEXT_GLYPHS>
+EDA_TEXT::GetRenderCacheSnapshot( const KIFONT::FONT* aFont, const wxString& forResolvedText,
+                                  const VECTOR2I& aOffset ) const
+{
     if( aFont->IsOutline() )
     {
         EDA_ANGLE resolvedAngle = GetDrawRotation();
         bool      mirrored = IsMirrored();
 
-        if( !m_render_cache )
-            m_render_cache = std::make_unique<EDA_TEXT_RENDER_CACHE_DATA>();
+        // Zone refill and DRC query the same footprint concurrently. Serialize lazy
+        // population per text, and never clear a vector another worker may be using.
+        std::lock_guard<std::mutex> cacheLock( m_bbox_cacheMutex );
 
-        if( m_render_cache->glyphs.empty() || m_render_cache->font != aFont
+        if( !m_render_cache || m_render_cache->glyphs->empty() || m_render_cache->font != aFont
             || m_render_cache->text != forResolvedText
             || m_render_cache->angle != resolvedAngle || m_render_cache->offset != aOffset
             || m_render_cache->mirrored != mirrored )
         {
-            m_render_cache->glyphs.clear();
+            auto next = std::make_unique<EDA_TEXT_RENDER_CACHE_DATA>();
 
             const KIFONT::OUTLINE_FONT* font = static_cast<const KIFONT::OUTLINE_FONT*>( aFont );
             TEXT_ATTRIBUTES             attrs = GetAttributes();
 
             attrs.m_Angle = resolvedAngle;
 
-            font->GetLinesAsGlyphs( &m_render_cache->glyphs, forResolvedText, GetDrawPos() + aOffset, attrs,
+            font->GetLinesAsGlyphs( next->glyphs.get(), forResolvedText, GetDrawPos() + aOffset, attrs,
                                     getFontMetrics() );
-            m_render_cache->font = aFont;
-            m_render_cache->angle = resolvedAngle;
-            m_render_cache->text = forResolvedText;
-            m_render_cache->offset = aOffset;
-            m_render_cache->mirrored = mirrored;
+            next->font = aFont;
+            next->angle = resolvedAngle;
+            next->text = forResolvedText;
+            next->offset = aOffset;
+            next->mirrored = mirrored;
+            m_render_cache = std::move( next );
         }
 
-        return &m_render_cache->glyphs;
+        return m_render_cache->glyphs;
     }
 
     return nullptr;
@@ -711,15 +729,14 @@ EDA_TEXT::GetRenderCache( const KIFONT::FONT* aFont, const wxString& forResolved
 void EDA_TEXT::SetupRenderCache( const wxString& aResolvedText, const KIFONT::FONT* aFont, const EDA_ANGLE& aAngle,
                                  const VECTOR2I& aOffset )
 {
-    if( !m_render_cache )
-        m_render_cache = std::make_unique<EDA_TEXT_RENDER_CACHE_DATA>();
+    std::lock_guard<std::mutex> cacheLock( m_bbox_cacheMutex );
+    m_render_cache = std::make_unique<EDA_TEXT_RENDER_CACHE_DATA>();
 
     m_render_cache->text = aResolvedText;
     m_render_cache->font = aFont;
     m_render_cache->angle = aAngle;
     m_render_cache->offset = aOffset;
     m_render_cache->mirrored = IsMirrored();
-    m_render_cache->glyphs.clear();
 }
 
 
@@ -728,8 +745,8 @@ void EDA_TEXT::AddRenderCacheGlyph( const SHAPE_POLY_SET& aPoly )
     if( !m_render_cache )
         m_render_cache = std::make_unique<EDA_TEXT_RENDER_CACHE_DATA>();
 
-    m_render_cache->glyphs.emplace_back( std::make_unique<KIFONT::OUTLINE_GLYPH>( aPoly ) );
-    static_cast<KIFONT::OUTLINE_GLYPH*>( m_render_cache->glyphs.back().get() )->CacheTriangulation();
+    m_render_cache->glyphs->emplace_back( std::make_unique<KIFONT::OUTLINE_GLYPH>( aPoly ) );
+    static_cast<KIFONT::OUTLINE_GLYPH*>( m_render_cache->glyphs->back().get() )->CacheTriangulation();
 }
 
 
@@ -1121,7 +1138,7 @@ std::shared_ptr<SHAPE_COMPOUND> EDA_TEXT::GetEffectiveTextShape( bool aTriangula
     VECTOR2I                        drawPos = GetDrawPos();
     TEXT_ATTRIBUTES                 attrs = GetAttributes();
 
-    std::vector<std::unique_ptr<KIFONT::GLYPH>>* cache = nullptr;
+    std::shared_ptr<TEXT_GLYPHS> cache;
 
     if( aBBox.GetWidth() )
     {
@@ -1135,7 +1152,7 @@ std::shared_ptr<SHAPE_COMPOUND> EDA_TEXT::GetEffectiveTextShape( bool aTriangula
         attrs.m_Angle = GetDrawRotation();
 
         if( font->IsOutline() )
-            cache = GetRenderCache( font, shownText, VECTOR2I() );
+            cache = GetRenderCacheSnapshot( font, shownText );
     }
 
     if( aTriangulate )

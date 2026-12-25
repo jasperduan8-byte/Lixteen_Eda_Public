@@ -1,9 +1,16 @@
 #include "lixteen/pcb/drc_check_profile.h"
 
 #include <nlohmann/json.hpp>
+#include "lixteen/pcb/drc_draft_files.h"
 
 namespace lixteen::pcb
 {
+
+DrcDraftFiles*& CurrentDrcDraft()
+{
+    static thread_local DrcDraftFiles* draft = nullptr;
+    return draft;
+}
 
 const std::vector<DrcCheckGroupSpec>& GetDrcCheckGroups()
 {
@@ -89,14 +96,14 @@ const std::vector<DrcCheckItemSpec>& GetDrcCheckItems()
 
         // ④ 高速阻抗
         {
-            "diff_pair", "hs", "差分耦合与偏斜",
-            "检查差分对线距耦合、相位与对内偏斜",
+            "diff_pair", "hs", "差分耦合与间距",
+            "检查差分对线距和未耦合长度",
             {"diff_pair_coupling"},
             true, true, false, false
         },
         {
-            "length", "hs", "单端与差分等长",
-            "检查网络类/自定义等长约束、分段长度与拐角规范",
+            "length", "hs", "等长、偏斜与过孔数",
+            "检查等长、偏斜、过孔数、分段长度与拐角约束",
             {"length", "segment_length", "angle"},
             true, true, false, false
         },
@@ -131,7 +138,7 @@ const std::vector<DrcCheckItemSpec>& GetDrcCheckItems()
         {
             "courtyard", "asm", "庭院与物理间隙",
             "检查封装庭院重叠、器件物理间隙与通用封装检查",
-            {"courtyard_clearance", "physical_clearance", "footprint checks", "miscellaneous"},
+            {"courtyard_clearance", "physical_clearance", "footprint checks"},
             true, false, false, false
         },
         {
@@ -243,7 +250,7 @@ std::string FormatDrcCoverageSummary(const DrcRunProfile& aProfile)
     const size_t enabled = (total >= unchecked.size()) ? (total - unchecked.size()) : 0;
     if (unchecked.empty())
     {
-        return "已选 " + std::to_string(enabled) + " / " + std::to_string(total) + " 项（全量覆盖）";
+        return "已选 " + std::to_string(enabled) + " / " + std::to_string(total) + " 项";
     }
 
     const size_t previewMax = std::min<size_t>(3, unchecked.size());
@@ -258,7 +265,7 @@ std::string FormatDrcCoverageSummary(const DrcRunProfile& aProfile)
     {
         listStr += " 等 " + std::to_string(unchecked.size()) + " 项";
     }
-    return "已选 " + std::to_string(enabled) + " / " + std::to_string(total) + " 项 · 未检：" + listStr;
+    return "已选 " + std::to_string(enabled) + " / " + std::to_string(total) + " 项 · 未选：" + listStr;
 }
 
 bool IsDrcSchematicParityEnabled(const DrcRunProfile& aProfile)

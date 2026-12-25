@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stop_token>
+
 #include "lixteen/version.h"
 #include "lixteen/agent/mcp_prompt_catalog.h"
 #include "lixteen/ai/review_prompt_catalog.h"
@@ -222,6 +224,8 @@ struct ResolvedAuiPane
 
 FileDigest ComputeFileDigest(const std::filesystem::path& filePath);
 std::map<std::string, FileDigest> SnapshotSourceDigests(const std::filesystem::path& sourcePath);
+std::map<std::string, FileDigest> SnapshotSourceDigests(const std::filesystem::path& sourcePath,
+                                                        std::stop_token stop);
 std::string ReadWholeTextFile(const std::filesystem::path& filePath);
 void WriteWholeTextFile(const std::filesystem::path& filePath, std::string_view content);
 int CountFilesWithExtension(const std::filesystem::path& dir, std::string_view ext);

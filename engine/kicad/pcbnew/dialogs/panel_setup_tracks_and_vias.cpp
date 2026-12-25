@@ -22,6 +22,7 @@
  */
 
 
+#include <lixteen/util/length_text.h>
 #include <algorithm>
 #include <optional>
 #include <pcb_edit_frame.h>
@@ -945,15 +946,9 @@ void PANEL_SETUP_TRACKS_AND_VIAS::formatGridValuesCleanly()
                 double v = 0.0;
                 if( numPart.ToCDouble( &v ) )
                 {
-                    wxString clean = ( unitSuffix == wxS( " mil" ) )
-                                     ? wxString::Format( wxS( "%.2f" ), v )
-                                     : wxString::Format( wxS( "%.3f" ), v );
-                    if( clean.Contains( wxS( "." ) ) )
-                    {
-                        while( clean.EndsWith( wxS( "0" ) ) ) clean.RemoveLast();
-                        if( clean.EndsWith( wxS( "." ) ) ) clean.RemoveLast();
-                    }
-                    clean += unitSuffix;
+                    const bool mil = unitSuffix == wxS( " mil" );
+                    const wxString clean = wxString::FromUTF8( lixteen::units::LengthText(
+                            mil ? v * 0.0254 : v, mil ) ) + unitSuffix;
                     if( clean != raw )
                         g->SetCellValue( r, c, clean );
                 }

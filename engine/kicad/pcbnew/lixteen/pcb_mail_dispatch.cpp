@@ -67,6 +67,10 @@
 #include <progress_reporter.h>
 #include <lixteen/agent/agent_core.h>
 #include <drc/drc_engine.h>
+#include <drc/drc_run_observer.h>
+#include <lixteen/pcb/drc_run_record.h>
+#include <chrono>
+#include <filesystem>
 #include <drc/drc_item.h>
 #include <tools/board_editor_control.h>
 #include <tools/drc_tool.h>
@@ -150,6 +154,8 @@ void PCB_EDIT_FRAME::lixteenHandleRunCheckMail( std::string& payload )
     BOARD* board = GetBoard();
     do
     {
+        std::string impedanceSkipped;
+        lixteen::pcb::DrcRunProfile runProfile;
         auto serializeCurrentMarkers =
                 [&]( bool aIncludeUnconnected, bool aIncludeParity, bool aIncludeImpedance ) -> std::string
                 {
@@ -259,7 +265,7 @@ void PCB_EDIT_FRAME::lixteenHandleRunCheckMail( std::string& payload )
 
                     if( aIncludeImpedance )
                     {
-                        for( auto& impEntry : LixteenEvaluateBoardImpedanceDrc( board, Prj() ) )
+                        for( auto& impEntry : LixteenEvaluateBoardImpedanceDrc( board, Prj(), &impedanceSkipped ) )
                             entries.push_back( std::move( impEntry ) );
                     }
                     return lixteen::workbench::SerializeEntriesPayload( entries );
@@ -286,6 +292,7 @@ void PCB_EDIT_FRAME::lixteenHandleRunCheckMail( std::string& payload )
         {
             const lixteen::pcb::DrcRunProfile prof =
                     lixteen::pcb::DeserializeDrcRunProfileJson( payload.substr( 20 ) );
+            runProfile           = prof;
             useDisabledSet       = true;
             disabledProviders    = lixteen::pcb::BuildDisabledDrcProviders( prof );
             refillZones          = prof.refill_zones;
@@ -294,8 +301,8 @@ void PCB_EDIT_FRAME::lixteenHandleRunCheckMail( std::string& payload )
             runConnectivity      = prof.IsItemEnabled( "connectivity" );
             const bool wantSchParity = lixteen::pcb::IsDrcSchematicParityEnabled( prof );
             const bool wantLibParity = prof.IsItemEnabled( "lib_parity" );
-            testFootprints       = ( wantSchParity || wantLibParity );
-            runParity            = wantSchParity;
+            testFootprints       = wantSchParity;
+            runParity            = wantSchParity || wantLibParity;
         }
         else if( payload.rfind( "LIXTEEN_RUN_DRC_SELECTIVE:", 0 ) == 0 )
         {
@@ -399,6 +406,7 @@ void PCB_EDIT_FRAME::lixteenHandleRunCheckMail( std::string& payload )
         if( useDisabledSet )
             drcTool->GetDRCEngine()->SetDisabledProviders( disabledProviders );
 
+        DRC_RUN_OBSERVER observer;
         drcTool->RunTests( &reporter, refillZones, reportAllTrackErrors, testFootprints );
 
         if( GetCanvas() )
@@ -408,6 +416,43 @@ void PCB_EDIT_FRAME::lixteenHandleRunCheckMail( std::string& payload )
                 ( !isSelective && !useDisabledSet ) || runConnectivity,
                 ( !isSelective && !useDisabledSet ) || runParity,
                 runImpedance );
+
+        if( useDisabledSet )
+        {
+            lixteen::pcb::DrcExecutionEvidence facts;
+            facts.providers = std::move( observer.finished );
+            facts.finished = observer.complete;
+            facts.refilled = observer.refilled;
+            facts.impedance_evaluated = runImpedance && impedanceSkipped.empty();
+            if( !impedanceSkipped.empty() )
+                facts.exceptions["impedance"] = { impedanceSkipped == "没有可计算的走线段"
+                                                   ? "not_applicable" : "missing_config", impedanceSkipped };
+            auto& settings = board->GetDesignSettings();
+            for( int code = DRCE_FIRST; code <= DRCE_LAST; ++code )
+                if( settings.Ignore( code ) )
+                    facts.ignored_codes.push_back( code );
+            facts.outline_enabled = !settings.Ignore( DRCE_INVALID_OUTLINE );
+            if( settings.Ignore( DRCE_CREEPAGE ) )
+                facts.exceptions["creepage"] = { "ignored", "已忽略爬电违规" };
+            else if( !drcTool->GetDRCEngine()->HasRulesForConstraintType( CREEPAGE_CONSTRAINT ) )
+                facts.exceptions["creepage"] = { "missing_config", "未设爬电约束" };
+            if( !observer.netlistFetched )
+                facts.exceptions["sch_parity"] = { "failed", "没有获取原理图网表" };
+            if( board->Footprints().empty() )
+                facts.exceptions["lib_parity"] = { "not_applicable", "板上无封装" };
+
+            auto record = lixteen::pcb::BuildDrcRunRecord( runProfile, facts );
+            record["board_revision"] = board->GetTimeStamp();
+            record["board"] = board->GetFileName().ToStdString( wxConvUTF8 );
+            record["run_ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch() ).count();
+            std::error_code ec;
+            const std::filesystem::path rules( GetDesignRulesPath().ToStdWstring() );
+            const auto stamp = std::filesystem::last_write_time( rules, ec );
+            record["rules_path"] = GetDesignRulesPath().ToStdString( wxConvUTF8 );
+            record["rules_revision"] = ec ? 0 : stamp.time_since_epoch().count();
+            payload += lixteen::pcb::kDrcRecordPrefix + record.dump() + "\n";
+        }
         break;
     } while( false );
 }

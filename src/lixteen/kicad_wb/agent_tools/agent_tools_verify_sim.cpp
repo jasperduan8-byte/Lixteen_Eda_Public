@@ -73,8 +73,11 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleVerifyRunErcDrcS
         ++total;
     }
 
+    const auto record = runDrc ? nlohmann::json::parse(self.LastDrcRunRecord()) : nlohmann::json(nullptr);
+    const bool ok = !runDrc || (record.value("engine_finished", false) && !record.value("stale", false));
     const nlohmann::json out = {
-        {"ok", true},
+        {"ok", ok},
+        {"drc_run", record},
         {"erc_count", ercC.total},
         {"drc_count", drcC.total},
         {"drc_unconnected", drcC.unconnected},
@@ -88,7 +91,7 @@ lixteen::agent::AgentToolResult LixteenAgentToolHandlers::HandleVerifyRunErcDrcS
         {"items", items},
     };
     return {
-        true,
+        ok,
         out.dump(),
         "ERC=" + std::to_string(ercC.total) + ", DRC=" + std::to_string(drcC.total),
     };

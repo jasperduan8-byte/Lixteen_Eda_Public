@@ -23,6 +23,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  */
 
+#include <lixteen/util/length_text.h>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -766,9 +767,9 @@ void PANEL_SETUP_NETCLASSES::onUnitsChanged( wxCommandEvent& aEvent )
             double val = 0.0;
             if( m_impGapCtrl->GetValue().ToDouble( &val ) && val > 0.0 )
             {
-                const double converted = nowImp ? ( val / 0.0254 ) : ( val * 0.0254 );
-                m_impGapCtrl->ChangeValue( wxString::Format( nowImp ? wxS( "%.1f" ) : wxS( "%.3f" ),
-                                                             converted ) );
+                const double mm = m_lastGapImperial ? val * 0.0254 : val;
+                m_impGapCtrl->ChangeValue( wxString::FromUTF8(
+                        lixteen::units::LengthText( mm, nowImp ) ) );
             }
             m_impGapCtrl->SetToolTip( nowImp ? _( "差分对耦合开距或共面波导缝隙宽度 (mil)" )
                                              : _( "差分对耦合开距或共面波导缝隙宽度 (mm)" ) );
@@ -2053,7 +2054,7 @@ void PANEL_SETUP_NETCLASSES::buildLixteenQuickAndImpedanceBar()
 
         m_lastGapImperial = m_frame && EDA_UNIT_UTILS::IsImperialUnit( m_frame->GetUserUnits() );
         m_impGapCtrl = new wxTextCtrl( m_quickBar, wxID_ANY,
-                                       m_lastGapImperial ? wxS( "5.9" ) : wxS( "0.15" ),
+                                       wxString::FromUTF8( lixteen::units::LengthText( 0.15, m_lastGapImperial ) ),
                                        wxDefaultPosition, wxSize( FromDIP( 54 ), -1 ) );
         m_impGapCtrl->SetFont( smallFont );
         m_impGapCtrl->SetToolTip( m_lastGapImperial ? _( "差分对耦合间距 S (mil)" )
@@ -2381,9 +2382,8 @@ void PANEL_SETUP_NETCLASSES::syncImpedanceControlsFromSelectedRow()
         if( m_impGapCtrl )
         {
             const double gapMm = std::max( 0.08, foundRule->preferred_gap_mm );
-            m_impGapCtrl->ChangeValue( m_lastGapImperial
-                                               ? wxString::Format( wxS( "%.1f" ), gapMm / 0.0254 )
-                                               : wxString::Format( wxS( "%.3f" ), gapMm ) );
+            m_impGapCtrl->ChangeValue( wxString::FromUTF8(
+                    lixteen::units::LengthText( gapMm, m_lastGapImperial ) ) );
         }
 
         if( m_impResultText )
@@ -2771,17 +2771,9 @@ void PANEL_SETUP_NETCLASSES::formatNetclassGridValuesCleanly()
             double v = 0.0;
             if( numPart.ToCDouble( &v ) )
             {
-                wxString clean = ( unitSuffix == wxS( " mil" ) )
-                                 ? wxString::Format( wxS( "%.2f" ), v )
-                                 : wxString::Format( wxS( "%.3f" ), v );
-                if( clean.Contains( wxS( "." ) ) )
-                {
-                    while( clean.EndsWith( wxS( "0" ) ) )
-                        clean.RemoveLast();
-                    if( clean.EndsWith( wxS( "." ) ) )
-                        clean.RemoveLast();
-                }
-                clean += unitSuffix;
+                const bool mil = unitSuffix == wxS( " mil" );
+                const wxString clean = wxString::FromUTF8( lixteen::units::LengthText(
+                        mil ? v * 0.0254 : v, mil ) ) + unitSuffix;
                 if( clean != raw )
                     m_netclassGrid->SetCellValue( r, col, clean );
             }

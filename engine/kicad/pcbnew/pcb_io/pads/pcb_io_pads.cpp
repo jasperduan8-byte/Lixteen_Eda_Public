@@ -21,6 +21,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  */
 
+#include "pcb_io_pads_binary.h"
 #include "pcb_io_pads.h"
 #include "pads_layer_mapper.h"
 
@@ -78,7 +79,8 @@ const IO_BASE::IO_FILE_DESC PCB_IO_PADS::GetBoardFileDesc() const
 {
     IO_FILE_DESC desc;
     desc.m_FileExtensions.push_back( "asc" );
-    desc.m_Description = "PADS ASCII";
+    desc.m_FileExtensions.push_back( "pcb" );
+    desc.m_Description = "PADS Layout";
     return desc;
 }
 
@@ -102,29 +104,29 @@ bool PCB_IO_PADS::CanReadBoard( const wxString& aFileName ) const
     if( !PCB_IO::CanReadBoard( aFileName ) )
         return false;
 
-    std::ifstream file( aFileName.fn_str() );
-
-    if( !file.is_open() )
-        return false;
-
-    std::string line;
-
-    if( std::getline( file, line ) )
-    {
-        if( line.find( "!PADS-" ) != std::string::npos )
-            return true;
-    }
-
-    return false;
+    const auto type = PADS_COMMON::DetectPadsFileType( aFileName );
+    return type == PADS_COMMON::PADS_FILE_TYPE::PCB_ASCII
+           || type == PADS_COMMON::PADS_FILE_TYPE::PCB_BINARY;
 }
 
 
 BOARD* PCB_IO_PADS::LoadBoard( const wxString& aFileName, BOARD* aAppendToMe,
                                const std::map<std::string, UTF8>* aProperties, PROJECT* aProject )
 {
+    const auto type = PADS_COMMON::DetectPadsFileType( aFileName );
+    if( type == PADS_COMMON::PADS_FILE_TYPE::PCB_BINARY )
+    {
+        PCB_IO_PADS_BINARY binary;
+        binary.SetReporter( m_reporter );
+        binary.SetProgressReporter( m_progressReporter );
+        return binary.LoadBoard( aFileName, aAppendToMe, aProperties, aProject );
+    }
+    if( type != PADS_COMMON::PADS_FILE_TYPE::PCB_ASCII )
+        THROW_IO_ERROR( _( "Unsupported or corrupt PADS Layout file" ) );
+
     LOCALE_IO setlocale;
 
-    std::unique_ptr<BOARD> board( aAppendToMe ? aAppendToMe : new BOARD() );
+    std::unique_ptr<BOARD> board( aAppendToMe ? nullptr : new BOARD() );
 
     if( m_reporter )
         m_reporter->Report( _( "Starting PADS PCB import" ), RPT_SEVERITY_INFO );
@@ -143,7 +145,7 @@ BOARD* PCB_IO_PADS::LoadBoard( const wxString& aFileName, BOARD* aAppendToMe,
         THROW_IO_ERROR( wxString::Format( "Error parsing PADS file: %s", e.what() ) );
     }
 
-    m_loadBoard = board.get();
+    m_loadBoard = aAppendToMe ? aAppendToMe : board.get();
     m_parser = &parser;
     m_testPointIndex = 1;
     m_minObjectSize = ADVANCED_CFG::GetCfg().m_PcbImportMinObjectSizeNm;
@@ -192,7 +194,7 @@ BOARD* PCB_IO_PADS::LoadBoard( const wxString& aFileName, BOARD* aAppendToMe,
     }
 
     clearLoadingState();
-    return board.release();
+    return aAppendToMe ? aAppendToMe : board.release();
 }
 
 

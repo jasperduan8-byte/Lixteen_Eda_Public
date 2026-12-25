@@ -21,6 +21,8 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  */
 
+#include <lixteen/pcb/drc_draft_files.h>
+#include <wx/file.h>
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -31,6 +33,7 @@
 #include <string>
 
 #include <board_design_settings.h>
+#include <lixteen/pcb/drc_rule_studio.h>
 #include <board.h>
 #include <drc/drc_engine.h>
 #include <math/util.h>
@@ -527,6 +530,10 @@ PANEL_SETUP_CONSTRAINTS::PANEL_SETUP_CONSTRAINTS( wxWindow* aParentWindow, PCB_E
         {
             pair.first->Bind( wxEVT_TEXT, [this]( wxCommandEvent& aEvent )
             {
+                const auto* source = aEvent.GetEventObject();
+                if( !m_syncingMatrixUi && ( source == m_HoleClearanceCtrl
+                        || source == m_silkClearanceCtrl || source == m_SetHoleToHoleCtrl ) )
+                    refreshClearanceMatrixDisplay();
                 UpdateDualUnitHints();
                 updateClearanceDiagram();
                 updateConstraintSanityBar();
@@ -600,8 +607,19 @@ void PANEL_SETUP_CONSTRAINTS::refreshVectorIcons( bool aDark )
 wxString PANEL_SETUP_CONSTRAINTS::formatMmInCurrentUnit( double aMm ) const
 {
     const bool isImp = m_Frame && EDA_UNIT_UTILS::IsImperialUnit( m_Frame->GetUserUnits() );
-    wxString s = isImp ? wxString::Format( wxS( "%.2f" ), aMm / 0.0254 )
-                       : wxString::Format( wxS( "%.3f" ), aMm );
+    // The same text can be applied to the board again. Keep the shortest
+    // representation which round-trips through the board's integer length.
+    const double scale = isImp ? 0.0254 : 1.0;
+    const double lengthIU = std::round( aMm * pcbIUScale.IU_PER_MM );
+    wxString s;
+    for( int places = isImp ? 2 : 3; places <= 6; ++places )
+    {
+        s = wxString::Format( wxS( "%.*f" ), places, aMm / scale );
+        double parsed = 0.0;
+        if( parseCurrentUnitToMm( s, parsed ) && std::round( parsed * pcbIUScale.IU_PER_MM ) == lengthIU )
+            break;
+    }
+
     if( s.Contains( wxS( "." ) ) )
     {
         while( s.EndsWith( wxS( "0" ) ) )
@@ -857,12 +875,27 @@ void PANEL_SETUP_CONSTRAINTS::onMatrixCellChanged( wxGridEvent& aEvent )
 }
 
 
+void PANEL_SETUP_CONSTRAINTS::syncSharedMatrixValues()
+{
+    // Silk and hole rows are views on three board fields. Legacy per-cell
+    // metadata must never override those actual constraints.
+    const double silk = pcbIUScale.IUTomm( m_silkClearance.GetValue() );
+    const double hole = pcbIUScale.IUTomm( m_holeClearance.GetValue() );
+    for( int i = 0; i < 6; ++i )
+    {
+        m_matrixMm[5][i] = m_matrixMm[i][5] = silk;
+        m_matrixMm[6][i] = m_matrixMm[i][6] = hole;
+    }
+    m_matrixMm[6][6] = pcbIUScale.IUTomm( m_holeToHoleMin.GetValue() );
+}
+
 void PANEL_SETUP_CONSTRAINTS::refreshClearanceMatrixDisplay()
 {
     if( !m_clearanceGrid )
         return;
 
     m_syncingMatrixUi = true;
+    syncSharedMatrixValues();
     const bool isImp = m_Frame && EDA_UNIT_UTILS::IsImperialUnit( m_Frame->GetUserUnits() );
     if( m_matrixUnitLbl )
         m_matrixUnitLbl->SetLabel( isImp ? wxS( "mil" ) : wxS( "mm" ) );
@@ -1035,6 +1068,19 @@ void PANEL_SETUP_CONSTRAINTS::buildPolygonConnectCard()
     bindPreviewChoice( m_polyThChoice );
     bindPreviewChoice( m_polyViaChoice );
 
+    // ChangeValue during display refresh emits no wxEVT_TEXT. Capture only
+    // user edits while they still refer to the previous display unit.
+    m_polySpokeWidthCtrl->Bind( wxEVT_TEXT, [this]( wxCommandEvent& event )
+    {
+        parseCurrentUnitToMm( m_polySpokeWidthCtrl->GetValue(), m_polySpokeMm );
+        event.Skip();
+    } );
+    m_polyThermalGapCtrl->Bind( wxEVT_TEXT, [this]( wxCommandEvent& event )
+    {
+        parseCurrentUnitToMm( m_polyThermalGapCtrl->GetValue(), m_polyGapMm );
+        event.Skip();
+    } );
+
     applyZonesBtn->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& )
     {
         applyPolygonConnectToExistingZones();
@@ -1159,7 +1205,7 @@ void PANEL_SETUP_CONSTRAINTS::loadAdManagedRulesFromDru()
     if( !m_Frame || m_Frame->Prj().IsNullProject() )
         return;
 
-    const wxString druPath = m_Frame->GetDesignRulesPath();
+    const wxString druPath = wxString( lixteen::pcb::DrcDraftPath( m_Frame->GetDesignRulesPath().ToStdWstring() ).wstring() );
     if( druPath.IsEmpty() || !wxFileName::FileExists( druPath ) )
         return;
 
@@ -1226,15 +1272,8 @@ void PANEL_SETUP_CONSTRAINTS::loadAdManagedRulesFromDru()
 }
 
 
-void PANEL_SETUP_CONSTRAINTS::saveAdManagedRulesToDru()
+std::string PANEL_SETUP_CONSTRAINTS::buildAdManagedBlock()
 {
-    if( !m_Frame || m_Frame->Prj().IsNullProject() )
-        return;
-
-    const wxString druPath = m_Frame->GetDesignRulesPath();
-    if( druPath.IsEmpty() )
-        return;
-
     if( m_polySpokeWidthCtrl )
         parseCurrentUnitToMm( m_polySpokeWidthCtrl->GetValue(), m_polySpokeMm );
     if( m_polyThermalGapCtrl )
@@ -1242,43 +1281,13 @@ void PANEL_SETUP_CONSTRAINTS::saveAdManagedRulesToDru()
     m_polySpokeMm = std::max( 0.05, m_polySpokeMm );
     m_polyGapMm   = std::max( 0.05, m_polyGapMm );
 
-    // Read existing user .kicad_dru while stripping any previous managed block
-    std::string preserved;
-    if( wxFileName::FileExists( druPath ) )
-    {
-        std::ifstream ifs( std::filesystem::path( druPath.ToStdWstring() ) );
-        std::string line;
-        bool skipping = false;
-        while( std::getline( ifs, line ) )
-        {
-            if( line.find( "# >>> LIXTEEN_AD_RULES_BEGIN" ) != std::string::npos )
-            {
-                skipping = true;
-                continue;
-            }
-            if( line.find( "# <<< LIXTEEN_AD_RULES_END" ) != std::string::npos )
-            {
-                skipping = false;
-                continue;
-            }
-            if( !skipping )
-            {
-                preserved += line;
-                preserved += "\n";
-            }
-        }
-    }
-
-    if( preserved.find( "(version" ) == std::string::npos )
-        preserved = "(version 1)\n\n" + preserved;
-
     const int smdSel = m_polySmdChoice ? m_polySmdChoice->GetSelection() : 0;
     const int thSel  = m_polyThChoice ? m_polyThChoice->GetSelection() : 0;
     const int viaSel = m_polyViaChoice ? m_polyViaChoice->GetSelection() : 1;
     const bool ignSame = m_cbIgnoreSameFpPads && m_cbIgnoreSameFpPads->GetValue();
 
     std::ostringstream blk;
-    blk << std::fixed << std::setprecision( 4 );
+    blk << std::fixed << std::setprecision( 6 );
     blk << "\n# >>> LIXTEEN_AD_RULES_BEGIN\n";
     blk << "# @lixteen_meta " << ( m_matrixAdvancedMode ? 1 : 0 ) << " " << ( ignSame ? 1 : 0 ) << " "
         << polyChoiceToDruToken( smdSel ) << " " << polyChoiceToDruToken( thSel ) << " "
@@ -1308,7 +1317,7 @@ void PANEL_SETUP_CONSTRAINTS::saveAdManagedRulesToDru()
             for( int c = 0; c <= r; ++c )
             {
                 const double valMm = m_matrixMm[r][c];
-                if( valMm > 0.0 && std::abs( valMm - globalMm ) > 0.0005 )
+                if( valMm > 0.0 && pcbIUScale.mmToIU( valMm ) != pcbIUScale.mmToIU( globalMm ) )
                 {
                     const std::string cond = ( r == c )
                         ? ( matrixItemExpr( r, "A" ) + " && " + matrixItemExpr( c, "B" ) )
@@ -1340,20 +1349,38 @@ void PANEL_SETUP_CONSTRAINTS::saveAdManagedRulesToDru()
         << "  (condition \"A.Type == 'Pad' || A.Type == 'Via'\"))\n";
     blk << "# <<< LIXTEEN_AD_RULES_END\n";
 
-    std::ofstream ofs( std::filesystem::path( druPath.ToStdWstring() ), std::ios::trunc );
-    if( ofs.is_open() )
+    return blk.str();
+}
+
+
+bool PANEL_SETUP_CONSTRAINTS::saveAdManagedRulesToDru()
+{
+    if( !m_Frame || m_Frame->Prj().IsNullProject() )
+        return true;
+
+    const wxString druPath = wxString( lixteen::pcb::DrcDraftPath( m_Frame->GetDesignRulesPath().ToStdWstring() ).wstring() );
+    if( druPath.IsEmpty() )
+        return true;
+
+    // Opening Board Setup alone must not add thermal or ignore rules.
+    const std::string block = buildAdManagedBlock();
+    if( block == m_initialAdBlock )
+        return true;
+
+    std::string preserved;
+    if( wxFileName::FileExists( druPath ) )
     {
-        ofs << preserved << blk.str();
-        ofs.close();
-        try
-        {
-            if( m_BrdSettings && m_BrdSettings->m_DRCEngine )
-                m_BrdSettings->m_DRCEngine->InitEngine( druPath );
-        }
-        catch( ... )
-        {
-        }
+        std::ifstream ifs( std::filesystem::path( druPath.ToStdWstring() ), std::ios::binary );
+        if( !ifs ) return false;
+        preserved.assign( std::istreambuf_iterator<char>( ifs ), std::istreambuf_iterator<char>() );
+        if( ifs.bad() ) return false;
     }
+
+    const auto updated = lixteen::pcb::UpsertManagedDruBlock( preserved,
+            lixteen::pcb::kAdMatrixBeginMarker, lixteen::pcb::kAdMatrixEndMarker, block );
+    if( updated == preserved ) return true;
+    wxTempFile file( druPath );
+    return file.IsOpened() && file.Write( updated.data(), updated.size() ) && file.Commit();
 }
 
 
@@ -1449,6 +1476,29 @@ void PANEL_SETUP_CONSTRAINTS::updateConstraintSanityBar()
 }
 
 
+void PANEL_SETUP_CONSTRAINTS::ReadLiveConstraints( BOARD_DESIGN_SETTINGS& aSettings ) const
+{
+    aSettings.m_MinClearance = m_minClearance.GetValue();
+    aSettings.m_MinConn = m_minConn.GetValue();
+    aSettings.m_TrackMinWidth = m_trackMinWidth.GetValue();
+    aSettings.m_ViasMinAnnularWidth = m_viaMinAnnulus.GetValue();
+    aSettings.m_ViasMinSize = m_viaMinSize.GetValue();
+    aSettings.m_HoleClearance = m_holeClearance.GetValue();
+    aSettings.m_CopperEdgeClearance = m_edgeClearance.GetValue();
+    aSettings.m_MinGrooveWidth = m_minGrooveWidth.GetValue();
+
+    aSettings.m_MinThroughDrill = m_throughHoleMin.GetValue();
+    aSettings.m_HoleToHoleMin = m_holeToHoleMin.GetValue();
+
+    aSettings.m_MicroViasMinSize = m_uviaMinSize.GetValue();
+    aSettings.m_MicroViasMinDrill = m_uviaMinDrill.GetValue();
+
+    aSettings.m_SilkClearance = m_silkClearance.GetValue();
+    aSettings.m_MinSilkTextHeight = m_minTextHeight.GetValue();
+    aSettings.m_MinSilkTextThickness = m_minTextThickness.GetValue();
+}
+
+
 bool PANEL_SETUP_CONSTRAINTS::GetLiveSummaryConstraintsMm( double& aClearMm, double& aTrackMm,
                                                           double& aViaDiaMm, double& aViaDrillMm ) const
 {
@@ -1477,26 +1527,27 @@ void PANEL_SETUP_CONSTRAINTS::applyCleanUnitFormatting()
     if( !isImp )
         return;
 
-    // Trim noisy 5-decimal imperial floats (e.g. 3.54331 -> 3.54, 13.77953 -> 13.78) for readability.
+    // A UNIT_BINDER reads its control on the next unit switch and on OK.
+    // Never replace it with rounded display text if even one IU would change.
     for( const auto& pair : m_dualUnitHints )
     {
         wxTextCtrl* ctrl = pair.first;
-        if( !ctrl ) continue;
-        wxString raw = ctrl->GetValue().Trim( true ).Trim( false );
-        double   val = 0.0;
-        if( raw.ToCDouble( &val ) )
+        double mil = 0.0;
+        if( !ctrl || !ctrl->GetValue().ToCDouble( &mil ) || !std::isfinite( mil ) || mil < 0.0 )
+            continue;
+
+        const wxString clean = wxString::Format( wxS( "%.2f" ), mil );
+        double rounded = 0.0;
+        if( clean.ToCDouble( &rounded ) && std::round( mil * 0.0254 * pcbIUScale.IU_PER_MM )
+                == std::round( rounded * 0.0254 * pcbIUScale.IU_PER_MM ) )
         {
-            wxString clean = wxString::Format( wxS( "%.2f" ), val );
-            // Strip redundant trailing zeros after decimal point (e.g. "5.00" -> "5", "3.50" -> "3.5")
-            if( clean.Contains( wxS( "." ) ) )
-            {
-                while( clean.EndsWith( wxS( "0" ) ) )
-                    clean.RemoveLast();
-                if( clean.EndsWith( wxS( "." ) ) )
-                    clean.RemoveLast();
-            }
-            if( clean != raw )
-                ctrl->ChangeValue( clean );
+            wxString compact = clean;
+            while( compact.EndsWith( wxS( "0" ) ) )
+                compact.RemoveLast();
+            if( compact.EndsWith( wxS( "." ) ) )
+                compact.RemoveLast();
+            if( compact != ctrl->GetValue() )
+                ctrl->ChangeValue( compact );
         }
     }
 }
@@ -1877,6 +1928,7 @@ bool PANEL_SETUP_CONSTRAINTS::TransferDataToWindow()
     loadAdManagedRulesFromDru();
     refreshClearanceMatrixDisplay();
     refreshPolygonControlsDisplay();
+    m_initialAdBlock = buildAdManagedBlock();
 
     applyCleanUnitFormatting();
     UpdateDualUnitHints();
@@ -1930,24 +1982,7 @@ bool PANEL_SETUP_CONSTRAINTS::TransferDataFromWindow()
     m_BrdSettings->m_ZoneKeepExternalFillets = m_allowExternalFilletsOpt->GetValue();
     m_BrdSettings->m_MinResolvedSpokes = m_minResolvedSpokeCountCtrl->GetValue();
 
-    m_BrdSettings->m_MinClearance = m_minClearance.GetValue();
-    m_BrdSettings->m_MinConn = m_minConn.GetValue();
-    m_BrdSettings->m_TrackMinWidth = m_trackMinWidth.GetValue();
-    m_BrdSettings->m_ViasMinAnnularWidth = m_viaMinAnnulus.GetValue();
-    m_BrdSettings->m_ViasMinSize = m_viaMinSize.GetValue();
-    m_BrdSettings->m_HoleClearance = m_holeClearance.GetValue();
-    m_BrdSettings->m_CopperEdgeClearance = m_edgeClearance.GetValue();
-    m_BrdSettings->m_MinGrooveWidth = m_minGrooveWidth.GetValue();
-
-    m_BrdSettings->m_MinThroughDrill = m_throughHoleMin.GetValue();
-    m_BrdSettings->m_HoleToHoleMin = m_holeToHoleMin.GetValue();
-
-    m_BrdSettings->m_MicroViasMinSize = m_uviaMinSize.GetValue();
-    m_BrdSettings->m_MicroViasMinDrill = m_uviaMinDrill.GetValue();
-
-    m_BrdSettings->m_SilkClearance = m_silkClearance.GetValue();
-    m_BrdSettings->m_MinSilkTextHeight = m_minTextHeight.GetValue();
-    m_BrdSettings->m_MinSilkTextThickness = m_minTextThickness.GetValue();
+    ReadLiveConstraints( *m_BrdSettings );
 
     if( m_Frame && !m_Frame->Prj().IsNullProject() && m_impDrcEnableCb )
     {
@@ -1956,6 +1991,7 @@ bool PANEL_SETUP_CONSTRAINTS::TransferDataFromWindow()
         lixteen::pcb::ProjectImpedanceConfig cfg;
         lixteen::pcb::LoadProjectImpedanceConfig( cfgPath, cfg );
 
+        const auto original = cfg;
         cfg.drc_check_enabled = m_impDrcEnableCb->GetValue();
         if( m_impAutoSyncCb )
             cfg.auto_calc_on_import_and_eco = m_impAutoSyncCb->GetValue();
@@ -1968,12 +2004,16 @@ bool PANEL_SETUP_CONSTRAINTS::TransferDataFromWindow()
         if( m_impSevChoice )
             cfg.drc_severity = ( m_impSevChoice->GetSelection() == 0 ) ? "error" : "warning";
 
-        lixteen::pcb::SaveProjectImpedanceConfig( cfgPath, cfg );
+        const bool changed = cfg.drc_check_enabled != original.drc_check_enabled
+                             || cfg.auto_calc_on_import_and_eco != original.auto_calc_on_import_and_eco
+                             || cfg.drc_tolerance_pct != original.drc_tolerance_pct
+                             || cfg.drc_severity != original.drc_severity;
+        if( changed && !lixteen::pcb::SaveProjectImpedanceConfig( cfgPath, cfg ) )
+            return false;
     }
 
-    saveAdManagedRulesToDru();
-
-    return true;
+    syncSharedMatrixValues();
+    return saveAdManagedRulesToDru();
 }
 
 

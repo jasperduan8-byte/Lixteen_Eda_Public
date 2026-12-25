@@ -1,3 +1,4 @@
+#include <lixteen/import/import_folder.h>
 #include "lixteen/import/import_orchestrator.h"
 #include "lixteen/util/fs.h"
 #include "lixteen/util/str.h"
@@ -1073,7 +1074,7 @@ bool ShouldSkipDirectoryName(std::string_view lower_name)
             }
         }
     }
-    if (lower_name.find("_lixteen_kicad") != std::string_view::npos ||
+    if (IsImportFolderName(lower_name) ||
         lower_name.ends_with(".pretty") ||
         lower_name.ends_with(".3dshapes"))
     {
@@ -1793,6 +1794,25 @@ ArtifactRole InferExpectedRoleFromExtension(std::string_view ext_lower) noexcept
     return ArtifactRole::Unknown;
 }
 
+// All nested discovery helpers run synchronously on the calling file worker.
+// Keep cancellation local to its dynamic extent, including deep manifest lookups.
+struct DiscoveryCancelled {};
+thread_local const std::stop_token* discoveryStop = nullptr;
+
+struct DiscoveryScope
+{
+    explicit DiscoveryScope(const std::stop_token& token) :
+            previous(std::exchange(discoveryStop, &token)) {}
+    ~DiscoveryScope() { discoveryStop = previous; }
+    const std::stop_token* previous;
+};
+
+void CheckDiscoveryStop()
+{
+    if (discoveryStop && discoveryStop->stop_requested())
+        throw DiscoveryCancelled{};
+}
+
 void CollectDirectoryFilesBounded(
     const std::filesystem::path& root,
     std::vector<std::filesystem::path>& out_files,
@@ -1809,6 +1829,7 @@ void CollectDirectoryFilesBounded(
     auto end = std::filesystem::recursive_directory_iterator();
     for (; !ec && it != end; it.increment(ec))
     {
+        CheckDiscoveryStop();
         if (it.depth() > max_depth)
         {
             it.disable_recursion_pending();
@@ -2029,6 +2050,7 @@ std::vector<std::filesystem::path> CollectManifestFallbackFiles(
                  !ec && it != std::filesystem::directory_iterator();
                  it.increment(ec))
             {
+                CheckDiscoveryStop();
                 std::error_code sec;
                 if (it->is_regular_file(sec))
                 {
@@ -2394,6 +2416,19 @@ FormatDetectionResult DetectFormatFromBuffer(
 {
     const std::string ext_lower = ExtensionLower(file_name_hint);
 
+    // PADS binary and several unrelated board formats share the .pcb suffix.
+    // Require a complete directory in the probe. The file probe also checks the footer.
+    if (header.size() >= 4 && header[0] == 0 && header[1] == 0xff && header[3] == 0x20)
+    {
+        const auto version = header[2];
+        if (version != 0x21 && version != 0x25 && version != 0x26 && version != 0x27)
+            return {DesignFormat::Unknown, false, "暂不支持此 PADS 二进制版本，请导出 PADS ASCII 后重试", ArtifactRole::Unknown};
+        const size_t directoryEnd = 10 + (version == 0x21 ? 73 : 74) * 16;
+        if (header.size() < directoryEnd)
+            return {DesignFormat::Unknown, false, "PADS 数据目录不完整", ArtifactRole::Unknown};
+        return {DesignFormat::PadsBinary, true, "PADS Layout binary board", ArtifactRole::Pcb};
+    }
+
     // 1. OLE2 Compound File Binary (Altium vs OrCAD vs Office noise)
     if (StartsWithBytes(header, kOle2Magic))
     {
@@ -2647,6 +2682,7 @@ FormatDetectionResult DetectFormatFromBuffer(
 
 FormatDetectionResult DetectFormatFromFile(const std::filesystem::path& file_path)
 {
+    CheckDiscoveryStop();
     std::error_code ec;
     if (!std::filesystem::exists(file_path, ec) || ec || std::filesystem::is_directory(file_path, ec))
     {
@@ -2677,6 +2713,36 @@ FormatDetectionResult DetectFormatFromFile(const std::filesystem::path& file_pat
     std::vector<std::uint8_t> buf(initial_cap);
     file.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(initial_cap));
     buf.resize(static_cast<std::size_t>(file.gcount()));
+
+    if (buf.size() >= 4 && buf[0] == 0 && buf[1] == 0xff && buf[3] == 0x20)
+    {
+        const auto detected = DetectFormatFromBuffer(buf, utf8_name);
+        if (!detected.magic_confirmed)
+            return detected;
+        constexpr std::string_view guid = "{2FE18320-6448-11d1-A412-000000000000}";
+        char tail[46]{};
+        file.clear();
+        file.seekg(-static_cast<std::streamoff>(sizeof(tail)), std::ios::end);
+        file.read(tail, sizeof(tail));
+        if (!file || std::string_view(tail + 4, guid.size()) != guid ||
+            file_size < 10 + (buf[2] == 0x21 ? 73u : 74u) * 16 + sizeof(tail))
+            return {DesignFormat::Unknown, false, "PADS 文件尾缺失或已损坏", ArtifactRole::Unknown};
+        // Reject corrupt/empty board containers before closing the current project.
+        const auto size = file_size - sizeof(tail);
+        const auto entries = buf[2] == 0x21 ? 73u : 74u;
+        if (ReadU32Le(std::span(reinterpret_cast<const std::uint8_t*>(tail), sizeof(tail)), 42) != size)
+            return {DesignFormat::Unknown, false, "PADS 文件尾长度不匹配", ArtifactRole::Unknown};
+        std::uintmax_t end = 10 + entries * 16;
+        for (unsigned i = 1; i < entries; ++i)
+        {
+            end += ReadU32Le(buf, 10 + i * 16 + 4);
+            if (end > size)
+                return {DesignFormat::Unknown, false, "PADS 数据段超出文件长度", ArtifactRole::Unknown};
+        }
+        if (end == 10 + entries * 16)
+            return {DesignFormat::Unknown, false, "PADS 文件没有可读取的数据段", ArtifactRole::Unknown};
+        return detected;
+    }
 
     const bool is_ole2 = StartsWithBytes(buf, kOle2Magic);
     const bool is_zip = StartsWithBytes(buf, kZipLocalMagic) ||
@@ -2869,6 +2935,7 @@ std::vector<std::filesystem::path> CollectScopedCompanionFiles(
                  !dir_ec && it != std::filesystem::directory_iterator();
                  it.increment(dir_ec))
             {
+                CheckDiscoveryStop();
                 std::error_code sec;
                 if (it->is_regular_file(sec))
                 {
@@ -2960,6 +3027,7 @@ std::vector<std::filesystem::path> CollectScopedCompanionFiles(
                          !dir_ec && it != std::filesystem::directory_iterator();
                          it.increment(dir_ec))
                     {
+                        CheckDiscoveryStop();
                         std::error_code sec;
                         if (it->is_regular_file(sec))
                         {
@@ -3500,6 +3568,7 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
         case DesignFormat::EasyEdaPro:      return bonus + 85;
         case DesignFormat::OrCadSchematic:  return bonus + 80;
         case DesignFormat::CadenceAllegro:  return bonus + 75;
+        case DesignFormat::PadsBinary:
         case DesignFormat::PadsAscii:       return bonus + 70;
         case DesignFormat::EagleXml:        return bonus + 65;
         case DesignFormat::EasyEdaStandard: return bonus + 60;
@@ -3867,12 +3936,28 @@ DiscoveredImportProject DiscoverImportSource(const std::filesystem::path& source
     return result;
 }
 
+bool IsAltiumDocument(const FormatDetectionResult& detection)
+{
+    return detection.magic_confirmed && detection.format == DesignFormat::Altium &&
+           (detection.role == ArtifactRole::Schematic || detection.role == ArtifactRole::Pcb);
+}
+
 DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem::path>& source_paths)
 {
+    return DiscoverImportSources(source_paths, {});
+}
+
+DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem::path>& source_paths,
+                                             std::stop_token stop)
+try
+{
+    DiscoveryScope guard(stop);
+    CheckDiscoveryStop();
     std::vector<std::filesystem::path> unique_paths;
     std::unordered_set<std::string> seen_inputs;
     for (const auto& p : source_paths)
     {
+        CheckDiscoveryStop();
         if (p.empty())
         {
             continue;
@@ -3891,7 +3976,12 @@ DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem:
     }
     if (unique_paths.size() == 1)
     {
-        return DiscoverImportSource(unique_paths.front());
+        const auto& path = unique_paths.front();
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(path, ec) || !IsAltiumDocument(DetectFormatFromFile(path)))
+            return DiscoverImportSource(path);
+        // Reuse the explicit-file path below, even for a single SchDoc or PcbDoc.
+        // Project discovery intentionally promotes siblings and nearby manifests.
     }
 
     DiscoveredImportProject result;
@@ -3961,6 +4051,7 @@ DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem:
         case DesignFormat::EasyEdaPro:      return bonus + 85;
         case DesignFormat::OrCadSchematic:  return bonus + 80;
         case DesignFormat::CadenceAllegro:  return bonus + 75;
+        case DesignFormat::PadsBinary:
         case DesignFormat::PadsAscii:       return bonus + 70;
         case DesignFormat::EagleXml:        return bonus + 65;
         case DesignFormat::EasyEdaStandard: return bonus + 60;
@@ -4100,6 +4191,9 @@ DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem:
             for (const auto& l : single.library_files) pushLib(l);
         }
 
+        if (IsAltiumDocument(det))
+            continue;
+
         // Harvest same-family libraries in immediate & dedicated sibling Lib directories
         const std::vector<std::filesystem::path> scoped_libs =
             CollectScopedCompanionFiles(p.parent_path(), det.format, det.role, true);
@@ -4118,28 +4212,9 @@ DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem:
         }
     }
 
-    // If user paired 1 Altium .SchDoc + 1 explicit .PcbDoc (e.g. Combined Import Dialog),
-    // promote peer .SchDoc sheets from the project while preserving the explicit .PcbDoc override!
-    if (chosen == DesignFormat::Altium && explicit_sch_inputs.size() == 1 && has_explicit_pcb)
-    {
-        const auto expanded = DiscoverImportSource(explicit_sch_inputs.front());
-        if (!expanded.altium_project_file.empty() && result.altium_project_file.empty())
-            result.altium_project_file = expanded.altium_project_file;
-        if (!expanded.project_manifest_file.empty() && result.project_manifest_file.empty())
-            result.project_manifest_file = expanded.project_manifest_file;
-        for (const auto& s : expanded.schematic_files)
-        {
-            pushSch(s);
-        }
-        for (const auto& l : expanded.library_files)
-        {
-            pushLib(l);
-        }
-    }
-
-    // If user Ctrl-selected multiple .SchDoc sheets (or EasyEDA Std .json sheets) without selecting a PCB,
-    // auto-pair the cross-directory companion PCB!
-    if (!has_pcb && !explicit_sch_inputs.empty() && IsMultiSheetSeparateFilesFormat(chosen))
+    // Explicit Altium inputs must never expand an adjacent project or sheet set.
+    if (chosen != DesignFormat::Altium && !has_pcb && !explicit_sch_inputs.empty() &&
+        IsMultiSheetSeparateFilesFormat(chosen))
     {
         const auto pcb_cands = FindCompanionCandidates(explicit_sch_inputs.front(), ArtifactRole::Pcb);
         if (!pcb_cands.empty() && (!pcb_cands.front().is_backup_or_autosave || pcb_cands.size() == 1))
@@ -4198,7 +4273,12 @@ DiscoveredImportProject DiscoverImportSources(const std::vector<std::filesystem:
             ? result.root_source
             : (!result.pcb_entry.empty() ? result.pcb_entry : result.schematic_entry);
     result.suggested_project_name = SanitizeProjectName(PathToUtf8(name_basis.stem()));
+    CheckDiscoveryStop();
     return result;
+}
+catch (const DiscoveryCancelled&)
+{
+    return {};
 }
 
 std::vector<CompanionCandidate> FindCompanionCandidates(
@@ -4368,6 +4448,7 @@ std::string_view FormatDisplayName(DesignFormat format) noexcept
     case DesignFormat::EasyEdaPro:      return "EasyEDA Pro / 嘉立创专业版";
     case DesignFormat::OrCadSchematic:  return "OrCAD Capture";
     case DesignFormat::CadenceAllegro:  return "Cadence Allegro";
+    case DesignFormat::PadsBinary:      return "Mentor PADS Layout (.pcb)";
     case DesignFormat::PadsAscii:       return "Mentor PADS ASCII";
     case DesignFormat::EagleXml:        return "Autodesk Eagle XML";
     case DesignFormat::CadstarArchive:  return "Zuken CADSTAR Archive";

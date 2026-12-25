@@ -1,3 +1,4 @@
+#include <lixteen/util/length_text.h>
 #include "kicad_wb/lixteen_settings_center_dialog.h"
 
 #include "kicad_wb/cloud/lixteen_cloud_account_panel.h"
@@ -3200,9 +3201,9 @@ private:
 
             auto* spokeRow = new wxBoxSizer(wxHORIZONTAL);
             m_pcbSpokeWInput = MakeSequoiaNumberInput(
-                c1, wxString::Format(wxS("%.2f"), m_pcbSnap.value("spoke_width_mm", prefs.pcb_copper_spoke_width_mm)), 58);
+                c1, wxString::FromUTF8(lixteen::units::LengthText(m_pcbSnap.value("spoke_width_mm", prefs.pcb_copper_spoke_width_mm), false)), 58);
             m_pcbThermalGapInput = MakeSequoiaNumberInput(
-                c1, wxString::Format(wxS("%.2f"), m_pcbSnap.value("thermal_gap_mm", prefs.pcb_copper_gap_mm)), 58);
+                c1, wxString::FromUTF8(lixteen::units::LengthText(m_pcbSnap.value("thermal_gap_mm", prefs.pcb_copper_gap_mm), false)), 58);
             auto addMm = [&](wxWindow* p, wxSizer* s, const char* l, wxTextCtrl* tc) {
                 auto* a = new wxStaticText(p, wxID_ANY, wxString::FromUTF8(l));
                 a->SetForegroundColour(pal.textSecondary);
@@ -3285,9 +3286,9 @@ private:
 
             auto* minWRow = new wxBoxSizer(wxHORIZONTAL);
             m_pcbMinWidthInput = MakeSequoiaNumberInput(
-                c3, wxString::Format(wxS("%.2f"), m_pcbSnap.value("min_width_mm", prefs.pcb_copper_min_width_mm)), 58);
+                c3, wxString::FromUTF8(lixteen::units::LengthText(m_pcbSnap.value("min_width_mm", prefs.pcb_copper_min_width_mm), false)), 58);
             m_pcbClearanceInput = MakeSequoiaNumberInput(
-                c3, wxString::Format(wxS("%.2f"), m_pcbSnap.value("clearance_mm", prefs.pcb_copper_clearance_mm)), 58);
+                c3, wxString::FromUTF8(lixteen::units::LengthText(m_pcbSnap.value("clearance_mm", prefs.pcb_copper_clearance_mm), false)), 58);
             addMm(c3, minWRow, "最小宽", m_pcbMinWidthInput);
             addMm(c3, minWRow, "间距", m_pcbClearanceInput);
             AddSettingRowWithSizer(c3, c3s, wxString::FromUTF8("最小可铺铜宽度 (Min Width) 与默认铜皮间距"),
@@ -3346,7 +3347,7 @@ private:
             m_pcbCornerStyleSeg->SetAccentHighlight(true);
             m_pcbCornerStyleSeg->SetSelectedIndex(std::clamp(m_pcbSnap.value("corner_style", prefs.pcb_copper_corner_style), 0, 2));
             m_pcbCornerRadInput = MakeSequoiaNumberInput(
-                c3, wxString::Format(wxS("%.2f"), m_pcbSnap.value("corner_radius_mm", prefs.pcb_copper_corner_rad_mm)), 56);
+                c3, wxString::FromUTF8(lixteen::units::LengthText(m_pcbSnap.value("corner_radius_mm", prefs.pcb_copper_corner_rad_mm), false)), 56);
             cornerRow->Add(m_pcbCornerStyleSeg, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
             addMm(c3, cornerRow, "半径", m_pcbCornerRadInput);
             AddSettingRowWithSizer(c3, c3s, wxString::FromUTF8("铜皮外角平滑风格与半径"),

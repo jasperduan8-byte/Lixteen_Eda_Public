@@ -53,6 +53,7 @@
 #include <router/router_tool.h>
 #include <dialogs/dialog_move_exact.h>
 #include <zone_filler.h>
+#include <lixteen/dynamic_copper.h>
 #include <drc/drc_engine.h>
 #include <drc/drc_interactive_courtyard_clearance.h>
 #include <view/view_controls.h>
@@ -925,7 +926,7 @@ int EDIT_TOOL::Move( const TOOL_EVENT& aEvent )
         BOARD_COMMIT localCommit( this );
 
         if( doMoveSelection( aEvent, &localCommit, false ) )
-            localCommit.Push( _( "Move" ) );
+            localCommit.Push( _( "Move" ), LIXTEEN_REFILL_MOVED_COPPER );
         else
             localCommit.Revert();
     }
@@ -1323,6 +1324,18 @@ bool EDIT_TOOL::doMoveSelection( const TOOL_EVENT& aEvent, BOARD_COMMIT* aCommit
     bool allowRedraw3D   = cfg->m_Display.m_Live3DRefresh;
     bool showCourtyardConflicts = !m_isFootprintEditor && cfg->m_ShowCourtyardCollisions;
 
+    LIXTEEN_COPPER_PREVIEW copperPreview( board, view() );
+    auto refreshCopper = [&]()
+    {
+        if( m_isFootprintEditor )
+            return;
+
+        copperPreview.Clear();
+
+        for( BOARD_ITEM* item : sel_items )
+            copperPreview.Add( item, editFrame->GetActiveLayer() );
+    };
+
     // Axis locking for arrow key movement
     enum class AXIS_LOCK { NONE, HORIZONTAL, VERTICAL };
     AXIS_LOCK axisLock = AXIS_LOCK::NONE;
@@ -1674,6 +1687,7 @@ bool EDIT_TOOL::doMoveSelection( const TOOL_EVENT& aEvent, BOARD_COMMIT* aCommit
                                 drc_on_move->UpdateConflicts( m_toolMgr->GetView(), true );
                             }
 
+                            refreshCopper();
                             syncCmdOverlayAndBar();
                             if( enableLocalRatsnest )
                                 m_toolMgr->PostAction( PCB_ACTIONS::updateLocalRatsnest, movement );
@@ -2098,6 +2112,7 @@ bool EDIT_TOOL::doMoveSelection( const TOOL_EVENT& aEvent, BOARD_COMMIT* aCommit
             if( statusPopup )
                 statusPopup->Move( KIPLATFORM::UI::GetMousePosition() + wxPoint( 20, 20 ) );
 
+            refreshCopper();
             if( enableLocalRatsnest )
                 m_toolMgr->PostAction( PCB_ACTIONS::updateLocalRatsnest, movement );
         }

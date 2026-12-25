@@ -182,6 +182,7 @@ private:
     wxChoice*                     m_visScopeBKind         = nullptr;
     wxComboBox*                   m_visScopeBVal          = nullptr;
     wxStaticText*                 m_visValLbl             = nullptr;
+    bool                          m_visValueImperial      = false;
     wxTextCtrl*                   m_visValCtrl            = nullptr;
     wxComboBox*                   m_visDisallowCombo      = nullptr;
     wxButton*                     m_visAddRuleBtn         = nullptr;

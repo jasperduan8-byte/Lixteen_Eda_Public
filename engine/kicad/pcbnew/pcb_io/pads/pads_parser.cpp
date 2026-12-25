@@ -21,6 +21,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  */
 
+#include <filesystem>
 #include "pads_parser.h"
 #include <io/pads/pads_common.h>
 #include <fstream>
@@ -108,7 +109,7 @@ PARSER::~PARSER()
 
 void PARSER::Parse( const wxString& aFileName )
 {
-    std::ifstream file( aFileName.ToStdString() );
+    std::ifstream file( std::filesystem::u8path( aFileName.ToStdString( wxConvUTF8 ) ) );
     if( !file.is_open() )
     {
         throw std::runtime_error( "Could not open file " + aFileName.ToStdString() );

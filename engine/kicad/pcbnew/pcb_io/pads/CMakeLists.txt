@@ -4,6 +4,8 @@
 set( PADS2PCBNEW_SRCS
     pads_layer_mapper.cpp
     pads_parser.cpp
+    pads_binary_parser.cpp
+    pcb_io_pads_binary.cpp
     pcb_io_pads.cpp
     )
 

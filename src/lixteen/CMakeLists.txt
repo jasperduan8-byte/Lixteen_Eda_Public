@@ -45,6 +45,7 @@ add_library(lixteen_core STATIC
     workbench/hot_doc_cache_policy.cpp
     workbench/hotkey_keymap.cpp
     workbench/messages_model.cpp
+    workbench/recent_project.cpp
     workbench/net_occurrence_dedup.cpp
     workbench/snap_config_contract.cpp
     workbench/workbench_layout.cpp
@@ -189,7 +190,7 @@ else()
 endif()
 
 if(WIN32)
-    target_link_libraries(lixteen_core PUBLIC Advapi32 Winhttp Bcrypt Ws2_32 Version Dbghelp)
+    target_link_libraries(lixteen_core PUBLIC Advapi32 Winhttp Bcrypt Ws2_32 Version Dbghelp Ole32 Shell32 Uuid)
 endif()
 
 if(NOT _lixteen_standalone AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/kicad_wb/lixteen_workbench_host.cpp")

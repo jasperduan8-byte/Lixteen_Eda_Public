@@ -175,7 +175,7 @@ void populateMenuBarColumns( const std::function<void( ACTION_MENU* )>& aAddLang
                      wxString::FromUTF8( "一步组合导入 OrCAD Capture (*.dsn) 与 Cadence Allegro (*.brd) 为单个工程，自动配对并支持多版本选择" ),
                      ID_IMPORT_ORCAD_PROJECT,
                      BITMAPS::import_project );
-    importMenu->Add( wxString::FromUTF8( "PADS / PADS Logic (*.asc / *.txt)..." ),
+    importMenu->Add( wxString::FromUTF8( "PADS / PADS Logic (*.asc / *.pcb / *.txt)..." ),
                      wxString::FromUTF8( "导入 PADS Logic 原理图与 ASCII PCB" ),
                      ID_IMPORT_PADS_PROJECT,
                      BITMAPS::import_project );

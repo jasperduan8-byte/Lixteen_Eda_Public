@@ -420,9 +420,10 @@ int LixteenApplyProjectAutoImpedanceRules( BOARD*                    aBoard,
 
 
 std::vector<lixteen::workbench::DiagnosticEntry> LixteenEvaluateBoardImpedanceDrc( BOARD*   aBoard,
-                                                                                  PROJECT& aPrj )
+                                                                                  PROJECT& aPrj, std::string* aSkipped )
 {
     std::vector<lixteen::workbench::DiagnosticEntry> out;
+    if( aSkipped ) *aSkipped = "无有效工程";
     if( !aBoard || aPrj.IsNullProject() )
         return out;
 
@@ -430,6 +431,7 @@ std::vector<lixteen::workbench::DiagnosticEntry> LixteenEvaluateBoardImpedanceDr
     lixteen::pcb::ProjectImpedanceConfig cfg;
     lixteen::pcb::LoadProjectImpedanceConfig( cfgPath, cfg );
 
+    if( aSkipped ) *aSkipped = "工程阻抗校验已关闭";
     if( !cfg.drc_check_enabled )
         return out;
 
@@ -444,6 +446,7 @@ std::vector<lixteen::workbench::DiagnosticEntry> LixteenEvaluateBoardImpedanceDr
             break;
         }
     }
+    if( aSkipped ) *aSkipped = "未配置有效目标阻抗";
     if( !hasAnyEnabledRule )
         return out;
 
@@ -552,6 +555,7 @@ std::vector<lixteen::workbench::DiagnosticEntry> LixteenEvaluateBoardImpedanceDr
         segs.push_back( std::move( s ) );
     }
 
+    if( aSkipped ) *aSkipped = "没有可计算的走线段";
     if( segs.empty() )
         return out;
 
@@ -655,8 +659,9 @@ std::vector<lixteen::workbench::DiagnosticEntry> LixteenEvaluateBoardImpedanceDr
         samples.push_back( std::move( smp ) );
     }
 
-    const std::vector<lixteen::pcb::ImpedanceDrcFinding> findings =
-            lixteen::pcb::EvaluateRoutedTracksImpedance( snap, cfg, samples );
+    size_t evaluated = 0;
+    const auto findings = lixteen::pcb::EvaluateRoutedTracksImpedanceWithCount( snap, cfg, samples, evaluated );
+    if( aSkipped ) *aSkipped = evaluated ? "" : "目标未匹配走线或缺少有效层叠";
 
     const bool isErrorSev = ( ToLowerAsciiLocal( cfg.drc_severity ) != "warning" );
 

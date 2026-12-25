@@ -294,6 +294,11 @@ void LIXTEEN_WORKBENCH_HOST::registerBuiltinWorkbenchCommands()
                ToggleQuickSplitView();
                return true;
            });
+    addCmd("builtin.open_engineering_calculator", "lixteen.open_engineering_calculator", kDocAll,
+           [this](const CommandExecutionContext&) {
+               OpenEngineeringCalculatorDialog("rc_delay");
+               return true;
+           });
     addCmd("builtin.open_active_setup", "lixteen.open_active_setup", kDocAll,
            [this](const CommandExecutionContext&) {
                const auto kind = ActiveDocumentKind();
@@ -830,7 +835,8 @@ void LIXTEEN_WORKBENCH_HOST::applyCustomHotkeysToActionList(bool aLoadKifaces,
     };
     for (const auto& [actName, keyStr] : profilePreset)
     {
-        const std::string norm = lixteen::workbench::NormalizeShortcutString(keyStr);
+        const auto norm = lixteen::workbench::ResolveEffectiveKicadActionHotkey(
+                actName, m_uiPrefs.hotkey_profile, m_customHotkeys);
         if (!norm.empty())
             recordClaim(actName, KeyCodeFromKeyName(wxString::FromUTF8(norm)));
     }
@@ -891,7 +897,13 @@ void LIXTEEN_WORKBENCH_HOST::applyCustomHotkeysToActionList(bool aLoadKifaces,
         }
         else if (const auto pit = profilePreset.find(actName); pit != profilePreset.end())
         {
-            const std::string norm = lixteen::workbench::NormalizeShortcutString(pit->second);
+            const auto norm = lixteen::workbench::ResolveEffectiveKicadActionHotkey(
+                    actName, m_uiPrefs.hotkey_profile, m_customHotkeys);
+            if (norm.empty())
+            {
+                action->SetHotKey(0, 0);
+                continue;
+            }
             const int         kc   = norm.empty() ? 0 : KeyCodeFromKeyName(wxString::FromUTF8(norm));
             if (kc > 0)
             {

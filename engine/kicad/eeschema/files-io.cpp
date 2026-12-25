@@ -81,6 +81,9 @@
 #include <wildcards_and_files_ext.h>
 #include <local_history.h>
 #include <drawing_sheet/ds_data_model.h>
+#include <drawing_sheet/ds_proxy_view_item.h>
+#include <sch_view.h>
+#include <wx/file.h>
 #include <wx/app.h>
 #include <wx/dir.h>
 #include <wx/ffile.h>
@@ -2767,6 +2770,41 @@ bool SCH_EDIT_FRAME::SaveProject( bool aSaveAs )
 }
 
 
+// AD embeds its template primitives on each page. Persist a real, portable
+// empty layout so opening or plotting the project cannot add a second frame.
+static wxString ensureAltiumLayout( const wxString& aDirectory )
+{
+    const wxString layout = DS_DATA_MODEL::EmptyLayout();
+
+    for( unsigned i = 0; i < 1000; ++i )
+    {
+        wxString name = i ? wxString::Format( "ViaLeap-blank-%u.kicad_wks", i )
+                          : wxString( "ViaLeap-blank.kicad_wks" );
+        wxFileName path( aDirectory, name );
+        wxFile file;
+
+        if( path.FileExists() )
+        {
+            wxString existing;
+            if( !file.Open( path.GetFullPath(), wxFile::read )
+                || file.Length() != static_cast<wxFileOffset>( layout.utf8_str().length() )
+                || !file.ReadAll( &existing, wxConvUTF8 ) || existing != layout )
+                continue;
+        }
+        else if( !file.Create( path.GetFullPath(), false ) || !file.Write( layout, wxConvUTF8 )
+                 || !file.Close() )
+        {
+            THROW_IO_ERROR( wxString::Format( _( "Cannot write drawing sheet '%s'." ),
+                                              path.GetFullPath() ) );
+        }
+
+        return wxString( "${KIPRJMOD}/" ) + name;
+    }
+
+    THROW_IO_ERROR( _( "Cannot reserve an empty drawing sheet for the Altium project." ) );
+}
+
+
 bool SCH_EDIT_FRAME::importFile( const wxString& aFileName, int aFileType,
                                  const std::map<std::string, UTF8>* aProperties )
 {
@@ -2910,7 +2948,22 @@ bool SCH_EDIT_FRAME::importFile( const wxString& aFileName, int aFileType,
                 // differently to KiCad), so set it to an empty one.
                 DS_DATA_MODEL& drawingSheet = DS_DATA_MODEL::GetTheInstance();
                 drawingSheet.SetEmptyLayout();
-                BASE_SCREEN::m_DrawingSheetFileName = "empty.kicad_wks";
+                if( fileType == SCH_IO_MGR::SCH_ALTIUM && !Prj().GetProjectPath().empty() )
+                {
+                    const auto path = ensureAltiumLayout( Prj().GetProjectPath() );
+                    BASE_SCREEN::m_DrawingSheetFileName = path;
+                    Schematic().Settings().m_SchDrawingSheetFileName = path;
+
+                    if( GetCanvas() && GetCanvas()->GetView() )
+                    {
+                        if( auto* ds = GetCanvas()->GetView()->GetDrawingSheet() )
+                            ds->SetDrawingSheetFile( path );
+                    }
+                }
+                else
+                {
+                    BASE_SCREEN::m_DrawingSheetFileName = "empty.kicad_wks";
+                }
 
                 newfilename.SetPath( Prj().GetProjectPath() );
                 newfilename.SetName( Prj().GetProjectName() );

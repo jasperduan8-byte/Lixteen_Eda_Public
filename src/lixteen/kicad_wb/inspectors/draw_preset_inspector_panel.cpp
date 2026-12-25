@@ -174,8 +174,8 @@ public:
         clrCol->Add(makeMuted(m_dynOnlyPanel, "安全间距"), 0, wxBOTTOM, FromDIP(2));
         m_clearanceInput = MakeRoundedInput(m_dynOnlyPanel, m_dark, "0.25", [this]() {
             double v = 0.0;
-            if (ParseDoubleFlexible(SafeUtf8(m_clearanceInput.ctrl->GetValue()), v) && v >= 0.05)
-                sendPatch({{"clearance_mm", m_imperial ? (v * 0.0254) : v}});
+            if (lixteen::units::ParseLengthText(SafeUtf8(m_clearanceInput.ctrl->GetValue()), m_imperial, v) && v >= 0.05)
+                sendPatch({{"clearance_mm", v}});
         }, 44);
         m_inputs.push_back(m_clearanceInput);
         clrCol->Add(m_clearanceInput.shell, 0, wxEXPAND);
@@ -324,8 +324,8 @@ public:
         vdCol->Add(makeMuted(viaCard, "过孔外径"), 0, wxBOTTOM, FromDIP(2));
         m_viaDInput = MakeRoundedInput(viaCard, m_dark, "0.50", [this]() {
             double v = 0.0;
-            if (ParseDoubleFlexible(SafeUtf8(m_viaDInput.ctrl->GetValue()), v) && v >= 0.1)
-                sendPatch({{"via_diameter_mm", m_imperial ? (v * 0.0254) : v}});
+            if (lixteen::units::ParseLengthText(SafeUtf8(m_viaDInput.ctrl->GetValue()), m_imperial, v) && v >= 0.1)
+                sendPatch({{"via_diameter_mm", v}});
         }, 42);
         m_inputs.push_back(m_viaDInput);
         vdCol->Add(m_viaDInput.shell, 0, wxEXPAND);
@@ -335,8 +335,8 @@ public:
         vhCol->Add(makeMuted(viaCard, "钻孔直径"), 0, wxBOTTOM, FromDIP(2));
         m_viaHInput = MakeRoundedInput(viaCard, m_dark, "0.30", [this]() {
             double v = 0.0;
-            if (ParseDoubleFlexible(SafeUtf8(m_viaHInput.ctrl->GetValue()), v) && v >= 0.05)
-                sendPatch({{"via_drill_mm", m_imperial ? (v * 0.0254) : v}});
+            if (lixteen::units::ParseLengthText(SafeUtf8(m_viaHInput.ctrl->GetValue()), m_imperial, v) && v >= 0.05)
+                sendPatch({{"via_drill_mm", v}});
         }, 42);
         m_inputs.push_back(m_viaHInput);
         vhCol->Add(m_viaHInput.shell, 0, wxEXPAND);

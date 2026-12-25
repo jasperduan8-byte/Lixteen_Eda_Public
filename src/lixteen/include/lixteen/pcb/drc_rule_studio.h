@@ -114,6 +114,16 @@ struct DruRuleDocument
     std::vector<StudioRuleEntry> user_rules_priority_order;
     // Parsed read-only view of rules inside managed blocks (also priority order)
     std::vector<StudioRuleEntry> managed_rules_priority_order;
+
+    // Slots in original file order. Negative indices identify user rules, positive
+    // ones identify managed rules. Preserve interleaving and unmodelled syntax.
+    struct Slot
+    {
+        size_t begin, end;
+        int    index;
+    };
+    std::string       source;
+    std::vector<Slot> slots;
 };
 
 struct ConflictProbeObject
@@ -143,6 +153,7 @@ struct ConflictResolutionResult
     std::vector<ConflictCandidate> candidates;
     int                            winner_index = -1;
     std::string                    fallback_summary;
+    bool                           indeterminate = false;
 };
 
 struct ClassClearanceMatrixConfig

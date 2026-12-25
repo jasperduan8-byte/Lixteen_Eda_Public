@@ -6,6 +6,9 @@
 #include <cstdio>
 #include <iomanip>
 #include <map>
+#include <locale>
+#include <optional>
+#include <tuple>
 #include <sstream>
 
 namespace lixteen::pcb
@@ -79,11 +82,15 @@ std::string SanitizeRuleIdent(std::string_view aName)
     return out;
 }
 
-std::string FormatMm(double aValMm, int aPrec = 3)
+std::string FormatMm(double aValMm, int aPrec = 6)
 {
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.*f", aPrec, aValMm);
-    return std::string(buf);
+    std::ostringstream os;
+    os.imbue(std::locale::classic());
+    os << std::fixed << std::setprecision(aPrec) << aValMm;
+    auto value = os.str();
+    while (value.back() == '0' && value.size() - value.find('.') > 4)
+        value.pop_back();
+    return value;
 }
 
 std::string FormatDisplayLen(double aValMm, bool aImperialMil)
@@ -187,9 +194,12 @@ bool ParseDruValueToken(std::string_view aRaw, bool aUnitless, double& aOutVal)
 
     try
     {
-        const double num = std::stod(s.substr(0, idx));
+        size_t parsed = 0;
+        const double num = std::stod(s.substr(0, idx), &parsed);
+        if (parsed != idx || !std::isfinite(num))
+            return false;
         const std::string unit = ToLowerAscii(Trim(std::string_view(s).substr(idx)));
-        if (aUnitless || unit.empty() || unit == "mm" || unit == "deg")
+        if (unit.empty() || (aUnitless ? unit == "deg" : unit == "mm"))
         {
             aOutVal = num;
             return true;
@@ -209,8 +219,7 @@ bool ParseDruValueToken(std::string_view aRaw, bool aUnitless, double& aOutVal)
             aOutVal = num * 0.001;
             return true;
         }
-        aOutVal = num;
-        return true;
+        return false; // Expressions require the native evaluator. Never consume a prefix.
     }
     catch (...)
     {
@@ -466,143 +475,18 @@ bool ParseSingleRuleSExpr(std::string_view aRuleText, bool aEnabled, std::string
                         aOut.has_max = true;
                         aOut.max_val = parsedVal;
                     }
+                    else
+                    {
+                        // Native expressions and options such as within_diff_pairs
+                        // must not be reconstructed by the scalar form.
+                        aOut.constraint_kind = StudioConstraintKind::CustomRaw;
+                    }
                 }
             }
         }
     }
 
     return true;
-}
-
-// Parse all active and # [LIXTEEN_DISABLED] (rule ...) blocks in file order
-std::vector<StudioRuleEntry> ExtractRulesInFileOrder(std::string_view aText,
-                                                     std::string_view aOrigin,
-                                                     int*             aOutVersion,
-                                                     std::string*     aOutHeaderComments)
-{
-    std::vector<StudioRuleEntry> out;
-    const auto                   lines = SplitLines(aText);
-
-    // Pre-process lines into logical chunks: either active text or consecutive disabled-rule lines
-    std::ostringstream activeBuf;
-    std::ostringstream disabledBuf;
-    bool               inDisabledChunk = false;
-    bool               seenAnyRuleOrVer = false;
-    std::ostringstream hdrBuf;
-
-    auto flushDisabled = [&]()
-    {
-        const std::string txt = Trim(disabledBuf.str());
-        disabledBuf.str("");
-        disabledBuf.clear();
-        inDisabledChunk = false;
-        if (txt.empty())
-            return;
-        size_t p = 0;
-        while (p < txt.size())
-        {
-            const size_t open = txt.find("(rule", p);
-            if (open == std::string::npos)
-                break;
-            const size_t close = FindBalancedSExprEnd(txt, open);
-            if (close == std::string_view::npos)
-                break;
-            StudioRuleEntry entry;
-            if (ParseSingleRuleSExpr(std::string_view(txt).substr(open, close - open), false, aOrigin, entry))
-                out.push_back(std::move(entry));
-            p = close;
-        }
-    };
-
-    auto flushActive = [&]()
-    {
-        const std::string txt = activeBuf.str();
-        activeBuf.str("");
-        activeBuf.clear();
-        size_t p = 0;
-        while (p < txt.size())
-        {
-            while (p < txt.size() && std::isspace(static_cast<unsigned char>(txt[p])))
-                ++p;
-            if (p >= txt.size())
-                break;
-            if (txt[p] == '#')
-            {
-                while (p < txt.size() && txt[p] != '\n')
-                    ++p;
-                continue;
-            }
-            if (txt[p] == '(')
-            {
-                const size_t close = FindBalancedSExprEnd(txt, p);
-                if (close == std::string_view::npos)
-                    break;
-                const std::string_view expr = std::string_view(txt).substr(p, close - p);
-                p                           = close;
-
-                size_t      epos = 1;
-                std::string head;
-                bool        quoted = false;
-                if (ReadNextSExprAtom(expr, epos, head, quoted))
-                {
-                    if (head == "version")
-                    {
-                        std::string vtok;
-                        if (aOutVersion && ReadNextSExprAtom(expr, epos, vtok, quoted))
-                        {
-                            try { *aOutVersion = std::stoi(vtok); } catch (...) {}
-                        }
-                    }
-                    else if (head == "rule")
-                    {
-                        StudioRuleEntry entry;
-                        if (ParseSingleRuleSExpr(expr, true, aOrigin, entry))
-                            out.push_back(std::move(entry));
-                    }
-                }
-                continue;
-            }
-            ++p;
-        }
-    };
-
-    const std::string_view disPrefix(kDisabledRulePrefix);
-    for (const std::string& line : lines)
-    {
-        const std::string trimmed = Trim(line);
-        if (trimmed.rfind(disPrefix, 0) == 0)
-        {
-            if (!inDisabledChunk)
-                flushActive();
-            inDisabledChunk  = true;
-            seenAnyRuleOrVer = true;
-            disabledBuf << trimmed.substr(disPrefix.size()) << '\n';
-            continue;
-        }
-
-        if (inDisabledChunk)
-            flushDisabled();
-
-        if (!seenAnyRuleOrVer && !trimmed.empty() && trimmed[0] == '#'
-            && trimmed.rfind("# P", 0) != 0 && trimmed.rfind("# ---", 0) != 0)
-        {
-            hdrBuf << line << '\n';
-            continue;
-        }
-        if (!trimmed.empty() && trimmed[0] == '(')
-            seenAnyRuleOrVer = true;
-
-        activeBuf << line << '\n';
-    }
-
-    if (inDisabledChunk)
-        flushDisabled();
-    flushActive();
-
-    if (aOutHeaderComments)
-        *aOutHeaderComments = Trim(hdrBuf.str());
-
-    return out;
 }
 
 bool MatchesLayerSpec(std::string_view aRuleLayer, std::string_view aProbeLayer)
@@ -626,207 +510,103 @@ bool MatchesLayerSpec(std::string_view aRuleLayer, std::string_view aProbeLayer)
     return false;
 }
 
-bool MatchesSingleSidePredicate(std::string_view           aPred,
-                                char                       aSide, // 'A' or 'B'
-                                const ConflictProbeObject& aObj,
-                                std::string&               aOutDetail)
+// The studio accepts abstract probes, not BOARD_ITEMs. A predicate that
+// needs more context must not silently win (or fall through to the default).
+using Match = std::optional<bool>;
+
+Match ProbeCondition(std::string_view expr, const ConflictProbeObject& a,
+                     const ConflictProbeObject& b, unsigned depth = 0)
 {
-    const std::string p = Trim(aPred);
-    if (p.empty())
-        return true;
-
-    const std::string prefix(1, aSide);
-
-    // Handle insideArea('Name')
-    const std::string areaPrefix = prefix + ".insideArea(";
-    if (p.rfind(areaPrefix, 0) == 0)
+    if (depth > 64)
+        return {};
+    const auto str = Trim(expr);
+    if (str.empty())
+        return {};
+    auto sub = [&](std::string_view part) { return ProbeCondition(part, a, b, depth + 1); };
+    for (const std::string_view op : {"||", "&&"})
     {
-        const size_t q1 = p.find('\'', areaPrefix.size());
-        const size_t q2 = (q1 != std::string::npos) ? p.find('\'', q1 + 1) : std::string::npos;
-        if (q1 != std::string::npos && q2 != std::string::npos)
+        int nesting = 0;
+        char quote = 0;
+        for (size_t i = 0; i < str.size(); ++i)
         {
-            const std::string target = p.substr(q1 + 1, q2 - q1 - 1);
-            const bool        ok     = !aObj.rule_area.empty() && ToLowerAscii(aObj.rule_area) == ToLowerAscii(target);
-            aOutDetail               = std::string(1, aSide) + " 位于区域 '" + target + "'";
-            return ok;
+            const char c = str[i];
+            if (quote)
+            {
+                if (c == '\\') ++i;
+                else if (c == quote) quote = 0;
+            }
+            else if (c == '\'' || c == '"') quote = c;
+            else if (c == '(') ++nesting;
+            else if (c == ')') --nesting;
+            else if (!nesting && str.compare(i, 2, op) == 0)
+            {
+                const auto left = sub(std::string_view(str).substr(0, i));
+                const auto right = sub(std::string_view(str).substr(i + 2));
+                const bool decisive = op == "||";
+                if (left == decisive || right == decisive)
+                    return decisive;
+                return left && right ? Match(!decisive) : Match();
+            }
         }
+        if (quote || nesting)
+            return {};
     }
-
-    // Handle KiCad hasNetclass('Name') / hasNetclass("Name")
-    const std::string lowP      = ToLowerAscii(p);
-    const std::string lowPrefix = ToLowerAscii(prefix) + ".hasnetclass(";
-    if (lowP.rfind(lowPrefix, 0) == 0)
+    if (str.front() == '!')
     {
-        size_t q1 = p.find('\'', lowPrefix.size());
-        char   qch = '\'';
-        if (q1 == std::string::npos)
-        {
-            q1  = p.find('"', lowPrefix.size());
-            qch = '"';
-        }
-        const size_t q2 = (q1 != std::string::npos) ? p.find(qch, q1 + 1) : std::string::npos;
-        if (q1 != std::string::npos && q2 != std::string::npos)
-        {
-            const std::string target = p.substr(q1 + 1, q2 - q1 - 1);
-            const bool        ok     = (target == "*") || (ToLowerAscii(aObj.net_class) == ToLowerAscii(target));
-            aOutDetail               = std::string(1, aSide) + ".NetClass == '" + target + "'";
-            return ok;
-        }
+        auto value = sub(std::string_view(str).substr(1));
+        return value ? Match(!*value) : Match();
     }
-
-    // Handle != or ==
-    bool   isNotEq = false;
-    size_t opPos   = p.find("!=");
-    if (opPos != std::string::npos)
+    if (str.front() == '(' && str.back() == ')')
+        return sub(std::string_view(str).substr(1, str.size() - 2));
+    if (!str.starts_with("A.") && !str.starts_with("B."))
+        return {};
+    const auto& obj = str[0] == 'A' ? a : b;
+    const std::string pred = str.substr(2);
+    auto literal = [](std::string_view raw) -> std::optional<std::string> {
+        const std::string s = Trim(raw);
+        if (s.size() < 2 || (s[0] != '\'' && s[0] != '"') || s.find(s[0], 1) != s.size() - 1
+            || s.find_first_of("*?\\") != std::string::npos)
+            return {};
+        return s.substr(1, s.size() - 2);
+    };
+    const auto paren = pred.find('(');
+    if (paren != std::string::npos && pred.back() == ')')
     {
-        isNotEq = true;
+        const auto key = ToLowerAscii(pred.substr(0, paren));
+        const auto value = literal(pred.substr(paren + 1, pred.size() - paren - 2));
+        if (!value) return {};
+        if (key == "insidearea") return obj.rule_area == *value;
+        if (key == "hasnetclass" && !obj.net_class.empty()) return obj.net_class == *value;
+        return {};
     }
-    else
-    {
-        opPos = p.find("==");
-        if (opPos == std::string::npos)
-            return true; // Unknown/complex custom expression: treat conservatively
-    }
-
-    const std::string lhs = Trim(std::string_view(p).substr(0, opPos));
-    std::string       rhs = Trim(std::string_view(p).substr(opPos + 2));
-    if (rhs.size() >= 2 && ((rhs.front() == '\'' && rhs.back() == '\'') || (rhs.front() == '"' && rhs.back() == '"')))
-        rhs = rhs.substr(1, rhs.size() - 2);
-
-    if (lhs.size() < 3 || lhs[0] != aSide || lhs[1] != '.')
-        return true;
-
-    const std::string field = ToLowerAscii(lhs.substr(2));
-    std::string       actual;
-    if (field == "netclass")
-        actual = aObj.net_class;
-    else if (field == "netname")
-        actual = aObj.net_name;
-    else if (field == "componentclass" || field == "memberof")
-        actual = aObj.comp_class;
-    else if (field == "type")
-    {
-        if (ToLowerAscii(aObj.obj_type) == "smd" || ToLowerAscii(aObj.obj_type) == "through-hole")
-            actual = "Pad";
-        else
-            actual = aObj.obj_type;
-    }
-    else if (field == "pad_type")
-    {
-        actual = aObj.obj_type;
-    }
-    else
-    {
-        return true;
-    }
-
-    bool eq = (ToLowerAscii(actual) == ToLowerAscii(rhs));
-    if (rhs == "*")
-        eq = true;
-    const bool ok = isNotEq ? !eq : eq;
-    aOutDetail    = lhs + (isNotEq ? " != '" : " == '") + rhs + "'";
-    return ok;
+    const auto op = pred.find_first_of("!=");
+    if (op == std::string::npos || op + 1 >= pred.size() || pred[op + 1] != '=')
+        return {};
+    const auto key = ToLowerAscii(Trim(pred.substr(0, op)));
+    const auto value = literal(pred.substr(op + 2));
+    if (!value) return {};
+    const bool pad = obj.obj_type == "SMD" || obj.obj_type == "Through-hole";
+    std::string field;
+    if (key == "netclass") field = obj.net_class;
+    else if (key == "netname") field = obj.net_name;
+    else if (key == "componentclass") field = obj.comp_class;
+    else if (key == "type") field = pad ? "Pad" : obj.obj_type;
+    else if (key == "pad_type") field = pad ? obj.obj_type : "not-a-pad";
+    else if (key == "layer" && obj.obj_type == "BoardEdge") field = "Edge.Cuts";
+    else return {};
+    if (field.empty()) return {};
+    return (field == *value) == (pred[op] == '=');
 }
 
-bool EvaluateConditionPair(std::string_view           aCondition,
-                           const ConflictProbeObject& aObjA,
-                           const ConflictProbeObject& aObjB,
-                           std::string&               aOutReason)
+Match EvaluateConditionPair(std::string_view condition, const ConflictProbeObject& a,
+                            const ConflictProbeObject& b, bool pair)
 {
-    const std::string cond = Trim(aCondition);
-    if (cond.empty())
-    {
-        aOutReason = "无条件规则（全板对象匹配）";
-        return true;
-    }
-
-    // Split by top-level "||" first, then "&&"
-    auto splitOp = [](const std::string& aStr, const std::string& aOp) -> std::vector<std::string>
-    {
-        std::vector<std::string> parts;
-        int                      depth   = 0;
-        bool                     inSQuot = false;
-        size_t                   start   = 0;
-        for (size_t i = 0; i < aStr.size(); ++i)
-        {
-            const char c = aStr[i];
-            if (c == '\'')
-                inSQuot = !inSQuot;
-            else if (!inSQuot)
-            {
-                if (c == '(') ++depth;
-                else if (c == ')') --depth;
-                else if (depth == 0 && i + aOp.size() <= aStr.size() && aStr.compare(i, aOp.size(), aOp) == 0)
-                {
-                    parts.push_back(Trim(std::string_view(aStr).substr(start, i - start)));
-                    i += aOp.size() - 1;
-                    start = i + 1;
-                }
-            }
-        }
-        parts.push_back(Trim(std::string_view(aStr).substr(start)));
-        return parts;
-    };
-
-    auto evalOnce = [&](const ConflictProbeObject& xA, const ConflictProbeObject& xB, std::string& why) -> bool
-    {
-        const auto orBranches = splitOp(cond, "||");
-        for (const std::string& branch : orBranches)
-        {
-            std::string b = Trim(branch);
-            if (b.size() >= 2 && b.front() == '(' && b.back() == ')')
-                b = Trim(std::string_view(b).substr(1, b.size() - 2));
-            const auto andTerms = splitOp(b, "&&");
-            bool       allOk    = true;
-            std::string matchedNotes;
-            for (const std::string& rawTerm : andTerms)
-            {
-                std::string t = Trim(rawTerm);
-                if (t.size() >= 2 && t.front() == '(' && t.back() == ')')
-                    t = Trim(std::string_view(t).substr(1, t.size() - 2));
-                if (t.empty())
-                    continue;
-                std::string det;
-                bool        ok = true;
-                if (t.rfind("A.", 0) == 0)
-                    ok = MatchesSingleSidePredicate(t, 'A', xA, det);
-                else if (t.rfind("B.", 0) == 0)
-                    ok = MatchesSingleSidePredicate(t, 'B', xB, det);
-                else if (t.find("A.Parent == B.Parent") != std::string::npos)
-                    ok = false; // only matches same-footprint pads
-                if (!ok)
-                {
-                    allOk = false;
-                    break;
-                }
-                if (!det.empty())
-                {
-                    if (!matchedNotes.empty())
-                        matchedNotes += " 且 ";
-                    matchedNotes += det;
-                }
-            }
-            if (allOk)
-            {
-                why = matchedNotes.empty() ? "条件表达式命中" : ("命中：" + matchedNotes);
-                return true;
-            }
-        }
-        return false;
-    };
-
-    if (evalOnce(aObjA, aObjB, aOutReason))
-        return true;
-
-    // KiCad evaluates pairwise rules symmetrically (A,B) or (B,A)
-    if (cond.find("B.") != std::string::npos && evalOnce(aObjB, aObjA, aOutReason))
-    {
-        aOutReason += "（对称匹配 B↔A）";
-        return true;
-    }
-
-    aOutReason = "条件未命中";
-    return false;
+    if (Trim(condition).empty()) return true;
+    auto first = ProbeCondition(condition, a, b);
+    if (first == true || !pair || b.obj_type.empty()) return first;
+    auto reverse = ProbeCondition(condition, b, a);
+    if (reverse == true) return true;
+    return first && reverse ? Match(false) : Match();
 }
 
 } // namespace
@@ -937,8 +717,31 @@ std::string BuildScopeExpression(const StudioScopeSpec& aScopeA,
 
 std::string BuildRuleSExpr(const StudioRuleEntry& aRule)
 {
-    if (aRule.constraint_kind == StudioConstraintKind::CustomRaw && !aRule.raw_sexpr.empty())
-        return aRule.raw_sexpr;
+    if (!aRule.raw_sexpr.empty())
+    {
+        StudioRuleEntry original;
+        if (ParseSingleRuleSExpr(aRule.raw_sexpr, true, {}, original))
+        {
+            auto fields = [](const StudioRuleEntry& r) {
+                return std::tie(r.layer, r.severity, r.condition, r.constraint_kind, r.has_min,
+                                r.min_val, r.has_opt, r.opt_val, r.has_max, r.max_val, r.disallow_tokens);
+            };
+            if (fields(original) == fields(aRule) || aRule.constraint_kind == StudioConstraintKind::CustomRaw)
+            {
+                if (aRule.name == original.name)
+                    return aRule.raw_sexpr;
+                // A duplicate changes only its name, even for unsupported rule syntax.
+                size_t pos = 1;
+                bool quoted = false;
+                std::string atom;
+                ReadNextSExprAtom(aRule.raw_sexpr, pos, atom, quoted);
+                const auto begin = aRule.raw_sexpr.find_first_not_of(" \r\n\t", pos);
+                if (begin != std::string::npos && ReadNextSExprAtom(aRule.raw_sexpr, pos, atom, quoted))
+                    return aRule.raw_sexpr.substr(0, begin) + "\"" + EscapeDoubleQuoted(aRule.name)
+                           + "\"" + aRule.raw_sexpr.substr(pos);
+            }
+        }
+    }
 
     std::ostringstream os;
     const std::string  rname = aRule.name.empty() ? std::string("Lixteen_Custom_Rule") : aRule.name;
@@ -1175,35 +978,131 @@ std::string FormatScopeSummaryZh(std::string_view aCondition)
 DruRuleDocument ParseDruRuleDocument(std::string_view aDruText)
 {
     DruRuleDocument doc;
-    std::string     rest = ExtractBlockAndStrip(aDruText, kAdMatrixBeginMarker, kAdMatrixEndMarker, doc.ad_matrix_block);
-    rest                 = ExtractBlockAndStrip(rest, kClassMatrixBeginMarker, kClassMatrixEndMarker, doc.class_matrix_block);
-    rest                 = ExtractBlockAndStrip(rest, kXSignalBeginMarker, kXSignalEndMarker, doc.xsignal_block);
-
-    auto userFileOrder = ExtractRulesInFileOrder(rest, "", &doc.version, &doc.header_comments);
-    // Reverse to GUI Priority Order: index 0 = P1 (highest priority = last rule in .kicad_dru)
-    std::reverse(userFileOrder.begin(), userFileOrder.end());
-    doc.user_rules_priority_order = std::move(userFileOrder);
-
-    // Collect managed rules in priority order (later blocks override earlier blocks in KiCad)
-    std::vector<StudioRuleEntry> managedFileOrder;
-    auto appendManaged = [&](const std::string& blk, std::string_view origin)
-    {
-        if (blk.empty())
-            return;
-        auto rules = ExtractRulesInFileOrder(blk, origin, nullptr, nullptr);
-        managedFileOrder.insert(managedFileOrder.end(), rules.begin(), rules.end());
+    doc.source = std::string(aDruText);
+    std::vector<StudioRuleEntry> users, managed;
+    std::string origin;
+    std::string* block = nullptr;
+    size_t blockBegin = 0;
+    auto add = [&](StudioRuleEntry entry, size_t start, size_t end) {
+        auto& list = origin.empty() ? users : managed;
+        list.push_back(std::move(entry));
+        doc.slots.push_back({start, end, static_cast<int>(list.size()) * (origin.empty() ? -1 : 1)});
     };
-    appendManaged(doc.ad_matrix_block, "ad_matrix");
-    appendManaged(doc.class_matrix_block, "class_matrix");
-    appendManaged(doc.xsignal_block, "xsignal");
-    std::reverse(managedFileOrder.begin(), managedFileOrder.end());
-    doc.managed_rules_priority_order = std::move(managedFileOrder);
-
+    for (size_t i = 0; i < aDruText.size();)
+    {
+        if (aDruText[i] == '#')
+        {
+            auto nextLine = [&](size_t p) {
+                const auto end = aDruText.find('\n', p);
+                return end == std::string_view::npos ? aDruText.size() : end + 1;
+            };
+            size_t end = nextLine(i);
+            const auto line = Trim(aDruText.substr(i, end - i));
+            if (line == kAdMatrixBeginMarker || line == kClassMatrixBeginMarker || line == kXSignalBeginMarker)
+            {
+                blockBegin = i;
+                if (line == kAdMatrixBeginMarker) { origin = "ad_matrix"; block = &doc.ad_matrix_block; }
+                else if (line == kClassMatrixBeginMarker) { origin = "class_matrix"; block = &doc.class_matrix_block; }
+                else { origin = "xsignal"; block = &doc.xsignal_block; }
+            }
+            else if (block && (line == kAdMatrixEndMarker || line == kClassMatrixEndMarker || line == kXSignalEndMarker))
+            {
+                *block = Trim(aDruText.substr(blockBegin, end - blockBegin));
+                block = nullptr;
+                origin.clear();
+            }
+            else if (line.starts_with(kDisabledRulePrefix))
+            {
+                std::string disabled;
+                size_t p = i;
+                while (p < aDruText.size() && aDruText.substr(p).starts_with(kDisabledRulePrefix))
+                {
+                    end = nextLine(p);
+                    const size_t data = p + std::string_view(kDisabledRulePrefix).size();
+                    disabled.append(aDruText.substr(data, end - data));
+                    const auto start = disabled.find('(');
+                    if (start != std::string::npos && FindBalancedSExprEnd(disabled, start) != std::string::npos)
+                        break;
+                    p = end;
+                }
+                StudioRuleEntry entry;
+                if (ParseSingleRuleSExpr(disabled, false, origin, entry))
+                    add(std::move(entry), i, end - (aDruText[end - 1] == '\n'));
+            }
+            else if (!block && doc.slots.empty())
+                doc.header_comments += line + "\n";
+            i = end;
+        }
+        else if (aDruText[i] == '(')
+        {
+            const size_t end = FindBalancedSExprEnd(aDruText, i);
+            if (end == std::string_view::npos)
+                break;
+            const auto expr = aDruText.substr(i, end - i);
+            StudioRuleEntry entry;
+            if (ParseSingleRuleSExpr(expr, true, origin, entry))
+                add(std::move(entry), i, end);
+            else if (expr.starts_with("(version "))
+            {
+                try { doc.version = std::stoi(std::string(expr.substr(9))); }
+                catch (const std::exception&) {}
+            }
+            i = end;
+        }
+        else
+            ++i;
+    }
+    doc.user_rules_priority_order.assign(users.rbegin(), users.rend());
+    doc.managed_rules_priority_order.assign(managed.rbegin(), managed.rend());
     return doc;
 }
 
 std::string SerializeDruRuleDocument(const DruRuleDocument& aDoc)
 {
+    if (!aDoc.source.empty())
+    {
+        // Only patch user-rule slots. Preserve unknown forms, comments, original
+        // priority of managed blocks, and precision of every unedited clause.
+        std::string result;
+        size_t cursor = 0, n = aDoc.user_rules_priority_order.size();
+        auto emit = [&](const StudioRuleEntry& r) {
+            const std::string expr = BuildRuleSExpr(r);
+            if (r.enabled)
+                result += expr;
+            else
+            {
+                if (!result.empty() && result.back() != '\n')
+                    result += '\n';
+                for (const auto& line : SplitLines(expr))
+                    result += std::string(kDisabledRulePrefix) + line + "\n";
+                result.pop_back();
+            }
+        };
+        for (const auto& slot : aDoc.slots)
+        {
+            if (slot.index > 0)
+                continue;
+            result.append(aDoc.source, cursor, slot.begin - cursor);
+            cursor = slot.end;
+            if (n)
+            {
+                const auto& rule = aDoc.user_rules_priority_order[--n];
+                emit(rule);
+                if (!rule.enabled && cursor < aDoc.source.size() && aDoc.source[cursor] != '\n')
+                    result += '\n';
+            }
+        }
+        result.append(aDoc.source, cursor, std::string::npos);
+        if (result.find("(version ") == std::string::npos)
+            result = "(version 1)\n" + result;
+        while (n)
+        {
+            result += '\n';
+            emit(aDoc.user_rules_priority_order[--n]);
+            result += '\n';
+        }
+        return result;
+    }
     std::ostringstream os;
     os << "(version " << (aDoc.version > 0 ? aDoc.version : 1) << ")\n";
     if (!aDoc.header_comments.empty())
@@ -1257,31 +1156,47 @@ std::string UpsertManagedDruBlock(std::string_view aExistingDru,
                                   std::string_view aEndMarker,
                                   std::string_view aNewBlockContent)
 {
-    std::string dummy;
-    std::string cleaned = Trim(ExtractBlockAndStrip(aExistingDru, aBeginMarker, aEndMarker, dummy));
-    if (cleaned.find("(version ") == std::string::npos)
+    std::string text(aExistingDru);
+    const std::string block = Trim(aNewBlockContent);
+    if (text.find("(version ") == std::string::npos)
+        text = "(version 1)\n" + text;
+    auto marker = [&](std::string_view key, size_t from) {
+        for (size_t pos = text.find(key, from); pos != std::string::npos; pos = text.find(key, pos + 1))
+        {
+            const size_t begin = text.rfind('\n', pos) + 1;
+            if (Trim(std::string_view(text).substr(begin, text.find('\n', pos) - begin)) == key)
+                return pos;
+        }
+        return std::string::npos;
+    };
+    const auto start = marker(aBeginMarker, 0);
+    if (start != std::string::npos)
     {
-        if (cleaned.empty())
-            cleaned = "(version 1)";
-        else
-            cleaned = "(version 1)\n\n" + cleaned;
+        const auto last = marker(aEndMarker, start);
+        if (last == std::string::npos || marker(aBeginMarker, start + 1) != std::string::npos)
+            return text; // An incomplete/ambiguous block must never consume the user's rules.
+        text.replace(start, last + aEndMarker.size() - start, block);
+        return text;
     }
-
-    const std::string newBlk = Trim(aNewBlockContent);
-    if (newBlk.empty())
-        return cleaned + "\n";
-
-    // Insert managed block right after (version 1) header so user rules written below retain higher priority
-    const size_t verPos = cleaned.find("(version ");
-    const size_t verEnd = (verPos != std::string::npos) ? cleaned.find('\n', verPos) : std::string::npos;
-    if (verEnd == std::string::npos)
-        return cleaned + "\n\n" + newBlk + "\n";
-
-    const std::string head = cleaned.substr(0, verEnd + 1);
-    const std::string tail = Trim(std::string_view(cleaned).substr(verEnd + 1));
-    if (tail.empty())
-        return head + "\n" + newBlk + "\n";
-    return head + "\n" + newBlk + "\n\n" + tail + "\n";
+    if (block.empty())
+        return text;
+    // New blocks have stable base-to-specific order. Never move an existing one.
+    size_t pos = text.find(')', text.find("(version "));
+    if (pos == std::string::npos)
+        return text;
+    ++pos;
+    for (auto [begin, end] : { std::pair{kAdMatrixBeginMarker, kAdMatrixEndMarker},
+                               std::pair{kClassMatrixBeginMarker, kClassMatrixEndMarker},
+                               std::pair{kXSignalBeginMarker, kXSignalEndMarker} })
+    {
+        if (aBeginMarker == begin)
+            break;
+        const auto last = marker(end, pos);
+        if (last != std::string::npos)
+            pos = last + std::string_view(end).size();
+    }
+    text.insert(pos, "\n\n" + block + "\n");
+    return text;
 }
 
 ConflictResolutionResult EvaluateRuleConflicts(const DruRuleDocument&     aDoc,
@@ -1295,12 +1210,29 @@ ConflictResolutionResult EvaluateRuleConflicts(const DruRuleDocument&     aDoc,
     ConflictResolutionResult res;
     res.fallback_summary = std::string(aDefaultFallbackText);
 
-    // Build combined evaluation list in exact priority order: user rules (P1..Pn), then managed blocks
     std::vector<const StudioRuleEntry*> ordered;
-    for (const auto& r : aDoc.user_rules_priority_order)
-        ordered.push_back(&r);
-    for (const auto& r : aDoc.managed_rules_priority_order)
-        ordered.push_back(&r);
+    const auto& users = aDoc.user_rules_priority_order;
+    const auto& managed = aDoc.managed_rules_priority_order;
+    if (aDoc.slots.empty())
+    {
+        for (const auto& r : users) ordered.push_back(&r);
+        for (const auto& r : managed) ordered.push_back(&r);
+    }
+    else
+    {
+        size_t user = 0;
+        const size_t slots = std::count_if(aDoc.slots.begin(), aDoc.slots.end(),
+                                           [](const auto& s) { return s.index < 0; });
+        while (user + slots < users.size())
+            ordered.push_back(&users[user++]);
+        for (auto i = aDoc.slots.rbegin(); i != aDoc.slots.rend(); ++i)
+        {
+            if (i->index > 0 && size_t(i->index) <= managed.size())
+                ordered.push_back(&managed[managed.size() - i->index]);
+            else if (i->index < 0 && size_t(-i->index) <= users.size())
+                ordered.push_back(&users[users.size() + i->index]);
+        }
+    }
 
     auto originLabel = [](const std::string& o) -> std::string
     {
@@ -1343,7 +1275,7 @@ ConflictResolutionResult EvaluateRuleConflicts(const DruRuleDocument&     aDoc,
                         effectiveRule.opt_val          = parsedSub.opt_val;
                         effectiveRule.max_val          = parsedSub.max_val;
                         effectiveRule.disallow_tokens  = parsedSub.disallow_tokens;
-                        matchesKind                    = (effectiveRule.constraint_kind == aConstraint);
+                        matchesKind                    = parsedSub.constraint_token == targetTok;
                     }
                 }
             }
@@ -1372,12 +1304,17 @@ ConflictResolutionResult EvaluateRuleConflicts(const DruRuleDocument&     aDoc,
         }
         else
         {
-            std::string why;
-            cand.matched = EvaluateConditionPair(r->condition, aObjA, aObjB, why);
-            cand.reason  = why;
+            const auto match = EvaluateConditionPair(r->condition, aObjA, aObjB,
+                                                      !IsSingleObjectConstraintKind(aConstraint));
+            const bool unknown = !match || (*match && effectiveRule.constraint_kind == StudioConstraintKind::CustomRaw);
+            if (unknown && res.winner_index < 0)
+                res.indeterminate = true;
+            cand.matched = !unknown && *match;
+            cand.reason = unknown ? "无法判定，请用实际对象校验"
+                                  : (cand.matched ? "条件命中" : "条件未命中");
         }
 
-        if (cand.matched)
+        if (cand.matched && !res.indeterminate)
         {
             if (res.winner_index < 0)
             {
