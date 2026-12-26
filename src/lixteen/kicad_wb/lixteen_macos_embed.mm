@@ -338,6 +338,127 @@ void LixteenMacApplyRoundedPopupChrome(wxWindow* aPopupWindow, double aCornerRad
     }
 }
 
+bool LixteenMacDecodeImageBytesToRgba(const std::uint8_t*        aBytes,
+                                      std::size_t                aSize,
+                                      int&                       aOutWidth,
+                                      int&                       aOutHeight,
+                                      std::vector<std::uint8_t>& aOutRgba)
+{
+    aOutWidth  = 0;
+    aOutHeight = 0;
+    aOutRgba.clear();
+    if (!aBytes || aSize == 0)
+    {
+        return false;
+    }
+
+    @autoreleasepool
+    {
+        NSData* data = [NSData dataWithBytesNoCopy:const_cast<std::uint8_t*>(aBytes)
+                                            length:aSize
+                                      freeWhenDone:NO];
+        if (!data)
+        {
+            return false;
+        }
+        NSImage* image = [[NSImage alloc] initWithData:data];
+        if (!image)
+        {
+            return false;
+        }
+        CGImageRef cgImg = [image CGImageForProposedRect:nil context:nil hints:nil];
+        if (!cgImg)
+        {
+            [image release];
+            return false;
+        }
+
+        const size_t w = CGImageGetWidth(cgImg);
+        const size_t h = CGImageGetHeight(cgImg);
+        if (w == 0 || h == 0 || w > 4096 || h > 4096)
+        {
+            [image release];
+            return false;
+        }
+
+        std::vector<std::uint8_t> rgba(w * h * 4, 0);
+        CGColorSpaceRef           cs = CGColorSpaceCreateDeviceRGB();
+        if (!cs)
+        {
+            [image release];
+            return false;
+        }
+        CGContextRef ctx = CGBitmapContextCreate(
+            rgba.data(),
+            w,
+            h,
+            8,
+            w * 4,
+            cs,
+            static_cast<CGBitmapInfo>(kCGImageAlphaPremultipliedLast) | kCGBitmapByteOrder32Big);
+        CGColorSpaceRelease(cs);
+        if (!ctx)
+        {
+            [image release];
+            return false;
+        }
+
+        CGContextDrawImage(ctx, CGRectMake(0, 0, static_cast<CGFloat>(w), static_cast<CGFloat>(h)), cgImg);
+        CGContextRelease(ctx);
+        [image release];
+
+        // Unpremultiply RGB channels so wxImage receives straight RGBA pixels
+        const size_t pxCount = w * h;
+        for (size_t i = 0; i < pxCount; ++i)
+        {
+            const unsigned int a = rgba[i * 4 + 3];
+            if (a > 0 && a < 255)
+            {
+                rgba[i * 4 + 0] = static_cast<std::uint8_t>(std::min(255u, (rgba[i * 4 + 0] * 255u + a / 2u) / a));
+                rgba[i * 4 + 1] = static_cast<std::uint8_t>(std::min(255u, (rgba[i * 4 + 1] * 255u + a / 2u) / a));
+                rgba[i * 4 + 2] = static_cast<std::uint8_t>(std::min(255u, (rgba[i * 4 + 2] * 255u + a / 2u) / a));
+            }
+        }
+
+        aOutWidth  = static_cast<int>(w);
+        aOutHeight = static_cast<int>(h);
+        aOutRgba   = std::move(rgba);
+        return true;
+    }
+}
+
+bool LixteenMacShouldDismissPopoverOnDeactivate(wxWindow* aPopoverWindow, wxWindow* aOwnerFrame)
+{
+    if (!aPopoverWindow || aPopoverWindow->IsBeingDeleted())
+    {
+        return false;
+    }
+    // Switching to another macOS app (e.g. browser/email for 2FA code) must keep popover open.
+    if (![NSApp isActive])
+    {
+        return false;
+    }
+    NSWindow* keyWin = [NSApp keyWindow];
+    if (!keyWin)
+    {
+        return false;
+    }
+    NSView*   popView  = (NSView*)aPopoverWindow->GetHandle();
+    NSWindow* popWin   = popView ? [popView window] : nil;
+    NSView*   ownView  = (aOwnerFrame && !aOwnerFrame->IsBeingDeleted()) ? (NSView*)aOwnerFrame->GetHandle() : nil;
+    NSWindow* ownerWin = ownView ? [ownView window] : nil;
+    if (keyWin == popWin || keyWin == ownerWin)
+    {
+        return false;
+    }
+    // Also don't dismiss if a child sheet/window of the popover itself is key (e.g. file open dialog)
+    if (popWin && [keyWin sheetParent] == popWin)
+    {
+        return false;
+    }
+    return true;
+}
+
 }  // namespace lixteen::wb
 
 #endif  // __WXOSX__

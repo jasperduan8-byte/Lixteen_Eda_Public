@@ -20,6 +20,15 @@
 #endif
 #include <windows.h>
 #include <wincred.h>
+#else
+#include <cstdlib>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <Security/Security.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -132,6 +141,300 @@ void DeleteGenericCredentialUtf8(std::string_view target_utf8)
     if (!wTarget.empty())
     {
         ::CredDeleteW(wTarget.c_str(), CRED_TYPE_GENERIC, 0);
+    }
+}
+#else
+bool IsCustomCloudCredPrefixLocked()
+{
+    return ActiveCredPrefix() != kDefaultCredPrefix;
+}
+
+std::filesystem::path PosixCloudVaultPathLocked()
+{
+    if (IsCustomCloudCredPrefixLocked())
+    {
+        std::string safe = ActiveCredPrefix();
+        for (char& c : safe)
+        {
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') c = '_';
+        }
+        return std::filesystem::path("/tmp") / ("lixteen_cloud_cred_test_" + safe + ".json");
+    }
+    if (const char* envPath = std::getenv("LIXTEEN_CLOUD_CRED_FILE"); envPath && *envPath)
+    {
+        return std::filesystem::path(envPath);
+    }
+    const char* home = std::getenv("HOME");
+    const std::filesystem::path base =
+        (home && *home) ? std::filesystem::path(home) : std::filesystem::path("/tmp");
+#if defined(__APPLE__)
+    return base / "Library" / "Application Support" / "LixteenEDA" / "cloud_credentials_v2.json";
+#else
+    return base / ".config" / "lixteen-eda" / "cloud_credentials_v2.json";
+#endif
+}
+
+nlohmann::json LoadPosixCloudVaultLocked()
+{
+    const auto p = PosixCloudVaultPathLocked();
+    std::ifstream ifs(p, std::ios::binary);
+    if (!ifs.is_open()) return nlohmann::json::object();
+    nlohmann::json j = nlohmann::json::parse(ifs, nullptr, false);
+    return j.is_object() ? j : nlohmann::json::object();
+}
+
+bool SavePosixCloudVaultLocked(const nlohmann::json& j)
+{
+    const auto p = PosixCloudVaultPathLocked();
+    std::error_code ec;
+    if (p.has_parent_path())
+    {
+        std::filesystem::create_directories(p.parent_path(), ec);
+        ::chmod(p.parent_path().c_str(), 0700);
+    }
+    const std::string payload = j.dump(2) + "\n";
+    const std::string tmpPath = p.string() + ".tmp." + std::to_string(static_cast<long long>(::getpid()));
+    const int fd = ::open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return false;
+    (void)::fchmod(fd, 0600);
+    size_t written = 0;
+    while (written < payload.size())
+    {
+        const ssize_t n = ::write(fd, payload.data() + written, payload.size() - written);
+        if (n <= 0)
+        {
+            ::close(fd);
+            ::unlink(tmpPath.c_str());
+            return false;
+        }
+        written += static_cast<size_t>(n);
+    }
+    (void)::fsync(fd);
+    ::close(fd);
+    if (::rename(tmpPath.c_str(), p.c_str()) != 0)
+    {
+        ::unlink(tmpPath.c_str());
+        return false;
+    }
+    (void)::chmod(p.c_str(), 0600);
+    return true;
+}
+
+#if defined(__APPLE__)
+constexpr const char* kMacCloudKeychainService = "com.lixteen.eda.v2.cloud";
+
+bool ShouldUseMacCloudFileVaultOnlyLocked()
+{
+    if (IsCustomCloudCredPrefixLocked()) return true;
+    const char* envPath = std::getenv("LIXTEEN_CLOUD_CRED_FILE");
+    return envPath && *envPath;
+}
+
+bool MacKeychainWriteCloudSecret(std::string_view target_utf8,
+                                 std::string_view secret_utf8,
+                                 OSStatus*        out_status)
+{
+    CFStringRef cfService = CFStringCreateWithCString(
+        kCFAllocatorDefault, kMacCloudKeychainService, kCFStringEncodingUTF8);
+    CFStringRef cfAccount = CFStringCreateWithBytes(
+        kCFAllocatorDefault,
+        reinterpret_cast<const UInt8*>(target_utf8.data()),
+        static_cast<CFIndex>(target_utf8.size()),
+        kCFStringEncodingUTF8,
+        false);
+    CFDataRef cfData = CFDataCreate(
+        kCFAllocatorDefault,
+        reinterpret_cast<const UInt8*>(secret_utf8.data()),
+        static_cast<CFIndex>(secret_utf8.size()));
+    if (!cfService || !cfAccount || !cfData)
+    {
+        if (cfData) CFRelease(cfData);
+        if (cfAccount) CFRelease(cfAccount);
+        if (cfService) CFRelease(cfService);
+        if (out_status) *out_status = errSecAllocate;
+        return false;
+    }
+
+    CFMutableDictionaryRef query = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+    CFDictionarySetValue(query, kSecAttrService, cfService);
+    CFDictionarySetValue(query, kSecAttrAccount, cfAccount);
+
+    SecItemDelete(query);
+    CFDictionarySetValue(query, kSecValueData, cfData);
+    CFDictionarySetValue(query, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlock);
+    const OSStatus st = SecItemAdd(query, nullptr);
+
+    CFRelease(query);
+    CFRelease(cfData);
+    CFRelease(cfAccount);
+    CFRelease(cfService);
+    if (out_status) *out_status = st;
+    return st == errSecSuccess;
+}
+
+bool MacKeychainReadCloudSecret(std::string_view target_utf8, std::string& out_secret)
+{
+    out_secret.clear();
+    CFStringRef cfService = CFStringCreateWithCString(
+        kCFAllocatorDefault, kMacCloudKeychainService, kCFStringEncodingUTF8);
+    CFStringRef cfAccount = CFStringCreateWithBytes(
+        kCFAllocatorDefault,
+        reinterpret_cast<const UInt8*>(target_utf8.data()),
+        static_cast<CFIndex>(target_utf8.size()),
+        kCFStringEncodingUTF8,
+        false);
+    if (!cfService || !cfAccount)
+    {
+        if (cfAccount) CFRelease(cfAccount);
+        if (cfService) CFRelease(cfService);
+        return false;
+    }
+
+    CFMutableDictionaryRef query = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+    CFDictionarySetValue(query, kSecAttrService, cfService);
+    CFDictionarySetValue(query, kSecAttrAccount, cfAccount);
+    CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
+    CFDictionarySetValue(query, kSecMatchLimit, kSecMatchLimitOne);
+
+    CFTypeRef result = nullptr;
+    const OSStatus st = SecItemCopyMatching(query, &result);
+    bool ok = false;
+    if (st == errSecSuccess && result && CFGetTypeID(result) == CFDataGetTypeID())
+    {
+        CFDataRef data = static_cast<CFDataRef>(result);
+        const auto* ptr = reinterpret_cast<const char*>(CFDataGetBytePtr(data));
+        const size_t len = static_cast<size_t>(CFDataGetLength(data));
+        if (ptr && len > 0)
+        {
+            out_secret.assign(ptr, len);
+            ok = true;
+        }
+    }
+    if (result) CFRelease(result);
+    CFRelease(query);
+    CFRelease(cfAccount);
+    CFRelease(cfService);
+    return ok;
+}
+
+void MacKeychainDeleteCloudSecret(std::string_view target_utf8)
+{
+    CFStringRef cfService = CFStringCreateWithCString(
+        kCFAllocatorDefault, kMacCloudKeychainService, kCFStringEncodingUTF8);
+    CFStringRef cfAccount = CFStringCreateWithBytes(
+        kCFAllocatorDefault,
+        reinterpret_cast<const UInt8*>(target_utf8.data()),
+        static_cast<CFIndex>(target_utf8.size()),
+        kCFStringEncodingUTF8,
+        false);
+    if (!cfService || !cfAccount)
+    {
+        if (cfAccount) CFRelease(cfAccount);
+        if (cfService) CFRelease(cfService);
+        return;
+    }
+    CFMutableDictionaryRef query = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+    CFDictionarySetValue(query, kSecAttrService, cfService);
+    CFDictionarySetValue(query, kSecAttrAccount, cfAccount);
+    SecItemDelete(query);
+    CFRelease(query);
+    CFRelease(cfAccount);
+    CFRelease(cfService);
+}
+#endif
+
+bool WriteGenericCredentialUtf8(std::string_view target_utf8,
+                                std::string_view user_utf8,
+                                std::string_view secret_utf8,
+                                std::string*     err_out)
+{
+    if (target_utf8.empty() || secret_utf8.empty())
+    {
+        if (err_out) *err_out = "凭据目标名或内容为空。";
+        return false;
+    }
+    const std::string target(target_utf8);
+#if defined(__APPLE__)
+    if (!ShouldUseMacCloudFileVaultOnlyLocked())
+    {
+        OSStatus st = errSecSuccess;
+        if (MacKeychainWriteCloudSecret(target_utf8, secret_utf8, &st))
+        {
+            // Clean up any stale fallback entry for this target
+            nlohmann::json vault = LoadPosixCloudVaultLocked();
+            if (vault.contains(target))
+            {
+                vault.erase(target);
+                (void)SavePosixCloudVaultLocked(vault);
+            }
+            return true;
+        }
+    }
+#endif
+    nlohmann::json vault = LoadPosixCloudVaultLocked();
+    vault[target] = {
+        {"user", std::string(user_utf8.empty() ? "lixteen_cloud_user" : user_utf8)},
+        {"secret", std::string(secret_utf8)},
+    };
+    if (!SavePosixCloudVaultLocked(vault))
+    {
+        if (err_out)
+        {
+#if defined(__APPLE__)
+            *err_out = "写入 macOS 钥匙串及本地加密凭据库失败。";
+#else
+            *err_out = "写入本地凭据库失败。";
+#endif
+        }
+        return false;
+    }
+    return true;
+}
+
+bool ReadGenericCredentialUtf8(std::string_view target_utf8, std::string& out_secret)
+{
+    out_secret.clear();
+    if (target_utf8.empty()) return false;
+#if defined(__APPLE__)
+    if (!ShouldUseMacCloudFileVaultOnlyLocked())
+    {
+        if (MacKeychainReadCloudSecret(target_utf8, out_secret) && !out_secret.empty())
+        {
+            return true;
+        }
+    }
+#endif
+    const nlohmann::json vault = LoadPosixCloudVaultLocked();
+    const std::string    key(target_utf8);
+    if (!vault.contains(key) || !vault[key].is_object()) return false;
+    out_secret = vault[key].value("secret", std::string());
+    return !out_secret.empty();
+}
+
+void DeleteGenericCredentialUtf8(std::string_view target_utf8)
+{
+    if (target_utf8.empty()) return;
+#if defined(__APPLE__)
+    if (!ShouldUseMacCloudFileVaultOnlyLocked())
+    {
+        MacKeychainDeleteCloudSecret(target_utf8);
+    }
+#endif
+    nlohmann::json    vault = LoadPosixCloudVaultLocked();
+    const std::string key(target_utf8);
+    if (vault.contains(key))
+    {
+        vault.erase(key);
+        (void)SavePosixCloudVaultLocked(vault);
     }
 }
 #endif
@@ -859,13 +1162,11 @@ bool SaveCloudAccountSession(const std::filesystem::path& user_settings_dir,
 
     {
         std::lock_guard<std::mutex> lock(CredMutex());
-#ifdef _WIN32
         const std::string target = ActiveCredPrefix() + kAccountSessionCredSuffix;
         if (!WriteGenericCredentialUtf8(target, session.user.email, TrimAscii(session.session_token), err_out))
         {
             return false;
         }
-#endif
     }
 
     // Write ONLY non-secret profile metadata to disk JSON (session_token NEVER written to disk)
@@ -917,15 +1218,11 @@ bool LoadCloudAccountSession(const std::filesystem::path& user_settings_dir,
     std::string token;
     {
         std::lock_guard<std::mutex> lock(CredMutex());
-#ifdef _WIN32
         const std::string target = ActiveCredPrefix() + kAccountSessionCredSuffix;
         if (!ReadGenericCredentialUtf8(target, token))
         {
             return false;
         }
-#else
-        return false;
-#endif
     }
 
     token = TrimAscii(token);
@@ -942,9 +1239,7 @@ void ClearCloudAccountSession(const std::filesystem::path& user_settings_dir)
 {
     {
         std::lock_guard<std::mutex> lock(CredMutex());
-#ifdef _WIN32
         DeleteGenericCredentialUtf8(ActiveCredPrefix() + kAccountSessionCredSuffix);
-#endif
     }
     std::error_code ec;
     std::filesystem::remove(user_settings_dir / kAccountMetaFilename, ec);
@@ -958,32 +1253,20 @@ bool SaveCloudSyncPassphraseToVault(std::string_view passphrase, std::string* er
         return false;
     }
     std::lock_guard<std::mutex> lock(CredMutex());
-#ifdef _WIN32
     return WriteGenericCredentialUtf8(ActiveCredPrefix() + kSyncPassphraseCredSuffix,
                                       "lixteen_eda_e2ee", passphrase, err_out);
-#else
-    (void)passphrase;
-    return false;
-#endif
 }
 
 bool LoadCloudSyncPassphraseFromVault(std::string& out_passphrase)
 {
     std::lock_guard<std::mutex> lock(CredMutex());
-#ifdef _WIN32
     return ReadGenericCredentialUtf8(ActiveCredPrefix() + kSyncPassphraseCredSuffix, out_passphrase);
-#else
-    out_passphrase.clear();
-    return false;
-#endif
 }
 
 void ClearCloudSyncPassphraseFromVault()
 {
     std::lock_guard<std::mutex> lock(CredMutex());
-#ifdef _WIN32
     DeleteGenericCredentialUtf8(ActiveCredPrefix() + kSyncPassphraseCredSuffix);
-#endif
 }
 
 }  // namespace lixteen::cloud

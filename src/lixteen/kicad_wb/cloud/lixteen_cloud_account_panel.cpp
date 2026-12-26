@@ -26,6 +26,8 @@
 #include <wx/weakref.h>
 #ifdef __WXMSW__
 #include <wx/msw/wrapwin.h>
+#elif defined(__WXOSX__)
+#include "kicad_wb/lixteen_macos_embed.h"
 #endif
 
 #include <algorithm>
@@ -2496,6 +2498,11 @@ public:
                     }
                     // Another same-process dialog/window (e.g. Settings/Command Palette) took focus -> close cleanly.
                     self->RequestClose(false, false);
+#elif defined(__WXOSX__)
+                    if (LixteenMacShouldDismissPopoverOnDeactivate(self, self->m_ownerFrame.get()))
+                    {
+                        self->RequestClose(false, false);
+                    }
 #endif
                 });
             }

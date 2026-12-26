@@ -18,10 +18,13 @@
 #include <windows.h>
 #include <wincodec.h>
 #pragma comment(lib, "windowscodecs.lib")
+#elif defined(__WXOSX__)
+#include "kicad_wb/lixteen_macos_embed.h"
 #endif
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <memory>
 #include <vector>
@@ -129,6 +132,34 @@ bool DecodeImageBytesViaWic(const std::vector<std::uint8_t>& aBytes, wxImage& aO
     if (needUninit) ::CoUninitialize();
     return ok;
 }
+#elif defined(__WXOSX__)
+bool DecodeImageBytesViaMacOs(const std::vector<std::uint8_t>& aBytes, wxImage& aOutImg)
+{
+    if (aBytes.empty()) return false;
+    int                       w = 0;
+    int                       h = 0;
+    std::vector<std::uint8_t> rgba;
+    if (!LixteenMacDecodeImageBytesToRgba(aBytes.data(), aBytes.size(), w, h, rgba) ||
+        w <= 0 || h <= 0 || w > 4096 || h > 4096 ||
+        rgba.size() < static_cast<size_t>(w) * static_cast<size_t>(h) * 4)
+    {
+        return false;
+    }
+    wxImage img(w, h, false);
+    img.InitAlpha();
+    unsigned char* rgbDst   = img.GetData();
+    unsigned char* alphaDst = img.GetAlpha();
+    const size_t   pxCount  = static_cast<size_t>(w) * static_cast<size_t>(h);
+    for (size_t i = 0; i < pxCount; ++i)
+    {
+        rgbDst[i * 3 + 0] = rgba[i * 4 + 0];
+        rgbDst[i * 3 + 1] = rgba[i * 4 + 1];
+        rgbDst[i * 3 + 2] = rgba[i * 4 + 2];
+        alphaDst[i]       = rgba[i * 4 + 3];
+    }
+    aOutImg = std::move(img);
+    return aOutImg.IsOk();
+}
 #endif
 
 /// Applies a silky-smooth 1.25 px anti-aliased circular alpha mask to a square wxImage
@@ -206,6 +237,13 @@ bool DecodeCloudAvatarBitmap(std::string_view aImageValue, wxBitmap& aOutBmp)
         aOutBmp = wxBitmap(img);
         return aOutBmp.IsOk();
     }
+#elif defined(__WXOSX__)
+    if (DecodeImageBytesViaMacOs(raw, img) && img.IsOk())
+    {
+        ApplyCircularAlphaMask(img);
+        aOutBmp = wxBitmap(img);
+        return aOutBmp.IsOk();
+    }
 #endif
     return false;
 }
@@ -252,6 +290,11 @@ bool CompressImageFileToAvatarDataUrl(const std::filesystem::path& aFilePath,
     if (!src.IsOk())
     {
         DecodeImageBytesViaWic(raw, src);
+    }
+#elif defined(__WXOSX__)
+    if (!src.IsOk())
+    {
+        DecodeImageBytesViaMacOs(raw, src);
     }
 #endif
     if (!src.IsOk() || src.GetWidth() <= 0 || src.GetHeight() <= 0)
@@ -1049,18 +1092,68 @@ LixteenPasswordBox::LixteenPasswordBox(wxWindow* aParent, const wxString& aHint,
             m_maskChar = static_cast<unsigned int>(ch);
         }
     }
+#else
+    // On macOS (Cocoa NSSecureTextField) and GTK, toggling password masking in-place is not supported
+    // by wxTextCtrl; keep a paired plain-text wxTextCtrl synced and swap visibility cleanly.
+    m_plainInput = new wxTextCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize,
+                                  wxBORDER_NONE);
+    LixteenSetWindowFontRole(m_plainInput, LIXTEEN_FONT_ROLE::BODY_PRIMARY);
+    m_plainInput->SetBackgroundColour(pal.inputBg);
+    m_plainInput->SetForegroundColour(pal.textPrimary);
+    if (!aHint.IsEmpty())
+    {
+        m_plainInput->SetHint(aHint);
+    }
+    SyncWindowSubtreeExplorerTheme(m_plainInput, pal.dark);
+    m_plainInput->Hide();
+
+    m_input->Bind(wxEVT_TEXT, [this](wxCommandEvent& aEvt)
+    {
+        if (!m_syncingText && m_plainInput)
+        {
+            m_syncingText = true;
+            m_plainInput->ChangeValue(m_input->GetValue());
+            m_syncingText = false;
+        }
+        aEvt.Skip();
+    });
+    m_plainInput->Bind(wxEVT_TEXT, [this](wxCommandEvent& aEvt)
+    {
+        if (!m_syncingText && m_input)
+        {
+            m_syncingText = true;
+            m_input->ChangeValue(m_plainInput->GetValue());
+            m_syncingText = false;
+        }
+        aEvt.Skip();
+    });
+    m_plainInput->Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& aEvt)
+    {
+        m_focused = true;
+        Refresh(false);
+        aEvt.Skip();
+    });
+    m_plainInput->Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& aEvt)
+    {
+        m_focused = false;
+        Refresh(false);
+        aEvt.Skip();
+    });
 #endif
 
     m_eyeBtn = new EyeToggleBtn(this, [this]()
     {
         SetRevealed(!m_revealed);
-        if (m_input)
+        if (wxTextCtrl* active = Input())
         {
-            m_input->SetFocus();
+            active->SetFocus();
         }
     });
 
     row->Add(m_input, 1, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP(8));
+#ifndef _WIN32
+    row->Add(m_plainInput, 1, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP(8));
+#endif
     row->Add(m_eyeBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
     SetSizer(row);
 
@@ -1068,7 +1161,7 @@ LixteenPasswordBox::LixteenPasswordBox(wxWindow* aParent, const wxString& aHint,
     Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
     Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent&)
     {
-        if (m_input) m_input->SetFocus();
+        if (wxTextCtrl* active = Input()) active->SetFocus();
     });
 
     m_input->Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& aEvt)
@@ -1085,27 +1178,51 @@ LixteenPasswordBox::LixteenPasswordBox(wxWindow* aParent, const wxString& aHint,
     });
 }
 
+wxTextCtrl* LixteenPasswordBox::Input() const
+{
+#ifndef _WIN32
+    if (m_revealed && m_plainInput)
+    {
+        return m_plainInput;
+    }
+#endif
+    return m_input;
+}
+
 wxString LixteenPasswordBox::GetValue() const
 {
-    return m_input ? m_input->GetValue() : wxString();
+    wxTextCtrl* active = Input();
+    return active ? active->GetValue() : wxString();
 }
 
 void LixteenPasswordBox::Clear()
 {
+#ifndef _WIN32
+    m_syncingText = true;
     if (m_input) m_input->Clear();
+    if (m_plainInput) m_plainInput->Clear();
+    m_syncingText = false;
+#else
+    if (m_input) m_input->Clear();
+#endif
     SetRevealed(false);
 }
 
 void LixteenPasswordBox::SetHint(const wxString& aHint)
 {
     if (m_input) m_input->SetHint(aHint);
+#ifndef _WIN32
+    if (m_plainInput) m_plainInput->SetHint(aHint);
+#endif
 }
 
 void LixteenPasswordBox::SetRevealed(bool aRevealed)
 {
-    m_revealed = aRevealed;
+    const bool wasRevealed = m_revealed;
+    m_revealed             = aRevealed;
     if (m_eyeBtn) m_eyeBtn->SetRevealed(m_revealed);
 #ifdef _WIN32
+    (void)wasRevealed;
     if (m_input)
     {
         if (HWND hwnd = reinterpret_cast<HWND>(m_input->GetHandle()))
@@ -1114,6 +1231,24 @@ void LixteenPasswordBox::SetRevealed(bool aRevealed)
             ::SendMessageW(hwnd, EM_SETPASSWORDCHAR, ch, 0);
             ::InvalidateRect(hwnd, nullptr, TRUE);
         }
+    }
+#else
+    if (m_input && m_plainInput && wasRevealed != m_revealed)
+    {
+        wxTextCtrl* fromCtrl = wasRevealed ? m_plainInput : m_input;
+        wxTextCtrl* toCtrl   = m_revealed ? m_plainInput : m_input;
+        const wxString val   = fromCtrl->GetValue();
+        const long     pos   = fromCtrl->GetInsertionPoint();
+
+        m_syncingText = true;
+        toCtrl->ChangeValue(val);
+        m_syncingText = false;
+
+        fromCtrl->Hide();
+        toCtrl->Show();
+        Layout();
+        toCtrl->SetInsertionPoint(std::clamp<long>(pos, 0, static_cast<long>(val.length())));
+        Refresh(false);
     }
 #endif
 }

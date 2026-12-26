@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+#include <vector>
 #include <wx/gdicmn.h>
 
 class wxTopLevelWindow;
@@ -50,6 +53,21 @@ void LixteenMacConfigureClickThroughOverlayWindow(wxWindow* aPopupWindow,
  * Apply native macOS rounded corners and subtle window shadow to a custom borderless popup card.
  */
 void LixteenMacApplyRoundedPopupChrome(wxWindow* aPopupWindow, double aCornerRadius = 10.0);
+
+/**
+ * Decode PNG/JPEG/WebP/HEIC/GIF/BMP bytes to unpremultiplied 8-bit RGBA via macOS ImageIO.
+ */
+bool LixteenMacDecodeImageBytesToRgba(const std::uint8_t*        aBytes,
+                                      std::size_t                aSize,
+                                      int&                       aOutWidth,
+                                      int&                       aOutHeight,
+                                      std::vector<std::uint8_t>& aOutRgba);
+
+/**
+ * Returns true when a popover lost focus to another window in this same process (excluding
+ * the popover itself and its owner frame), and false when the user switched to an external app.
+ */
+bool LixteenMacShouldDismissPopoverOnDeactivate(wxWindow* aPopoverWindow, wxWindow* aOwnerFrame);
 
 #endif  // __WXOSX__
 

@@ -19,6 +19,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 #include <algorithm>
@@ -917,8 +919,32 @@ std::string DefaultCloudDeviceLabel()
             if (!out.empty()) return out;
         }
     }
-#endif
     return "Win11-Workstation";
+#else
+    char hostBuf[256]{};
+    if (::gethostname(hostBuf, sizeof(hostBuf) - 1) == 0)
+    {
+        hostBuf[sizeof(hostBuf) - 1] = '\0';
+        std::string host = TrimAscii(hostBuf);
+#if defined(__APPLE__)
+        constexpr std::string_view kLocalSuffix = ".local";
+        if (host.size() > kLocalSuffix.size() &&
+            ToLowerAscii(host.substr(host.size() - kLocalSuffix.size())) == kLocalSuffix)
+        {
+            host.resize(host.size() - kLocalSuffix.size());
+        }
+#endif
+        if (!host.empty())
+        {
+            return host.substr(0, 64);
+        }
+    }
+#if defined(__APPLE__)
+    return "macOS-Workstation";
+#else
+    return "Linux-Workstation";
+#endif
+#endif
 }
 
 int ClampCloudAutoPushIntervalMin(int minutes)

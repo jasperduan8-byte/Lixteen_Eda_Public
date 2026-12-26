@@ -8,6 +8,9 @@
 #endif
 #include <windows.h>
 #include <winhttp.h>
+#elif defined(LIXTEEN_HAS_CURL) && LIXTEEN_HAS_CURL
+#include "lixteen/ai/ai_check_engine.h"
+#include <curl/curl.h>
 #endif
 
 #include <algorithm>
@@ -411,9 +414,168 @@ CloudHttpResponse ExecuteCloudHttpRequest(const CloudHttpRequest& request)
         }
     }
     return lastResp;
+#elif defined(LIXTEEN_HAS_CURL) && LIXTEEN_HAS_CURL
+    static std::once_flag s_cloudCurlInit;
+    std::call_once(s_cloudCurlInit, []() { curl_global_init(CURL_GLOBAL_DEFAULT); });
+
+    CloudHttpResponse resp;
+    CURL* curl = curl_easy_init();
+    if (!curl)
+    {
+        resp.error_message = "无法初始化 libcurl 网络会话。";
+        return resp;
+    }
+
+    constexpr size_t kMaxRespBytes = kEdaSyncMaxEnvelopeBytes + (256 * 1024);
+    struct CloudCurlCtx
+    {
+        CloudHttpResponse* resp     = nullptr;
+        size_t             maxBytes = 0;
+        bool               overflow = false;
+    } ctx{&resp, kMaxRespBytes, false};
+
+    auto writeCb = +[](char* ptr, size_t size, size_t nmemb, void* userdata) -> size_t {
+        auto* c = static_cast<CloudCurlCtx*>(userdata);
+        if (!c || !c->resp) return 0;
+        const size_t bytes = size * nmemb;
+        if (c->resp->body.size() + bytes > c->maxBytes)
+        {
+            c->overflow = true;
+            return 0;
+        }
+        c->resp->body.append(ptr, bytes);
+        return bytes;
+    };
+
+    auto headerCb = +[](char* ptr, size_t size, size_t nmemb, void* userdata) -> size_t {
+        auto* c = static_cast<CloudCurlCtx*>(userdata);
+        const size_t bytes = size * nmemb;
+        if (!c || !c->resp || bytes == 0) return bytes;
+        std::string_view line(ptr, bytes);
+        const size_t colon = line.find(':');
+        if (colon != std::string_view::npos)
+        {
+            const std::string key = lixteen::util::ToLowerAscii(TrimAscii(line.substr(0, colon)));
+            const std::string val = TrimAscii(line.substr(colon + 1));
+            if (key == "etag")
+            {
+                c->resp->etag = val;
+            }
+            else if (key == "x-lixteen-revision")
+            {
+                c->resp->server_revision = val;
+            }
+        }
+        return bytes;
+    };
+
+    curl_slist* hdrs = nullptr;
+    const std::string method = sanitizedReq.method.empty() ? std::string("POST") : sanitizedReq.method;
+    if (!sanitizedReq.content_type.empty() &&
+        (!sanitizedReq.body.empty() || method == "POST" || method == "PUT"))
+    {
+        hdrs = curl_slist_append(hdrs, ("Content-Type: " + sanitizedReq.content_type).c_str());
+    }
+    hdrs = curl_slist_append(hdrs, "Accept: application/json");
+    hdrs = curl_slist_append(hdrs, "Cache-Control: no-store");
+    hdrs = curl_slist_append(hdrs, "X-Lixteen-App: eda");
+    if (!sanitizedReq.bearer_token.empty())
+    {
+        hdrs = curl_slist_append(hdrs, ("Authorization: Bearer " + TrimAscii(sanitizedReq.bearer_token)).c_str());
+    }
+    for (const auto& [k, v] : sanitizedReq.extra_headers)
+    {
+        if (!k.empty())
+        {
+            hdrs = curl_slist_append(hdrs, (k + ": " + v).c_str());
+        }
+    }
+
+    const long timeoutMs = static_cast<long>(std::clamp(sanitizedReq.timeout_ms, 2000, 60000));
+    curl_easy_setopt(curl, CURLOPT_URL, sanitizedReq.url.c_str());
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Lixteen-EDA-CloudSync/1.0");
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, timeoutMs);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeoutMs);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(curl, CURLOPT_NOPROXY, "127.0.0.1,localhost,::1");
+#ifdef CURLSSLOPT_NATIVE_CA
+    curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+#endif
+    {
+        const std::string lowUrl = lixteen::util::ToLowerAscii(sanitizedReq.url);
+        const bool isLoopback = lowUrl.find("://127.0.0.1") != std::string::npos ||
+                                lowUrl.find("://localhost") != std::string::npos ||
+                                lowUrl.find("://[::1]") != std::string::npos;
+        if (!isLoopback)
+        {
+            bool hasEnvProxy = false;
+            for (const char* k : {"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"})
+            {
+                if (const char* v = std::getenv(k); v && *v)
+                {
+                    hasEnvProxy = true;
+                    break;
+                }
+            }
+            if (!hasEnvProxy)
+            {
+                const std::string sysProxy = lixteen::ai::DetectWindowsSystemHttpProxyUrl();
+                if (!sysProxy.empty())
+                {
+                    curl_easy_setopt(curl, CURLOPT_PROXY, sysProxy.c_str());
+                }
+            }
+        }
+    }
+
+    if (method == "POST")
+    {
+        curl_easy_setopt(curl, CURLOPT_POST, 1L);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, sanitizedReq.body.data());
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(sanitizedReq.body.size()));
+    }
+    else if (method != "GET")
+    {
+        curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
+        if (!sanitizedReq.body.empty())
+        {
+            curl_easy_setopt(curl, CURLOPT_POSTFIELDS, sanitizedReq.body.data());
+            curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(sanitizedReq.body.size()));
+        }
+    }
+
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, headerCb);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &ctx);
+
+    const CURLcode cc       = curl_easy_perform(curl);
+    long           httpCode = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+    curl_slist_free_all(hdrs);
+    curl_easy_cleanup(curl);
+
+    if (ctx.overflow)
+    {
+        resp.error_message = "云端返回数据包体积超出安全上限（2 MB）。";
+        return resp;
+    }
+    if (cc != CURLE_OK)
+    {
+        resp.error_message = std::string("无法连接 Lixteen 云端服务器（libcurl: ") +
+                             curl_easy_strerror(cc) + "）。";
+        return resp;
+    }
+    resp.http_status  = static_cast<int>(httpCode);
+    resp.transport_ok = true;
+    return resp;
 #else
     CloudHttpResponse r;
-    r.error_message = "当前平台未启用 WinHTTP 网络传输。";
+    r.error_message = "当前平台未启用 WinHTTP 或 libcurl 网络传输。";
     return r;
 #endif
 }

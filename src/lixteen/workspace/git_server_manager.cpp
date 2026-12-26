@@ -37,6 +37,22 @@
 #endif
 #include <windows.h>
 #include <wincred.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <Security/Security.h>
+#include <crt_externs.h>
+#include <mach-o/dyld.h>
+#else
+extern char** environ;
+#endif
 #endif
 
 namespace lixteen::workspace
@@ -54,7 +70,9 @@ using lixteen::util::Utf8ToWide;
 using lixteen::util::WideToUtf8;
 #endif
 
+#ifdef _WIN32
 constexpr wchar_t kDefaultServerCredPrefix[] = L"LixteenEDA/V2/ServerCred/";
+#endif
 
 struct RuntimePolicyState
 {
@@ -566,6 +584,258 @@ std::wstring BuildServerCredTarget(std::string_view server_id)
     const std::string clean = SanitizeSlug(server_id, 80);
     return ResolveServerCredPrefix() + Utf8ToWide(clean);
 }
+#else
+std::string WidePrefixToUtf8(const std::wstring& ws)
+{
+    std::string out;
+    out.reserve(ws.size());
+    for (wchar_t wc : ws)
+    {
+        const auto cp = static_cast<std::uint32_t>(wc);
+        if (cp < 0x80)
+        {
+            out.push_back(static_cast<char>(cp));
+        }
+        else if (cp < 0x800)
+        {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+        else if (cp < 0x10000)
+        {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+        else
+        {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+    return out;
+}
+
+std::string ResolveServerCredPrefixUtf8(bool* out_is_override = nullptr)
+{
+    auto& st = PolicyState();
+    std::lock_guard<std::mutex> lock(st.mu);
+    if (!st.cred_prefix_override.empty())
+    {
+        if (out_is_override) *out_is_override = true;
+        return WidePrefixToUtf8(st.cred_prefix_override);
+    }
+    if (out_is_override) *out_is_override = false;
+    return "LixteenEDA/V2/ServerCred/";
+}
+
+std::string BuildServerCredTargetUtf8(std::string_view server_id, bool* out_is_override = nullptr)
+{
+    const std::string clean = SanitizeSlug(server_id, 80);
+    return ResolveServerCredPrefixUtf8(out_is_override) + clean;
+}
+
+std::mutex& PosixServerVaultMutex()
+{
+    static std::mutex m;
+    return m;
+}
+
+std::filesystem::path PosixServerVaultPathLocked(bool is_override, const std::string& prefix_utf8)
+{
+    if (is_override)
+    {
+        std::string safe = prefix_utf8;
+        for (char& c : safe)
+        {
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') c = '_';
+        }
+        return std::filesystem::path("/tmp") / ("lixteen_server_cred_test_" + safe + ".json");
+    }
+    if (const char* envPath = std::getenv("LIXTEEN_SERVER_CRED_FILE"); envPath && *envPath)
+    {
+        return std::filesystem::path(envPath);
+    }
+    const char* home = std::getenv("HOME");
+    const std::filesystem::path base =
+        (home && *home) ? std::filesystem::path(home) : std::filesystem::path("/tmp");
+#if defined(__APPLE__)
+    return base / "Library" / "Application Support" / "LixteenEDA" / "server_credentials_v2.json";
+#else
+    return base / ".config" / "lixteen-eda" / "server_credentials_v2.json";
+#endif
+}
+
+json LoadPosixServerVaultLocked(const std::filesystem::path& path)
+{
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs.is_open()) return json::object();
+    json j = json::parse(ifs, nullptr, false);
+    return j.is_object() ? j : json::object();
+}
+
+bool SavePosixServerVaultLocked(const std::filesystem::path& path, const json& j)
+{
+    std::error_code ec;
+    if (path.has_parent_path())
+    {
+        std::filesystem::create_directories(path.parent_path(), ec);
+        ::chmod(path.parent_path().c_str(), 0700);
+    }
+    const std::string payload = j.dump(2) + "\n";
+    const std::string tmpPath =
+        path.string() + ".tmp." + std::to_string(static_cast<long long>(::getpid()));
+    const int fd = ::open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return false;
+    (void)::fchmod(fd, 0600);
+    std::size_t written = 0;
+    while (written < payload.size())
+    {
+        const ssize_t n = ::write(fd, payload.data() + written, payload.size() - written);
+        if (n <= 0)
+        {
+            ::close(fd);
+            ::unlink(tmpPath.c_str());
+            return false;
+        }
+        written += static_cast<std::size_t>(n);
+    }
+    (void)::fsync(fd);
+    ::close(fd);
+    if (::rename(tmpPath.c_str(), path.c_str()) != 0)
+    {
+        ::unlink(tmpPath.c_str());
+        return false;
+    }
+    (void)::chmod(path.c_str(), 0600);
+    return true;
+}
+
+#if defined(__APPLE__)
+constexpr const char* kMacServerKeychainService = "com.lixteen.eda.v2.server";
+
+bool ShouldUseMacServerFileVaultOnly(bool is_override)
+{
+    if (is_override) return true;
+    const char* envPath = std::getenv("LIXTEEN_SERVER_CRED_FILE");
+    return envPath && *envPath;
+}
+
+bool MacKeychainWriteServerCred(const std::string& account, const std::string& json_payload)
+{
+    CFStringRef cfService = CFStringCreateWithCString(
+        kCFAllocatorDefault, kMacServerKeychainService, kCFStringEncodingUTF8);
+    CFStringRef cfAccount = CFStringCreateWithBytes(
+        kCFAllocatorDefault,
+        reinterpret_cast<const UInt8*>(account.data()),
+        static_cast<CFIndex>(account.size()),
+        kCFStringEncodingUTF8,
+        false);
+    CFDataRef cfData = CFDataCreate(
+        kCFAllocatorDefault,
+        reinterpret_cast<const UInt8*>(json_payload.data()),
+        static_cast<CFIndex>(json_payload.size()));
+    if (!cfService || !cfAccount || !cfData)
+    {
+        if (cfData) CFRelease(cfData);
+        if (cfAccount) CFRelease(cfAccount);
+        if (cfService) CFRelease(cfService);
+        return false;
+    }
+    CFMutableDictionaryRef query = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+    CFDictionarySetValue(query, kSecAttrService, cfService);
+    CFDictionarySetValue(query, kSecAttrAccount, cfAccount);
+    SecItemDelete(query);
+    CFDictionarySetValue(query, kSecValueData, cfData);
+    CFDictionarySetValue(query, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlock);
+    const OSStatus st = SecItemAdd(query, nullptr);
+    CFRelease(query);
+    CFRelease(cfData);
+    CFRelease(cfAccount);
+    CFRelease(cfService);
+    return st == errSecSuccess;
+}
+
+bool MacKeychainReadServerCred(const std::string& account, std::string& out_payload)
+{
+    out_payload.clear();
+    CFStringRef cfService = CFStringCreateWithCString(
+        kCFAllocatorDefault, kMacServerKeychainService, kCFStringEncodingUTF8);
+    CFStringRef cfAccount = CFStringCreateWithBytes(
+        kCFAllocatorDefault,
+        reinterpret_cast<const UInt8*>(account.data()),
+        static_cast<CFIndex>(account.size()),
+        kCFStringEncodingUTF8,
+        false);
+    if (!cfService || !cfAccount)
+    {
+        if (cfAccount) CFRelease(cfAccount);
+        if (cfService) CFRelease(cfService);
+        return false;
+    }
+    CFMutableDictionaryRef query = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+    CFDictionarySetValue(query, kSecAttrService, cfService);
+    CFDictionarySetValue(query, kSecAttrAccount, cfAccount);
+    CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
+    CFDictionarySetValue(query, kSecMatchLimit, kSecMatchLimitOne);
+
+    CFTypeRef result = nullptr;
+    const OSStatus st = SecItemCopyMatching(query, &result);
+    bool ok = false;
+    if (st == errSecSuccess && result && CFGetTypeID(result) == CFDataGetTypeID())
+    {
+        CFDataRef data = static_cast<CFDataRef>(result);
+        const auto* ptr = reinterpret_cast<const char*>(CFDataGetBytePtr(data));
+        const std::size_t len = static_cast<std::size_t>(CFDataGetLength(data));
+        if (ptr && len > 0)
+        {
+            out_payload.assign(ptr, len);
+            ok = true;
+        }
+    }
+    if (result) CFRelease(result);
+    CFRelease(query);
+    CFRelease(cfAccount);
+    CFRelease(cfService);
+    return ok;
+}
+
+void MacKeychainDeleteServerCred(const std::string& account)
+{
+    CFStringRef cfService = CFStringCreateWithCString(
+        kCFAllocatorDefault, kMacServerKeychainService, kCFStringEncodingUTF8);
+    CFStringRef cfAccount = CFStringCreateWithBytes(
+        kCFAllocatorDefault,
+        reinterpret_cast<const UInt8*>(account.data()),
+        static_cast<CFIndex>(account.size()),
+        kCFStringEncodingUTF8,
+        false);
+    if (!cfService || !cfAccount)
+    {
+        if (cfAccount) CFRelease(cfAccount);
+        if (cfService) CFRelease(cfService);
+        return;
+    }
+    CFMutableDictionaryRef query = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+    CFDictionarySetValue(query, kSecAttrService, cfService);
+    CFDictionarySetValue(query, kSecAttrAccount, cfAccount);
+    SecItemDelete(query);
+    CFRelease(query);
+    CFRelease(cfAccount);
+    CFRelease(cfService);
+}
+#endif
 #endif
 
 std::filesystem::path ResolveDefaultTrustedSourcesPathEnv()
@@ -577,6 +847,24 @@ std::filesystem::path ResolveDefaultTrustedSourcesPathEnv()
     {
         return std::filesystem::path(std::wstring(buf, n)) / L"kicad" / L"10.0" /
                L"lixteen_trusted_sources.json";
+    }
+#else
+    if (const char* kicadCfg = std::getenv("KICAD_CONFIG_HOME"); kicadCfg && *kicadCfg)
+    {
+        return std::filesystem::path(kicadCfg) / "10.0" / "lixteen_trusted_sources.json";
+    }
+    const char* home = std::getenv("HOME");
+    if (home && *home)
+    {
+#if defined(__APPLE__)
+        return std::filesystem::path(home) / "Library" / "Preferences" / "LixteenEDA" / "10.0" /
+               "lixteen_trusted_sources.json";
+#else
+        const char* xdg = std::getenv("XDG_CONFIG_HOME");
+        const std::filesystem::path base =
+            (xdg && *xdg) ? std::filesystem::path(xdg) : (std::filesystem::path(home) / ".config");
+        return base / "kicad" / "10.0" / "lixteen_trusted_sources.json";
+#endif
     }
 #endif
     return {};
@@ -808,6 +1096,342 @@ std::string QuoteSshPathForGit(std::string_view keyPath)
     out.push_back('"');
     return out;
 }
+#else
+std::filesystem::path FindGitAskpassHelperExe()
+{
+    std::error_code ec;
+    if (const char* envHelper = std::getenv("LIXTEEN_GIT_ASKPASS_HELPER"); envHelper && *envHelper)
+    {
+        const std::filesystem::path p(envHelper);
+        if (std::filesystem::is_regular_file(p, ec) && !ec && ::access(p.c_str(), X_OK) == 0)
+        {
+            return p;
+        }
+    }
+
+    std::filesystem::path selfExe;
+#if defined(__APPLE__)
+    uint32_t sz = 0;
+    (void)::_NSGetExecutablePath(nullptr, &sz);
+    if (sz > 0 && sz < 65536)
+    {
+        std::string buf(sz, '\0');
+        if (::_NSGetExecutablePath(buf.data(), &sz) == 0)
+        {
+            selfExe = std::filesystem::path(buf.c_str());
+        }
+    }
+#else
+    std::error_code linkEc;
+    const auto linkTarget = std::filesystem::read_symlink("/proc/self/exe", linkEc);
+    if (!linkEc && !linkTarget.empty())
+    {
+        selfExe = linkTarget;
+    }
+#endif
+    if (selfExe.empty())
+    {
+        return {};
+    }
+    const std::filesystem::path exeDir = selfExe.parent_path();
+    const std::filesystem::path candidates[] = {
+        exeDir / "lixteen-mcp-server",
+        exeDir / "bin" / "lixteen-mcp-server",
+        exeDir.parent_path() / "bin" / "lixteen-mcp-server",
+        exeDir.parent_path() / "lixteen" / "lixteen-mcp-server",
+        exeDir.parent_path() / "MacOS" / "lixteen-mcp-server",
+    };
+    for (const auto& c : candidates)
+    {
+        ec.clear();
+        if (std::filesystem::is_regular_file(c, ec) && !ec && ::access(c.c_str(), X_OK) == 0)
+        {
+            return c;
+        }
+    }
+    return {};
+}
+
+std::string QuotePosixSingleArg(std::string_view arg)
+{
+    std::string out = "'";
+    for (char c : arg)
+    {
+        if (c == '\'')
+        {
+            out += "'\\''";
+        }
+        else
+        {
+            out.push_back(c);
+        }
+    }
+    out.push_back('\'');
+    return out;
+}
+
+GitCommandResult RunPosixExecWithCapture(
+    const std::filesystem::path&                exe_path,
+    const std::vector<std::string>&             argv_list,
+    const std::filesystem::path&                working_dir,
+    const std::map<std::string, std::string>&   env_overrides,
+    int                                         timeout_ms)
+{
+    GitCommandResult res;
+
+    // Build child environment vector before fork (async-signal-safe child)
+    std::map<std::string, std::string> envMap;
+#if defined(__APPLE__)
+    char** rawEnviron = *_NSGetEnviron();
+#else
+    char** rawEnviron = environ;
+#endif
+    if (rawEnviron)
+    {
+        for (char** p = rawEnviron; *p; ++p)
+        {
+            const std::string_view entry(*p);
+            const std::size_t      eq = entry.find('=');
+            if (eq != std::string_view::npos && eq > 0)
+            {
+                envMap[std::string(entry.substr(0, eq))] = std::string(entry.substr(eq + 1));
+            }
+        }
+    }
+    for (const auto& [k, v] : env_overrides)
+    {
+        if (v.empty())
+        {
+            envMap.erase(k);
+        }
+        else
+        {
+            envMap[k] = v;
+        }
+    }
+
+    std::vector<std::string> envStrings;
+    envStrings.reserve(envMap.size());
+    for (const auto& [k, v] : envMap)
+    {
+        envStrings.push_back(k + "=" + v);
+    }
+    std::vector<char*> envPtrs;
+    envPtrs.reserve(envStrings.size() + 1);
+    for (auto& s : envStrings) envPtrs.push_back(s.data());
+    envPtrs.push_back(nullptr);
+
+    std::vector<std::string> argStrings = argv_list;
+    std::vector<char*>       argPtrs;
+    argPtrs.reserve(argStrings.size() + 1);
+    for (auto& s : argStrings) argPtrs.push_back(s.data());
+    argPtrs.push_back(nullptr);
+
+    const std::string exeUtf8 = exe_path.string();
+    std::string       cwdUtf8;
+    std::error_code   ec;
+    if (!working_dir.empty() && std::filesystem::is_directory(working_dir, ec) && !ec)
+    {
+        cwdUtf8 = working_dir.string();
+    }
+
+    int outPipe[2] = {-1, -1};
+    int errPipe[2] = {-1, -1};
+    if (::pipe(outPipe) != 0 || ::pipe(errPipe) != 0)
+    {
+        if (outPipe[0] >= 0) ::close(outPipe[0]);
+        if (outPipe[1] >= 0) ::close(outPipe[1]);
+        if (errPipe[0] >= 0) ::close(errPipe[0]);
+        if (errPipe[1] >= 0) ::close(errPipe[1]);
+        res.error_message = "创建 Git 输出管道失败。";
+        return res;
+    }
+
+    (void)::fcntl(outPipe[0], F_SETFD, FD_CLOEXEC);
+    (void)::fcntl(errPipe[0], F_SETFD, FD_CLOEXEC);
+
+    const pid_t pid = ::fork();
+    if (pid < 0)
+    {
+        ::close(outPipe[0]);
+        ::close(outPipe[1]);
+        ::close(errPipe[0]);
+        ::close(errPipe[1]);
+        res.error_message = "启动 git 进程失败 (fork errno=" + std::to_string(errno) + ")";
+        return res;
+    }
+
+    if (pid == 0)
+    {
+        (void)::setpgid(0, 0);
+        const int devNull = ::open("/dev/null", O_RDONLY);
+        if (devNull >= 0)
+        {
+            (void)::dup2(devNull, STDIN_FILENO);
+            if (devNull > STDERR_FILENO) ::close(devNull);
+        }
+        (void)::dup2(outPipe[1], STDOUT_FILENO);
+        (void)::dup2(errPipe[1], STDERR_FILENO);
+        ::close(outPipe[0]);
+        ::close(outPipe[1]);
+        ::close(errPipe[0]);
+        ::close(errPipe[1]);
+        if (!cwdUtf8.empty())
+        {
+            if (::chdir(cwdUtf8.c_str()) != 0)
+            {
+                ::_exit(126);
+            }
+        }
+        ::execve(exeUtf8.c_str(), argPtrs.data(), envPtrs.data());
+        ::_exit(127);
+    }
+
+    ::close(outPipe[1]);
+    ::close(errPipe[1]);
+    (void)::fcntl(outPipe[0], F_SETFL, ::fcntl(outPipe[0], F_GETFL, 0) | O_NONBLOCK);
+    (void)::fcntl(errPipe[0], F_SETFL, ::fcntl(errPipe[0], F_GETFL, 0) | O_NONBLOCK);
+
+    const auto effectiveMs = (timeout_ms > 0) ? timeout_ms : 60000;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(effectiveMs);
+
+    bool outOpen  = true;
+    bool errOpen  = true;
+    bool timedOut = false;
+    char buf[4096];
+
+    while (outOpen || errOpen)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline)
+        {
+            timedOut = true;
+            break;
+        }
+        const auto remMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        const int waitMs = static_cast<int>((std::min<long long>)(remMs, 200));
+
+        struct pollfd fds[2]{};
+        nfds_t        nfds    = 0;
+        int           outSlot = -1;
+        int           errSlot = -1;
+        if (outOpen)
+        {
+            outSlot        = static_cast<int>(nfds);
+            fds[nfds].fd   = outPipe[0];
+            fds[nfds].events = POLLIN;
+            ++nfds;
+        }
+        if (errOpen)
+        {
+            errSlot        = static_cast<int>(nfds);
+            fds[nfds].fd   = errPipe[0];
+            fds[nfds].events = POLLIN;
+            ++nfds;
+        }
+
+        const int prc = ::poll(fds, nfds, (std::max)(1, waitMs));
+        if (prc < 0)
+        {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (prc == 0) continue;
+
+        auto drainFd = [&](int fd, std::string& dst, bool& openFlag)
+        {
+            for (;;)
+            {
+                const ssize_t n = ::read(fd, buf, sizeof(buf));
+                if (n > 0)
+                {
+                    if (dst.size() < 2u * 1024u * 1024u)
+                    {
+                        dst.append(buf, buf + n);
+                    }
+                }
+                else if (n == 0)
+                {
+                    openFlag = false;
+                    break;
+                }
+                else
+                {
+                    if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                    if (errno == EINTR) continue;
+                    openFlag = false;
+                    break;
+                }
+            }
+        };
+
+        if (outSlot >= 0 && (fds[outSlot].revents & (POLLIN | POLLHUP | POLLERR)))
+        {
+            drainFd(outPipe[0], res.stdout_text, outOpen);
+        }
+        if (errSlot >= 0 && (fds[errSlot].revents & (POLLIN | POLLHUP | POLLERR)))
+        {
+            drainFd(errPipe[0], res.stderr_text, errOpen);
+        }
+    }
+
+    ::close(outPipe[0]);
+    ::close(errPipe[0]);
+
+    int status = 0;
+    if (timedOut)
+    {
+        (void)::kill(-pid, SIGTERM);
+        bool reaped = false;
+        for (int i = 0; i < 15; ++i)
+        {
+            if (::waitpid(pid, &status, WNOHANG) == pid)
+            {
+                reaped = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        if (!reaped)
+        {
+            (void)::kill(-pid, SIGKILL);
+            (void)::waitpid(pid, &status, 0);
+        }
+        res.exit_code     = 124;
+        res.ok            = false;
+        res.error_message = "Git 操作超时，请检查网络连接、认证凭据或服务器可达性。";
+        return res;
+    }
+
+    while (::waitpid(pid, &status, 0) < 0)
+    {
+        if (errno != EINTR) break;
+    }
+    if (WIFEXITED(status))
+    {
+        res.exit_code = WEXITSTATUS(status);
+    }
+    else if (WIFSIGNALED(status))
+    {
+        res.exit_code = 128 + WTERMSIG(status);
+    }
+    else
+    {
+        res.exit_code = 1;
+    }
+
+    res.ok = (res.exit_code == 0);
+    if (!res.ok)
+    {
+        const std::string detail =
+            TrimAscii(res.stderr_text.empty() ? res.stdout_text : res.stderr_text);
+        res.error_message =
+            detail.empty() ? ("git 退出码 " + std::to_string(res.exit_code)) : detail;
+    }
+    return res;
+}
 #endif
 
 GitCommandResult RunGitProcess(
@@ -820,7 +1444,13 @@ GitCommandResult RunGitProcess(
     std::filesystem::path gitExe;
     if (!DetectGitExecutable(gitExe))
     {
+#ifdef _WIN32
         res.error_message = "未检测到本机 Git 可执行文件 (git.exe)，请安装 Git for Windows 并加入 PATH。";
+#elif defined(__APPLE__)
+        res.error_message = "未检测到本机 Git 可执行文件 (git)，请安装 Xcode Command Line Tools 或 Homebrew Git。";
+#else
+        res.error_message = "未检测到本机 Git 可执行文件 (git)，请安装 git 并加入 PATH。";
+#endif
         return res;
     }
 
@@ -1005,12 +1635,78 @@ GitCommandResult RunGitProcess(
     }
     return res;
 #else
-    (void)args;
-    (void)working_dir;
-    (void)server_for_auth;
-    (void)timeout_ms;
-    res.error_message = "Git subprocess runner is only implemented on Windows.";
-    return res;
+    std::vector<std::string> finalArgs;
+    finalArgs.reserve(args.size() + 8);
+    finalArgs.push_back(gitExe.string());
+    // Hardening: block dangerous ext:: / fd:: transport helpers unconditionally.
+    finalArgs.push_back("-c");
+    finalArgs.push_back("protocol.ext.allow=never");
+    finalArgs.push_back("-c");
+    finalArgs.push_back("protocol.fd.allow=never");
+
+    std::map<std::string, std::string> envOverrides;
+    envOverrides["GIT_TERMINAL_PROMPT"] = "0";
+    envOverrides["GCM_INTERACTIVE"]     = "never";
+    envOverrides["GIT_ALLOW_PROTOCOL"]  = "http:https:ssh:git:file";
+
+    if ((!std::getenv("HTTPS_PROXY") || !*std::getenv("HTTPS_PROXY")) &&
+        (!std::getenv("https_proxy") || !*std::getenv("https_proxy")))
+    {
+        const std::string sysProxy = lixteen::ai::DetectWindowsSystemHttpProxyUrl();
+        if (!sysProxy.empty())
+        {
+            envOverrides["HTTPS_PROXY"] = sysProxy;
+            envOverrides["HTTP_PROXY"]  = sysProxy;
+        }
+    }
+
+    if (server_for_auth)
+    {
+        if (server_for_auth->kind == ServerKind::GitHttp &&
+            HasServerCredential(server_for_auth->id))
+        {
+            const std::filesystem::path askpassExe = FindGitAskpassHelperExe();
+            if (!askpassExe.empty())
+            {
+                finalArgs.push_back("-c");
+                finalArgs.push_back("credential.helper=");
+                envOverrides["GIT_ASKPASS"]              = askpassExe.string();
+                envOverrides["LIXTEEN_GIT_ASKPASS_MODE"] = "1";
+                envOverrides["LIXTEEN_GIT_CRED_TARGET"]  = BuildServerCredTargetUtf8(server_for_auth->id);
+            }
+        }
+        else if (server_for_auth->kind == ServerKind::GitSsh)
+        {
+            std::string sshCmd = "ssh -o BatchMode=yes";
+            sshCmd += server_for_auth->ssh_strict_host_key
+                          ? " -o StrictHostKeyChecking=accept-new"
+                          : " -o StrictHostKeyChecking=no";
+            if (!TrimAscii(server_for_auth->ssh_key_path).empty())
+            {
+                std::string keyErr;
+                if (!ValidateSshKeyPath(server_for_auth->ssh_key_path, &keyErr))
+                {
+                    res.error_message = keyErr;
+                    return res;
+                }
+                sshCmd += " -i " + QuotePosixSingleArg(TrimAscii(server_for_auth->ssh_key_path)) +
+                          " -o IdentitiesOnly=yes";
+            }
+            envOverrides["GIT_SSH_COMMAND"] = sshCmd;
+        }
+    }
+
+    for (const auto& a : args)
+    {
+        if (a.find('\0') != std::string::npos)
+        {
+            res.error_message = "Git 参数包含非法空字符。";
+            return res;
+        }
+        finalArgs.push_back(a);
+    }
+
+    return RunPosixExecWithCapture(gitExe, finalArgs, working_dir, envOverrides, timeout_ms);
 #endif
 }
 
@@ -1240,6 +1936,23 @@ std::filesystem::path DefaultServerCacheRoot(const TrustedSourcesConfig* cfg)
     if (n > 0 && n < std::size(buf))
     {
         return std::filesystem::path(std::wstring(buf, n)) / L"LixteenEDA" / L"ServerCache";
+    }
+#else
+    if (const char* kicadCache = std::getenv("KICAD_CACHE_HOME"); kicadCache && *kicadCache)
+    {
+        return std::filesystem::path(kicadCache) / "ServerCache";
+    }
+    const char* home = std::getenv("HOME");
+    if (home && *home)
+    {
+#if defined(__APPLE__)
+        return std::filesystem::path(home) / "Library" / "Caches" / "LixteenEDA" / "ServerCache";
+#else
+        const char* xdgCache = std::getenv("XDG_CACHE_HOME");
+        const std::filesystem::path base =
+            (xdgCache && *xdgCache) ? std::filesystem::path(xdgCache) : (std::filesystem::path(home) / ".cache");
+        return base / "LixteenEDA" / "ServerCache";
+#endif
     }
 #endif
     return std::filesystem::temp_directory_path() / "LixteenEDA" / "ServerCache";
@@ -1474,13 +2187,13 @@ bool StoreServerCredential(
     std::string_view secret_token,
     std::string*     err_out)
 {
-#ifdef _WIN32
     const std::string secret = TrimAscii(secret_token);
     if (server_id.empty() || secret.empty())
     {
         if (err_out) *err_out = "服务器 ID 或令牌不能为空。";
         return false;
     }
+#ifdef _WIN32
     const std::wstring target   = BuildServerCredTarget(server_id);
     const std::wstring userWide = Utf8ToWide(TrimAscii(username));
 
@@ -1502,11 +2215,44 @@ bool StoreServerCredential(
     }
     return true;
 #else
-    (void)server_id;
-    (void)username;
-    (void)secret_token;
-    if (err_out) *err_out = "Credential store requires Windows.";
-    return false;
+    bool              isOverride = false;
+    const std::string prefix     = ResolveServerCredPrefixUtf8(&isOverride);
+    const std::string target     = BuildServerCredTargetUtf8(server_id);
+    const std::string cleanUser  = TrimAscii(username);
+    const json        entry      = {{"username", cleanUser}, {"secret", secret}};
+
+    std::lock_guard<std::mutex> lock(PosixServerVaultMutex());
+    const std::filesystem::path vaultPath = PosixServerVaultPathLocked(isOverride, prefix);
+#if defined(__APPLE__)
+    if (!ShouldUseMacServerFileVaultOnly(isOverride))
+    {
+        if (MacKeychainWriteServerCred(target, entry.dump()))
+        {
+            json vault = LoadPosixServerVaultLocked(vaultPath);
+            if (vault.contains(target))
+            {
+                vault.erase(target);
+                (void)SavePosixServerVaultLocked(vaultPath, vault);
+            }
+            return true;
+        }
+    }
+#endif
+    json vault    = LoadPosixServerVaultLocked(vaultPath);
+    vault[target] = entry;
+    if (!SavePosixServerVaultLocked(vaultPath, vault))
+    {
+        if (err_out)
+        {
+#if defined(__APPLE__)
+            *err_out = "写入 macOS 钥匙串及本地服务器凭据库失败。";
+#else
+            *err_out = "写入本地服务器凭据库失败。";
+#endif
+        }
+        return false;
+    }
+    return true;
 #endif
 }
 
@@ -1516,7 +2262,6 @@ bool LoadServerCredential(
     std::string*     out_secret,
     std::string*     err_out)
 {
-#ifdef _WIN32
     if (out_username) out_username->clear();
     if (out_secret) out_secret->clear();
     if (server_id.empty())
@@ -1524,6 +2269,7 @@ bool LoadServerCredential(
         if (err_out) *err_out = "服务器 ID 不能为空。";
         return false;
     }
+#ifdef _WIN32
     const std::wstring target = BuildServerCredTarget(server_id);
     PCREDENTIALW       raw    = nullptr;
     if (CredReadW(target.c_str(), CRED_TYPE_GENERIC, 0, &raw) != TRUE || !raw)
@@ -1542,11 +2288,54 @@ bool LoadServerCredential(
     CredFree(raw);
     return !out_secret || !out_secret->empty();
 #else
-    (void)server_id;
-    (void)out_username;
-    (void)out_secret;
-    if (err_out) *err_out = "Credential store requires Windows.";
-    return false;
+    bool              isOverride = false;
+    const std::string prefix     = ResolveServerCredPrefixUtf8(&isOverride);
+    const std::string target     = BuildServerCredTargetUtf8(server_id);
+
+    std::lock_guard<std::mutex> lock(PosixServerVaultMutex());
+#if defined(__APPLE__)
+    if (!ShouldUseMacServerFileVaultOnly(isOverride))
+    {
+        std::string payload;
+        if (MacKeychainReadServerCred(target, payload) && !payload.empty())
+        {
+            const json parsed = json::parse(payload, nullptr, false);
+            if (parsed.is_object())
+            {
+                const std::string user   = SafeJsonStr(parsed, "username");
+                const std::string secret = SafeJsonStr(parsed, "secret");
+                if (!secret.empty())
+                {
+                    if (out_username) *out_username = user;
+                    if (out_secret) *out_secret = secret;
+                    return true;
+                }
+            }
+            else
+            {
+                if (out_secret) *out_secret = payload;
+                return true;
+            }
+        }
+    }
+#endif
+    const std::filesystem::path vaultPath = PosixServerVaultPathLocked(isOverride, prefix);
+    const json                  vault     = LoadPosixServerVaultLocked(vaultPath);
+    if (!vault.contains(target) || !vault[target].is_object())
+    {
+        if (err_out) *err_out = "系统凭据管理器中未找到该服务器凭据。";
+        return false;
+    }
+    const std::string user   = SafeJsonStr(vault[target], "username");
+    const std::string secret = SafeJsonStr(vault[target], "secret");
+    if (secret.empty())
+    {
+        if (err_out) *err_out = "系统凭据管理器中未找到该服务器凭据。";
+        return false;
+    }
+    if (out_username) *out_username = user;
+    if (out_secret) *out_secret = secret;
+    return true;
 #endif
 }
 
@@ -1558,11 +2347,11 @@ bool HasServerCredential(std::string_view server_id)
 
 bool DeleteServerCredential(std::string_view server_id, std::string* err_out)
 {
-#ifdef _WIN32
     if (server_id.empty())
     {
         return true;
     }
+#ifdef _WIN32
     const std::wstring target = BuildServerCredTarget(server_id);
     if (CredDeleteW(target.c_str(), CRED_TYPE_GENERIC, 0) != TRUE)
     {
@@ -1576,9 +2365,29 @@ bool DeleteServerCredential(std::string_view server_id, std::string* err_out)
     }
     return true;
 #else
-    (void)server_id;
-    if (err_out) *err_out = "Credential store requires Windows.";
-    return false;
+    bool              isOverride = false;
+    const std::string prefix     = ResolveServerCredPrefixUtf8(&isOverride);
+    const std::string target     = BuildServerCredTargetUtf8(server_id);
+
+    std::lock_guard<std::mutex> lock(PosixServerVaultMutex());
+#if defined(__APPLE__)
+    if (!ShouldUseMacServerFileVaultOnly(isOverride))
+    {
+        MacKeychainDeleteServerCred(target);
+    }
+#endif
+    const std::filesystem::path vaultPath = PosixServerVaultPathLocked(isOverride, prefix);
+    json                        vault     = LoadPosixServerVaultLocked(vaultPath);
+    if (vault.contains(target))
+    {
+        vault.erase(target);
+        if (!SavePosixServerVaultLocked(vaultPath, vault))
+        {
+            if (err_out) *err_out = "删除本地服务器凭据失败。";
+            return false;
+        }
+    }
+    return true;
 #endif
 }
 
@@ -2032,6 +2841,51 @@ bool DetectGitExecutable(std::filesystem::path& out_git_exe, std::string* out_ve
     }
     return true;
 #else
+    std::vector<std::filesystem::path> candidates;
+    if (const char* pathEnv = std::getenv("PATH"); pathEnv && *pathEnv)
+    {
+        std::string_view sv(pathEnv);
+        while (!sv.empty())
+        {
+            const std::size_t sep = sv.find(':');
+            const std::string_view dir =
+                (sep == std::string_view::npos) ? sv : sv.substr(0, sep);
+            if (!dir.empty())
+            {
+                candidates.push_back(std::filesystem::path(dir) / "git");
+            }
+            if (sep == std::string_view::npos) break;
+            sv.remove_prefix(sep + 1);
+        }
+    }
+    candidates.push_back("/opt/homebrew/bin/git");
+    candidates.push_back("/usr/local/bin/git");
+    candidates.push_back("/usr/bin/git");
+
+    std::set<std::string> seen;
+    std::error_code       ec;
+    for (const auto& cand : candidates)
+    {
+        const std::string candStr = cand.string();
+        if (!seen.insert(candStr).second) continue;
+        ec.clear();
+        if (!std::filesystem::is_regular_file(cand, ec) || ec) continue;
+        if (::access(candStr.c_str(), X_OK) != 0) continue;
+
+        // Probe --version so macOS /usr/bin/git Xcode CLT shim doesn't falsely report installed
+        const GitCommandResult probe =
+            RunPosixExecWithCapture(cand, {candStr, "--version"}, {}, {}, 5000);
+        if (probe.ok)
+        {
+            out_git_exe = cand;
+            if (out_version)
+            {
+                *out_version = TrimAscii(probe.stdout_text.empty() ? probe.stderr_text
+                                                                   : probe.stdout_text);
+            }
+            return true;
+        }
+    }
     return false;
 #endif
 }

@@ -1,6 +1,8 @@
 #include "lixteen/agent/agent_core.h"
 #include "lixteen/version.h"
+#include "lixteen/workspace/git_server_manager.h"
 
+#include <cctype>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -155,7 +157,6 @@ namespace
 #endif
 }
 
-#ifdef _WIN32
 int TryHandleGitAskpassMode(int argc, char** argv)
 {
     if (ReadEnvVarCopy("LIXTEEN_GIT_ASKPASS_MODE") != "1")
@@ -171,6 +172,9 @@ int TryHandleGitAskpassMode(int argc, char** argv)
         return 1;
     }
 
+    std::string username;
+    std::string secret;
+#ifdef _WIN32
     const int wLen = MultiByteToWideChar(CP_UTF8, 0, targetUtf8.data(), static_cast<int>(targetUtf8.size()), nullptr, 0);
     if (wLen <= 0)
     {
@@ -195,13 +199,24 @@ int TryHandleGitAskpassMode(int argc, char** argv)
         return out;
     };
 
-    const std::string username = wideToUtf8(rawCred->UserName);
-    std::string       secret;
+    username = wideToUtf8(rawCred->UserName);
     if (rawCred->CredentialBlob && rawCred->CredentialBlobSize > 0)
     {
         secret.assign(reinterpret_cast<const char*>(rawCred->CredentialBlob), rawCred->CredentialBlobSize);
     }
     CredFree(rawCred);
+#else
+    const std::string serverId = targetUtf8.substr(kAllowedPrefix.size());
+    if (serverId.empty() || serverId.find('/') != std::string::npos ||
+        serverId.find('\\') != std::string::npos)
+    {
+        return 1;
+    }
+    if (!lixteen::workspace::LoadServerCredential(serverId, &username, &secret, nullptr))
+    {
+        return 1;
+    }
+#endif
 
     std::string promptLow;
     if (argc > 1 && argv[1])
@@ -214,25 +229,22 @@ int TryHandleGitAskpassMode(int argc, char** argv)
     }
     const bool wantUsername =
         promptLow.find("username") != std::string::npos ||
-        promptLow.find("user") != std::string::npos && promptLow.find("password") == std::string::npos &&
-            promptLow.find("pass") == std::string::npos && promptLow.find("token") == std::string::npos ||
+        (promptLow.find("user") != std::string::npos && promptLow.find("password") == std::string::npos &&
+            promptLow.find("pass") == std::string::npos && promptLow.find("token") == std::string::npos) ||
         promptLow.find("用户名") != std::string::npos;
 
     std::cout << (wantUsername ? username : secret) << "\n" << std::flush;
     return 0;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv)
 {
-#ifdef _WIN32
     if (const int askRc = TryHandleGitAskpassMode(argc, argv); askRc >= 0)
     {
         return askRc;
     }
-#endif
     for (int i = 1; i < argc; ++i)
     {
         const std::string_view a(argv[i]);

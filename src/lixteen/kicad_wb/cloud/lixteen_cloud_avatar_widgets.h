@@ -160,7 +160,7 @@ public:
                        const wxString& aHint        = wxEmptyString,
                        int             aMinWidthDip = 180);
 
-    wxTextCtrl* Input() const { return m_input; }
+    wxTextCtrl* Input() const;
     wxString    GetValue() const;
     void        Clear();
     void        SetHint(const wxString& aHint);
@@ -172,11 +172,15 @@ private:
 
     void onPaint(wxPaintEvent& aEvt);
 
-    wxTextCtrl*   m_input    = nullptr;
-    EyeToggleBtn* m_eyeBtn   = nullptr;
-    bool          m_revealed = false;
-    bool          m_focused  = false;
-    unsigned int  m_maskChar = 0x25CFu;  // Native Win32 bullet '●'
+    wxTextCtrl*   m_input       = nullptr;
+#ifndef _WIN32
+    wxTextCtrl*   m_plainInput  = nullptr;
+    bool          m_syncingText = false;
+#endif
+    EyeToggleBtn* m_eyeBtn      = nullptr;
+    bool          m_revealed    = false;
+    bool          m_focused     = false;
+    unsigned int  m_maskChar    = 0x25CFu;  // Native Win32 bullet '●'
 };
 
 }  // namespace lixteen::wb
