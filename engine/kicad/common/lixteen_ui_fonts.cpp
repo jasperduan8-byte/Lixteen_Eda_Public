@@ -228,9 +228,13 @@ void LixteenEnsurePrivateUiFontsLoaded()
     if( loadedRounded )
     {
         std::lock_guard<std::mutex> lk( g_uiFaceMutex );
+        // CoreText indexes OpenType fonts by Typographic Family Name (nameID=16),
+        // so ResourceHanRoundedCN-Medium.ttf belongs to "Resource Han Rounded CN"
+        // with Medium (500) weight. "Resource Han Rounded CN Medium" is the Windows
+        // GDI legacy family (nameID=1) and causes wxFont::SetFaceName() on wxOSX to
+        // fail IsValidFacename() and UnRef() the font into wxNullFont.
         g_resolvedUiFace       = L"Resource Han Rounded CN";
-        g_resolvedUiMediumFace = loadedRoundedMedium ? L"Resource Han Rounded CN Medium"
-                                                     : L"Resource Han Rounded CN";
+        g_resolvedUiMediumFace = L"Resource Han Rounded CN";
     }
     else if( loadedSarasa )
     {
@@ -589,13 +593,27 @@ wxFont MakeCachedUiFont( double aTargetPt, wxFontWeight aWeight, wxFontStyle aSt
     LixteenEnsurePrivateUiFontsLoaded();
     const double clampedPt = ToNativePointSize( std::max( 8.0, aTargetPt ) );
     const int    ptTenths  = std::clamp( static_cast<int>( std::lround( clampedPt * 10.0 ) ), 80, 400 );
+    const bool   hasRoundedMedium = g_roundedMediumLoaded.load( std::memory_order_acquire );
+#ifdef __WXMSW__
     const bool   useNativeMedium =
-        g_roundedMediumLoaded.load( std::memory_order_acquire ) &&
+        hasRoundedMedium &&
         ( aWeight == wxFONTWEIGHT_MEDIUM || aWeight == wxFONTWEIGHT_SEMIBOLD );
     const wxFontWeight effectiveWeight = useNativeMedium ? wxFONTWEIGHT_NORMAL : aWeight;
+#elif defined( __WXOSX__ )
+    // CoreText matches ResourceHanRoundedCN-Medium.ttf via family "Resource Han Rounded CN"
+    // + wxFONTWEIGHT_MEDIUM (500). Map SEMIBOLD (600) to native MEDIUM (500) when the bundled
+    // rounded Medium face is active so wxOSX does not synthesize faux kCTStrokeWidthAttributeName
+    // outlines on CJK glyphs (matching Windows GDI Medium styling).
+    const bool         useNativeMedium = false;
+    const wxFontWeight effectiveWeight =
+        ( hasRoundedMedium && aWeight == wxFONTWEIGHT_SEMIBOLD ) ? wxFONTWEIGHT_MEDIUM : aWeight;
+#else
+    const bool         useNativeMedium = false;
+    const wxFontWeight effectiveWeight = aWeight;
+#endif
     const unsigned int faceFlags =
         ( g_roundedUiLoaded.load( std::memory_order_acquire ) ? 1u : 0u ) |
-        ( g_roundedMediumLoaded.load( std::memory_order_acquire ) ? 2u : 0u ) |
+        ( hasRoundedMedium ? 2u : 0u ) |
         ( g_sarasaUiLoaded.load( std::memory_order_acquire ) ? 4u : 0u ) |
         ( useNativeMedium ? 8u : 0u );
 
@@ -622,7 +640,23 @@ wxFont MakeCachedUiFont( double aTargetPt, wxFontWeight aWeight, wxFontStyle aSt
     }
     if( !face.IsEmpty() )
     {
-        f.SetFaceName( face );
+        // Guard against wxFontBase::SetFaceName() calling UnRef() when IsValidFacename() fails,
+        // which would otherwise turn `f` into an invalid wxNullFont and draw blank text.
+        wxFont withFace( f );
+        if( withFace.SetFaceName( face ) && withFace.IsOk() )
+        {
+            f = withFace;
+        }
+#ifdef __WXOSX__
+        else if( !face.IsSameAs( wxS( "PingFang SC" ), false ) )
+        {
+            wxFont fallback( f );
+            if( fallback.SetFaceName( wxS( "PingFang SC" ) ) && fallback.IsOk() )
+            {
+                f = fallback;
+            }
+        }
+#endif
     }
     ApplySmoothAntialiasedQuality( f );
 
@@ -801,7 +835,9 @@ void LixteenApplyUiFontToWindowTree( wxWindow* aRoot )
     const double   basePt    = LixteenGetUiBaseFontPt();
     const wxString face      = LixteenGetUiFontFaceName();
     const wxString medFace   = LixteenGetUiMediumFontFaceName();
-    const bool     hasNativeMedium = g_roundedMediumLoaded.load( std::memory_order_acquire );
+    const bool     hasDistinctMediumFace =
+        g_roundedMediumLoaded.load( std::memory_order_acquire ) &&
+        !medFace.IsEmpty() && !medFace.IsSameAs( face, false );
     const wxFont   sysGuiFont      = wxSystemSettings::GetFont( wxSYS_DEFAULT_GUI_FONT );
     const double   sysDefaultPt    = ( sysGuiFont.IsOk() && sysGuiFont.GetFractionalPointSize() > 5.0 )
                                          ? sysGuiFont.GetFractionalPointSize()
@@ -815,7 +851,7 @@ void LixteenApplyUiFontToWindowTree( wxWindow* aRoot )
         wxFont       cur     = aWin->GetFont();
         double       deltaPt = -0.5;  // BODY_PRIMARY default
         wxFontWeight wt      = cur.IsOk() ? cur.GetWeight() : wxFONTWEIGHT_NORMAL;
-        if( cur.IsOk() && hasNativeMedium && !medFace.IsEmpty() &&
+        if( cur.IsOk() && hasDistinctMediumFace &&
             cur.GetFaceName().CmpNoCase( medFace ) == 0 && wt == wxFONTWEIGHT_NORMAL )
         {
             wt = wxFONTWEIGHT_SEMIBOLD;
