@@ -487,17 +487,12 @@ if( APPLE )
         PROPERTIES
             SKIP_PRECOMPILE_HEADERS ON
     )
-    find_library( LIXTEEN_KICOMMON_AVFOUNDATION AVFoundation REQUIRED )
-    find_library( LIXTEEN_KICOMMON_COREMEDIA CoreMedia REQUIRED )
-    find_library( LIXTEEN_KICOMMON_COREVIDEO CoreVideo REQUIRED )
-    find_library( LIXTEEN_KICOMMON_CORETEXT CoreText REQUIRED )
-    find_library( LIXTEEN_KICOMMON_FOUNDATION Foundation REQUIRED )
-    target_link_libraries( kicommon PRIVATE
-        ${LIXTEEN_KICOMMON_AVFOUNDATION}
-        ${LIXTEEN_KICOMMON_COREMEDIA}
-        ${LIXTEEN_KICOMMON_COREVIDEO}
-        ${LIXTEEN_KICOMMON_CORETEXT}
-        ${LIXTEEN_KICOMMON_FOUNDATION}
+    target_link_libraries( kicommon
+        "-framework AVFoundation"
+        "-framework CoreMedia"
+        "-framework CoreVideo"
+        "-framework CoreText"
+        "-framework Foundation"
     )
 endif()
 
