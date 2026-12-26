@@ -1,6 +1,8 @@
 #include <lixteen_load_status_bridge.h>
 
+#include <wx/app.h>
 #include <wx/thread.h>
+#include <wx/utils.h>
 #include <wx/window.h>
 
 #ifdef __WXMSW__
@@ -65,12 +67,12 @@ bool IsCurrentProcessForeground()
 #else
 bool IsEscapeCurrentlyDown()
 {
-    return false;
+    return wxThread::IsMain() && wxGetKeyState( WXK_ESCAPE );
 }
 
 bool IsCurrentProcessForeground()
 {
-    return false;
+    return wxTheApp && wxTheApp->IsActive();
 }
 #endif
 

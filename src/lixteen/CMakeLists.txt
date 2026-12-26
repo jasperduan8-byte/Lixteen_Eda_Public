@@ -148,6 +148,10 @@ if(_lixteen_standalone)
         sch/sch_titleblock_engine.cpp
         sch/sch_module_repeat_engine.cpp
     )
+    if(APPLE)
+        enable_language(OBJCXX)
+        target_sources(lixteen_core PRIVATE pcb/video_exporter_macos.mm)
+    endif()
     target_compile_definitions(lixteen_core PUBLIC LIXTEEN_STANDALONE_CORE=1)
     target_include_directories(lixteen_core SYSTEM
         PRIVATE
@@ -233,6 +237,18 @@ elseif(APPLE)
         ${LIXTEEN_CFNETWORK_FRAMEWORK}
         iconv
     )
+    if(_lixteen_standalone)
+        find_library(LIXTEEN_AVFOUNDATION_FRAMEWORK AVFoundation REQUIRED)
+        find_library(LIXTEEN_COREMEDIA_FRAMEWORK CoreMedia REQUIRED)
+        find_library(LIXTEEN_COREVIDEO_FRAMEWORK CoreVideo REQUIRED)
+        find_library(LIXTEEN_FOUNDATION_FRAMEWORK Foundation REQUIRED)
+        target_link_libraries(lixteen_core PUBLIC
+            ${LIXTEEN_AVFOUNDATION_FRAMEWORK}
+            ${LIXTEEN_COREMEDIA_FRAMEWORK}
+            ${LIXTEEN_COREVIDEO_FRAMEWORK}
+            ${LIXTEEN_FOUNDATION_FRAMEWORK}
+        )
+    endif()
 endif()
 
 if(NOT _lixteen_standalone AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/kicad_wb/lixteen_workbench_host.cpp")

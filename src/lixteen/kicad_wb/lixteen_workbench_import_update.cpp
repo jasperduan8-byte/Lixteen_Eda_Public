@@ -5,6 +5,9 @@
 #include <wx/graphics.h>
 #include <wx/image.h>
 #include <file_history.h>
+#ifndef __WXMSW__
+#include <unistd.h>
+#endif
 
 using namespace lixteen::wb::host_detail;
 
@@ -540,12 +543,21 @@ void LIXTEEN_WORKBENCH_HOST::ShowAboutLixteenDialog()
     nameRow->Add(badge, 0, wxALIGN_CENTER_VERTICAL);
     titleCol->Add(nameRow, 0, wxBOTTOM, dlg.FromDIP(4));
 
-    const int         installedHotfixRev = lixteen::update::DetectCurrentProcessHotfixRev(lixteen::kVersion);
+    const int installedHotfixRev = lixteen::update::DetectCurrentProcessHotfixRev(lixteen::kVersion);
+#if defined(_WIN32)
+    constexpr const char* kPlatformArchLabel = "Windows x64";
+#elif defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+    constexpr const char* kPlatformArchLabel = "macOS Apple Silicon";
+#elif defined(__APPLE__)
+    constexpr const char* kPlatformArchLabel = "macOS Intel";
+#else
+    constexpr const char* kPlatformArchLabel = "Linux";
+#endif
     const std::string verStr =
         installedHotfixRev > 0
             ? ("版本 " + std::string(lixteen::kVersion) + " (热补丁 #" +
-               std::to_string(installedHotfixRev) + ")  ·  Windows x64")
-            : ("版本 " + std::string(lixteen::kVersion) + "  ·  Windows x64");
+               std::to_string(installedHotfixRev) + ")  ·  " + kPlatformArchLabel)
+            : ("版本 " + std::string(lixteen::kVersion) + "  ·  " + kPlatformArchLabel);
     auto* verLbl = new wxStaticText(&dlg, wxID_ANY, wxString::FromUTF8(verStr));
     verLbl->SetForegroundColour(pal.textSecondary);
     verLbl->SetBackgroundColour(pal.chromeBg);
@@ -655,21 +667,33 @@ void LIXTEEN_WORKBENCH_HOST::showUpdateDialogWithCheck(
             {
                 ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
             }
-            if (parentLower == "bin")
+            if (parentLower == "bin" || parentLower == "macos")
             {
                 const std::filesystem::path rootCand = appDir.parent_path();
+#ifdef __WXMSW__
                 if (std::filesystem::exists(rootCand / "Lixteen-EDA.exe", ec) ||
                     std::filesystem::exists(rootCand / "unins000.exe", ec))
                 {
                     appDir = rootCand;
                 }
+#elif defined(__WXOSX__)
+                if (std::filesystem::exists(rootCand / "Info.plist", ec) &&
+                    rootCand.has_parent_path())
+                {
+                    appDir = rootCand.parent_path();  // Lixteen-EDA.app
+                }
+#endif
             }
         }
+#ifdef __WXMSW__
         std::filesystem::path relaunchExe = appDir / "Lixteen-EDA.exe";
         if (!std::filesystem::exists(relaunchExe, ec))
         {
             relaunchExe = exePath;
         }
+#else
+        std::filesystem::path relaunchExe = exePath;
+#endif
 
         lixteen::update::UpdateInstallPlan plan;
         plan.installer_path    = aInstallerPath;
@@ -679,9 +703,12 @@ void LIXTEEN_WORKBENCH_HOST::showUpdateDialogWithCheck(
         plan.expected_sha256   = aManifest.sha256;
         plan.target_version    = aManifest.version;
         plan.target_hotfix_rev = aManifest.hotfix_rev;
-        plan.is_installed_mode = std::filesystem::exists(appDir / "unins000.exe", ec);
 #ifdef __WXMSW__
-        plan.wait_pid = static_cast<std::uint32_t>(::GetCurrentProcessId());
+        plan.is_installed_mode = std::filesystem::exists(appDir / "unins000.exe", ec);
+        plan.wait_pid          = static_cast<std::uint32_t>(::GetCurrentProcessId());
+#else
+        plan.is_installed_mode = true;
+        plan.wait_pid          = static_cast<std::uint32_t>(::getpid());
 #endif
         if (m_managerFrame && m_managerFrame->IsProjectActive())
         {

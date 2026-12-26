@@ -127,6 +127,12 @@
 
 #ifdef __WXMSW__
 #include <wx/msw/wrapwin.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 using namespace lixteen::pcb_mail;
@@ -1206,6 +1212,221 @@ void PCB_EDIT_FRAME::lixteenHandlePcbDocsExportMail( std::string& payload, bool&
                                         {
                                             ::CloseHandle( hWrite );
                                             ::CloseHandle( hRead );
+                                            cliEnvBootErr = true;
+                                        }
+                                    }
+                                    cleanupTempFiles();
+                                }
+                            }
+                        }
+#else
+                        {
+                            wxFileName cliFn( wxStandardPaths::Get().GetExecutablePath() );
+                            cliFn.SetFullName( wxS( "kicad-cli" ) );
+                            if( cliFn.FileExists() )
+                            {
+                                wxString              stagedInputPath;
+                                std::vector<wxString> tempFiles;
+                                wxString              stageErrDetail;
+                                const wxString        boardDiskPath = board->GetFileName();
+                                const bool            needStage     = IsContentModified()
+                                                                      || boardDiskPath.IsEmpty()
+                                                                      || !wxFileExists( boardDiskPath );
+                                wxString stageErr;
+                                if( !boardDiskPath.IsEmpty() )
+                                {
+                                    stageErr = DIALOG_EXPORT_STEP::StageBoardForExport(
+                                            boardDiskPath, needStage, board,
+                                            stagedInputPath, tempFiles, stageErrDetail );
+                                }
+
+                                auto cleanupTempFiles = [&]()
+                                {
+                                    for( const wxString& tf : tempFiles )
+                                    {
+                                        if( !tf.IsEmpty() && wxFileExists( tf ) )
+                                            wxRemoveFile( tf );
+                                    }
+                                };
+
+                                if( stageErr.IsEmpty() && !stagedInputPath.IsEmpty() && wxFileExists( stagedInputPath ) )
+                                {
+                                    cliAttempted = true;
+                                    const std::string cliPathUtf8    = toUtf8( cliFn.GetFullPath() );
+                                    const std::string stagedUtf8     = toUtf8( stagedInputPath );
+                                    const std::string fmtSubUtf8     = ( fmt == "glb" ) ? "glb"
+                                                                                        : ( fmt == "stl" ) ? "stl"
+                                                                                                           : "step";
+                                    std::vector<std::string> argStrs = {
+                                        cliPathUtf8, "pcb", "export", fmtSubUtf8, "--subst-models", "-f"
+                                    };
+                                    if( !exportComponents )
+                                        argStrs.emplace_back( "--no-components" );
+                                    if( !includeDnp )
+                                        argStrs.emplace_back( "--no-dnp" );
+                                    if( exportCopper )
+                                    {
+                                        argStrs.emplace_back( "--include-tracks" );
+                                        argStrs.emplace_back( "--include-pads" );
+                                        argStrs.emplace_back( "--include-zones" );
+                                    }
+                                    argStrs.emplace_back( "-o" );
+                                    argStrs.push_back( outFileU8 );
+                                    argStrs.push_back( stagedUtf8 );
+
+                                    std::vector<char*> cargv;
+                                    cargv.reserve( argStrs.size() + 1 );
+                                    for( std::string& a : argStrs )
+                                        cargv.push_back( a.data() );
+                                    cargv.push_back( nullptr );
+
+                                    int pipefd[2] = { -1, -1 };
+                                    if( ::pipe( pipefd ) == 0 )
+                                    {
+                                        const pid_t pid = ::fork();
+                                        if( pid == 0 )
+                                        {
+                                            ::close( pipefd[0] );
+                                            const int devNull = ::open( "/dev/null", O_RDONLY );
+                                            if( devNull >= 0 )
+                                            {
+                                                ::dup2( devNull, STDIN_FILENO );
+                                                if( devNull > STDERR_FILENO )
+                                                    ::close( devNull );
+                                            }
+                                            ::dup2( pipefd[1], STDOUT_FILENO );
+                                            ::dup2( pipefd[1], STDERR_FILENO );
+                                            if( pipefd[1] > STDERR_FILENO )
+                                                ::close( pipefd[1] );
+                                            ::execv( cliPathUtf8.c_str(), cargv.data() );
+                                            ::_exit( 127 );
+                                        }
+                                        else if( pid > 0 )
+                                        {
+                                            ::close( pipefd[1] );
+                                            const int flags = ::fcntl( pipefd[0], F_GETFL, 0 );
+                                            if( flags >= 0 )
+                                                ::fcntl( pipefd[0], F_SETFL, flags | O_NONBLOCK );
+
+                                            std::string rawOut;
+                                            char        buf[4096];
+                                            bool        pipeOpen = true;
+                                            int         status   = 0;
+                                            bool        reaped   = false;
+
+                                            auto drainPipe = [&]()
+                                            {
+                                                while( pipeOpen )
+                                                {
+                                                    const ssize_t n = ::read( pipefd[0], buf, sizeof( buf ) );
+                                                    if( n > 0 )
+                                                    {
+                                                        rawOut.append( buf, static_cast<size_t>( n ) );
+                                                    }
+                                                    else if( n == 0 )
+                                                    {
+                                                        ::close( pipefd[0] );
+                                                        pipefd[0] = -1;
+                                                        pipeOpen  = false;
+                                                    }
+                                                    else if( errno == EINTR )
+                                                    {
+                                                        continue;
+                                                    }
+                                                    else if( errno == EAGAIN || errno == EWOULDBLOCK )
+                                                    {
+                                                        break;
+                                                    }
+                                                    else
+                                                    {
+                                                        ::close( pipefd[0] );
+                                                        pipefd[0] = -1;
+                                                        pipeOpen  = false;
+                                                    }
+                                                }
+                                            };
+
+                                            while( true )
+                                            {
+                                                if( pipeOpen )
+                                                {
+                                                    struct pollfd pfd{};
+                                                    pfd.fd     = pipefd[0];
+                                                    pfd.events = POLLIN | POLLHUP;
+                                                    const int pr = ::poll( &pfd, 1, 35 );
+                                                    if( pr > 0 )
+                                                        drainPipe();
+                                                }
+                                                else
+                                                {
+                                                    ::poll( nullptr, 0, 35 );
+                                                }
+
+                                                const pid_t w = ::waitpid( pid, &status, WNOHANG );
+                                                if( w == pid )
+                                                {
+                                                    reaped = true;
+                                                    break;
+                                                }
+                                                else if( w < 0 && errno != EINTR )
+                                                {
+                                                    break;
+                                                }
+                                                wxYieldIfNeeded();
+                                            }
+
+                                            if( !reaped )
+                                            {
+                                                while( ::waitpid( pid, &status, 0 ) < 0 && errno == EINTR )
+                                                {
+                                                }
+                                            }
+                                            if( pipeOpen )
+                                            {
+                                                drainPipe();
+                                                if( pipefd[0] >= 0 )
+                                                    ::close( pipefd[0] );
+                                            }
+
+                                            const bool crashedBySignal = WIFSIGNALED( status );
+                                            int        exitCode        = 1;
+                                            if( WIFEXITED( status ) )
+                                                exitCode = WEXITSTATUS( status );
+                                            else if( crashedBySignal )
+                                                exitCode = 128 + WTERMSIG( status );
+
+                                            if( crashedBySignal && rawOut.empty() )
+                                            {
+                                                rawOut = "3D 导出子进程收到信号 "
+                                                         + std::to_string( WTERMSIG( status ) )
+                                                         + " 异常终止（主程序已隔离保护）。";
+                                            }
+
+                                            cliLogUtf8 = rawOut;
+                                            std::error_code szEc;
+                                            const auto      fsz = std::filesystem::exists( outPath, szEc )
+                                                                          ? std::filesystem::file_size( outPath, szEc )
+                                                                          : 0ULL;
+                                            if( fsz > 0 && exitCode == 0 )
+                                            {
+                                                cliFinishedOk = true;
+                                            }
+                                            else if( !crashedBySignal
+                                                     && ( exitCode == 127
+                                                          || rawOut.find( "Failed to load kiface" ) != std::string::npos
+                                                          || rawOut.find( "PYTHONHOME" ) != std::string::npos
+                                                          || rawOut.find( "filesystem encoding" ) != std::string::npos
+                                                          || rawOut.find( "schema file" ) != std::string::npos
+                                                          || rawOut.find( "Library not loaded" ) != std::string::npos
+                                                          || ( fsz == 0 && rawOut.empty() && exitCode != 0 ) ) )
+                                            {
+                                                cliEnvBootErr = true;
+                                            }
+                                        }
+                                        else
+                                        {
+                                            ::close( pipefd[0] );
+                                            ::close( pipefd[1] );
                                             cliEnvBootErr = true;
                                         }
                                     }

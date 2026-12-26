@@ -31,13 +31,22 @@
 
 bool KIPLATFORM::UI::IsDarkTheme()
 {
-    // Disabled for now because it appears that the wxWidgets event goes out before the
-    // NSAppearance name has been updated
-#ifdef NOTYET
-    // It appears the wxWidgets event goes out before the NSAppearance name has been updated
-    NSString *appearanceName = [[NSAppearance currentAppearance] name];
-    return !![appearanceName containsString:@"Dark"];
-#else
+    if( NSApp )
+    {
+        NSAppearance* appearance = [NSApp appearance] ? [NSApp appearance] : [NSApp effectiveAppearance];
+        if( appearance )
+        {
+            NSAppearanceName match = [appearance bestMatchFromAppearancesWithNames:@[
+                NSAppearanceNameAqua,
+                NSAppearanceNameDarkAqua
+            ]];
+            if( [match isEqualToString:NSAppearanceNameDarkAqua] )
+                return true;
+            if( [match isEqualToString:NSAppearanceNameAqua] )
+                return false;
+        }
+    }
+
     wxColour bg = wxSystemSettings::GetColour( wxSYS_COLOUR_WINDOW );
 
     // Weighted W3C formula
@@ -46,7 +55,6 @@ bool KIPLATFORM::UI::IsDarkTheme()
                         ( bg.Blue() / 255.0 ) * 0.117;
 
     return brightness < 0.5;
-#endif
 }
 
 

@@ -136,7 +136,13 @@ bool PromptForE2eePassphraseSequoia(wxWindow*    aParent,
     auto* remRow = new wxBoxSizer(wxHORIZONTAL);
     auto* remSw  = new lixteen::wb::SequoiaToggleSwitch(card, aOutRemember);
     auto* remLbl = new wxStaticText(card, wxID_ANY,
+#ifdef __WXMSW__
                                     wxString::FromUTF8("加密保存至本机 Windows 凭据库（下次自动解锁）"));
+#elif defined(__WXOSX__)
+                                    wxString::FromUTF8("加密保存至 macOS 钥匙串（下次自动解锁）"));
+#else
+                                    wxString::FromUTF8("加密保存至本机凭据库（下次自动解锁）"));
+#endif
     LixteenSetWindowFontRole(remLbl, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
     remLbl->SetForegroundColour(pal.textPrimary);
     remRow->Add(remLbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, dlg.FromDIP(8));

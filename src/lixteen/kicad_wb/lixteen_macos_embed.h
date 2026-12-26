@@ -69,6 +69,12 @@ bool LixteenMacDecodeImageBytesToRgba(const std::uint8_t*        aBytes,
  */
 bool LixteenMacShouldDismissPopoverOnDeactivate(wxWindow* aPopoverWindow, wxWindow* aOwnerFrame);
 
+/**
+ * Returns true when this app is active, the top-level window owning aWindow is key/main (or a child
+ * of the key window), and no other window in our app sits in front of aWindow at aScreenPt.
+ */
+bool LixteenMacIsWindowForegroundAndExposed(wxWindow* aWindow, const wxPoint& aScreenPt);
+
 #endif  // __WXOSX__
 
 }  // namespace lixteen::wb

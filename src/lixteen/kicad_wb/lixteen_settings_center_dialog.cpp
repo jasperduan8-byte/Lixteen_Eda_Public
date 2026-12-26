@@ -2184,15 +2184,29 @@ private:
             wxBoxSizer* body = nullptr;
             auto* page = MakeSettingsScrollPage(
                 m_pageBook, wxString::FromUTF8("AI 助手与模型设置"),
+#ifdef __WXMSW__
                 wxString::FromUTF8("模型接口、Windows 凭据管理器加密密钥与工程上下文安全边界"),
+#elif defined(__WXOSX__)
+                wxString::FromUTF8("模型接口、macOS 钥匙串加密密钥与工程上下文安全边界"),
+#else
+                wxString::FromUTF8("模型接口、本机安全凭据库加密密钥与工程上下文安全边界"),
+#endif
                 body);
 
             const lixteen::ai::AiEndpointConfig aiCfg =
                 m_host ? m_host->LoadAiEndpointConfig() : lixteen::ai::AiEndpointConfig{};
 
             wxBoxSizer* c1s = nullptr;
-            auto* aiBadge = new MacStatusBadge(page, wxString::FromUTF8("Win32 加密凭据保护"),
-                                               MacBadgeTone::Success, true);
+            auto* aiBadge = new MacStatusBadge(
+                page,
+#ifdef __WXMSW__
+                wxString::FromUTF8("Win32 加密凭据保护"),
+#elif defined(__WXOSX__)
+                wxString::FromUTF8("macOS 钥匙串加密保护"),
+#else
+                wxString::FromUTF8("系统安全凭据保护"),
+#endif
+                MacBadgeTone::Success, true);
             auto* c1 = AddSettingsCard(page, body, wxString::FromUTF8("模型服务与 API 接口"), c1s, aiBadge);
 
             m_aiProviderSeg = new MacSegmentedControl(
@@ -2261,7 +2275,13 @@ private:
             keyRow->Add(btnKeys, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
             keyRow->Add(btnFullAi, 0, wxALIGN_CENTER_VERTICAL);
             AddSettingRowWithSizer(c1, c1s, wxString::FromUTF8("API Key 安全凭据管理"),
+#ifdef __WXMSW__
                                    wxString::FromUTF8("仅通过系统凭据管理器 (Win32 CredWrite) 加密存储，绝不写明文"), keyRow);
+#elif defined(__WXOSX__)
+                                   wxString::FromUTF8("仅通过 macOS 钥匙串 (Keychain) 加密存储，绝不写明文"), keyRow);
+#else
+                                   wxString::FromUTF8("仅通过本机受保护凭据库安全存储，绝不写明文"), keyRow);
+#endif
 
             wxBoxSizer* c2s = nullptr;
             auto* c2 = AddSettingsCard(page, body, wxString::FromUTF8("AI 协作行为与安全边界"), c2s);
@@ -2481,7 +2501,13 @@ private:
                 btn->SetMinHeightDip(27);
                 btn->Bind(wxEVT_BUTTON, [this, aOutTc, aDlgTitle](wxCommandEvent&) {
                     wxFileDialog fd(this, aDlgTitle, wxEmptyString, aOutTc->GetValue(),
+#ifdef __WXMSW__
                                     wxS("Executable (*.exe)|*.exe|All files (*.*)|*.*"),
+#elif defined(__WXOSX__)
+                                    wxS("Applications & Executables (*.app;*)|*.app;*|All files (*)|*"),
+#else
+                                    wxS("All files (*)|*"),
+#endif
                                     wxFD_OPEN | wxFD_FILE_MUST_EXIST);
                     if (fd.ShowModal() == wxID_OK) aOutTc->SetValue(fd.GetPath());
                 });
@@ -2560,7 +2586,12 @@ private:
 
             auto* pyRow = new wxBoxSizer(wxHORIZONTAL);
             m_pythonPathInput = MakeSequoiaTextInput(c2, cfg ? cfg->m_Api.python_interpreter : wxString(),
-                                                     wxString::FromUTF8("自动检测或浏览选择 python.exe"), 185);
+#ifdef __WXMSW__
+                                                     wxString::FromUTF8("自动检测或浏览选择 python.exe"),
+#else
+                                                     wxString::FromUTF8("自动检测或浏览选择 python3"),
+#endif
+                                                     185);
             auto* btnAutoPy = new MacToolbarButton(c2, wxID_ANY, wxString::FromUTF8("自动检测"),
                                                    MacIconId::Refresh, MacButtonVariant::Capsule);
             btnAutoPy->SetMinHeightDip(27);
@@ -2570,9 +2601,9 @@ private:
 #else
                 wxString found;
                 for (const char* cand : {
-                         "/usr/bin/python3",
                          "/opt/homebrew/bin/python3",
                          "/usr/local/bin/python3",
+                         "/usr/bin/python3",
                      })
                 {
                     if (wxFileName::IsFileExecutable(wxString::FromUTF8(cand)))
@@ -2598,7 +2629,11 @@ private:
             btnBrowsePy->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
                 wxFileDialog fd(this, wxString::FromUTF8("选择 Python 3 解释器"), wxEmptyString,
                                 m_pythonPathInput->GetValue(),
+#ifdef __WXMSW__
                                 wxS("Python (python*.exe)|python*.exe|All files (*.*)|*.*"),
+#else
+                                wxS("All files (*)|*"),
+#endif
                                 wxFD_OPEN | wxFD_FILE_MUST_EXIST);
                 if (fd.ShowModal() == wxID_OK) m_pythonPathInput->SetValue(fd.GetPath());
             });

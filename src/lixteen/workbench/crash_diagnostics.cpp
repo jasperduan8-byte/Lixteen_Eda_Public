@@ -41,7 +41,13 @@
 #endif
 #else
 #include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <signal.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 #endif
 
 namespace lixteen::workbench
@@ -59,6 +65,22 @@ std::vector<std::string> g_breadcrumbs;
 std::atomic<bool>            g_crashHandlerInstalled{false};
 std::atomic<bool>            g_inCrashHandler{false};
 LPTOP_LEVEL_EXCEPTION_FILTER g_prevUnhandledFilter = nullptr;
+#else
+constexpr std::size_t kPosixMaxCrumbs     = 64;
+constexpr std::size_t kPosixCrumbLineMax  = 320;
+constexpr std::size_t kPosixPathMax       = 1024;
+std::atomic<bool>     g_posixCrashInstalled{false};
+std::atomic<int>      g_posixInCrashHandler{0};
+std::atomic<std::size_t> g_posixCrumbCount{0};
+char                  g_posixCrumbsPath[kPosixPathMax]{};
+char                  g_posixAppVer[128]{};
+char                  g_posixOsVer[160]{};
+char                  g_posixCrumbsBuf[kPosixMaxCrumbs][kPosixCrumbLineMax]{};
+struct sigaction      g_prevSigSegv{};
+struct sigaction      g_prevSigAbrt{};
+struct sigaction      g_prevSigBus{};
+struct sigaction      g_prevSigIll{};
+struct sigaction      g_prevSigFpe{};
 #endif
 
 bool IsSecretTokenChar(unsigned char ch) noexcept
@@ -353,11 +375,26 @@ std::string QuerySystemOsDescription()
     }
     return "Windows x64";
 #elif defined(__APPLE__)
+    char prodVer[64]{};
+    char buildVer[64]{};
+    size_t prodLen  = sizeof(prodVer) - 1;
+    size_t buildLen = sizeof(buildVer) - 1;
+    const bool hasProd  = (::sysctlbyname("kern.osproductversion", prodVer, &prodLen, nullptr, 0) == 0 && prodVer[0] != '\0');
+    const bool hasBuild = (::sysctlbyname("kern.osversion", buildVer, &buildLen, nullptr, 0) == 0 && buildVer[0] != '\0');
 #if defined(__arm64__) || defined(__aarch64__)
-    return "macOS (arm64)";
+    const char* archStr = "arm64";
 #else
-    return "macOS (x86_64)";
+    const char* archStr = "x86_64";
 #endif
+    if (hasProd && hasBuild)
+    {
+        return std::string("macOS ") + prodVer + " (Build " + buildVer + ", " + archStr + ")";
+    }
+    if (hasProd)
+    {
+        return std::string("macOS ") + prodVer + " (" + archStr + ")";
+    }
+    return std::string("macOS (") + archStr + ")";
 #else
     return "Linux/POSIX";
 #endif
@@ -481,6 +518,170 @@ LONG WINAPI LixteenUnhandledExceptionFilter(EXCEPTION_POINTERS* aExceptionInfo)
     }
     return EXCEPTION_EXECUTE_HANDLER;
 }
+#else
+void CopyCStringSafe(char* aDst, std::size_t aDstCap, std::string_view aSrc) noexcept
+{
+    if (!aDst || aDstCap == 0) return;
+    const std::size_t n = (std::min)(aSrc.size(), aDstCap - 1);
+    if (n > 0) std::memcpy(aDst, aSrc.data(), n);
+    aDst[n] = '\0';
+}
+
+void SyncPosixCrashStateLocked()
+{
+    const std::filesystem::path diagDir =
+        g_diagCfg.diagnostics_dir.empty() ? ResolveDefaultDiagnosticsDir() : g_diagCfg.diagnostics_dir;
+    const std::string crumbsPathUtf8 = lixteen::util::PathToUtf8(diagDir / "crash_last_breadcrumbs.json");
+    CopyCStringSafe(g_posixCrumbsPath, sizeof(g_posixCrumbsPath), crumbsPathUtf8);
+    const std::string appVer =
+        g_diagCfg.app_version.empty() ? std::string(lixteen::kVersion) : RedactDiagnosticText(g_diagCfg.app_version);
+    CopyCStringSafe(g_posixAppVer, sizeof(g_posixAppVer), appVer);
+    CopyCStringSafe(g_posixOsVer, sizeof(g_posixOsVer), QuerySystemOsDescription());
+
+    const std::size_t count = (std::min)(g_breadcrumbs.size(), kPosixMaxCrumbs);
+    const std::size_t start = g_breadcrumbs.size() - count;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        CopyCStringSafe(g_posixCrumbsBuf[i], kPosixCrumbLineMax, g_breadcrumbs[start + i]);
+    }
+    g_posixCrumbCount.store(count, std::memory_order_release);
+}
+
+void AsyncSafeWriteStr(int aFd, const char* aStr) noexcept
+{
+    if (!aStr) return;
+    std::size_t len = 0;
+    while (aStr[len] != '\0') ++len;
+    std::size_t off = 0;
+    while (off < len)
+    {
+        const ssize_t n = ::write(aFd, aStr + off, len - off);
+        if (n <= 0) break;
+        off += static_cast<std::size_t>(n);
+    }
+}
+
+void AsyncSafeWriteJsonEscaped(int aFd, const char* aStr) noexcept
+{
+    AsyncSafeWriteStr(aFd, "\"");
+    if (aStr)
+    {
+        for (const char* p = aStr; *p != '\0'; ++p)
+        {
+            const unsigned char c = static_cast<unsigned char>(*p);
+            if (c == '"') AsyncSafeWriteStr(aFd, "\\\"");
+            else if (c == '\\') AsyncSafeWriteStr(aFd, "\\\\");
+            else if (c == '\n') AsyncSafeWriteStr(aFd, "\\n");
+            else if (c == '\r') AsyncSafeWriteStr(aFd, "\\r");
+            else if (c == '\t') AsyncSafeWriteStr(aFd, "\\t");
+            else if (c >= 0x20)
+            {
+                const char ch[2] = {*p, '\0'};
+                AsyncSafeWriteStr(aFd, ch);
+            }
+        }
+    }
+    AsyncSafeWriteStr(aFd, "\"");
+}
+
+void AsyncSafeWriteUint64(int aFd, std::uint64_t aVal) noexcept
+{
+    char buf[32];
+    int  pos = 0;
+    if (aVal == 0)
+    {
+        buf[pos++] = '0';
+    }
+    else
+    {
+        char rev[32];
+        int  rpos = 0;
+        while (aVal > 0 && rpos < 31)
+        {
+            rev[rpos++] = static_cast<char>('0' + (aVal % 10));
+            aVal /= 10;
+        }
+        while (rpos > 0)
+        {
+            buf[pos++] = rev[--rpos];
+        }
+    }
+    buf[pos] = '\0';
+    AsyncSafeWriteStr(aFd, buf);
+}
+
+const char* PosixSignalName(int aSig) noexcept
+{
+    switch (aSig)
+    {
+        case SIGSEGV: return "SIGSEGV";
+        case SIGABRT: return "SIGABRT";
+        case SIGBUS:  return "SIGBUS";
+        case SIGILL:  return "SIGILL";
+        case SIGFPE:  return "SIGFPE";
+        default:      return "SIGNAL";
+    }
+}
+
+struct sigaction* PreviousSigActionSlot(int aSig) noexcept
+{
+    switch (aSig)
+    {
+        case SIGSEGV: return &g_prevSigSegv;
+        case SIGABRT: return &g_prevSigAbrt;
+        case SIGBUS:  return &g_prevSigBus;
+        case SIGILL:  return &g_prevSigIll;
+        case SIGFPE:  return &g_prevSigFpe;
+        default:      return nullptr;
+    }
+}
+
+void LixteenPosixCrashSignalHandler(int aSig) noexcept
+{
+    int expected = 0;
+    if (g_posixInCrashHandler.compare_exchange_strong(expected, 1))
+    {
+        if (g_posixCrumbsPath[0] != '\0')
+        {
+            const int fd = ::open(g_posixCrumbsPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd >= 0)
+            {
+                AsyncSafeWriteStr(fd, "{\n  \"generator\": \"Lixteen EDA\",\n  \"app_version\": ");
+                AsyncSafeWriteJsonEscaped(fd, g_posixAppVer);
+                AsyncSafeWriteStr(fd, ",\n  \"os_version\": ");
+                AsyncSafeWriteJsonEscaped(fd, g_posixOsVer);
+                AsyncSafeWriteStr(fd, ",\n  \"pid\": ");
+                AsyncSafeWriteUint64(fd, static_cast<std::uint64_t>(::getpid()));
+                AsyncSafeWriteStr(fd, ",\n  \"signal\": ");
+                AsyncSafeWriteJsonEscaped(fd, PosixSignalName(aSig));
+                AsyncSafeWriteStr(fd, ",\n  \"breadcrumbs\": [");
+                const std::size_t n = (std::min)(g_posixCrumbCount.load(std::memory_order_acquire), kPosixMaxCrumbs);
+                for (std::size_t i = 0; i < n; ++i)
+                {
+                    AsyncSafeWriteStr(fd, i == 0 ? "\n    " : ",\n    ");
+                    AsyncSafeWriteJsonEscaped(fd, g_posixCrumbsBuf[i]);
+                }
+                AsyncSafeWriteStr(fd, n > 0 ? "\n  ]\n}\n" : "]\n}\n");
+                (void)::fsync(fd);
+                ::close(fd);
+            }
+        }
+    }
+
+    // Restore previous/default handler and re-raise so macOS CrashReporter still records .ips report
+    if (struct sigaction* prev = PreviousSigActionSlot(aSig))
+    {
+        ::sigaction(aSig, prev, nullptr);
+    }
+    else
+    {
+        struct sigaction dfl{};
+        dfl.sa_handler = SIG_DFL;
+        sigemptyset(&dfl.sa_mask);
+        ::sigaction(aSig, &dfl, nullptr);
+    }
+    ::raise(aSig);
+}
 #endif
 
 } // namespace
@@ -514,6 +715,9 @@ void InitializeCrashDiagnostics(const CrashDiagnosticsConfig& aConfig)
                                 g_breadcrumbs.begin() + static_cast<std::ptrdiff_t>(excess));
         }
         resolvedDir = g_diagCfg.diagnostics_dir;
+#ifndef _WIN32
+        SyncPosixCrashStateLocked();
+#endif
     }
 
     std::error_code ec;
@@ -527,6 +731,20 @@ void InitializeCrashDiagnostics(const CrashDiagnosticsConfig& aConfig)
     if (g_crashHandlerInstalled.compare_exchange_strong(expected, true))
     {
         g_prevUnhandledFilter = ::SetUnhandledExceptionFilter(&LixteenUnhandledExceptionFilter);
+    }
+#else
+    bool expected = false;
+    if (g_posixCrashInstalled.compare_exchange_strong(expected, true))
+    {
+        struct sigaction sa{};
+        sa.sa_handler = &LixteenPosixCrashSignalHandler;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESETHAND;
+        ::sigaction(SIGSEGV, &sa, &g_prevSigSegv);
+        ::sigaction(SIGABRT, &sa, &g_prevSigAbrt);
+        ::sigaction(SIGBUS,  &sa, &g_prevSigBus);
+        ::sigaction(SIGILL,  &sa, &g_prevSigIll);
+        ::sigaction(SIGFPE,  &sa, &g_prevSigFpe);
     }
 #endif
 }
@@ -557,6 +775,9 @@ void RecordDiagnosticBreadcrumb(std::string_view aCategory, std::string_view aDe
         g_breadcrumbs.erase(g_breadcrumbs.begin());
     }
     g_breadcrumbs.push_back(entry);
+#ifndef _WIN32
+    SyncPosixCrashStateLocked();
+#endif
 }
 
 std::vector<std::string> GetRecentDiagnosticBreadcrumbs()
@@ -594,7 +815,7 @@ std::filesystem::path ExportDiagnosticReportSummary(const std::filesystem::path&
         std::filesystem::file_time_type    mtime{};
     };
     std::vector<DumpInfo> dumps;
-    auto collectDumpsInDir = [&](const std::filesystem::path& dirPath)
+    auto collectDumpsInDir = [&](const std::filesystem::path& dirPath, bool filterLixteenMacReports)
     {
         if (dirPath.empty())
         {
@@ -613,11 +834,22 @@ std::filesystem::path ExportDiagnosticReportSummary(const std::filesystem::path&
             {
                 ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
             }
-            if (ext != ".dmp")
+            const bool isDumpExt = (ext == ".dmp" || ext == ".ips" || ext == ".crash");
+            if (!isDumpExt)
             {
                 continue;
             }
             const std::string fname = lixteen::util::PathToUtf8(entry.path().filename());
+            if (filterLixteenMacReports)
+            {
+                std::string low = fname;
+                for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                if (low.find("lixteen") == std::string::npos &&
+                    low.find("kicad") == std::string::npos)
+                {
+                    continue;
+                }
+            }
             const bool alreadyListed = std::any_of(
                 dumps.begin(), dumps.end(),
                 [&](const DumpInfo& d) { return d.filename == fname; });
@@ -633,11 +865,17 @@ std::filesystem::path ExportDiagnosticReportSummary(const std::filesystem::path&
         }
     };
 
-    collectDumpsInDir(diagDir);
+    collectDumpsInDir(diagDir, false);
     if (targetDir != diagDir)
     {
-        collectDumpsInDir(targetDir);
+        collectDumpsInDir(targetDir, false);
     }
+#if defined(__APPLE__)
+    if (const char* home = std::getenv("HOME"); home && home[0] != '\0')
+    {
+        collectDumpsInDir(lixteen::util::PathFromUtf8(home) / "Library" / "Logs" / "DiagnosticReports", true);
+    }
+#endif
 
     std::sort(dumps.begin(), dumps.end(),
               [](const DumpInfo& a, const DumpInfo& b) { return a.mtime > b.mtime; });

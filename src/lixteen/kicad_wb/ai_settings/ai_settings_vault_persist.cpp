@@ -121,7 +121,14 @@ void LIXTEEN_AI_SETTINGS_DIALOG::rebuildVaultList()
     if (m_vaultSummaryLabel)
     {
         m_vaultSummaryLabel->SetLabel(wxString::FromUTF8(
-            "Windows 系统凭据库共管理 " + std::to_string(items.size()) +
+#ifdef __WXMSW__
+            "Windows 系统凭据库共管理 "
+#elif defined(__WXOSX__)
+            "macOS 钥匙串凭据库共管理 "
+#else
+            "本机安全凭据库共管理 "
+#endif
+            + std::to_string(items.size()) +
             " 个服务商通用密钥（已启用 " + std::to_string(enabledCnt) +
             " 个 · 已禁用 " + std::to_string(disabledCnt) + " 个）"));
     }
@@ -174,7 +181,13 @@ void LIXTEEN_AI_SETTINGS_DIALOG::rebuildVaultList()
             titleLbl->SetForegroundColour(pal.textPrimary);
             infoCol->Add(titleLbl, 0, wxBOTTOM, FromDIP(2));
 
+#ifdef __WXMSW__
             std::string metaTxt = "共享覆盖该服务商下全部内置 / 在线 / 自定义模型 · Win32 系统凭据加密";
+#elif defined(__WXOSX__)
+            std::string metaTxt = "共享覆盖该服务商下全部内置 / 在线 / 自定义模型 · macOS 钥匙串加密";
+#else
+            std::string metaTxt = "共享覆盖该服务商下全部内置 / 在线 / 自定义模型 · 本机安全凭据加密";
+#endif
             if (!info.updated_at_local.empty())
             {
                 metaTxt += " · 更新于 " + info.updated_at_local;
@@ -339,7 +352,13 @@ void LIXTEEN_AI_SETTINGS_DIALOG::commitInlineVaultEdit()
     }
     if (!lixteen::ai::SaveApiKeyForProvider(m_vaultEditProvider, newKey, true))
     {
+#ifdef __WXMSW__
         LixteenShowMessageBox(wxString::FromUTF8("写入 Windows 凭据管理器失败，请检查系统凭据服务权限。"),
+#elif defined(__WXOSX__)
+        LixteenShowMessageBox(wxString::FromUTF8("写入 macOS 钥匙串失败，请检查钥匙串访问权限。"),
+#else
+        LixteenShowMessageBox(wxString::FromUTF8("写入本机安全凭据库失败，请检查目录访问权限。"),
+#endif
                      wxString::FromUTF8("服务商密钥管理"), wxOK | wxICON_ERROR, this);
         return;
     }
@@ -383,7 +402,13 @@ void LIXTEEN_AI_SETTINGS_DIALOG::onSaveModelKeyClicked(wxCommandEvent&)
     }
     if (!lixteen::ai::SaveApiKeyForProvider(m_directProvider, entered, true))
     {
+#ifdef __WXMSW__
         LixteenShowMessageBox(wxString::FromUTF8("写入 Windows 凭据管理器失败，请检查系统凭据服务权限。"),
+#elif defined(__WXOSX__)
+        LixteenShowMessageBox(wxString::FromUTF8("写入 macOS 钥匙串失败，请检查钥匙串访问权限。"),
+#else
+        LixteenShowMessageBox(wxString::FromUTF8("写入本机安全凭据库失败，请检查目录访问权限。"),
+#endif
                      wxString::FromUTF8("服务商密钥设置"), wxOK | wxICON_ERROR, this);
         return;
     }
@@ -479,8 +504,14 @@ bool LIXTEEN_AI_SETTINGS_DIALOG::persistSettings(bool aIncludePendingKey)
         {
             if (!lixteen::ai::SaveApiKeyForProvider(m_config.provider, enteredKey, true))
             {
+#ifdef __WXMSW__
                 LixteenShowMessageBox(wxString::FromUTF8("写入 Windows 凭据管理器失败，请检查系统凭据服务权限。"),
-                             wxString::FromUTF8("ViaLeap"), wxOK | wxICON_ERROR, this);
+#elif defined(__WXOSX__)
+                LixteenShowMessageBox(wxString::FromUTF8("写入 macOS 钥匙串失败，请检查钥匙串访问权限。"),
+#else
+                LixteenShowMessageBox(wxString::FromUTF8("写入本机安全凭据库失败，请检查目录访问权限。"),
+#endif
+                                      wxString::FromUTF8("ViaLeap"), wxOK | wxICON_ERROR, this);
                 return false;
             }
             m_apiKeyCtrl->Clear();

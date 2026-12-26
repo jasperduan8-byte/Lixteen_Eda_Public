@@ -498,7 +498,11 @@ wxString PATHS::GetInstanceCheckerPath()
 {
     wxFileName path;
     path.AssignDir( wxStandardPaths::Get().GetTempDir() );
+#ifdef __WXMAC__
+    path.AppendDir( "com.lixteen.eda" );
+#else
     path.AppendDir( "org.kicad.kicad" );
+#endif
     path.AppendDir( "instances" );
     return path.GetPathWithSep();
 }

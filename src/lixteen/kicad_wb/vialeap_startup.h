@@ -5,7 +5,10 @@
 #include <wx/frame.h>
 #include <wx/image.h>
 #include <wx/mstream.h>
+#include <wx/stdpaths.h>
 #include <wx/weakref.h>
+
+#include <filesystem>
 
 #ifdef __WXMSW__
 #include <wx/msw/wrapwin.h>
@@ -25,10 +28,11 @@ public:
 
     void Begin(LIXTEEN_THEME_MODE mode)
     {
-#ifdef __WXMSW__
         if (m_window || !wxImage::FindHandler(wxBITMAP_TYPE_PNG))
             return;
 
+        wxImage art;
+#ifdef __WXMSW__
         const wchar_t* key = mode == LIXTEEN_THEME_MODE::DARK ? L"VIALEAP_DARK" :
                              mode == LIXTEEN_THEME_MODE::EYECARE ? L"VIALEAP_EYECARE" : L"VIALEAP_LIGHT";
         const HMODULE exe = ::GetModuleHandleW(nullptr);
@@ -42,7 +46,27 @@ public:
             return;
 
         wxMemoryInputStream stream(bytes, count);
-        wxImage art(stream, wxBITMAP_TYPE_PNG);
+        art.LoadFile(stream, wxBITMAP_TYPE_PNG);
+#elif defined(__WXOSX__)
+        const char* fileName = mode == LIXTEEN_THEME_MODE::DARK ? "start-dark.png" :
+                               mode == LIXTEEN_THEME_MODE::EYECARE ? "start-eyecare.png" : "start-light.png";
+        const std::filesystem::path exeDir =
+            std::filesystem::path(wxStandardPaths::Get().GetExecutablePath().wc_str()).parent_path();
+        const std::filesystem::path candidates[] = {
+            exeDir.parent_path() / "SharedSupport" / "brand" / fileName,
+            exeDir.parent_path() / "Resources" / "brand" / fileName,
+            exeDir / "brand" / fileName,
+        };
+        std::error_code ec;
+        for (const auto& p : candidates)
+        {
+            if (std::filesystem::is_regular_file(p, ec) && !ec)
+            {
+                if (art.LoadFile(wxString::FromUTF8(p.string()), wxBITMAP_TYPE_PNG) && art.IsOk())
+                    break;
+            }
+        }
+#endif
         if (!art.IsOk())
             return;
 
@@ -75,7 +99,6 @@ public:
         win->SetLabel(wxString::FromUTF8("正在启动 ViaLeap…"));
         win->ShowWithoutActivating();
         win->Update();
-#endif
     }
 
     void Status(const char* text)

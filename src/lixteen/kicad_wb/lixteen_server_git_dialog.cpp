@@ -147,7 +147,12 @@ LIXTEEN_SERVER_GIT_DIALOG::LIXTEEN_SERVER_GIT_DIALOG(
             {
                 if (!selfRef || selfRef->IsBeingDeleted() || !selfRef->m_gitReadyPill) return;
                 selfRef->m_gitReadyPill->SetBadge(
-                    Wx(gitOk ? (gitVer.empty() ? "Git 已就绪" : gitVer) : "未检测到 git.exe（仅支持 SMB/HTTP）"),
+                    Wx(gitOk ? (gitVer.empty() ? "Git 已就绪" : gitVer)
+#ifdef __WXMSW__
+                             : "未检测到 git.exe（仅支持 SMB/HTTP）"),
+#else
+                             : "未检测到 git（仅支持共享目录/HTTP）"),
+#endif
                     gitOk ? MacBadgeTone::Success : MacBadgeTone::Warning,
                     true);
                 if (selfRef->m_headerPanel) selfRef->m_headerPanel->Layout();
@@ -159,7 +164,13 @@ LIXTEEN_SERVER_GIT_DIALOG::LIXTEEN_SERVER_GIT_DIALOG(
     m_gitEnvBadge = new wxStaticText(
         m_headerPanel,
         wxID_ANY,
+#ifdef __WXMSW__
         Wx("支持从企业内部 Gitea/GitLab、SSH、NAS/SMB 共享目录打开工程与同步团队库；密码与 PAT 令牌仅通过 Windows 凭据管理器加密存储。"));
+#elif defined(__WXOSX__)
+        Wx("支持从企业内部 Gitea/GitLab、SSH、NAS/SMB 共享目录打开工程与同步团队库；密码与 PAT 令牌仅通过 macOS 钥匙串加密存储。"));
+#else
+        Wx("支持从企业内部 Gitea/GitLab、SSH、NAS/SMB 共享目录打开工程与同步团队库；密码与 PAT 令牌仅通过本机安全凭据库加密存储。"));
+#endif
     hdrSz->Add(m_gitEnvBadge, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(14));
 
     m_tabBar = new MacSegmentedControl(
@@ -280,7 +291,13 @@ LIXTEEN_SERVER_GIT_DIALOG::LIXTEEN_SERVER_GIT_DIALOG(
         addFormLabel(m_projFormCard, formSz, "托管本地缓存工作区目录");
         auto* cacheRow = new wxBoxSizer(wxHORIZONTAL);
         m_projCacheEdit = new wxTextCtrl(m_projFormCard, wxID_ANY);
+#ifdef __WXMSW__
         m_projCacheEdit->SetHint(Wx("留空自动托管到 %LOCALAPPDATA%\\LixteenEDA\\ServerCache\\Projects"));
+#elif defined(__WXOSX__)
+        m_projCacheEdit->SetHint(Wx("留空自动托管到 ~/Library/Caches/LixteenEDA/ServerCache/Projects"));
+#else
+        m_projCacheEdit->SetHint(Wx("留空自动托管到 ~/.cache/LixteenEDA/ServerCache/Projects"));
+#endif
         cacheRow->Add(m_projCacheEdit, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
         cacheRow->Add(makeBtn(m_projFormCard, "选择...", MacIconId::OpenFolder, MacButtonVariant::Capsule, [this]()
         {
@@ -405,7 +422,13 @@ LIXTEEN_SERVER_GIT_DIALOG::LIXTEEN_SERVER_GIT_DIALOG(
         formSz->Add(metaRow, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
 
         addFormLabel(m_libFormCard, formSz, "本地缓存目录");
+#ifdef __WXMSW__
         m_libCacheEdit = addInput(m_libFormCard, formSz, "留空自动缓存到 %LOCALAPPDATA%\\LixteenEDA\\ServerCache\\Libraries");
+#elif defined(__WXOSX__)
+        m_libCacheEdit = addInput(m_libFormCard, formSz, "留空自动缓存到 ~/Library/Caches/LixteenEDA/ServerCache/Libraries");
+#else
+        m_libCacheEdit = addInput(m_libFormCard, formSz, "留空自动缓存到 ~/.cache/LixteenEDA/ServerCache/Libraries");
+#endif
 
         m_libMountInfoLbl = new wxStaticText(m_libFormCard, wxID_ANY, Wx("挂载详情：尚未扫描"));
         formSz->Add(m_libMountInfoLbl, 1, wxEXPAND | wxTOP | wxBOTTOM, FromDIP(6));
@@ -1206,7 +1229,13 @@ void LIXTEEN_SERVER_GIT_DIALOG::loadServerForm(int aServerIdx)
     const bool hasCred = HasServerCredential(s.id);
     m_srvCredStateLbl->SetLabel(Wx(
         std::string("凭据状态：") +
+#ifdef __WXMSW__
         (hasCred ? "已通过 Windows 凭据管理器加密保存 PAT/密码（令牌文本框留空将保留原凭据）" : "未保存系统凭据") +
+#elif defined(__WXOSX__)
+        (hasCred ? "已通过 macOS 钥匙串加密保存 PAT/密码（令牌文本框留空将保留原凭据）" : "未保存系统凭据") +
+#else
+        (hasCred ? "已通过本机安全凭据库加密保存 PAT/密码（令牌文本框留空将保留原凭据）" : "未保存系统凭据") +
+#endif
         (s.last_error.empty() ? "" : ("\n最近检测：" + s.last_error))));
 }
 
@@ -1341,7 +1370,13 @@ void LIXTEEN_SERVER_GIT_DIALOG::clearServerCredClicked()
     const std::string id = m_config.servers[static_cast<std::size_t>(m_selServerIdx)].id;
     (void)DeleteServerCredential(id);
     loadServerForm(m_selServerIdx);
+#ifdef __WXMSW__
     setStatusBanner("已从 Windows 凭据管理器清除该服务器令牌。");
+#elif defined(__WXOSX__)
+    setStatusBanner("已从 macOS 钥匙串清除该服务器令牌。");
+#else
+    setStatusBanner("已从本机安全凭据库清除该服务器令牌。");
+#endif
 }
 
 void LIXTEEN_SERVER_GIT_DIALOG::pickServerKindMenu()

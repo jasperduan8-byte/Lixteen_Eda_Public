@@ -23,6 +23,24 @@
 namespace lixteen::pcb
 {
 
+#if defined(__APPLE__)
+namespace detail
+{
+void* MacMp4WriterOpen(const std::string& aPath,
+                       int                aWidth,
+                       int                aHeight,
+                       int                aFps,
+                       std::string*       aOutError);
+bool  MacMp4WriterWriteRgb24(void*          aCtx,
+                             const uint8_t* aRgbTopDown,
+                             int            aSrcWidth,
+                             int            aSrcHeight,
+                             std::string*   aOutError);
+bool  MacMp4WriterFinalize(void* aCtx, std::string* aOutError);
+void  MacMp4WriterDestroy(void* aCtx);
+}  // namespace detail
+#endif
+
 namespace
 {
 
@@ -77,9 +95,11 @@ struct BendVideoWriter::Impl
     IMFSinkWriter* sinkWriter   = nullptr;
     DWORD          streamIndex  = 0;
     LONGLONG       frameDurHns  = 333333; // 100ns units
+#elif defined(__APPLE__)
+    void*          macCtx       = nullptr;
 #endif
 
-    void cleanupWin32()
+    void cleanupNative()
     {
 #if defined(_WIN32)
         if (sinkWriter)
@@ -97,6 +117,12 @@ struct BendVideoWriter::Impl
             CoUninitialize();
             comInited = false;
         }
+#elif defined(__APPLE__)
+        if (macCtx)
+        {
+            detail::MacMp4WriterDestroy(macCtx);
+            macCtx = nullptr;
+        }
 #endif
     }
 
@@ -106,8 +132,8 @@ struct BendVideoWriter::Impl
         {
             if (aviFile.is_open())
                 aviFile.close();
-            cleanupWin32();
         }
+        cleanupNative();
     }
 };
 
@@ -256,7 +282,7 @@ bool BendVideoWriter::Open(const std::filesystem::path& aOutputPath,
     hr = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
     if (FAILED(hr))
     {
-        m_impl->cleanupWin32();
+        m_impl->cleanupNative();
         return setErr("启动 Windows Media Foundation 失败。");
     }
     m_impl->mfStarted   = true;
@@ -276,7 +302,7 @@ bool BendVideoWriter::Open(const std::filesystem::path& aOutputPath,
         attrs->Release();
     if (FAILED(hr) || !m_impl->sinkWriter)
     {
-        m_impl->cleanupWin32();
+        m_impl->cleanupNative();
         return setErr("创建 MP4 H.264 写入器失败（可改选 AVI 无损格式导出）。");
     }
 
@@ -299,7 +325,7 @@ bool BendVideoWriter::Open(const std::filesystem::path& aOutputPath,
     }
     if (FAILED(hr))
     {
-        m_impl->cleanupWin32();
+        m_impl->cleanupNative();
         return setErr("配置 H.264 输出流失败。");
     }
 
@@ -321,21 +347,30 @@ bool BendVideoWriter::Open(const std::filesystem::path& aOutputPath,
     }
     if (FAILED(hr))
     {
-        m_impl->cleanupWin32();
+        m_impl->cleanupNative();
         return setErr("配置 RGB32 编码输入格式失败。");
     }
 
     hr = m_impl->sinkWriter->BeginWriting();
     if (FAILED(hr))
     {
-        m_impl->cleanupWin32();
+        m_impl->cleanupNative();
         return setErr("启动 MP4 视频写入失败。");
     }
 
     m_impl->opened = true;
     return true;
+#elif defined(__APPLE__)
+    m_impl->macCtx = detail::MacMp4WriterOpen(
+        aOutputPath.string(), m_impl->width, m_impl->height, m_impl->fps, aOutError);
+    if (!m_impl->macCtx)
+    {
+        return false;
+    }
+    m_impl->opened = true;
+    return true;
 #else
-    return setErr("当前平台不支持 Media Foundation MP4 导出，请改选 AVI 格式。");
+    return setErr("当前平台不支持原生 MP4 编码，请改选 AVI 无损格式导出。");
 #endif
 }
 
@@ -444,6 +479,13 @@ bool BendVideoWriter::WriteFrameRgb24(const uint8_t* aRgbTopDown,
 
     ++m_impl->frameCount;
     return true;
+#elif defined(__APPLE__)
+    if (!detail::MacMp4WriterWriteRgb24(m_impl->macCtx, aRgbTopDown, aSrcWidth, aSrcHeight, aOutError))
+    {
+        return false;
+    }
+    ++m_impl->frameCount;
+    return true;
 #else
     return setErr("不支持当前平台编码。");
 #endif
@@ -485,14 +527,18 @@ bool BendVideoWriter::Finalize(std::string* aOutError)
     HRESULT hr = S_OK;
     if (m_impl->sinkWriter)
         hr = m_impl->sinkWriter->Finalize();
-    m_impl->cleanupWin32();
+    m_impl->cleanupNative();
     if (FAILED(hr))
     {
         if (aOutError)
-            *aOutError = "封封装 MP4 视频文件失败。";
+            *aOutError = "封装 MP4 视频文件失败。";
         return false;
     }
     return true;
+#elif defined(__APPLE__)
+    const bool ok = detail::MacMp4WriterFinalize(m_impl->macCtx, aOutError);
+    m_impl->cleanupNative();
+    return ok;
 #else
     return true;
 #endif

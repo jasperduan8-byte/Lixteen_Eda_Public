@@ -771,7 +771,13 @@ std::vector<lixteen::wb::LixteenMenuEntry> LIXTEEN_WORKBENCH_HOST::BuildProjectT
                 [aPane]() { aPane->TriggerNewDirectory(); }));
         }
         entries.push_back(makeAction(
+#ifdef __WXOSX__
+            "在访达中打开项目目录",
+#elif defined(__WXMSW__)
             "在文件资源管理器中打开项目目录",
+#else
+            "在文件管理器中打开项目目录",
+#endif
             MacIconId::OpenFolder, MacSemanticTint::None,
             revealTargetInExplorer));
         entries.push_back(makeAction(
@@ -1055,7 +1061,13 @@ std::vector<lixteen::wb::LixteenMenuEntry> LIXTEEN_WORKBENCH_HOST::BuildProjectT
                     [aPane]() { aPane->TriggerOpenInTextEditor(); }));
             }
             entries.push_back(makeAction(
+#ifdef __WXOSX__
+                "在访达中定位",
+#elif defined(__WXMSW__)
                 "在文件资源管理器中定位",
+#else
+                "在文件管理器中定位",
+#endif
                 MacIconId::OpenFolder, MacSemanticTint::None,
                 revealTargetInExplorer));
             entries.push_back(makeAction(
@@ -1078,7 +1090,13 @@ std::vector<lixteen::wb::LixteenMenuEntry> LIXTEEN_WORKBENCH_HOST::BuildProjectT
         else
         {
             entries.push_back(makeAction(
+#ifdef __WXOSX__
+                "在访达中打开目录",
+#elif defined(__WXMSW__)
                 "在文件资源管理器中打开目录",
+#else
+                "在文件管理器中打开目录",
+#endif
                 MacIconId::OpenFolder, MacSemanticTint::None,
                 revealTargetInExplorer));
         }
@@ -1274,7 +1292,13 @@ std::vector<lixteen::wb::LixteenMenuEntry> LIXTEEN_WORKBENCH_HOST::BuildProjectT
                     [aPane]() { aPane->TriggerOpenInTextEditor(); }));
             }
             entries.push_back(makeAction(
+#ifdef __WXOSX__
+                "在访达中定位",
+#elif defined(__WXMSW__)
                 "在文件资源管理器中定位",
+#else
+                "在文件管理器中定位",
+#endif
                 MacIconId::OpenFolder, MacSemanticTint::None,
                 revealTargetInExplorer));
             entries.push_back(makeAction(
@@ -1297,7 +1321,13 @@ std::vector<lixteen::wb::LixteenMenuEntry> LIXTEEN_WORKBENCH_HOST::BuildProjectT
         else
         {
             entries.push_back(makeAction(
+#ifdef __WXOSX__
+                "在访达中打开目录",
+#elif defined(__WXMSW__)
                 "在文件资源管理器中打开目录",
+#else
+                "在文件管理器中打开目录",
+#endif
                 MacIconId::OpenFolder, MacSemanticTint::None,
                 revealTargetInExplorer));
         }
@@ -1487,8 +1517,16 @@ std::vector<lixteen::wb::LixteenMenuEntry> LIXTEEN_WORKBENCH_HOST::BuildProjectT
             [aPane]() { aPane->TriggerOpenInTextEditor(); }));
     }
     entries.push_back(makeAction(
+#ifdef __WXOSX__
+        (!isDirectory && !item->IsVirtualCategory()) ? "在访达中定位"
+                                                     : "在访达中打开目录",
+#elif defined(__WXMSW__)
         (!isDirectory && !item->IsVirtualCategory()) ? "在文件资源管理器中定位"
                                                      : "在文件资源管理器中打开目录",
+#else
+        (!isDirectory && !item->IsVirtualCategory()) ? "在文件管理器中定位"
+                                                     : "在文件管理器中打开目录",
+#endif
         MacIconId::OpenFolder, MacSemanticTint::None,
         revealTargetInExplorer));
     if (!item->IsVirtualCategory())

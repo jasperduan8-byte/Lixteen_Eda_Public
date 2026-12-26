@@ -2175,7 +2175,13 @@ void PROJECT_TREE_PANE::onRight( wxTreeEvent& Event )
             projMenu.AppendSeparator();
         }
         KIUI::AddMenuItem( &projMenu, ID_PROJECT_OPEN_DIR,
+#ifdef __WXMAC__
+                           wxString::FromUTF8( "在访达中打开目录" ),
+#elif defined( __WXMSW__ )
                            wxString::FromUTF8( "在文件资源管理器中打开目录" ),
+#else
+                           wxString::FromUTF8( "在文件管理器中打开目录" ),
+#endif
                            _( "Opens the directory in the default system file manager" ),
                            KiBitmap( BITMAPS::directory_browser ) );
         if( host )
@@ -2534,6 +2540,14 @@ void PROJECT_TREE_PANE::TriggerOpenDirectoryOrRevealFile( PROJECT_TREE_ITEM* aIt
             normPath.Replace( wxS( "/" ), wxS( "\\" ) );
             ::wxExecute( wxString::Format( wxS( "explorer.exe /select,\"%s\"" ), normPath ), wxEXEC_ASYNC );
             return;
+#elif defined( __WXMAC__ )
+            const wxScopedCharBuffer u8 = fullPath.ToUTF8();
+            if( u8 && u8.length() > 0 )
+            {
+                const char* argv[] = { "/usr/bin/open", "-R", u8.data(), nullptr };
+                ::wxExecute( const_cast<char**>( argv ), wxEXEC_ASYNC );
+                return;
+            }
 #endif
         }
     }

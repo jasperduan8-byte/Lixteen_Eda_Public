@@ -1,5 +1,8 @@
 #include <lixteen_theme_bridge.h>
 #include "lixteen_msw_control_skins.h"
+#ifdef __WXMAC__
+#include <kiplatform/app.h>
+#endif
 
 #include <wx/app.h>
 #include <wx/bitmap.h>
@@ -996,6 +999,13 @@ void LixteenSetActiveThemeMode( LIXTEEN_THEME_MODE aMode )
         {
             ux.flushMenuThemes();
         }
+    }
+#elif defined( __WXMAC__ )
+    static std::atomic<int> s_lastMacDarkMode{ -1 };
+    const int               wantDark = ( aMode == LIXTEEN_THEME_MODE::DARK ) ? 1 : 0;
+    if( s_lastMacDarkMode.exchange( wantDark, std::memory_order_relaxed ) != wantDark )
+    {
+        KIPLATFORM::APP::EnableDarkMode( wantDark != 0 );
     }
 #endif
 }

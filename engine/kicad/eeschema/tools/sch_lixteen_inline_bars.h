@@ -1553,6 +1553,22 @@ inline InPlaceEditResult ShowInPlaceNetLabelEditor( SCH_EDIT_FRAME* aFrame, SCH_
     } );
     // Clicking outside commits like AD / Figma / Excel (ignore initial activation race)
     bool armedDeactivate = false;
+#ifndef __WXMSW__
+    bool comboDropdownOpen = false;
+    if( combo )
+    {
+        combo->Bind( wxEVT_COMBOBOX_DROPDOWN, [&]( wxCommandEvent& aEvt )
+        {
+            comboDropdownOpen = true;
+            aEvt.Skip();
+        } );
+        combo->Bind( wxEVT_COMBOBOX_CLOSEUP, [&]( wxCommandEvent& aEvt )
+        {
+            comboDropdownOpen = false;
+            aEvt.Skip();
+        } );
+    }
+#endif
     wxTimer armTimer( &dlg );
     dlg.Bind( wxEVT_TIMER, [&]( wxTimerEvent& ) { armedDeactivate = true; }, armTimer.GetId() );
     armTimer.StartOnce( 160 );
@@ -1563,6 +1579,8 @@ inline InPlaceEditResult ShowInPlaceNetLabelEditor( SCH_EDIT_FRAME* aFrame, SCH_
         if( combo && combo->GetHWND() )
             dropdownOpen = ( ::SendMessage( reinterpret_cast<HWND>( combo->GetHWND() ),
                                             CB_GETDROPPEDSTATE, 0, 0 ) != 0 );
+#else
+        dropdownOpen = comboDropdownOpen;
 #endif
         if( !aEvt.GetActive() && armedDeactivate && !dropdownOpen )
             finishModal( InPlaceEditResult::Committed );

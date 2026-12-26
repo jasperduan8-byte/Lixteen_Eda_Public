@@ -22,6 +22,10 @@
 
 #ifdef __WXMSW__
 #include <wx/msw/wrapwin.h>
+#elif defined( __WXOSX__ )
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreText/CoreText.h>
+#include <mach-o/dyld.h>
 #endif
 
 #include <algorithm>
@@ -157,6 +161,82 @@ void LixteenEnsurePrivateUiFontsLoaded()
             g_resolvedUiFace       = chosen;
             g_resolvedUiMediumFace = std::move( chosen );
         }
+    }
+    g_roundedUiLoaded.store( loadedRounded, std::memory_order_release );
+    g_roundedMediumLoaded.store( loadedRoundedMedium, std::memory_order_release );
+    g_sarasaUiLoaded.store( loadedSarasa, std::memory_order_release );
+#elif defined( __WXOSX__ )
+    uint32_t sz = 0;
+    (void)::_NSGetExecutablePath( nullptr, &sz );
+    if( sz == 0 || sz >= 65536 )
+        return;
+    std::string exeBuf( sz, '\0' );
+    if( ::_NSGetExecutablePath( exeBuf.data(), &sz ) != 0 )
+        return;
+
+    const std::filesystem::path exeDir    = std::filesystem::path( exeBuf.c_str() ).parent_path();
+    const std::filesystem::path parentDir = exeDir.parent_path();
+    const std::filesystem::path candidates[] = {
+        parentDir / "SharedSupport" / "fonts",
+        parentDir / "Resources" / "fonts",
+        exeDir / "fonts",
+    };
+
+    auto registerMacFont = []( const std::filesystem::path& aPath ) -> bool
+    {
+        std::error_code ec;
+        if( !std::filesystem::is_regular_file( aPath, ec ) || ec )
+            return false;
+        const std::string utf8 = aPath.string();
+        CFURLRef url = CFURLCreateFromFileSystemRepresentation(
+                kCFAllocatorDefault,
+                reinterpret_cast<const UInt8*>( utf8.data() ),
+                static_cast<CFIndex>( utf8.size() ),
+                false );
+        if( !url )
+            return false;
+        CFErrorRef err = nullptr;
+        const bool ok  = CTFontManagerRegisterFontsForURL( url, kCTFontManagerScopeProcess, &err );
+        if( err )
+            CFRelease( err );
+        CFRelease( url );
+        return ok;
+    };
+
+    bool loadedRounded       = false;
+    bool loadedRoundedMedium = false;
+    bool loadedSarasa        = false;
+    for( const auto& dir : candidates )
+    {
+        if( registerMacFont( dir / "ResourceHanRoundedCN-Regular.ttf" ) )
+            loadedRounded = true;
+        if( registerMacFont( dir / "ResourceHanRoundedCN-Medium.ttf" ) )
+            loadedRoundedMedium = true;
+        (void) registerMacFont( dir / "ResourceHanRoundedCN-Bold.ttf" );
+        (void) registerMacFont( dir / "Inter-Regular.ttf" );
+        (void) registerMacFont( dir / "Inter-Bold.ttf" );
+
+        if( !loadedRounded && registerMacFont( dir / "SarasaUiSC-Regular.ttf" ) )
+        {
+            loadedSarasa = true;
+            (void) registerMacFont( dir / "SarasaUiSC-Bold.ttf" );
+        }
+        if( loadedRounded || loadedSarasa )
+            break;
+    }
+
+    if( loadedRounded )
+    {
+        std::lock_guard<std::mutex> lk( g_uiFaceMutex );
+        g_resolvedUiFace       = L"Resource Han Rounded CN";
+        g_resolvedUiMediumFace = loadedRoundedMedium ? L"Resource Han Rounded CN Medium"
+                                                     : L"Resource Han Rounded CN";
+    }
+    else if( loadedSarasa )
+    {
+        std::lock_guard<std::mutex> lk( g_uiFaceMutex );
+        g_resolvedUiFace       = L"Sarasa UI SC";
+        g_resolvedUiMediumFace = L"Sarasa UI SC";
     }
     g_roundedUiLoaded.store( loadedRounded, std::memory_order_release );
     g_roundedMediumLoaded.store( loadedRoundedMedium, std::memory_order_release );

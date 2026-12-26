@@ -479,6 +479,26 @@ if( APPLE )
     set_target_properties( kicommon PROPERTIES INSTALL_RPATH
             "@executable_path/../Frameworks" )
     set_target_properties( kicommon PROPERTIES BUILD_WITH_INSTALL_RPATH 1 )
+    target_sources( kicommon PRIVATE
+        "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/video_exporter_macos.mm"
+    )
+    set_source_files_properties(
+        "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/video_exporter_macos.mm"
+        PROPERTIES
+            SKIP_PRECOMPILE_HEADERS ON
+    )
+    find_library( LIXTEEN_KICOMMON_AVFOUNDATION AVFoundation REQUIRED )
+    find_library( LIXTEEN_KICOMMON_COREMEDIA CoreMedia REQUIRED )
+    find_library( LIXTEEN_KICOMMON_COREVIDEO CoreVideo REQUIRED )
+    find_library( LIXTEEN_KICOMMON_CORETEXT CoreText REQUIRED )
+    find_library( LIXTEEN_KICOMMON_FOUNDATION Foundation REQUIRED )
+    target_link_libraries( kicommon PRIVATE
+        ${LIXTEEN_KICOMMON_AVFOUNDATION}
+        ${LIXTEEN_KICOMMON_COREMEDIA}
+        ${LIXTEEN_KICOMMON_COREVIDEO}
+        ${LIXTEEN_KICOMMON_CORETEXT}
+        ${LIXTEEN_KICOMMON_FOUNDATION}
+    )
 endif()
 
 target_compile_definitions( kicommon PRIVATE KICOMMON_DLL=1 )

@@ -1,4 +1,5 @@
 #include "ai/ai_cli_internal.h"
+#include "lixteen/update/auto_updater.h"
 
 #include <algorithm>
 #include <chrono>
@@ -11,6 +12,9 @@
 #include <sstream>
 #include <unordered_map>
 #include <vector>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 namespace lixteen::ai
 {
@@ -540,8 +544,41 @@ bool QueryCodexCliCachedDownload(
         out_total_bytes,
         out_version);
 #else
-    (void)staging_dir_override;
-    return false;
+    std::filesystem::path stagingDir = staging_dir_override;
+    if (stagingDir.empty())
+    {
+        const std::filesystem::path home = ResolvePosixHomeDir();
+        if (home.empty()) return false;
+#if defined(__APPLE__)
+        stagingDir = home / "Library" / "Caches" / "LixteenEDA" / "codex-cli-staging";
+#else
+        stagingDir = home / ".cache" / "LixteenEDA" / "codex-cli-staging";
+#endif
+    }
+    const std::filesystem::path partPath = stagingDir / "codex_download.part";
+    const std::filesystem::path metaPath = stagingDir / "codex_download.part.json";
+    std::error_code             ec;
+    if (!std::filesystem::is_regular_file(partPath, ec) || ec)
+    {
+        return false;
+    }
+    const auto sz = std::filesystem::file_size(partPath, ec);
+    if (ec || sz == 0)
+    {
+        return false;
+    }
+    if (out_cached_bytes) *out_cached_bytes = static_cast<std::uint64_t>(sz);
+    std::ifstream mifs(metaPath, std::ios::binary);
+    if (mifs.is_open())
+    {
+        const auto mj = nlohmann::json::parse(mifs, nullptr, false);
+        if (mj.is_object())
+        {
+            if (out_total_bytes) *out_total_bytes = mj.value("total_bytes", static_cast<std::uint64_t>(0));
+            if (out_version) *out_version = mj.value("version", std::string());
+        }
+    }
+    return true;
 #endif
 }
 
@@ -558,21 +595,420 @@ bool InstallCodexCliWithProgress(
     if (out_error) out_error->clear();
 
 #ifndef _WIN32
-    (void)opts;
-    (void)cancel_flag;
-    (void)progress_cb;
-#ifdef __APPLE__
-    if (out_error)
+    auto emitProgress = [&](const CodexCliInstallProgress& p) {
+        if (progress_cb)
+        {
+            progress_cb(p);
+        }
+    };
+    std::string logAccum;
+    auto appendLog = [&](std::string_view line) {
+        if (!line.empty())
+        {
+            logAccum += std::string(line) + "\n";
+        }
+    };
+    auto checkCancelled = [&](const char* msg) -> bool {
+        if (cancel_flag && cancel_flag->load(std::memory_order_relaxed))
+        {
+            if (out_error) *out_error = msg;
+            if (out_log) *out_log = logAccum;
+            return true;
+        }
+        return false;
+    };
+
+    const std::filesystem::path home = ResolvePosixHomeDir();
+    const std::filesystem::path targetDir =
+        !opts.target_dir_override.empty()
+            ? opts.target_dir_override
+            : (home.empty() ? std::filesystem::path() : (home / ".local" / "bin"));
+    if (targetDir.empty())
     {
-        *out_error = "macOS 请在终端运行 brew install --cask codex 或 npm i -g @openai/codex，完成后点击「探测」。";
+        if (out_error) *out_error = "无法定位用户主目录 (~/.local/bin)。";
+        return false;
     }
+
+    std::filesystem::path stagingDir = opts.staging_dir_override;
+    if (stagingDir.empty())
+    {
+#if defined(__APPLE__)
+        stagingDir = home / "Library" / "Caches" / "LixteenEDA" / "codex-cli-staging";
 #else
-    if (out_error)
-    {
-        *out_error = "请在终端运行 npm i -g @openai/codex 安装 Codex CLI，完成后点击「探测」。";
-    }
+        stagingDir = home / ".cache" / "LixteenEDA" / "codex-cli-staging";
 #endif
-    return false;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(targetDir, ec);
+    std::filesystem::create_directories(stagingDir, ec);
+
+#if defined(__APPLE__)
+#if defined(__arm64__) || defined(__aarch64__)
+    const std::vector<std::string> targetTriples = {"aarch64-apple-darwin"};
+#else
+    const std::vector<std::string> targetTriples = {"x86_64-apple-darwin"};
+#endif
+#elif defined(__aarch64__)
+    const std::vector<std::string> targetTriples = {
+        "aarch64-unknown-linux-musl", "aarch64-unknown-linux-gnu"};
+#else
+    const std::vector<std::string> targetTriples = {
+        "x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu"};
+#endif
+
+    {
+        CodexCliInstallProgress p;
+        p.phase       = "manifest";
+        p.status_text = "正在获取 OpenAI Codex CLI 官方版本清单...";
+        emitProgress(p);
+    }
+
+    std::vector<std::string> manifestUrls;
+    if (!opts.manifest_url_override.empty())
+    {
+        manifestUrls.push_back(opts.manifest_url_override);
+    }
+    else
+    {
+        manifestUrls.push_back("https://releases.openai.com/codex/channels/latest");
+        manifestUrls.push_back("https://api.github.com/repos/openai/codex/releases/latest");
+    }
+
+    auto isHex64 = [](std::string_view s) {
+        if (s.size() != 64) return false;
+        for (unsigned char c : s)
+        {
+            if (!std::isxdigit(c)) return false;
+        }
+        return true;
+    };
+    auto extractDigestSha256 = [&](const nlohmann::json& obj) -> std::string {
+        if (!obj.is_object()) return {};
+        std::string dig = ToLowerAscii(TrimCliCopy(obj.value("digest", std::string())));
+        if (dig.rfind("sha256:", 0) == 0) dig = dig.substr(7);
+        if (isHex64(dig)) return dig;
+        std::string raw = ToLowerAscii(TrimCliCopy(obj.value("sha256", std::string())));
+        return isHex64(raw) ? raw : std::string();
+    };
+
+    std::string versionStr;
+    std::string downloadUrl;
+    std::string fallbackUrl;
+    std::string assetName;
+    std::string expectedSha256;
+    std::string lastManifestErr;
+
+    for (const std::string& mu : manifestUrls)
+    {
+        std::string body;
+        int         httpStatus = 0;
+        std::string fetchErr;
+        const bool  ok = FetchUrlTextCurlPosix(
+            mu, (std::min)(opts.stall_timeout_ms, 20000), body, &httpStatus, cancel_flag, &fetchErr);
+        if (checkCancelled("已暂停获取版本清单。")) return false;
+        if (!ok || httpStatus < 200 || httpStatus >= 300)
+        {
+            lastManifestErr = "获取官方版本清单失败" +
+                              (httpStatus > 0 ? (" (HTTP " + std::to_string(httpStatus) + ")") : "") +
+                              (fetchErr.empty() ? "" : ("：" + fetchErr));
+            continue;
+        }
+        const auto mj = nlohmann::json::parse(body, nullptr, false);
+        if (!mj.is_object())
+        {
+            lastManifestErr = "官方版本清单 JSON 格式无效。";
+            continue;
+        }
+
+        // Case A: Direct manifest JSON (used by tests / custom mirrors)
+        if (mj.contains("url") && mj["url"].is_string())
+        {
+            const std::string urlCand = TrimCliCopy(mj["url"].get<std::string>());
+            const std::string shaCand = extractDigestSha256(mj);
+            if (!urlCand.empty() && !shaCand.empty())
+            {
+                versionStr     = TrimCliCopy(mj.value("version", std::string("latest")));
+                downloadUrl    = urlCand;
+                expectedSha256 = shaCand;
+                assetName      = TrimCliCopy(mj.value("name", std::string()));
+                if (assetName.empty())
+                {
+                    const auto slash = urlCand.rfind('/');
+                    assetName = (slash != std::string::npos) ? urlCand.substr(slash + 1) : "codex.tar.gz";
+                }
+                break;
+            }
+        }
+
+        // Case B: releases.openai.com or GitHub Releases API JSON
+        if (mj.contains("assets") && mj["assets"].is_array())
+        {
+            std::string rawTag  = TrimCliCopy(mj.value("tag_name", std::string()));
+            std::string normVer = rawTag;
+            if (normVer.rfind("rust-v", 0) == 0) normVer = normVer.substr(6);
+            else if (!normVer.empty() && normVer.front() == 'v') normVer = normVer.substr(1);
+            if (normVer.empty()) normVer = TrimCliCopy(mj.value("version", std::string("latest")));
+
+            std::vector<std::string> preferredAssets;
+            for (const std::string& triple : targetTriples)
+            {
+                preferredAssets.push_back("codex-package-" + triple + ".tar.gz");
+                preferredAssets.push_back("codex-" + triple + ".tar.gz");
+                preferredAssets.push_back("codex-" + triple + ".zip");
+                preferredAssets.push_back("codex-" + triple);
+            }
+            bool foundAsset = false;
+            for (const std::string& wantName : preferredAssets)
+            {
+                for (const auto& asset : mj["assets"])
+                {
+                    if (!asset.is_object()) continue;
+                    const std::string aName = TrimCliCopy(asset.value("name", std::string()));
+                    if (aName != wantName) continue;
+                    const std::string u   = TrimCliCopy(asset.value("browser_download_url", std::string()));
+                    const std::string sha = extractDigestSha256(asset);
+                    if (!u.empty() && !sha.empty())
+                    {
+                        versionStr     = normVer;
+                        downloadUrl    = u;
+                        assetName      = aName;
+                        expectedSha256 = sha;
+                        if (!rawTag.empty() && u.find("releases.openai.com") != std::string::npos)
+                        {
+                            fallbackUrl = "https://github.com/openai/codex/releases/download/" +
+                                          rawTag + "/" + aName;
+                        }
+                        foundAsset = true;
+                        break;
+                    }
+                }
+                if (foundAsset) break;
+            }
+            if (foundAsset) break;
+            lastManifestErr = "官方发布清单中未找到适用于 " + targetTriples.front() + " 的 Codex CLI 安装包。";
+        }
+    }
+
+    if (downloadUrl.empty() || !isHex64(expectedSha256))
+    {
+        if (out_error)
+        {
+            *out_error = !lastManifestErr.empty()
+                             ? lastManifestErr
+                             : "获取 Codex CLI 官方版本清单失败，请检查网络连接或系统代理（也可运行 brew install --cask codex）。";
+        }
+        if (out_log) *out_log = logAccum;
+        return false;
+    }
+    appendLog("Codex manifest resolved: version=" + versionStr + " url=" + downloadUrl);
+
+    const std::filesystem::path installedManifestPath = targetDir / ".lixteen_codex_manifest.json";
+    const std::filesystem::path targetBin             = targetDir / "codex";
+    if (!opts.force_reinstall &&
+        std::filesystem::is_regular_file(installedManifestPath, ec) &&
+        IsExistingExecutableFilePosix(targetBin))
+    {
+        std::ifstream mifs(installedManifestPath, std::ios::binary);
+        const auto    instJ = nlohmann::json::parse(mifs, nullptr, false);
+        if (instJ.is_object() &&
+            ToLowerAscii(instJ.value("sha256", std::string())) == expectedSha256)
+        {
+            if (out_cli_path) *out_cli_path = targetBin.string();
+            CodexCliInstallProgress doneP;
+            doneP.phase            = "done";
+            doneP.version          = versionStr;
+            const auto sz          = std::filesystem::file_size(targetBin, ec);
+            doneP.downloaded_bytes = static_cast<std::uint64_t>(sz);
+            doneP.total_bytes      = static_cast<std::uint64_t>(sz);
+            doneP.status_text      = "OpenAI Codex CLI v" + versionStr + " 已安装并校验通过。";
+            emitProgress(doneP);
+            if (out_log) *out_log = logAccum;
+            return true;
+        }
+    }
+
+    const std::filesystem::path partPath = stagingDir / "codex_download.part";
+    const std::filesystem::path metaPath = stagingDir / "codex_download.part.json";
+    {
+        std::ofstream mofs(metaPath, std::ios::binary | std::ios::trunc);
+        if (mofs.is_open())
+        {
+            mofs << nlohmann::json{{"version", versionStr}, {"sha256", expectedSha256}, {"url", downloadUrl}}.dump(2);
+        }
+    }
+
+    std::uint64_t totalBytes = 0;
+    std::string   dlErr;
+    auto onDlProgress = [&](std::uint64_t downloaded, std::uint64_t total, double speed_bps) {
+        CodexCliInstallProgress p;
+        p.phase            = "downloading";
+        p.version          = versionStr;
+        p.downloaded_bytes = downloaded;
+        p.total_bytes      = total;
+        p.speed_bytes_sec  = speed_bps;
+        p.status_text      = "正在下载 OpenAI Codex CLI v" + versionStr + "...";
+        emitProgress(p);
+    };
+
+    bool downloadedOk = DownloadFileCurlPosix(
+        downloadUrl, partPath, totalBytes, opts.stall_timeout_ms, cancel_flag, onDlProgress, &dlErr);
+    if (!downloadedOk && !(cancel_flag && cancel_flag->load(std::memory_order_relaxed)) && !fallbackUrl.empty())
+    {
+        appendLog("Primary Codex CDN failed (" + dlErr + "), retrying fallback: " + fallbackUrl);
+        dlErr.clear();
+        downloadedOk = DownloadFileCurlPosix(
+            fallbackUrl, partPath, totalBytes, opts.stall_timeout_ms, cancel_flag, onDlProgress, &dlErr);
+    }
+    if (checkCancelled("已暂停下载 Codex CLI。")) return false;
+    if (!downloadedOk)
+    {
+        if (out_error) *out_error = dlErr.empty() ? "下载 Codex CLI 失败。" : dlErr;
+        if (out_log) *out_log = logAccum;
+        return false;
+    }
+
+    {
+        CodexCliInstallProgress vp;
+        vp.phase            = "verifying";
+        vp.version          = versionStr;
+        vp.downloaded_bytes = totalBytes;
+        vp.total_bytes      = totalBytes;
+        vp.status_text      = "正在校验 Codex CLI SHA-256 安全完整性签名...";
+        emitProgress(vp);
+    }
+
+    std::string shaErr;
+    const std::string actualSha = lixteen::update::ComputeFileSha256Hex(partPath, &shaErr);
+    if (actualSha.empty() || ToLowerAscii(actualSha) != expectedSha256)
+    {
+        std::filesystem::remove(partPath, ec);
+        std::filesystem::remove(metaPath, ec);
+        if (out_error)
+        {
+            *out_error = "Codex CLI 安装包 SHA-256 校验失败，已清理损坏缓存。";
+        }
+        if (out_log) *out_log = logAccum;
+        return false;
+    }
+    appendLog("SHA-256 verified: " + actualSha);
+
+    {
+        CodexCliInstallProgress ep;
+        ep.phase            = "extracting";
+        ep.version          = versionStr;
+        ep.downloaded_bytes = totalBytes;
+        ep.total_bytes      = totalBytes;
+        ep.status_text      = "正在解压并部署 OpenAI Codex CLI...";
+        emitProgress(ep);
+    }
+
+    const std::filesystem::path extractDir = stagingDir / "extract";
+    std::filesystem::remove_all(extractDir, ec);
+    std::filesystem::create_directories(extractDir, ec);
+
+    const std::string lowAsset = ToLowerAscii(assetName);
+    std::filesystem::path extractedBin;
+    if (lowAsset.ends_with(".tar.gz") || lowAsset.ends_with(".tgz"))
+    {
+        const ProcessRunOutput tarOut = RunCliProcessPosix(
+            "/usr/bin/tar", {"-xzf", partPath.string(), "-C", extractDir.string()},
+            stagingDir, {}, false, 60000, cancel_flag);
+        if (!tarOut.launched || tarOut.exit_code != 0)
+        {
+            if (out_error) *out_error = "解压 Codex CLI tar.gz 失败：" + tarOut.stderr_text;
+            if (out_log) *out_log = logAccum;
+            return false;
+        }
+    }
+    else if (lowAsset.ends_with(".zip"))
+    {
+        const ProcessRunOutput unzipOut = RunCliProcessPosix(
+            "/usr/bin/unzip", {"-o", partPath.string(), "-d", extractDir.string()},
+            stagingDir, {}, false, 60000, cancel_flag);
+        if (!unzipOut.launched || unzipOut.exit_code != 0)
+        {
+            if (out_error) *out_error = "解压 Codex CLI zip 失败：" + unzipOut.stderr_text;
+            if (out_log) *out_log = logAccum;
+            return false;
+        }
+    }
+    else
+    {
+        extractedBin = extractDir / "codex";
+        std::filesystem::copy_file(partPath, extractedBin, std::filesystem::copy_options::overwrite_existing, ec);
+    }
+
+    if (extractedBin.empty())
+    {
+        std::error_code walkEc;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(extractDir, walkEc))
+        {
+            if (!entry.is_regular_file(walkEc)) continue;
+            const std::string fn = entry.path().filename().string();
+            if (fn == "codex" || fn.rfind("codex-", 0) == 0)
+            {
+                extractedBin = entry.path();
+                if (fn == "codex") break;
+            }
+        }
+    }
+
+    if (extractedBin.empty() || !std::filesystem::is_regular_file(extractedBin, ec))
+    {
+        if (out_error) *out_error = "安装包中未找到 codex 可执行文件。";
+        if (out_log) *out_log = logAccum;
+        return false;
+    }
+
+    const std::filesystem::path tmpInstall = targetDir / ".codex.new";
+    std::filesystem::copy_file(extractedBin, tmpInstall, std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec)
+    {
+        if (out_error) *out_error = "部署 codex 到 " + targetDir.string() + " 失败：" + ec.message();
+        if (out_log) *out_log = logAccum;
+        return false;
+    }
+    (void)::chmod(tmpInstall.c_str(), 0755);
+#if defined(__APPLE__)
+    (void)RunCliProcessPosix("/usr/bin/xattr", {"-d", "com.apple.quarantine", tmpInstall.string()},
+                             targetDir, {}, false, 5000);
+#endif
+    std::filesystem::rename(tmpInstall, targetBin, ec);
+    if (ec)
+    {
+        std::filesystem::remove(tmpInstall, ec);
+        if (out_error) *out_error = "原子替换 codex 可执行文件失败。";
+        if (out_log) *out_log = logAccum;
+        return false;
+    }
+
+    {
+        std::ofstream mofs(installedManifestPath, std::ios::binary | std::ios::trunc);
+        if (mofs.is_open())
+        {
+            mofs << nlohmann::json{
+                {"version", versionStr},
+                {"sha256", expectedSha256},
+                {"binary", targetBin.string()},
+            }.dump(2) << "\n";
+        }
+    }
+    std::filesystem::remove(partPath, ec);
+    std::filesystem::remove(metaPath, ec);
+    std::filesystem::remove_all(extractDir, ec);
+
+    if (out_cli_path) *out_cli_path = targetBin.string();
+    CodexCliInstallProgress doneP;
+    doneP.phase            = "done";
+    doneP.version          = versionStr;
+    doneP.downloaded_bytes = totalBytes;
+    doneP.total_bytes      = totalBytes;
+    doneP.status_text      = "OpenAI Codex CLI v" + versionStr + " 已安装至 " + targetBin.string();
+    emitProgress(doneP);
+    appendLog("Installed Codex CLI to " + targetBin.string());
+    if (out_log) *out_log = logAccum;
+    return true;
 #else
     auto emitProgress = [&](const CodexCliInstallProgress& p) {
         if (progress_cb)

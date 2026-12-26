@@ -134,6 +134,83 @@ void ConfigureStandaloneEnvironmentFallback()
     for( char& ch : binName )
         ch = static_cast<char>( std::tolower( static_cast<unsigned char>( ch ) ) );
 
+#ifdef __WXMAC__
+    const std::filesystem::path stockShare = appRoot / "SharedSupport";
+    if( binName != "macos" || !std::filesystem::exists( stockShare, ec ) )
+        return;
+
+    wxString homeWx;
+    (void) wxGetEnv( wxS( "HOME" ), &homeWx );
+    if( homeWx.IsEmpty() )
+        return;
+
+    const std::filesystem::path homeDir( homeWx.wc_str() );
+    const std::filesystem::path prefsBase  = homeDir / "Library" / "Preferences";
+    const std::filesystem::path lixCfgHome = prefsBase / "LixteenEDA";
+    const std::filesystem::path lixVerDir  = lixCfgHome / "10.0";
+    const std::filesystem::path oldVerDir  = prefsBase / "kicad" / "10.0";
+
+    if( !wxGetEnv( wxS( "KICAD_CONFIG_HOME" ), nullptr ) )
+    {
+        if( !std::filesystem::exists( lixVerDir / "lixteen_ui_prefs.json", ec )
+            && std::filesystem::is_directory( oldVerDir, ec ) )
+        {
+            std::filesystem::create_directories( lixVerDir, ec );
+            for( const auto& entry : std::filesystem::directory_iterator( oldVerDir, ec ) )
+            {
+                if( !entry.is_regular_file( ec ) )
+                    continue;
+                std::string low = entry.path().filename().string();
+                for( char& ch : low )
+                    ch = static_cast<char>( std::tolower( static_cast<unsigned char>( ch ) ) );
+                if( low.rfind( "lixteen_", 0 ) != 0 )
+                    continue;
+                const bool isJson   = ( low.size() >= 5 && low.rfind( ".json" ) == low.size() - 5 );
+                const bool isSqlite = ( low.rfind( "lixteen_parts_db.sqlite", 0 ) == 0 );
+                if( isJson || isSqlite )
+                {
+                    std::filesystem::copy_file( entry.path(),
+                                                lixVerDir / entry.path().filename(),
+                                                std::filesystem::copy_options::skip_existing,
+                                                ec );
+                }
+            }
+        }
+        wxSetEnv( wxS( "KICAD_CONFIG_HOME" ), wxString::FromUTF8( lixCfgHome.string() ) );
+    }
+
+    if( !wxGetEnv( wxS( "KICAD_CACHE_HOME" ), nullptr ) )
+    {
+        const std::filesystem::path cacheDir = homeDir / "Library" / "Caches" / "LixteenEDA";
+        wxSetEnv( wxS( "KICAD_CACHE_HOME" ), wxString::FromUTF8( cacheDir.string() ) );
+    }
+
+    if( !wxGetEnv( wxS( "KICAD_DOCUMENTS_HOME" ), nullptr ) )
+    {
+        const std::filesystem::path docsDir = homeDir / "Documents" / "LixteenEDA";
+        wxSetEnv( wxS( "KICAD_DOCUMENTS_HOME" ), wxString::FromUTF8( docsDir.string() ) );
+    }
+
+    wxString allowExt;
+    if( !wxGetEnv( wxS( "LIXTEEN_ALLOW_EXTERNAL_KICAD_ENV" ), &allowExt ) || allowExt != wxS( "1" ) )
+    {
+        wxUnsetEnv( wxS( "KICAD" ) );
+        wxUnsetEnv( wxS( "KISYSMOD" ) );
+        wxUnsetEnv( wxS( "KISYS3DMOD" ) );
+        wxUnsetEnv( wxS( "KICAD_SYMBOL_DIR" ) );
+        wxUnsetEnv( wxS( "KICAD_PTEMPLATES" ) );
+        wxUnsetEnv( wxS( "PYTHONHOME" ) );
+        wxUnsetEnv( wxS( "PYTHONPATH" ) );
+
+        const std::filesystem::path libRoot = lixteen::library::ResolveActiveLibraryRoot( lixVerDir );
+        wxSetEnv( wxS( "KICAD_STOCK_DATA_HOME" ), wxString::FromUTF8( stockShare.string() ) );
+        wxSetEnv( wxS( "KICAD10_SYMBOL_DIR" ), wxString::FromUTF8( ( libRoot / "symbols" ).string() ) );
+        wxSetEnv( wxS( "KICAD10_FOOTPRINT_DIR" ), wxString::FromUTF8( ( libRoot / "footprints" ).string() ) );
+        wxSetEnv( wxS( "KICAD10_3DMODEL_DIR" ), wxString::FromUTF8( ( libRoot / "3dmodels" ).string() ) );
+        wxSetEnv( wxS( "KICAD10_TEMPLATE_DIR" ), wxString::FromUTF8( ( stockShare / "template" ).string() ) );
+        wxSetEnv( wxS( "KICAD10_DESIGN_BLOCK_DIR" ), wxString::FromUTF8( ( stockShare / "blocks" ).string() ) );
+    }
+#else
     const std::filesystem::path stockShare = appRoot / "share" / "kicad";
     if( binName != "bin" || !std::filesystem::exists( stockShare, ec ) )
         return;
@@ -230,6 +307,7 @@ void ConfigureStandaloneEnvironmentFallback()
         wxSetEnv( wxS( "KICAD10_TEMPLATE_DIR" ), wxString( ( stockShare / "template" ).wstring() ) );
         wxSetEnv( wxS( "KICAD10_DESIGN_BLOCK_DIR" ), wxString( ( stockShare / "blocks" ).wstring() ) );
     }
+#endif
 }
 
 void EnsureGlobalLibraryTablesSelfHealed( LIBRARY_MANAGER& aLibMgr )
@@ -576,10 +654,7 @@ bool PGM_KICAD::OnPgmInit()
     wxTheApp->MSWEnableDarkMode( wxApp::DarkMode_Always,
                                  lixteen::wb::CreateLixteenDarkModeSettings( wantDarkUi ) );
 #else
-    if( wantDarkUi )
-    {
-        KIPLATFORM::APP::EnableDarkMode( true );
-    }
+    KIPLATFORM::APP::EnableDarkMode( wantDarkUi );
 #endif
     // MSWEnableDarkMode(DarkMode_Always) forces uxtheme PreferredAppMode=ForceDark(2);
     // re-apply Lixteen's active theme mode immediately so Light/EyeCare native popups stay light.
@@ -915,12 +990,34 @@ void PGM_KICAD::OnPgmExit()
 void PGM_KICAD::MacOpenFile( const wxString& aFileName )
 {
 #if defined(__WXMAC__)
+    if( aFileName.empty() || ( !wxFileExists( aFileName ) && !wxDirExists( aFileName ) ) )
+        return;
 
-    KICAD_MANAGER_FRAME* frame = (KICAD_MANAGER_FRAME*) App().GetTopWindow();
+    KICAD_MANAGER_FRAME* frame = dynamic_cast<KICAD_MANAGER_FRAME*>( App().GetTopWindow() );
+    if( !frame || frame->IsBeingDeleted() )
+        return;
 
-    if( !aFileName.empty() && wxFileExists( aFileName ) )
-        frame->LoadProject( wxFileName( aFileName ) );
+    wxFileName fn( aFileName );
+    fn.MakeAbsolute();
+    const bool isKiCadProj =
+            !wxDirExists( aFileName )
+            && ( fn.GetExt().CmpNoCase( FILEEXT::ProjectFileExtension ) == 0
+                 || fn.GetExt().CmpNoCase( FILEEXT::LegacyProjectFileExtension ) == 0 );
+    if( isKiCadProj )
+    {
+        frame->LoadProject( fn );
+        return;
+    }
 
+    if( LIXTEEN_WORKBENCH_HOST* host = frame->GetLixteenWorkbenchHost() )
+    {
+        LIXTEEN_WORKBENCH_HOST::ExternalImportRequest extReq;
+        extReq.source_paths.emplace_back( fn.GetFullPath().wc_str() );
+        extReq.open_editors = false;
+        host->ImportExternalDesignBatch( extReq );
+    }
+#else
+    (void) aFileName;
 #endif
 }
 

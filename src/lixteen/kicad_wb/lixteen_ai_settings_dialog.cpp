@@ -112,7 +112,13 @@ LIXTEEN_AI_SETTINGS_DIALOG::LIXTEEN_AI_SETTINGS_DIALOG(
             {lixteen::wb::MacIconId::SettingsGear, wxString::FromUTF8("接入与路由"),
              wxString::FromUTF8("配置模型接口、客户端联动与推理深度")},
             {lixteen::wb::MacIconId::CommandKey, wxString::FromUTF8("密钥库"),
+#ifdef __WXMSW__
              wxString::FromUTF8("按模型管理 Windows 系统凭据（启用、禁用、更改、删除）")},
+#elif defined(__WXOSX__)
+             wxString::FromUTF8("按模型管理 macOS 钥匙串凭据（启用、禁用、更改、删除）")},
+#else
+             wxString::FromUTF8("按模型管理本机安全凭据库（启用、禁用、更改、删除）")},
+#endif
         });
     m_topTabSeg->SetUseParentBg(true);
     m_topTabSeg->SetSegmentMetricsDip(124, 28);

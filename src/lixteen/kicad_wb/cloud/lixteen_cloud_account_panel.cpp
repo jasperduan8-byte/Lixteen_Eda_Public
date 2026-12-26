@@ -1342,7 +1342,13 @@ void LixteenCloudAccountPanel::buildUi()
         bindAutoPersist(m_swRememberPass);
         m_e2eeVaultHint = new wxStaticText(
             m_e2eePanel, wxID_ANY,
+#ifdef __WXMSW__
             wxString::FromUTF8("记住口令至本机 Windows 凭据库（PBKDF2-SHA256 21万次 + AES-256-GCM）"));
+#elif defined(__WXOSX__)
+            wxString::FromUTF8("记住口令至 macOS 钥匙串（PBKDF2-SHA256 21万次 + AES-256-GCM）"));
+#else
+            wxString::FromUTF8("记住口令至本机安全凭据库（PBKDF2-SHA256 21万次 + AES-256-GCM）"));
+#endif
         m_e2eeVaultHint->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.4));
         m_e2eeVaultHint->SetForegroundColour(pal.textSecondary);
         e2Row2->Add(m_e2eeVaultHint, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
@@ -1406,7 +1412,13 @@ void LixteenCloudAccountPanel::buildUi()
         auto* secTxt = new wxStaticText(
             secCard, wxID_ANY,
             wxString::FromUTF8(
+#ifdef __WXMSW__
                 "• 账号令牌与可选 E2EE 口令仅通过 Win32 CredWriteW 加密保存于系统凭据库，绝不落盘明文。\n"
+#elif defined(__WXOSX__)
+                "• 账号令牌与可选 E2EE 口令仅通过 macOS 钥匙串 (Keychain) 加密保存，绝不落盘明文。\n"
+#else
+                "• 账号令牌与可选 E2EE 口令仅通过本机受保护凭据库安全保存，绝不落盘明文。\n"
+#endif
                 "• AI API Key、本地工程与磁盘路径在序列化前严格剔除，永不上传至云服务器。"));
         secTxt->SetFont(LixteenMakeUiFont(wxFONTWEIGHT_NORMAL, -1.2));
         secTxt->SetForegroundColour(pal.textSecondary);
@@ -1679,8 +1691,16 @@ void LixteenCloudAccountPanel::updateEncryptionVisibility()
         std::string cached;
         const bool  hasVault = LoadCloudSyncPassphraseFromVault(cached);
         m_e2eeVaultHint->SetLabel(wxString::FromUTF8(
+#ifdef __WXMSW__
             hasVault ? "本机 Windows 凭据库已加密保存同步口令（自动解锁就绪）"
                      : "记住口令至本机 Windows 凭据库（PBKDF2-SHA256 21万次 + AES-256-GCM）"));
+#elif defined(__WXOSX__)
+            hasVault ? "macOS 钥匙串已加密保存同步口令（自动解锁就绪）"
+                     : "记住口令至 macOS 钥匙串（PBKDF2-SHA256 21万次 + AES-256-GCM）"));
+#else
+            hasVault ? "本机安全凭据库已加密保存同步口令（自动解锁就绪）"
+                     : "记住口令至本机安全凭据库（PBKDF2-SHA256 21万次 + AES-256-GCM）"));
+#endif
     }
     relayoutCards();
 }
@@ -2334,7 +2354,13 @@ void LixteenCloudAccountPanel::onSavePassphraseClicked()
     }
     if (m_e2eePassInput) m_e2eePassInput->Clear();
     updateEncryptionVisibility();
+#ifdef __WXMSW__
     setInlineNotice("端到端同步口令已加密存入本机 Windows 凭据管理器。", false);
+#elif defined(__WXOSX__)
+    setInlineNotice("端到端同步口令已加密存入 macOS 钥匙串。", false);
+#else
+    setInlineNotice("端到端同步口令已加密存入本机安全凭据库。", false);
+#endif
     if (m_onToast) m_onToast("E2EE 口令已保存", MacBadgeTone::Success);
 }
 

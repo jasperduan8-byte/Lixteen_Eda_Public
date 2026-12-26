@@ -1,5 +1,6 @@
 #include "lixteen/update/auto_updater.h"
 #include "update_public_key.h"
+#include "lixteen/ai/ai_check_engine.h"
 #include "lixteen/util/str.h"
 
 #ifdef _MSC_VER
@@ -23,6 +24,19 @@
 #include <bcrypt.h>
 #include <winhttp.h>
 #include <shellapi.h>
+#else
+#include <cstdint>
+#include <cstring>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <CommonCrypto/CommonDigest.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <Security/Security.h>
+#include <mach-o/dyld.h>
+#endif
+#if defined(LIXTEEN_HAS_CURL)
+#include <curl/curl.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -1203,7 +1217,46 @@ int DetectCurrentProcessHotfixRev(std::string_view aExpectedVersion)
         }
     }
 #else
-    (void)aExpectedVersion;
+    std::filesystem::path selfExe;
+#if defined(__APPLE__)
+    uint32_t sz = 0;
+    (void)::_NSGetExecutablePath(nullptr, &sz);
+    if (sz > 0 && sz < 65536)
+    {
+        std::string buf(sz, '\0');
+        if (::_NSGetExecutablePath(buf.data(), &sz) == 0)
+        {
+            selfExe = std::filesystem::path(buf.c_str());
+        }
+    }
+#else
+    std::error_code linkEc;
+    const auto linkTarget = std::filesystem::read_symlink("/proc/self/exe", linkEc);
+    if (!linkEc && !linkTarget.empty())
+    {
+        selfExe = linkTarget;
+    }
+#endif
+    if (!selfExe.empty())
+    {
+        const std::filesystem::path exeDir    = selfExe.parent_path();
+        const std::filesystem::path parentDir = exeDir.parent_path();
+        const std::filesystem::path candidates[] = {
+            exeDir,
+            parentDir / "SharedSupport",
+            parentDir / "Resources",
+            parentDir,
+        };
+        std::error_code ec;
+        for (const auto& dir : candidates)
+        {
+            ec.clear();
+            if (!dir.empty() && std::filesystem::is_regular_file(dir / "BUILD_MANIFEST.json", ec) && !ec)
+            {
+                return ReadInstalledHotfixRev(dir, aExpectedVersion);
+            }
+        }
+    }
 #endif
     return 0;
 }
@@ -3274,21 +3327,349 @@ bool LaunchSeamlessUpdateAndRestart(const UpdateInstallPlan&     aPlan,
     return true;
 }
 #else
+namespace
+{
+
+template <std::size_t N>
+bool DecodeUpdateHexPosix(std::string_view text, std::array<std::uint8_t, N>& out)
+{
+    if (text.size() != N * 2)
+    {
+        return false;
+    }
+    auto digit = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (std::size_t i = 0; i < N; ++i)
+    {
+        const int hi = digit(text[2 * i]);
+        const int lo = digit(text[2 * i + 1]);
+        if (hi < 0 || lo < 0)
+        {
+            return false;
+        }
+        out[i] = static_cast<std::uint8_t>((hi << 4) | lo);
+    }
+    return true;
+}
+
+#if defined(__APPLE__)
+std::string ManifestSigningPayloadPosix(const UpdateManifest& m, std::string_view aHeaderLine)
+{
+    std::string payload(aHeaderLine);
+    auto append = [&](std::string_view value) {
+        payload += std::to_string(value.size());
+        payload += ':';
+        payload += value;
+    };
+    append(m.version);
+    append(std::to_string(m.hotfix_rev));
+    append(m.build_id);
+    append(m.channel);
+    append(m.published_at);
+    append(m.url);
+    append(m.sha256);
+    append(std::to_string(m.size));
+    append(m.patch_url);
+    append(m.notes);
+    append(m.hotfix_notes);
+    append(m.require_authenticode ? "1" : "0");
+    append(m.publisher_thumbprint);
+    return payload;
+}
+
+std::vector<std::uint8_t> ConvertRawEcdsaP256ToDer(const std::array<std::uint8_t, 64>& rawSig)
+{
+    auto appendDerInt = [](std::vector<std::uint8_t>& dst, const std::uint8_t* val, std::size_t len) {
+        std::size_t first = 0;
+        while (first + 1 < len && val[first] == 0x00)
+        {
+            ++first;
+        }
+        const std::size_t sigLen = len - first;
+        const bool        padZero = (val[first] & 0x80U) != 0;
+        dst.push_back(0x02);
+        dst.push_back(static_cast<std::uint8_t>(sigLen + (padZero ? 1 : 0)));
+        if (padZero) dst.push_back(0x00);
+        dst.insert(dst.end(), val + first, val + len);
+    };
+
+    std::vector<std::uint8_t> body;
+    body.reserve(72);
+    appendDerInt(body, rawSig.data(), 32);
+    appendDerInt(body, rawSig.data() + 32, 32);
+
+    std::vector<std::uint8_t> der;
+    der.reserve(body.size() + 2);
+    der.push_back(0x30);
+    der.push_back(static_cast<std::uint8_t>(body.size()));
+    der.insert(der.end(), body.begin(), body.end());
+    return der;
+}
+#else
+// Streaming portable FIPS 180-4 SHA-256 for Linux/non-Apple POSIX file verification
+class StreamingSha256Posix
+{
+public:
+    StreamingSha256Posix()
+    {
+        m_state = {
+            0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
+            0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U,
+        };
+    }
+
+    void Update(const std::uint8_t* data, std::size_t len)
+    {
+        for (std::size_t i = 0; i < len; ++i)
+        {
+            m_buf[m_bufLen++] = data[i];
+            if (m_bufLen == 64)
+            {
+                Transform(m_buf.data());
+                m_bitLen += 512;
+                m_bufLen = 0;
+            }
+        }
+    }
+
+    std::array<std::uint8_t, 32> Final()
+    {
+        const std::uint64_t totalBits = m_bitLen + static_cast<std::uint64_t>(m_bufLen) * 8ULL;
+        m_buf[m_bufLen++] = 0x80;
+        if (m_bufLen > 56)
+        {
+            while (m_bufLen < 64) m_buf[m_bufLen++] = 0;
+            Transform(m_buf.data());
+            m_bufLen = 0;
+        }
+        while (m_bufLen < 56) m_buf[m_bufLen++] = 0;
+        for (int i = 0; i < 8; ++i)
+        {
+            m_buf[56 + i] = static_cast<std::uint8_t>((totalBits >> (56 - 8 * i)) & 0xFF);
+        }
+        Transform(m_buf.data());
+
+        std::array<std::uint8_t, 32> out{};
+        for (std::size_t i = 0; i < 8; ++i)
+        {
+            out[i * 4 + 0] = static_cast<std::uint8_t>((m_state[i] >> 24) & 0xFF);
+            out[i * 4 + 1] = static_cast<std::uint8_t>((m_state[i] >> 16) & 0xFF);
+            out[i * 4 + 2] = static_cast<std::uint8_t>((m_state[i] >> 8) & 0xFF);
+            out[i * 4 + 3] = static_cast<std::uint8_t>(m_state[i] & 0xFF);
+        }
+        return out;
+    }
+
+private:
+    static constexpr std::uint32_t Rotr(std::uint32_t x, unsigned n) noexcept
+    {
+        return (x >> n) | (x << (32 - n));
+    }
+
+    void Transform(const std::uint8_t block[64])
+    {
+        static constexpr std::uint32_t kK[64] = {
+            0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
+            0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U, 0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
+            0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
+            0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
+            0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U, 0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
+            0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
+            0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
+            0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U, 0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U,
+        };
+        std::uint32_t w[64]{};
+        for (std::size_t i = 0; i < 16; ++i)
+        {
+            w[i] = (static_cast<std::uint32_t>(block[i * 4 + 0]) << 24) |
+                   (static_cast<std::uint32_t>(block[i * 4 + 1]) << 16) |
+                   (static_cast<std::uint32_t>(block[i * 4 + 2]) << 8) |
+                   static_cast<std::uint32_t>(block[i * 4 + 3]);
+        }
+        for (std::size_t i = 16; i < 64; ++i)
+        {
+            const std::uint32_t s0 = Rotr(w[i - 15], 7) ^ Rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            const std::uint32_t s1 = Rotr(w[i - 2], 17) ^ Rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i]                   = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        std::uint32_t a = m_state[0], b = m_state[1], c = m_state[2], d = m_state[3];
+        std::uint32_t e = m_state[4], f = m_state[5], g = m_state[6], h = m_state[7];
+        for (std::size_t i = 0; i < 64; ++i)
+        {
+            const std::uint32_t S1    = Rotr(e, 6) ^ Rotr(e, 11) ^ Rotr(e, 25);
+            const std::uint32_t ch    = (e & f) ^ ((~e) & g);
+            const std::uint32_t temp1 = h + S1 + ch + kK[i] + w[i];
+            const std::uint32_t S0    = Rotr(a, 2) ^ Rotr(a, 13) ^ Rotr(a, 22);
+            const std::uint32_t maj   = (a & b) ^ (a & c) ^ (b & c);
+            const std::uint32_t temp2 = S0 + maj;
+            h = g; g = f; f = e; e = d + temp1;
+            d = c; c = b; b = a; a = temp1 + temp2;
+        }
+        m_state[0] += a; m_state[1] += b; m_state[2] += c; m_state[3] += d;
+        m_state[4] += e; m_state[5] += f; m_state[6] += g; m_state[7] += h;
+    }
+
+    std::array<std::uint32_t, 8> m_state{};
+    std::array<std::uint8_t, 64> m_buf{};
+    std::uint64_t                m_bitLen = 0;
+    std::size_t                  m_bufLen = 0;
+};
+#endif
+
+bool IsLocalhostUrlPosix(std::string_view aUrl)
+{
+    const std::string low = ToLowerAscii(TrimAscii(aUrl));
+    return low.rfind("http://127.0.0.1", 0) == 0 || low.rfind("https://127.0.0.1", 0) == 0 ||
+           low.rfind("http://localhost", 0) == 0 || low.rfind("https://localhost", 0) == 0 ||
+           low.rfind("http://[::1]", 0) == 0 || low.rfind("https://[::1]", 0) == 0;
+}
+
+}  // namespace
+
 bool VerifyUpdateManifestSignature(const UpdateManifest& aManifest)
 {
-    (void)aManifest;
+    std::array<std::uint8_t, 72> publicKeyBlob{};
+    std::array<std::uint8_t, 64> signatureRaw{};
+    std::array<std::uint8_t, 32> thumbCheck{};
+    if (!DecodeUpdateHexPosix(kUpdatePublicKeyHex, publicKeyBlob) ||
+        !DecodeUpdateHexPosix(aManifest.manifest_signature, signatureRaw) ||
+        ((aManifest.require_authenticode || !aManifest.publisher_thumbprint.empty()) &&
+         !DecodeUpdateHexPosix(aManifest.publisher_thumbprint, thumbCheck)))
+    {
+        return false;
+    }
+    // Windows BCRYPT_ECCPUBLIC_BLOB header: "ECS1" + 32-byte key length (0x00000020 LE)
+    if (publicKeyBlob[0] != 0x45 || publicKeyBlob[1] != 0x43 ||
+        publicKeyBlob[2] != 0x53 || publicKeyBlob[3] != 0x31)
+    {
+        return false;
+    }
+#if defined(__APPLE__)
+    // Convert BCRYPT_ECCPUBLIC_BLOB -> ANSI X9.63 uncompressed point: 0x04 || X(32) || Y(32)
+    std::array<std::uint8_t, 65> x963Pub{};
+    x963Pub[0] = 0x04;
+    std::memcpy(x963Pub.data() + 1, publicKeyBlob.data() + 8, 64);
+
+    CFDataRef cfPubData = CFDataCreate(
+        kCFAllocatorDefault, x963Pub.data(), static_cast<CFIndex>(x963Pub.size()));
+    if (!cfPubData) return false;
+
+    const int    keyBits = 256;
+    CFNumberRef  cfBits  = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &keyBits);
+    CFMutableDictionaryRef attrs = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 3,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(attrs, kSecAttrKeyType, kSecAttrKeyTypeECSECPrimeRandom);
+    CFDictionarySetValue(attrs, kSecAttrKeyClass, kSecAttrKeyClassPublic);
+    CFDictionarySetValue(attrs, kSecAttrKeySizeInBits, cfBits);
+
+    CFErrorRef cfErr  = nullptr;
+    SecKeyRef  secKey = SecKeyCreateWithData(cfPubData, attrs, &cfErr);
+    if (cfErr) CFRelease(cfErr);
+    CFRelease(attrs);
+    CFRelease(cfBits);
+    CFRelease(cfPubData);
+    if (!secKey) return false;
+
+    const std::vector<std::uint8_t> derSig = ConvertRawEcdsaP256ToDer(signatureRaw);
+    CFDataRef cfSig = CFDataCreate(
+        kCFAllocatorDefault, derSig.data(), static_cast<CFIndex>(derSig.size()));
+    if (!cfSig)
+    {
+        CFRelease(secKey);
+        return false;
+    }
+
+    auto verifyWithHeader = [&](std::string_view hdr) -> bool {
+        const std::string payload = ManifestSigningPayloadPosix(aManifest, hdr);
+        CFDataRef         cfMsg   = CFDataCreate(
+            kCFAllocatorDefault,
+            reinterpret_cast<const UInt8*>(payload.data()),
+            static_cast<CFIndex>(payload.size()));
+        if (!cfMsg) return false;
+        CFErrorRef vErr = nullptr;
+        const bool ok = SecKeyVerifySignature(
+            secKey, kSecKeyAlgorithmECDSASignatureMessageX962SHA256, cfMsg, cfSig, &vErr);
+        if (vErr) CFRelease(vErr);
+        CFRelease(cfMsg);
+        return ok;
+    };
+
+    const bool verified =
+        verifyWithHeader("Lixteen-EDA/macOS/update/v1\n") ||
+        verifyWithHeader("Lixteen-EDA/Windows-x64/update/v1\n");
+    CFRelease(cfSig);
+    CFRelease(secKey);
+    return verified;
+#else
     return false;
+#endif
 }
 
 std::string ComputeFileSha256Hex(const std::filesystem::path& aFilePath,
                                  std::string*                 aOutError)
 {
-    (void)aFilePath;
-    if (aOutError)
+    std::ifstream ifs(aFilePath, std::ios::binary);
+    if (!ifs.is_open())
     {
-        *aOutError = "SHA-256 verification on POSIX uses CommonCrypto (macOS) / OpenSSL (Linux) via platform adapter";
+        if (aOutError) *aOutError = "无法打开校验文件";
+        return {};
     }
-    return {};
+
+    std::array<std::uint8_t, 32> digest{};
+    std::array<char, 65536>      buf{};
+#if defined(__APPLE__)
+    CC_SHA256_CTX ctx;
+    ::CC_SHA256_Init(&ctx);
+    while (ifs)
+    {
+        ifs.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+        const std::streamsize got = ifs.gcount();
+        if (got > 0)
+        {
+            ::CC_SHA256_Update(&ctx, reinterpret_cast<const unsigned char*>(buf.data()),
+                               static_cast<CC_LONG>(got));
+        }
+    }
+    if (!ifs.eof() && ifs.fail())
+    {
+        if (aOutError) *aOutError = "读取校验文件失败";
+        return {};
+    }
+    ::CC_SHA256_Final(digest.data(), &ctx);
+#else
+    StreamingSha256Posix sha;
+    while (ifs)
+    {
+        ifs.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+        const std::streamsize got = ifs.gcount();
+        if (got > 0)
+        {
+            sha.Update(reinterpret_cast<const std::uint8_t*>(buf.data()),
+                       static_cast<std::size_t>(got));
+        }
+    }
+    if (!ifs.eof() && ifs.fail())
+    {
+        if (aOutError) *aOutError = "读取校验文件失败";
+        return {};
+    }
+    digest = sha.Final();
+#endif
+
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string           hex;
+    hex.reserve(64);
+    for (std::uint8_t b : digest)
+    {
+        hex.push_back(kHex[(b >> 4) & 0x0F]);
+        hex.push_back(kHex[b & 0x0F]);
+    }
+    return hex;
 }
 
 UpdateCheckResult CheckForUpdates(std::string_view aCurrentVersion,
@@ -3296,24 +3677,159 @@ UpdateCheckResult CheckForUpdates(std::string_view aCurrentVersion,
                                   int              aTimeoutMs,
                                   int              aCurrentHotfixRev)
 {
-    (void)aTimeoutMs;
-    (void)aCurrentHotfixRev;
     UpdateCheckResult res;
     res.current_version       = TrimAscii(aCurrentVersion);
+    res.current_hotfix_rev    = std::max(0, aCurrentHotfixRev);
     res.resolved_manifest_url = ResolveUpdateManifestUrl(aManifestUrlOverride);
-    res.error_message         = "Use Sparkle (macOS) or Colab/package updater on POSIX";
+
+    std::string urlErr;
+    if (!IsAllowedManifestOrDownloadUrlImpl(res.resolved_manifest_url, true, &urlErr))
+    {
+        res.error_message = urlErr;
+        return res;
+    }
+
+#if defined(LIXTEEN_HAS_CURL)
+    std::string fetchUrl = res.resolved_manifest_url;
+    if (!IsLocalhostUrlPosix(fetchUrl))
+    {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count();
+        const std::size_t hashPos = fetchUrl.find('#');
+        const std::string base =
+            (hashPos == std::string::npos) ? fetchUrl : fetchUrl.substr(0, hashPos);
+        const std::string frag =
+            (hashPos == std::string::npos) ? std::string() : fetchUrl.substr(hashPos);
+        const char sep = (base.find('?') == std::string::npos) ? '?' : '&';
+        fetchUrl = base + sep + "_=" + std::to_string(ms) + frag;
+    }
+
+    CURL* curl = ::curl_easy_init();
+    if (!curl)
+    {
+        res.error_message = "初始化 libcurl 会话失败";
+        return res;
+    }
+
+    std::string body;
+    struct WriteCtx
+    {
+        std::string* dst;
+        bool         overflow = false;
+    } wctx{&body, false};
+
+    auto writeCb = +[](char* ptr, std::size_t size, std::size_t nmemb, void* userdata) -> std::size_t {
+        const std::size_t total = size * nmemb;
+        auto*             ctx   = static_cast<WriteCtx*>(userdata);
+        if (ctx->dst->size() + total > 1048576ULL)
+        {
+            ctx->overflow = true;
+            return 0;
+        }
+        ctx->dst->append(ptr, total);
+        return total;
+    };
+
+    struct curl_slist* headers = nullptr;
+    headers = ::curl_slist_append(headers, "Cache-Control: no-cache, no-store, max-age=0");
+    headers = ::curl_slist_append(headers, "Pragma: no-cache");
+
+    const long timeoutMs = std::max(2500, aTimeoutMs);
+    ::curl_easy_setopt(curl, CURLOPT_URL, fetchUrl.c_str());
+    ::curl_easy_setopt(curl, CURLOPT_USERAGENT, "LixteenEDA-Updater/1.0");
+    ::curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    ::curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
+    ::curl_easy_setopt(curl, CURLOPT_WRITEDATA, &wctx);
+    ::curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    ::curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 4L);
+    ::curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    ::curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, timeoutMs);
+    ::curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeoutMs);
+    ::curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+    if (!IsLocalhostUrlPosix(fetchUrl))
+    {
+        const std::string sysProxy = lixteen::ai::DetectWindowsSystemHttpProxyUrl();
+        if (!sysProxy.empty())
+        {
+            ::curl_easy_setopt(curl, CURLOPT_PROXY, sysProxy.c_str());
+        }
+    }
+
+    const CURLcode cc         = ::curl_easy_perform(curl);
+    long           httpStatus = 0;
+    ::curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpStatus);
+    ::curl_slist_free_all(headers);
+    ::curl_easy_cleanup(curl);
+
+    if (cc != CURLE_OK)
+    {
+        res.error_message = std::string("获取更新信息失败：") + ::curl_easy_strerror(cc);
+        return res;
+    }
+    if (httpStatus == 204 || httpStatus == 404)
+    {
+        res.ok               = true;
+        res.update_available = false;
+        return res;
+    }
+    if (httpStatus != 200)
+    {
+        res.error_message = "更新服务器返回状态 HTTP " + std::to_string(httpStatus);
+        return res;
+    }
+
+    std::string parseErr;
+    if (!ParseUpdateManifestJson(body, res.manifest, &parseErr))
+    {
+        res.error_message = parseErr;
+        return res;
+    }
+    if (!VerifyUpdateManifestSignature(res.manifest))
+    {
+        res.manifest      = {};
+        res.error_message = "更新清单缺少签名或签名验证失败，已停止自动更新。";
+        return res;
+    }
+
+    res.ok               = true;
+    res.update_available = IsRemoteUpdateNewer(res.current_version,
+                                               res.current_hotfix_rev,
+                                               res.manifest.version,
+                                               res.manifest.hotfix_rev,
+                                               &res.is_hotfix);
     return res;
+#else
+    res.error_message = "当前构建未启用 libcurl，无法检查更新。";
+    return res;
+#endif
 }
 
 std::filesystem::path ResolveCachedInstallerPath(const UpdateManifest&        aManifest,
                                                  const std::filesystem::path& aCacheDir)
 {
     const std::string safeVer = SanitizeVersionForFileName(aManifest.version);
+    const std::string lowUrl  = ToLowerAscii(aManifest.url);
+    std::string       ext;
+    if (lowUrl.find(".dmg") != std::string::npos) ext = ".dmg";
+    else if (lowUrl.find(".pkg") != std::string::npos) ext = ".pkg";
+    else if (lowUrl.find(".tar.gz") != std::string::npos) ext = ".tar.gz";
+    else if (lowUrl.find(".zip") != std::string::npos) ext = ".zip";
+    else
+    {
 #if defined(__APPLE__)
-    return aCacheDir / ("LixteenEDA-" + safeVer + ".dmg");
+        ext = ".dmg";
 #else
-    return aCacheDir / ("LixteenEDA-" + safeVer + ".tar.gz");
+        ext = ".tar.gz";
 #endif
+    }
+
+    if (aManifest.hotfix_rev > 0)
+    {
+        return aCacheDir /
+               ("LixteenEDA-" + safeVer + "-r" + std::to_string(aManifest.hotfix_rev) + ext);
+    }
+    return aCacheDir / ("LixteenEDA-" + safeVer + ext);
 }
 
 DownloadVerifyResult DownloadAndVerifyInstaller(
@@ -3322,13 +3838,199 @@ DownloadVerifyResult DownloadAndVerifyInstaller(
     const std::function<void(const DownloadProgress&)>& aOnProgress,
     const std::atomic<bool>*                            aCancelFlag)
 {
-    (void)aManifest;
-    (void)aCacheDir;
-    (void)aOnProgress;
-    (void)aCancelFlag;
     DownloadVerifyResult out;
-    out.error_message = "Installer download is handled by Sparkle on macOS and package scripts on Linux";
+    if (!VerifyUpdateManifestSignature(aManifest))
+    {
+        out.error_message = "更新清单签名校验失败，拒绝下载未经签名的安装包。";
+        return out;
+    }
+    std::string urlErr;
+    if (!IsAllowedManifestOrDownloadUrlImpl(aManifest.url, true, &urlErr))
+    {
+        out.error_message = urlErr;
+        return out;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(aCacheDir, ec);
+    const std::filesystem::path finalPath = ResolveCachedInstallerPath(aManifest, aCacheDir);
+    const std::string           wantSha   = ToLowerAscii(TrimAscii(aManifest.sha256));
+
+    // Fast path: reuse verified cached installer
+    if (std::filesystem::is_regular_file(finalPath, ec) && !ec)
+    {
+        const std::string existingSha = ComputeFileSha256Hex(finalPath);
+        if (!existingSha.empty() && existingSha == wantSha)
+        {
+            out.ok             = true;
+            out.installer_path = finalPath;
+            out.actual_sha256  = existingSha;
+            return out;
+        }
+        std::filesystem::remove(finalPath, ec);
+    }
+
+#if defined(LIXTEEN_HAS_CURL)
+    const std::filesystem::path partPath = finalPath.string() + ".part";
+    std::uint64_t               resumeFrom = 0;
+    if (std::filesystem::is_regular_file(partPath, ec) && !ec)
+    {
+        const auto existingSize = std::filesystem::file_size(partPath, ec);
+        if (!ec && existingSize > 0 && (aManifest.size == 0 || existingSize < aManifest.size))
+        {
+            resumeFrom = static_cast<std::uint64_t>(existingSize);
+        }
+        else
+        {
+            std::filesystem::remove(partPath, ec);
+        }
+    }
+
+    std::ofstream ofs(partPath,
+                      resumeFrom > 0 ? (std::ios::binary | std::ios::app)
+                                     : (std::ios::binary | std::ios::trunc));
+    if (!ofs.is_open())
+    {
+        out.error_message = "无法创建更新包缓存文件：" + partPath.string();
+        return out;
+    }
+
+    CURL* curl = ::curl_easy_init();
+    if (!curl)
+    {
+        out.error_message = "初始化下载引擎失败。";
+        return out;
+    }
+
+    struct DlCtx
+    {
+        std::ofstream*                                      ofs;
+        const std::atomic<bool>*                            cancel;
+        const std::function<void(const DownloadProgress&)>* cb;
+        std::uint64_t                                       resume_offset;
+        std::uint64_t                                       expected_total;
+        std::uint64_t                                       written = 0;
+        std::chrono::steady_clock::time_point               start_tp;
+        std::chrono::steady_clock::time_point               last_cb_tp;
+        bool                                                write_err = false;
+    } dctx{&ofs, aCancelFlag, &aOnProgress, resumeFrom, aManifest.size, 0,
+           std::chrono::steady_clock::now(), std::chrono::steady_clock::now(), false};
+
+    auto writeCb = +[](char* ptr, std::size_t size, std::size_t nmemb, void* userdata) -> std::size_t {
+        const std::size_t total = size * nmemb;
+        auto*             ctx   = static_cast<DlCtx*>(userdata);
+        if (ctx->cancel && ctx->cancel->load(std::memory_order_relaxed)) return 0;
+        ctx->ofs->write(ptr, static_cast<std::streamsize>(total));
+        if (!ctx->ofs->good())
+        {
+            ctx->write_err = true;
+            return 0;
+        }
+        ctx->written += total;
+        return total;
+    };
+
+    auto progCb = +[](void* userdata, curl_off_t dltotal, curl_off_t dlnow, curl_off_t, curl_off_t) -> int {
+        auto* ctx = static_cast<DlCtx*>(userdata);
+        if (ctx->cancel && ctx->cancel->load(std::memory_order_relaxed)) return 1;
+        if (ctx->cb && *ctx->cb)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (std::chrono::duration_cast<std::chrono::milliseconds>(now - ctx->last_cb_tp).count() >= 120)
+            {
+                ctx->last_cb_tp = now;
+                DownloadProgress prog;
+                prog.downloaded_bytes = ctx->resume_offset + static_cast<std::uint64_t>(std::max<curl_off_t>(0, dlnow));
+                prog.total_bytes      = (dltotal > 0)
+                                            ? (ctx->resume_offset + static_cast<std::uint64_t>(dltotal))
+                                            : ctx->expected_total;
+                prog.percent          = (prog.total_bytes > 0)
+                                            ? static_cast<int>(std::min<std::uint64_t>(100, (prog.downloaded_bytes * 100ULL) / prog.total_bytes))
+                                            : 0;
+                const double secs     = std::max(0.05, std::chrono::duration<double>(now - ctx->start_tp).count());
+                prog.speed_bytes_per_sec = static_cast<double>(std::max<curl_off_t>(0, dlnow)) / secs;
+                (*ctx->cb)(prog);
+            }
+        }
+        return 0;
+    };
+
+    ::curl_easy_setopt(curl, CURLOPT_URL, aManifest.url.c_str());
+    ::curl_easy_setopt(curl, CURLOPT_USERAGENT, "LixteenEDA-Updater/1.0");
+    ::curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
+    ::curl_easy_setopt(curl, CURLOPT_WRITEDATA, &dctx);
+    ::curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progCb);
+    ::curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &dctx);
+    ::curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    ::curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    ::curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
+    ::curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    ::curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 15000L);
+    ::curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
+    ::curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 45L);
+    ::curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+    if (resumeFrom > 0)
+    {
+        ::curl_easy_setopt(curl, CURLOPT_RESUME_FROM_LARGE, static_cast<curl_off_t>(resumeFrom));
+    }
+    if (!IsLocalhostUrlPosix(aManifest.url))
+    {
+        const std::string sysProxy = lixteen::ai::DetectWindowsSystemHttpProxyUrl();
+        if (!sysProxy.empty())
+        {
+            ::curl_easy_setopt(curl, CURLOPT_PROXY, sysProxy.c_str());
+        }
+    }
+
+    const CURLcode cc         = ::curl_easy_perform(curl);
+    long           httpStatus = 0;
+    ::curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpStatus);
+    ::curl_easy_cleanup(curl);
+    ofs.flush();
+    ofs.close();
+
+    if (aCancelFlag && aCancelFlag->load(std::memory_order_relaxed))
+    {
+        out.cancelled     = true;
+        out.error_message = "更新下载已取消。";
+        return out;
+    }
+    if (cc != CURLE_OK || (httpStatus != 200 && httpStatus != 206))
+    {
+        out.error_message = dctx.write_err
+                                ? "写入更新包缓存失败。"
+                                : ("下载更新包失败：" + std::string(::curl_easy_strerror(cc)));
+        return out;
+    }
+
+    std::string hashErr;
+    out.actual_sha256 = ComputeFileSha256Hex(partPath, &hashErr);
+    if (out.actual_sha256.empty() || out.actual_sha256 != wantSha)
+    {
+        std::filesystem::remove(partPath, ec);
+        out.error_message = "更新包 SHA-256 完整性校验失败，已清理异常缓存文件。";
+        return out;
+    }
+
+    std::filesystem::rename(partPath, finalPath, ec);
+    if (ec)
+    {
+        std::filesystem::remove(finalPath, ec);
+        ec.clear();
+        std::filesystem::rename(partPath, finalPath, ec);
+        if (ec)
+        {
+            out.error_message = "保存已校验的安装包失败。";
+            return out;
+        }
+    }
+    out.ok             = true;
+    out.installer_path = finalPath;
     return out;
+#else
+    out.error_message = "当前构建未启用 libcurl，无法下载更新包。";
+    return out;
+#endif
 }
 
 std::string BuildUpdateBootstrapPowerShellScript(const UpdateInstallPlan& aPlan)
@@ -3341,13 +4043,40 @@ bool LaunchSeamlessUpdateAndRestart(const UpdateInstallPlan&     aPlan,
                                     const std::filesystem::path& aScriptDir,
                                     std::string*                 aOutError)
 {
-    (void)aPlan;
     (void)aScriptDir;
+    std::error_code ec;
+    if (aPlan.installer_path.empty() || !std::filesystem::exists(aPlan.installer_path, ec) || ec)
+    {
+        if (aOutError) *aOutError = "找不到已下载的安装包文件。";
+        return false;
+    }
+#if defined(__APPLE__)
+    const std::string targetStr = aPlan.installer_path.string();
+    const pid_t       pid       = ::fork();
+    if (pid < 0)
+    {
+        if (aOutError) *aOutError = "无法启动 macOS 安装包打开程序。";
+        return false;
+    }
+    if (pid == 0)
+    {
+        (void)::setsid();
+        char* const argv[] = {
+            const_cast<char*>("/usr/bin/open"),
+            const_cast<char*>(targetStr.c_str()),
+            nullptr,
+        };
+        ::execv("/usr/bin/open", argv);
+        ::_exit(127);
+    }
+    return true;
+#else
     if (aOutError)
     {
-        *aOutError = "Windows PowerShell updater is not applicable on POSIX";
+        *aOutError = "安装包已校验并保存至：" + aPlan.installer_path.string() + "，请手动解压安装。";
     }
     return false;
+#endif
 }
 #endif
 

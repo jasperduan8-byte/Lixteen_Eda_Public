@@ -459,6 +459,74 @@ bool LixteenMacShouldDismissPopoverOnDeactivate(wxWindow* aPopoverWindow, wxWind
     return true;
 }
 
+bool LixteenMacIsWindowForegroundAndExposed(wxWindow* aWindow, const wxPoint& aScreenPt)
+{
+    if (!aWindow || aWindow->IsBeingDeleted())
+    {
+        return false;
+    }
+    if (![NSApp isActive])
+    {
+        return false;
+    }
+
+    NSView*   view = (NSView*)aWindow->GetHandle();
+    NSWindow* win  = view ? [view window] : nil;
+    if (!win || ![win isVisible] || [win isMiniaturized])
+    {
+        return false;
+    }
+
+    // Allow either the owning workbench window or one of its attached embedded editor child windows
+    // to be key/main, while hiding tooltips when a modal dialog, 3D Viewer, or another window is key.
+    NSWindow* keyWin  = [NSApp keyWindow];
+    NSWindow* mainWin = [NSApp mainWindow];
+    auto belongsToSameWorkbench = [&](NSWindow* candidate) -> bool
+    {
+        if (!candidate)
+        {
+            return false;
+        }
+        if (candidate == win || [candidate parentWindow] == win || [win parentWindow] == candidate)
+        {
+            return true;
+        }
+        NSWindow* winParent = [win parentWindow];
+        if (winParent && [candidate parentWindow] == winParent)
+        {
+            return true;
+        }
+        return false;
+    };
+
+    if (keyWin && !belongsToSameWorkbench(keyWin))
+    {
+        return false;
+    }
+    if (!keyWin && mainWin && !belongsToSameWorkbench(mainWin))
+    {
+        return false;
+    }
+
+    // Verify no floating pane, menu, 3D Viewer, or dialog occludes the bar at aScreenPt.
+    // wxGetMousePosition() uses top-left origin of the primary display; AppKit uses bottom-left.
+    NSArray<NSScreen*>* screens = [NSScreen screens];
+    if (!screens || [screens count] == 0)
+    {
+        return true;
+    }
+    const CGFloat primaryHeight = [[screens objectAtIndex:0] frame].size.height;
+    const NSPoint cocoaPt       = NSMakePoint(static_cast<CGFloat>(aScreenPt.x),
+                                              primaryHeight - static_cast<CGFloat>(aScreenPt.y));
+
+    const NSInteger topWinNum = [NSWindow windowNumberAtPoint:cocoaPt belowWindowWithWindowNumber:0];
+    if (topWinNum == 0)
+    {
+        return false;
+    }
+    return topWinNum == [win windowNumber];
+}
+
 }  // namespace lixteen::wb
 
 #endif  // __WXOSX__

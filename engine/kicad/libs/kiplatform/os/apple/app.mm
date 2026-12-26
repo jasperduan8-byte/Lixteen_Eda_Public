@@ -20,6 +20,8 @@
 
 #include <kiplatform/app.h>
 
+#import <Cocoa/Cocoa.h>
+
 #include <wx/string.h>
 #include <wx/sysopt.h>
 
@@ -34,6 +36,19 @@ bool KIPLATFORM::APP::Init()
 
 void KIPLATFORM::APP::EnableDarkMode( bool aForce )
 {
+    if( !NSApp )
+        return;
+
+    NSAppearanceName name = aForce ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
+    NSAppearance*    appearance = [NSAppearance appearanceNamed:name];
+    if( !appearance )
+        return;
+
+    [NSApp setAppearance:appearance];
+    for( NSWindow* win in [NSApp windows] )
+    {
+        [win setAppearance:appearance];
+    }
 }
 
 

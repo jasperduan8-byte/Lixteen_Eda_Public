@@ -1051,6 +1051,11 @@ bool LIXTEEN_CANVAS_LINK_BAR::isPointerEligibleForTooltip() const
     {
         return false;
     }
+#elif defined(__WXOSX__)
+    if (!LixteenMacIsWindowForegroundAndExposed(const_cast<LIXTEEN_CANVAS_LINK_BAR*>(this), scrPt))
+    {
+        return false;
+    }
 #endif
     const wxPoint clientPt = ScreenToClient(scrPt);
     return hitTest(clientPt) != ActionId::None;
