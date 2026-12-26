@@ -194,14 +194,19 @@ bool IsDescendantOf(wxWindow* candidate, wxWindow* ancestor)
 std::filesystem::path FindMcpServerExePath()
 {
     std::error_code ec;
-    const std::filesystem::path selfExe(wxStandardPaths::Get().GetExecutablePath().wc_str());
+    const std::filesystem::path selfExe = PathFromUtf8(SafeUtf8(wxStandardPaths::Get().GetExecutablePath()));
     const std::filesystem::path selfDir = selfExe.parent_path();
+#ifdef _WIN32
+    const std::filesystem::path binName = L"lixteen-mcp-server.exe";
+#else
+    const std::filesystem::path binName = "lixteen-mcp-server";
+#endif
 
     const std::vector<std::filesystem::path> candidates = {
-        selfDir / L"lixteen-mcp-server.exe",
-        selfDir.parent_path() / L"lixteen-mcp-server.exe",
-        selfDir.parent_path() / L"lixteen" / L"lixteen-mcp-server.exe",
-        selfDir.parent_path().parent_path() / L"lixteen-standalone" / L"lixteen-mcp-server.exe",
+        selfDir / binName,
+        selfDir.parent_path() / binName,
+        selfDir.parent_path() / "lixteen" / binName,
+        selfDir.parent_path().parent_path() / "lixteen-standalone" / binName,
     };
 
     for (const auto& c : candidates)
@@ -211,7 +216,7 @@ std::filesystem::path FindMcpServerExePath()
             return std::filesystem::weakly_canonical(c, ec);
         }
     }
-    return candidates.empty() ? std::filesystem::path(L"lixteen-mcp-server.exe") : candidates.front();
+    return candidates.empty() ? binName : candidates.front();
 }
 
 bool CaptureWindowToPng(wxWindow* aTopWnd, wxWindow* aTargetWnd, const std::filesystem::path& aOutPath)

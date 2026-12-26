@@ -15,10 +15,34 @@
 #ifdef _WIN32
 #include <bcrypt.h>
 #include <winhttp.h>
+#else
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <poll.h>
+#include <pwd.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <CommonCrypto/CommonDigest.h>
+#include <crt_externs.h>
+#else
+extern "C" {
+extern char** environ;
+}
+#endif
+#if defined(LIXTEEN_HAS_CURL) && LIXTEEN_HAS_CURL
+#include <curl/curl.h>
+#endif
 #endif
 
 namespace lixteen::ai
 {
+#ifdef _WIN32
 namespace
 {
 using namespace lixteen::ai::detail;
@@ -88,6 +112,7 @@ std::string NormalizeProxyValue(std::string_view raw)
 }
 
 }  // namespace
+#endif
 
 std::string DetectWindowsSystemHttpProxyUrl()
 {
@@ -2291,6 +2316,1124 @@ bool DownloadArtifactWithResumeWinHttp(
     }
     return true;
 }
+
+ProcessRunOutput RunCliProcessUtf8(
+    std::string_view exe_utf8,
+    const std::vector<std::string>& args_utf8,
+    const std::filesystem::path& working_dir,
+    const std::vector<std::pair<std::string, std::string>>& extra_env,
+    bool interactive_console,
+    int timeout_ms,
+    const std::atomic<bool>* cancel_flag,
+    const std::function<void(std::string_view)>& on_stdout_line,
+    const std::vector<std::string>& extra_env_removals)
+{
+    std::vector<std::pair<std::wstring, std::wstring>> wEnv;
+    wEnv.reserve(extra_env.size());
+    for (const auto& [k, v] : extra_env)
+    {
+        wEnv.emplace_back(Utf8ToWide(k), Utf8ToWide(v));
+    }
+    std::vector<std::wstring> wRemovals;
+    wRemovals.reserve(extra_env_removals.size());
+    for (const auto& k : extra_env_removals)
+    {
+        wRemovals.push_back(Utf8ToWide(k));
+    }
+    return RunCliProcessWin32(
+        exe_utf8, args_utf8, working_dir, wEnv, interactive_console,
+        timeout_ms, cancel_flag, on_stdout_line, wRemovals);
+}
+
+#else
+
+namespace
+{
+
+char** GetPosixEnviron()
+{
+#ifdef __APPLE__
+    char*** envPtr = _NSGetEnviron();
+    return envPtr ? *envPtr : nullptr;
+#else
+    return ::environ;
+#endif
+}
+
+std::vector<std::filesystem::path> StandardPosixCliSearchDirs()
+{
+    std::vector<std::filesystem::path> dirs;
+    const std::filesystem::path        home = ResolvePosixHomeDir();
+    if (!home.empty())
+    {
+        dirs.push_back(home / ".local" / "bin");
+        dirs.push_back(home / "bin");
+        dirs.push_back(home / ".npm-global" / "bin");
+        dirs.push_back(home / ".bun" / "bin");
+        dirs.push_back(home / ".cargo" / "bin");
+    }
+    dirs.push_back("/opt/homebrew/bin");
+    dirs.push_back("/opt/homebrew/sbin");
+    dirs.push_back("/usr/local/bin");
+    dirs.push_back("/usr/bin");
+    dirs.push_back("/bin");
+    dirs.push_back("/usr/sbin");
+    dirs.push_back("/sbin");
+    return dirs;
+}
+
+std::string BuildAugmentedPosixPath(const std::string& currentPath, const std::filesystem::path& exeDir)
+{
+    std::vector<std::string> parts;
+    auto                     addUnique = [&](const std::string& dir) {
+        if (dir.empty())
+        {
+            return;
+        }
+        if (std::find(parts.begin(), parts.end(), dir) == parts.end())
+        {
+            parts.push_back(dir);
+        }
+    };
+
+    if (!exeDir.empty())
+    {
+        addUnique(PathToUtf8(exeDir));
+    }
+
+    std::size_t start = 0;
+    while (start <= currentPath.size())
+    {
+        const std::size_t colon = currentPath.find(':', start);
+        const std::string item =
+            (colon == std::string::npos) ? currentPath.substr(start) : currentPath.substr(start, colon - start);
+        addUnique(item);
+        if (colon == std::string::npos)
+        {
+            break;
+        }
+        start = colon + 1;
+    }
+
+    for (const auto& d : StandardPosixCliSearchDirs())
+    {
+        addUnique(PathToUtf8(d));
+    }
+
+    std::string joined;
+    for (std::size_t i = 0; i < parts.size(); ++i)
+    {
+        if (i > 0)
+        {
+            joined.push_back(':');
+        }
+        joined += parts[i];
+    }
+    return joined;
+}
+
+void EmitCompleteLines(std::string& lineBuf,
+                       const char* data,
+                       std::size_t len,
+                       const std::function<void(std::string_view)>& onLine)
+{
+    if (!onLine || len == 0)
+    {
+        return;
+    }
+    lineBuf.append(data, len);
+    std::size_t pos = 0;
+    while (true)
+    {
+        const std::size_t nl = lineBuf.find('\n', pos);
+        if (nl == std::string::npos)
+        {
+            break;
+        }
+        std::size_t end = nl;
+        if (end > pos && lineBuf[end - 1] == '\r')
+        {
+            --end;
+        }
+        onLine(std::string_view(lineBuf.data() + pos, end - pos));
+        pos = nl + 1;
+    }
+    if (pos > 0)
+    {
+        lineBuf.erase(0, pos);
+    }
+}
+
+void TerminatePosixProcessGroup(pid_t pid)
+{
+    if (pid <= 0)
+    {
+        return;
+    }
+    (void)::kill(-pid, SIGTERM);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+    int        status   = 0;
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+        const pid_t r = ::waitpid(pid, &status, WNOHANG);
+        if (r == pid || (r < 0 && errno == ECHILD))
+        {
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    (void)::kill(-pid, SIGKILL);
+    (void)::waitpid(pid, &status, 0);
+}
+
+#if defined(LIXTEEN_HAS_CURL) && LIXTEEN_HAS_CURL
+void EnsureCurlGlobalInitialized()
+{
+    struct CurlGlobalGuard
+    {
+        CurlGlobalGuard() { curl_global_init(CURL_GLOBAL_DEFAULT); }
+    };
+    static CurlGlobalGuard s_guard;
+}
+#endif
+
+}  // namespace
+
+bool IsExistingRegularFile(const std::filesystem::path& p)
+{
+    std::error_code ec;
+    return !p.empty() && std::filesystem::exists(p, ec) && !ec &&
+           std::filesystem::is_regular_file(p, ec) && !ec;
+}
+
+bool IsValidHexSha512(std::string_view s)
+{
+    if (s.size() != 128)
+    {
+        return false;
+    }
+    for (unsigned char ch : s)
+    {
+        if (!std::isxdigit(ch))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool IsValidHexSha256(std::string_view s)
+{
+    if (s.size() != 64)
+    {
+        return false;
+    }
+    for (unsigned char ch : s)
+    {
+        if (!std::isxdigit(ch))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string GetEnvVarUtf8Posix(const char* name)
+{
+    if (!name || !*name)
+    {
+        return {};
+    }
+    const char* val = std::getenv(name);
+    return val ? std::string(val) : std::string();
+}
+
+std::filesystem::path ResolvePosixHomeDir()
+{
+    if (const std::string envHome = TrimCliCopy(GetEnvVarUtf8Posix("HOME")); !envHome.empty())
+    {
+        return PathFromUtf8(envHome);
+    }
+    if (const struct passwd* pw = ::getpwuid(::getuid()); pw && pw->pw_dir && *pw->pw_dir)
+    {
+        return PathFromUtf8(pw->pw_dir);
+    }
+    return {};
+}
+
+std::filesystem::path ExpandPosixUserPath(std::string_view raw_utf8)
+{
+    const std::string s = TrimCliCopy(raw_utf8);
+    if (s.empty())
+    {
+        return {};
+    }
+    if (s == "~")
+    {
+        return ResolvePosixHomeDir();
+    }
+    if (s.size() >= 2 && s[0] == '~' && s[1] == '/')
+    {
+        const std::filesystem::path home = ResolvePosixHomeDir();
+        if (!home.empty())
+        {
+            return home / PathFromUtf8(std::string_view(s).substr(2));
+        }
+    }
+    return PathFromUtf8(s);
+}
+
+bool IsExistingExecutableFilePosix(const std::filesystem::path& p)
+{
+    std::error_code ec;
+    if (p.empty() || !std::filesystem::exists(p, ec) || ec)
+    {
+        return false;
+    }
+    if (!std::filesystem::is_regular_file(p, ec) || ec)
+    {
+        return false;
+    }
+    return ::access(p.c_str(), X_OK) == 0;
+}
+
+std::string FindExecutableOnPosixPath(
+    std::string_view bin_name,
+    const std::vector<std::filesystem::path>& extra_dirs)
+{
+    const std::string binStr = TrimCliCopy(bin_name);
+    if (binStr.empty())
+    {
+        return {};
+    }
+
+    std::vector<std::filesystem::path> dirs = extra_dirs;
+    const std::string                  pathEnv = GetEnvVarUtf8Posix("PATH");
+    std::size_t                        start   = 0;
+    while (start <= pathEnv.size())
+    {
+        const std::size_t colon = pathEnv.find(':', start);
+        const std::string item =
+            (colon == std::string::npos) ? pathEnv.substr(start) : pathEnv.substr(start, colon - start);
+        if (!item.empty())
+        {
+            dirs.push_back(ExpandPosixUserPath(item));
+        }
+        if (colon == std::string::npos)
+        {
+            break;
+        }
+        start = colon + 1;
+    }
+    for (const auto& stdDir : StandardPosixCliSearchDirs())
+    {
+        dirs.push_back(stdDir);
+    }
+
+    for (const auto& d : dirs)
+    {
+        if (d.empty())
+        {
+            continue;
+        }
+        const std::filesystem::path cand = d / PathFromUtf8(binStr);
+        if (IsExistingExecutableFilePosix(cand))
+        {
+            return PathToUtf8(cand);
+        }
+    }
+    return {};
+}
+
+std::string ComputeFileSha512Hex(
+    const std::filesystem::path& filePath,
+    const std::atomic<bool>* cancelFlag,
+    std::string* outError)
+{
+    if (outError) outError->clear();
+#ifdef __APPLE__
+    std::ifstream ifs(filePath, std::ios::binary);
+    if (!ifs.is_open())
+    {
+        if (outError) *outError = "无法读取待校验文件：" + PathToUtf8(filePath);
+        return {};
+    }
+    CC_SHA512_CTX ctx;
+    CC_SHA512_Init(&ctx);
+    std::vector<char> buf(64 * 1024);
+    while (ifs)
+    {
+        if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+        {
+            if (outError) *outError = "已取消 SHA-512 校验。";
+            return {};
+        }
+        ifs.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+        const std::streamsize got = ifs.gcount();
+        if (got > 0)
+        {
+            CC_SHA512_Update(&ctx, buf.data(), static_cast<CC_LONG>(got));
+        }
+    }
+    unsigned char digest[CC_SHA512_DIGEST_LENGTH]{};
+    CC_SHA512_Final(digest, &ctx);
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string           hex;
+    hex.reserve(CC_SHA512_DIGEST_LENGTH * 2);
+    for (unsigned char b : digest)
+    {
+        hex.push_back(kHex[(b >> 4) & 0x0F]);
+        hex.push_back(kHex[b & 0x0F]);
+    }
+    return hex;
+#else
+    std::string              tool = FindExecutableOnPosixPath("sha512sum");
+    std::vector<std::string> args;
+    if (!tool.empty())
+    {
+        args = {PathToUtf8(filePath)};
+    }
+    else
+    {
+        tool = FindExecutableOnPosixPath("shasum");
+        args = {"-a", "512", PathToUtf8(filePath)};
+    }
+    if (tool.empty())
+    {
+        if (outError) *outError = "系统未找到 sha512sum / shasum 工具。";
+        return {};
+    }
+    const auto run = RunCliProcessPosix(tool, args, {}, {}, false, 30000, cancelFlag);
+    if (!run.launched || run.exit_code != 0)
+    {
+        if (outError) *outError = run.error_message.empty() ? "计算 SHA-512 校验失败。" : run.error_message;
+        return {};
+    }
+    const std::string trimmed = TrimCliCopy(run.stdout_text);
+    const std::size_t sp      = trimmed.find_first_of(" \t\r\n");
+    const std::string token   = ToLowerAscii(sp == std::string::npos ? trimmed : trimmed.substr(0, sp));
+    if (!IsValidHexSha512(token))
+    {
+        if (outError) *outError = "SHA-512 校验输出格式无效。";
+        return {};
+    }
+    return token;
+#endif
+}
+
+std::string ComputeFileSha256Hex(
+    const std::filesystem::path& filePath,
+    const std::atomic<bool>* cancelFlag,
+    std::string* outError)
+{
+    if (outError) outError->clear();
+#ifdef __APPLE__
+    std::ifstream ifs(filePath, std::ios::binary);
+    if (!ifs.is_open())
+    {
+        if (outError) *outError = "无法读取待校验文件：" + PathToUtf8(filePath);
+        return {};
+    }
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    std::vector<char> buf(64 * 1024);
+    while (ifs)
+    {
+        if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+        {
+            if (outError) *outError = "已取消 SHA-256 校验。";
+            return {};
+        }
+        ifs.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+        const std::streamsize got = ifs.gcount();
+        if (got > 0)
+        {
+            CC_SHA256_Update(&ctx, buf.data(), static_cast<CC_LONG>(got));
+        }
+    }
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH]{};
+    CC_SHA256_Final(digest, &ctx);
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string           hex;
+    hex.reserve(CC_SHA256_DIGEST_LENGTH * 2);
+    for (unsigned char b : digest)
+    {
+        hex.push_back(kHex[(b >> 4) & 0x0F]);
+        hex.push_back(kHex[b & 0x0F]);
+    }
+    return hex;
+#else
+    std::string              tool = FindExecutableOnPosixPath("sha256sum");
+    std::vector<std::string> args;
+    if (!tool.empty())
+    {
+        args = {PathToUtf8(filePath)};
+    }
+    else
+    {
+        tool = FindExecutableOnPosixPath("shasum");
+        args = {"-a", "256", PathToUtf8(filePath)};
+    }
+    if (tool.empty())
+    {
+        if (outError) *outError = "系统未找到 sha256sum / shasum 工具。";
+        return {};
+    }
+    const auto run = RunCliProcessPosix(tool, args, {}, {}, false, 30000, cancelFlag);
+    if (!run.launched || run.exit_code != 0)
+    {
+        if (outError) *outError = run.error_message.empty() ? "计算 SHA-256 校验失败。" : run.error_message;
+        return {};
+    }
+    const std::string trimmed = TrimCliCopy(run.stdout_text);
+    const std::size_t sp      = trimmed.find_first_of(" \t\r\n");
+    const std::string token   = ToLowerAscii(sp == std::string::npos ? trimmed : trimmed.substr(0, sp));
+    if (!IsValidHexSha256(token))
+    {
+        if (outError) *outError = "SHA-256 校验输出格式无效。";
+        return {};
+    }
+    return token;
+#endif
+}
+
+ProcessRunOutput RunCliProcessPosix(
+    std::string_view exe_utf8,
+    const std::vector<std::string>& args_utf8,
+    const std::filesystem::path& working_dir,
+    const std::vector<std::pair<std::string, std::string>>& extra_env,
+    bool interactive_console,
+    int timeout_ms,
+    const std::atomic<bool>* cancel_flag,
+    const std::function<void(std::string_view)>& on_stdout_line,
+    const std::vector<std::string>& extra_env_removals)
+{
+    (void)interactive_console;
+    ProcessRunOutput res;
+
+    const std::filesystem::path exePath = ExpandPosixUserPath(exe_utf8);
+    if (!IsExistingExecutableFilePosix(exePath))
+    {
+        res.error_message = "未找到可执行文件或缺少执行权限：" + std::string(exe_utf8);
+        return res;
+    }
+
+    const std::string exeStr = PathToUtf8(exePath);
+
+    std::vector<std::string> argvStorage;
+    argvStorage.reserve(1 + args_utf8.size());
+    argvStorage.push_back(exeStr);
+    for (const auto& a : args_utf8)
+    {
+        argvStorage.push_back(a);
+    }
+    std::vector<char*> argvPtrs;
+    argvPtrs.reserve(argvStorage.size() + 1);
+    for (auto& s : argvStorage)
+    {
+        argvPtrs.push_back(s.data());
+    }
+    argvPtrs.push_back(nullptr);
+
+    // Prepare child environment before fork() so the child executes only async-signal-safe syscalls.
+    std::vector<std::pair<std::string, std::string>> envMap;
+    if (char** envpRaw = GetPosixEnviron())
+    {
+        for (char** p = envpRaw; *p != nullptr; ++p)
+        {
+            const std::string_view entry(*p);
+            const std::size_t      eq = entry.find('=');
+            if (eq == std::string_view::npos || eq == 0)
+            {
+                continue;
+            }
+            const std::string key(entry.substr(0, eq));
+            if (std::find(extra_env_removals.begin(), extra_env_removals.end(), key) != extra_env_removals.end())
+            {
+                continue;
+            }
+            envMap.emplace_back(key, std::string(entry.substr(eq + 1)));
+        }
+    }
+
+    auto setEnvKey = [&](const std::string& k, const std::string& v) {
+        for (auto& kv : envMap)
+        {
+            if (kv.first == k)
+            {
+                kv.second = v;
+                return;
+            }
+        }
+        envMap.emplace_back(k, v);
+    };
+
+    for (const auto& [k, v] : extra_env)
+    {
+        setEnvKey(k, v);
+    }
+
+    std::string curPath;
+    for (const auto& [k, v] : envMap)
+    {
+        if (k == "PATH")
+        {
+            curPath = v;
+            break;
+        }
+    }
+    setEnvKey("PATH", BuildAugmentedPosixPath(curPath, exePath.parent_path()));
+
+    std::vector<std::string> envStorage;
+    envStorage.reserve(envMap.size());
+    for (const auto& [k, v] : envMap)
+    {
+        envStorage.push_back(k + "=" + v);
+    }
+    std::vector<char*> envPtrs;
+    envPtrs.reserve(envStorage.size() + 1);
+    for (auto& s : envStorage)
+    {
+        envPtrs.push_back(s.data());
+    }
+    envPtrs.push_back(nullptr);
+
+    std::string workDirStr;
+    if (!working_dir.empty())
+    {
+        std::error_code ec;
+        if (std::filesystem::exists(working_dir, ec) && std::filesystem::is_directory(working_dir, ec))
+        {
+            workDirStr = PathToUtf8(working_dir);
+        }
+    }
+
+    int outPipe[2]{-1, -1};
+    int errPipe[2]{-1, -1};
+    if (::pipe(outPipe) != 0)
+    {
+        res.error_message = "创建子进程 stdout 管道失败。";
+        return res;
+    }
+    if (::pipe(errPipe) != 0)
+    {
+        ::close(outPipe[0]);
+        ::close(outPipe[1]);
+        res.error_message = "创建子进程 stderr 管道失败。";
+        return res;
+    }
+
+    (void)::fcntl(outPipe[0], F_SETFD, FD_CLOEXEC);
+    (void)::fcntl(errPipe[0], F_SETFD, FD_CLOEXEC);
+
+    const pid_t pid = ::fork();
+    if (pid < 0)
+    {
+        ::close(outPipe[0]);
+        ::close(outPipe[1]);
+        ::close(errPipe[0]);
+        ::close(errPipe[1]);
+        res.error_message = std::string("启动子进程失败 (fork errno=") + std::to_string(errno) + ")。";
+        return res;
+    }
+
+    if (pid == 0)
+    {
+        (void)::setpgid(0, 0);
+        const int devNull = ::open("/dev/null", O_RDONLY);
+        if (devNull >= 0)
+        {
+            (void)::dup2(devNull, STDIN_FILENO);
+            if (devNull > STDERR_FILENO)
+            {
+                ::close(devNull);
+            }
+        }
+        (void)::dup2(outPipe[1], STDOUT_FILENO);
+        (void)::dup2(errPipe[1], STDERR_FILENO);
+        ::close(outPipe[0]);
+        ::close(outPipe[1]);
+        ::close(errPipe[0]);
+        ::close(errPipe[1]);
+
+        if (!workDirStr.empty())
+        {
+            (void)::chdir(workDirStr.c_str());
+        }
+        ::execve(exeStr.c_str(), argvPtrs.data(), envPtrs.data());
+        ::_exit(127);
+    }
+
+    // Parent process
+    ::close(outPipe[1]);
+    ::close(errPipe[1]);
+    (void)::setpgid(pid, pid);
+
+    auto setNonBlock = [](int fd) {
+        const int flags = ::fcntl(fd, F_GETFL, 0);
+        if (flags >= 0)
+        {
+            (void)::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        }
+    };
+    setNonBlock(outPipe[0]);
+    setNonBlock(errPipe[0]);
+
+    res.launched = true;
+
+    const auto startTp = std::chrono::steady_clock::now();
+    bool       outOpen = true;
+    bool       errOpen = true;
+    bool       reaped  = false;
+    int        status  = 0;
+    std::string lineBuf;
+    char        readBuf[4096];
+    static constexpr std::size_t kMaxCaptureBytes = 4 * 1024 * 1024;
+
+    auto drainFd = [&](int fd, bool isStdout, bool& openFlag) {
+        while (openFlag)
+        {
+            const ssize_t n = ::read(fd, readBuf, sizeof(readBuf));
+            if (n > 0)
+            {
+                const std::size_t cnt = static_cast<std::size_t>(n);
+                if (isStdout)
+                {
+                    if (res.stdout_text.size() < kMaxCaptureBytes)
+                    {
+                        const std::size_t take = (std::min)(cnt, kMaxCaptureBytes - res.stdout_text.size());
+                        res.stdout_text.append(readBuf, take);
+                    }
+                    EmitCompleteLines(lineBuf, readBuf, cnt, on_stdout_line);
+                }
+                else if (res.stderr_text.size() < kMaxCaptureBytes)
+                {
+                    const std::size_t take = (std::min)(cnt, kMaxCaptureBytes - res.stderr_text.size());
+                    res.stderr_text.append(readBuf, take);
+                }
+            }
+            else if (n == 0)
+            {
+                openFlag = false;
+            }
+            else
+            {
+                if (errno == EINTR)
+                {
+                    continue;
+                }
+                if (errno == EAGAIN || errno == EWOULDBLOCK)
+                {
+                    break;
+                }
+                openFlag = false;
+            }
+        }
+    };
+
+    while (outOpen || errOpen)
+    {
+        if (cancel_flag && cancel_flag->load(std::memory_order_relaxed))
+        {
+            res.cancelled     = true;
+            res.error_message = "已取消外部 CLI 执行。";
+            TerminatePosixProcessGroup(pid);
+            reaped = true;
+            break;
+        }
+        if (timeout_ms > 0)
+        {
+            const auto elapsedMs =
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - startTp).count();
+            if (elapsedMs >= timeout_ms)
+            {
+                res.timed_out     = true;
+                res.error_message = "外部 CLI 执行超时。";
+                TerminatePosixProcessGroup(pid);
+                reaped = true;
+                break;
+            }
+        }
+
+        struct pollfd fds[2]{};
+        nfds_t        nfds    = 0;
+        int           outIdx  = -1;
+        int           errIdx  = -1;
+        if (outOpen)
+        {
+            outIdx          = static_cast<int>(nfds);
+            fds[nfds].fd    = outPipe[0];
+            fds[nfds].events = POLLIN;
+            ++nfds;
+        }
+        if (errOpen)
+        {
+            errIdx          = static_cast<int>(nfds);
+            fds[nfds].fd    = errPipe[0];
+            fds[nfds].events = POLLIN;
+            ++nfds;
+        }
+
+        const int pr = ::poll(fds, nfds, 50);
+        if (pr > 0)
+        {
+            if (outIdx >= 0 && (fds[outIdx].revents & (POLLIN | POLLHUP | POLLERR)))
+            {
+                drainFd(outPipe[0], true, outOpen);
+            }
+            if (errIdx >= 0 && (fds[errIdx].revents & (POLLIN | POLLHUP | POLLERR)))
+            {
+                drainFd(errPipe[0], false, errOpen);
+            }
+        }
+        else if (pr < 0 && errno != EINTR)
+        {
+            break;
+        }
+    }
+
+    ::close(outPipe[0]);
+    ::close(errPipe[0]);
+
+    if (!lineBuf.empty() && on_stdout_line)
+    {
+        while (!lineBuf.empty() && (lineBuf.back() == '\r' || lineBuf.back() == '\n'))
+        {
+            lineBuf.pop_back();
+        }
+        if (!lineBuf.empty())
+        {
+            on_stdout_line(lineBuf);
+        }
+    }
+
+    if (!reaped)
+    {
+        while (true)
+        {
+            const pid_t wr = ::waitpid(pid, &status, 0);
+            if (wr == pid)
+            {
+                reaped = true;
+                break;
+            }
+            if (wr < 0 && errno == EINTR)
+            {
+                continue;
+            }
+            break;
+        }
+    }
+
+    if (reaped && !res.cancelled && !res.timed_out)
+    {
+        if (WIFEXITED(status))
+        {
+            res.exit_code = WEXITSTATUS(status);
+        }
+        else if (WIFSIGNALED(status))
+        {
+            res.exit_code = 128 + WTERMSIG(status);
+        }
+    }
+    return res;
+}
+
+ProcessRunOutput RunCliProcessUtf8(
+    std::string_view exe_utf8,
+    const std::vector<std::string>& args_utf8,
+    const std::filesystem::path& working_dir,
+    const std::vector<std::pair<std::string, std::string>>& extra_env,
+    bool interactive_console,
+    int timeout_ms,
+    const std::atomic<bool>* cancel_flag,
+    const std::function<void(std::string_view)>& on_stdout_line,
+    const std::vector<std::string>& extra_env_removals)
+{
+    return RunCliProcessPosix(
+        exe_utf8, args_utf8, working_dir, extra_env, interactive_console,
+        timeout_ms, cancel_flag, on_stdout_line, extra_env_removals);
+}
+
+bool FetchUrlTextCurlPosix(
+    const std::string& url,
+    int timeout_ms,
+    std::string& out_body,
+    int* out_http_status,
+    const std::atomic<bool>* cancel_flag,
+    std::string* out_error)
+{
+    out_body.clear();
+    if (out_http_status) *out_http_status = 0;
+    if (out_error) out_error->clear();
+
+#if defined(LIXTEEN_HAS_CURL) && LIXTEEN_HAS_CURL
+    EnsureCurlGlobalInitialized();
+    CURL* curl = curl_easy_init();
+    if (!curl)
+    {
+        if (out_error) *out_error = "初始化 libcurl 失败。";
+        return false;
+    }
+
+    struct MemCtx
+    {
+        std::string*             body = nullptr;
+        const std::atomic<bool>* cancel = nullptr;
+    } ctx{&out_body, cancel_flag};
+
+    auto writeCb = +[](char* ptr, std::size_t size, std::size_t nmemb, void* userdata) -> std::size_t {
+        auto* c = static_cast<MemCtx*>(userdata);
+        if (c->cancel && c->cancel->load(std::memory_order_relaxed))
+        {
+            return 0;
+        }
+        const std::size_t total = size * nmemb;
+        if (c->body->size() + total > 4 * 1024 * 1024)
+        {
+            return 0;
+        }
+        c->body->append(ptr, total);
+        return total;
+    };
+
+    auto xferCb = +[](void* clientp, curl_off_t, curl_off_t, curl_off_t, curl_off_t) -> int {
+        auto* c = static_cast<MemCtx*>(clientp);
+        return (c->cancel && c->cancel->load(std::memory_order_relaxed)) ? 1 : 0;
+    };
+
+    const long timeoutSec = static_cast<long>((std::max)(5, (timeout_ms + 999) / 1000));
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "LixteenEDA-CLI-Installer/1.0 (macOS/POSIX)");
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeoutSec);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, xferCb);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &ctx);
+
+    const CURLcode cc       = curl_easy_perform(curl);
+    long           httpCode = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+    curl_easy_cleanup(curl);
+
+    if (out_http_status) *out_http_status = static_cast<int>(httpCode);
+    if (cancel_flag && cancel_flag->load(std::memory_order_relaxed))
+    {
+        if (out_error) *out_error = "已取消请求。";
+        return false;
+    }
+    if (cc != CURLE_OK)
+    {
+        if (out_error) *out_error = std::string("网络请求失败：") + curl_easy_strerror(cc);
+        return false;
+    }
+    if (httpCode < 200 || httpCode >= 300)
+    {
+        if (out_error) *out_error = "HTTP 状态异常 (" + std::to_string(httpCode) + ")";
+        return false;
+    }
+    return true;
+#else
+    (void)url;
+    (void)timeout_ms;
+    (void)cancel_flag;
+    if (out_error) *out_error = "当前构建未启用 libcurl，无法自动下载。";
+    return false;
+#endif
+}
+
+bool DownloadFileCurlPosix(
+    const std::string& url,
+    const std::filesystem::path& dest_part,
+    std::uint64_t& out_total_bytes,
+    int stall_timeout_ms,
+    const std::atomic<bool>* cancel_flag,
+    const std::function<void(std::uint64_t downloaded, std::uint64_t total, double speed_bps)>& on_progress,
+    std::string* out_error)
+{
+    out_total_bytes = 0;
+    if (out_error) out_error->clear();
+
+#if defined(LIXTEEN_HAS_CURL) && LIXTEEN_HAS_CURL
+    EnsureCurlGlobalInitialized();
+    std::error_code ec;
+    if (!dest_part.parent_path().empty())
+    {
+        std::filesystem::create_directories(dest_part.parent_path(), ec);
+    }
+
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        if (cancel_flag && cancel_flag->load(std::memory_order_relaxed))
+        {
+            if (out_error) *out_error = "已暂停下载。";
+            return false;
+        }
+
+        std::uint64_t resumeFrom = 0;
+        if (attempt == 0 && std::filesystem::exists(dest_part, ec) && !ec)
+        {
+            resumeFrom = std::filesystem::file_size(dest_part, ec);
+            if (ec) resumeFrom = 0;
+        }
+        else if (attempt > 0)
+        {
+            std::filesystem::remove(dest_part, ec);
+        }
+
+        std::ofstream ofs(dest_part,
+                          std::ios::binary | (resumeFrom > 0 ? std::ios::app : std::ios::trunc));
+        if (!ofs.is_open())
+        {
+            if (out_error) *out_error = "无法打开本地缓存文件：" + PathToUtf8(dest_part);
+            return false;
+        }
+
+        CURL* curl = curl_easy_init();
+        if (!curl)
+        {
+            if (out_error) *out_error = "初始化 libcurl 失败。";
+            return false;
+        }
+
+        struct DlCtx
+        {
+            std::ofstream*                                                               ofs       = nullptr;
+            const std::atomic<bool>*                                                     cancel    = nullptr;
+            std::uint64_t                                                                baseOff   = 0;
+            std::uint64_t                                                                sessionDl = 0;
+            std::uint64_t                                                                totalEst  = 0;
+            std::chrono::steady_clock::time_point                                        lastEmit;
+            std::chrono::steady_clock::time_point                                        lastTp;
+            std::uint64_t                                                                lastBytes = 0;
+            double                                                                       speedBps  = 0.0;
+            const std::function<void(std::uint64_t, std::uint64_t, double)>*             cb        = nullptr;
+        } ctx;
+        ctx.ofs      = &ofs;
+        ctx.cancel   = cancel_flag;
+        ctx.baseOff  = resumeFrom;
+        ctx.lastEmit = std::chrono::steady_clock::now();
+        ctx.lastTp   = ctx.lastEmit;
+        ctx.cb       = &on_progress;
+
+        auto writeCb = +[](char* ptr, std::size_t size, std::size_t nmemb, void* userdata) -> std::size_t {
+            auto* c = static_cast<DlCtx*>(userdata);
+            if (c->cancel && c->cancel->load(std::memory_order_relaxed))
+            {
+                return 0;
+            }
+            const std::size_t total = size * nmemb;
+            c->ofs->write(ptr, static_cast<std::streamsize>(total));
+            if (!c->ofs->good())
+            {
+                return 0;
+            }
+            c->sessionDl += total;
+            return total;
+        };
+
+        auto xferCb = +[](void* clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t, curl_off_t) -> int {
+            auto* c = static_cast<DlCtx*>(clientp);
+            if (c->cancel && c->cancel->load(std::memory_order_relaxed))
+            {
+                return 1;
+            }
+            const std::uint64_t done = c->baseOff + (dlnow > 0 ? static_cast<std::uint64_t>(dlnow) : c->sessionDl);
+            const std::uint64_t tot  = (dltotal > 0) ? (c->baseOff + static_cast<std::uint64_t>(dltotal)) : 0;
+            if (tot > 0) c->totalEst = tot;
+            const auto now = std::chrono::steady_clock::now();
+            if (c->cb && *c->cb && std::chrono::duration<double>(now - c->lastEmit).count() >= 0.12)
+            {
+                const double dt = std::chrono::duration<double>(now - c->lastTp).count();
+                if (dt >= 0.2)
+                {
+                    c->speedBps  = static_cast<double>(done > c->lastBytes ? (done - c->lastBytes) : 0) / dt;
+                    c->lastTp    = now;
+                    c->lastBytes = done;
+                }
+                c->lastEmit = now;
+                (*c->cb)(done, c->totalEst, c->speedBps);
+            }
+            return 0;
+        };
+
+        const long lowSpeedSec = static_cast<long>((std::max)(15, (stall_timeout_ms + 999) / 1000));
+        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+        curl_easy_setopt(curl, CURLOPT_USERAGENT, "LixteenEDA-CLI-Installer/1.0 (macOS/POSIX)");
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, lowSpeedSec);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+        if (resumeFrom > 0)
+        {
+            curl_easy_setopt(curl, CURLOPT_RESUME_FROM_LARGE, static_cast<curl_off_t>(resumeFrom));
+        }
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, xferCb);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &ctx);
+
+        const CURLcode cc       = curl_easy_perform(curl);
+        long           httpCode = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+        curl_easy_cleanup(curl);
+        ofs.flush();
+        ofs.close();
+
+        if (cancel_flag && cancel_flag->load(std::memory_order_relaxed))
+        {
+            if (out_error) *out_error = "已暂停下载（断点缓存已保留）。";
+            return false;
+        }
+
+        // If server rejected Range (416) or returned full 200 on an append resume, retry cleanly from 0.
+        if (resumeFrom > 0 && (httpCode == 416 || httpCode == 200))
+        {
+            continue;
+        }
+
+        if (cc == CURLE_OK && httpCode >= 200 && httpCode < 300)
+        {
+            const std::uint64_t finalSz = std::filesystem::file_size(dest_part, ec);
+            out_total_bytes             = ec ? (resumeFrom + ctx.sessionDl) : finalSz;
+            if (on_progress)
+            {
+                on_progress(out_total_bytes, out_total_bytes, ctx.speedBps);
+            }
+            return out_total_bytes > 0;
+        }
+
+        if (out_error)
+        {
+            *out_error = (cc != CURLE_OK)
+                             ? (std::string("下载失败：") + curl_easy_strerror(cc))
+                             : ("下载失败 (HTTP " + std::to_string(httpCode) + ")");
+        }
+        if (resumeFrom == 0)
+        {
+            break;
+        }
+    }
+    return false;
+#else
+    (void)url;
+    (void)dest_part;
+    (void)stall_timeout_ms;
+    (void)cancel_flag;
+    (void)on_progress;
+    if (out_error) *out_error = "当前构建未启用 libcurl，无法自动下载。";
+    return false;
+#endif
+}
+
 #endif  // _WIN32
 
 }  // namespace cli_detail

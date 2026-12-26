@@ -28,8 +28,6 @@ inline std::string TrimCliCopy(std::string_view sv)
 
 std::string TruncateCliPromptUtf8Safe(std::string_view prompt, std::size_t max_bytes);
 
-#ifdef _WIN32
-
 struct ProcessRunOutput
 {
     bool        launched  = false;
@@ -40,6 +38,33 @@ struct ProcessRunOutput
     std::string stderr_text;
     std::string error_message;
 };
+
+bool IsExistingRegularFile(const std::filesystem::path& p);
+bool IsValidHexSha512(std::string_view s);
+bool IsValidHexSha256(std::string_view s);
+
+std::string ComputeFileSha512Hex(
+    const std::filesystem::path& filePath,
+    const std::atomic<bool>* cancelFlag,
+    std::string* outError);
+
+std::string ComputeFileSha256Hex(
+    const std::filesystem::path& filePath,
+    const std::atomic<bool>* cancelFlag,
+    std::string* outError);
+
+ProcessRunOutput RunCliProcessUtf8(
+    std::string_view exe_utf8,
+    const std::vector<std::string>& args_utf8,
+    const std::filesystem::path& working_dir,
+    const std::vector<std::pair<std::string, std::string>>& extra_env,
+    bool interactive_console,
+    int timeout_ms,
+    const std::atomic<bool>* cancel_flag = nullptr,
+    const std::function<void(std::string_view)>& on_stdout_line = {},
+    const std::vector<std::string>& extra_env_removals = {});
+
+#ifdef _WIN32
 
 struct ActiveWinHttpReqSlot
 {
@@ -111,7 +136,6 @@ struct HttpRequestOutcome
     std::string   error_message;
 };
 
-bool IsExistingRegularFile(const std::filesystem::path& p);
 std::wstring NormalizeWin32PathLower(std::wstring_view p);
 std::string TryReadRegistryString(HKEY root, const wchar_t* subKey, const wchar_t* valueName);
 std::string GetEnvVarUtf8Local(const wchar_t* name);
@@ -127,19 +151,6 @@ ProcessRunOutput RunCliProcessWin32(
     const std::atomic<bool>* cancel_flag = nullptr,
     const std::function<void(std::string_view)>& on_stdout_line = {},
     const std::vector<std::wstring>& extra_env_removals = {});
-
-bool IsValidHexSha512(std::string_view s);
-bool IsValidHexSha256(std::string_view s);
-
-std::string ComputeFileSha512Hex(
-    const std::filesystem::path& filePath,
-    const std::atomic<bool>* cancelFlag,
-    std::string* outError);
-
-std::string ComputeFileSha256Hex(
-    const std::filesystem::path& filePath,
-    const std::atomic<bool>* cancelFlag,
-    std::string* outError);
 
 HttpRequestOutcome ExecuteWinHttpGet(
     const std::string& urlUtf8,
@@ -180,19 +191,57 @@ bool DownloadArtifactWithResumeWinHttp(
     std::uint64_t& outTotalBytes,
     std::string* outError);
 
+#else
+
+std::string GetEnvVarUtf8Posix(const char* name);
+std::filesystem::path ResolvePosixHomeDir();
+std::filesystem::path ExpandPosixUserPath(std::string_view raw_utf8);
+bool IsExistingExecutableFilePosix(const std::filesystem::path& p);
+std::string FindExecutableOnPosixPath(
+    std::string_view bin_name,
+    const std::vector<std::filesystem::path>& extra_dirs = {});
+
+ProcessRunOutput RunCliProcessPosix(
+    std::string_view exe_utf8,
+    const std::vector<std::string>& args_utf8,
+    const std::filesystem::path& working_dir,
+    const std::vector<std::pair<std::string, std::string>>& extra_env,
+    bool interactive_console,
+    int timeout_ms,
+    const std::atomic<bool>* cancel_flag = nullptr,
+    const std::function<void(std::string_view)>& on_stdout_line = {},
+    const std::vector<std::string>& extra_env_removals = {});
+
+bool FetchUrlTextCurlPosix(
+    const std::string& url,
+    int timeout_ms,
+    std::string& out_body,
+    int* out_http_status,
+    const std::atomic<bool>* cancel_flag,
+    std::string* out_error);
+
+bool DownloadFileCurlPosix(
+    const std::string& url,
+    const std::filesystem::path& dest_part,
+    std::uint64_t& out_total_bytes,
+    int stall_timeout_ms,
+    const std::atomic<bool>* cancel_flag,
+    const std::function<void(std::uint64_t downloaded, std::uint64_t total, double speed_bps)>& on_progress,
+    std::string* out_error);
+
 #endif  // _WIN32
 
 template <typename FindExeFn, typename CheckAuthFn>
 bool RunCliInteractiveLoginCommon(
-    std::string_view                 cli_path_override,
-    const char*                      not_found_err,
-    const char*                      login_fallback_err,
-    const std::vector<std::wstring>& env_removals,
-    FindExeFn&&                      find_exe_fn,
-    CheckAuthFn&&                    check_auth_fn,
-    std::string*                     out_status,
-    std::string*                     out_error,
-    int                              timeout_ms)
+    std::string_view                cli_path_override,
+    const char*                     not_found_err,
+    const char*                     login_fallback_err,
+    const std::vector<std::string>& env_removals,
+    FindExeFn&&                     find_exe_fn,
+    CheckAuthFn&&                   check_auth_fn,
+    std::string*                    out_status,
+    std::string*                    out_error,
+    int                             timeout_ms)
 {
     const std::string cliPath = find_exe_fn(cli_path_override);
     if (cliPath.empty())
@@ -204,8 +253,7 @@ bool RunCliInteractiveLoginCommon(
         return false;
     }
 
-#ifdef _WIN32
-    const auto run = RunCliProcessWin32(
+    const auto run = RunCliProcessUtf8(
         cliPath, {"login"}, {}, {}, true, timeout_ms, nullptr, {}, env_removals);
     if (!run.launched)
     {
@@ -230,17 +278,8 @@ bool RunCliInteractiveLoginCommon(
         return false;
     }
     return true;
-#else
-    (void)env_removals;
-    (void)check_auth_fn;
-    (void)out_status;
-    (void)timeout_ms;
-    if (out_error) *out_error = "仅支持 Windows。";
-    return false;
-#endif
 }
 
-#ifdef _WIN32
 template <typename ProcessRunOutT>
 AntigravityCliRunResult ExecuteCliWithSessionRetryAndFallback(
     const AntigravityCliRunRequest& req,
@@ -380,6 +419,5 @@ AntigravityCliRunResult ExecuteCliWithSessionRetryAndFallback(
     }
     return out;
 }
-#endif  // _WIN32
 
 }  // namespace lixteen::ai::cli_detail

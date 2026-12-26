@@ -1,4 +1,5 @@
 #include "kicad_wb/ai_settings/ai_settings_internal.h"
+#include <cstdlib>
 
 using namespace lixteen::wb::ai_settings_detail;
 
@@ -201,8 +202,16 @@ void LIXTEEN_AI_SETTINGS_DIALOG::onDetectDesktopClicked(wxCommandEvent&)
     {
         if (m_desktopLinkStatus)
         {
+#ifdef _WIN32
             m_desktopLinkStatus->SetLabel(wxString::FromUTF8(
                 "未自动找到 Antigravity.exe，请点击「浏览...」手动选择桌面端程序。"));
+#elif defined(__APPLE__)
+            m_desktopLinkStatus->SetLabel(wxString::FromUTF8(
+                "未自动找到 Antigravity.app，请点击「浏览...」手动选择桌面端程序。"));
+#else
+            m_desktopLinkStatus->SetLabel(wxString::FromUTF8(
+                "未自动找到 Antigravity 桌面端，请点击「浏览...」手动选择程序。"));
+#endif
         }
     }
     else
@@ -221,10 +230,22 @@ void LIXTEEN_AI_SETTINGS_DIALOG::onDetectDesktopClicked(wxCommandEvent&)
 
 void LIXTEEN_AI_SETTINGS_DIALOG::onBrowseDesktopClicked(wxCommandEvent&)
 {
+#ifdef _WIN32
     wxFileDialog dlg(this, wxString::FromUTF8("选择 Antigravity 桌面端可执行程序"),
                      wxEmptyString, wxS("Antigravity.exe"),
                      wxString::FromUTF8("Antigravity 桌面端 (*.exe)|*.exe|所有文件 (*.*)|*.*"),
                      wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+#elif defined(__APPLE__)
+    wxFileDialog dlg(this, wxString::FromUTF8("选择 Antigravity 桌面端程序 (Antigravity.app)"),
+                     wxS("/Applications"), wxS("Antigravity.app"),
+                     wxString::FromUTF8("应用程序 (*.app)|*.app|所有文件 (*)|*"),
+                     wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+#else
+    wxFileDialog dlg(this, wxString::FromUTF8("选择 Antigravity 桌面端可执行程序"),
+                     wxEmptyString, wxS("antigravity-app"),
+                     wxString::FromUTF8("所有文件 (*)|*"),
+                     wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+#endif
     if (dlg.ShowModal() == wxID_OK && m_desktopExeCtrl)
     {
         m_desktopExeCtrl->SetValue(dlg.GetPath());
@@ -246,7 +267,7 @@ void LIXTEEN_AI_SETTINGS_DIALOG::onLaunchDesktopClicked(wxCommandEvent&)
         {
             m_desktopLinkStatus->SetLabel(wxString::FromUTF8(
                 ok ? "已绑定本机 MCP 并唤起 Antigravity 桌面端。"
-                   : "未能自动启动 Antigravity.exe，请检查桌面端路径。"));
+                   : "未能自动启动 Antigravity 桌面端，请检查桌面端路径。"));
         }
         if (ok)
         {
@@ -279,8 +300,13 @@ void LIXTEEN_AI_SETTINGS_DIALOG::onDetectAgyCliClicked(wxCommandEvent&)
     {
         if (m_desktopLinkStatus)
         {
+#ifdef _WIN32
             m_desktopLinkStatus->SetLabel(wxString::FromUTF8(
                 "未检测到 agy.exe，请点击「一键安装 Antigravity CLI」或「浏览...」手动指定。"));
+#else
+            m_desktopLinkStatus->SetLabel(wxString::FromUTF8(
+                "未检测到 agy，请点击「一键安装 Antigravity CLI」或「浏览...」手动指定。"));
+#endif
         }
         refreshAgyCliAndDesktopStatus();
         return;
@@ -408,10 +434,26 @@ void LIXTEEN_AI_SETTINGS_DIALOG::applyAgyAuthStatusOnUi(
 
 void LIXTEEN_AI_SETTINGS_DIALOG::onBrowseAgyCliClicked(wxCommandEvent&)
 {
+#ifdef _WIN32
     wxFileDialog dlg(this, wxString::FromUTF8("选择 Antigravity CLI 可执行文件"),
                      wxEmptyString, wxS("agy.exe"),
                      wxString::FromUTF8("Antigravity CLI (*.exe;*.cmd)|*.exe;*.cmd|所有文件 (*.*)|*.*"),
                      wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+#else
+    wxString initDir;
+    if (const char* home = std::getenv("HOME"); home && *home)
+    {
+        const wxString localBin = wxString::FromUTF8(home) + wxS("/.local/bin");
+        if (wxDirExists(localBin))
+        {
+            initDir = localBin;
+        }
+    }
+    wxFileDialog dlg(this, wxString::FromUTF8("选择 Antigravity CLI 可执行文件 (agy)"),
+                     initDir, wxS("agy"),
+                     wxString::FromUTF8("所有文件 (*)|*"),
+                     wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+#endif
     if (dlg.ShowModal() == wxID_OK && m_agyCliCtrl)
     {
         m_agyCliCtrl->SetValue(dlg.GetPath());
@@ -976,8 +1018,13 @@ void LIXTEEN_AI_SETTINGS_DIALOG::onDetectCodexCliClicked(wxCommandEvent&)
     {
         if (m_codexStatusLbl)
         {
+#ifdef _WIN32
             m_codexStatusLbl->SetLabel(wxString::FromUTF8(
                 "未检测到 codex.exe / codex.cmd，请点击「一键安装 Codex CLI」或「浏览...」手动指定。"));
+#else
+            m_codexStatusLbl->SetLabel(wxString::FromUTF8(
+                "未检测到 codex，请安装 Codex CLI 或点击「浏览...」手动指定。"));
+#endif
         }
         refreshCodexCliStatus();
         return;
@@ -1105,10 +1152,30 @@ void LIXTEEN_AI_SETTINGS_DIALOG::applyCodexAuthStatusOnUi(
 
 void LIXTEEN_AI_SETTINGS_DIALOG::onBrowseCodexCliClicked(wxCommandEvent&)
 {
+#ifdef _WIN32
     wxFileDialog dlg(this, wxString::FromUTF8("选择 OpenAI Codex CLI 可执行文件"),
                      wxEmptyString, wxS("codex.exe"),
                      wxString::FromUTF8("Codex CLI (*.exe;*.cmd)|*.exe;*.cmd|所有文件 (*.*)|*.*"),
                      wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+#else
+    wxString initDir;
+    if (wxDirExists(wxS("/opt/homebrew/bin")))
+    {
+        initDir = wxS("/opt/homebrew/bin");
+    }
+    else if (const char* home = std::getenv("HOME"); home && *home)
+    {
+        const wxString localBin = wxString::FromUTF8(home) + wxS("/.local/bin");
+        if (wxDirExists(localBin))
+        {
+            initDir = localBin;
+        }
+    }
+    wxFileDialog dlg(this, wxString::FromUTF8("选择 OpenAI Codex CLI 可执行文件 (codex)"),
+                     initDir, wxS("codex"),
+                     wxString::FromUTF8("所有文件 (*)|*"),
+                     wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+#endif
     if (dlg.ShowModal() == wxID_OK && m_codexCliCtrl)
     {
         m_codexCliCtrl->SetValue(dlg.GetPath());

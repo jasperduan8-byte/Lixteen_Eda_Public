@@ -24,9 +24,9 @@ using namespace lixteen::ai::cli_detail;
 namespace
 {
 
-#ifdef _WIN32
 std::filesystem::path ResolveCodexHomeDir()
 {
+#ifdef _WIN32
     if (const std::string ch = TrimCliCopy(GetEnvVarUtf8Local(L"CODEX_HOME")); !ch.empty())
     {
         return std::filesystem::path(Utf8ToWide(ch));
@@ -36,8 +36,20 @@ std::filesystem::path ResolveCodexHomeDir()
         return std::filesystem::path(Utf8ToWide(up)) / L".codex";
     }
     return {};
+#else
+    if (const std::string ch = TrimCliCopy(GetEnvVarUtf8Posix("CODEX_HOME")); !ch.empty())
+    {
+        return ExpandPosixUserPath(ch);
+    }
+    if (const std::filesystem::path home = ResolvePosixHomeDir(); !home.empty())
+    {
+        return home / ".codex";
+    }
+    return {};
+#endif
 }
 
+#ifdef _WIN32
 std::filesystem::path ResolveCodexTargetDir(const std::filesystem::path& overrideDir)
 {
     if (!overrideDir.empty())
@@ -125,6 +137,7 @@ void ClearZoneIdentifiersInDir(const std::filesystem::path& dir)
         }
     }
 }
+#endif
 
 struct CodexCliCapabilities
 {
@@ -142,7 +155,7 @@ CodexCliCapabilities ProbeCodexCliCapabilities(std::string_view cli_path_utf8)
 {
     CodexCliCapabilities caps;
     std::error_code      ec;
-    const std::filesystem::path cliP(Utf8ToWide(cli_path_utf8));
+    const std::filesystem::path cliP = PathFromUtf8(cli_path_utf8);
     std::string cacheKey(cli_path_utf8);
     if (std::filesystem::exists(cliP, ec))
     {
@@ -161,8 +174,8 @@ CodexCliCapabilities ProbeCodexCliCapabilities(std::string_view cli_path_utf8)
         }
     }
 
-    const auto helpRun = RunCliProcessWin32(
-        cli_path_utf8, {"exec", "--help"}, {}, {}, false, 8000, nullptr, {}, {L"OPENAI_API_KEY"});
+    const auto helpRun = RunCliProcessUtf8(
+        cli_path_utf8, {"exec", "--help"}, {}, {}, false, 8000, nullptr, {}, {"OPENAI_API_KEY"});
     const std::string helpLower = ToLowerAscii(helpRun.stdout_text + "\n" + helpRun.stderr_text);
     if (helpRun.launched && helpRun.exit_code == 0 && !helpLower.empty())
     {
@@ -187,7 +200,6 @@ CodexCliCapabilities ProbeCodexCliCapabilities(std::string_view cli_path_utf8)
     }
     return caps;
 }
-#endif
 
 }  // namespace
 
@@ -277,7 +289,59 @@ std::string FindCodexCliExePath(std::string_view custom_override)
         }
     }
 #else
-    (void)custom_override;
+    auto tryPath = [&](const std::filesystem::path& p) -> std::string {
+        if (IsExistingExecutableFilePosix(p))
+        {
+            return PathToUtf8(p);
+        }
+        return {};
+    };
+
+    const std::string ov = TrimCliCopy(custom_override);
+    if (!ov.empty())
+    {
+        if (const std::string hit = tryPath(ExpandPosixUserPath(ov)); !hit.empty())
+        {
+            return hit;
+        }
+    }
+    if (const std::string envCli = TrimCliCopy(GetEnvVarUtf8Posix("LIXTEEN_CODEX_CLI_EXE")); !envCli.empty())
+    {
+        if (const std::string hit = tryPath(ExpandPosixUserPath(envCli)); !hit.empty())
+        {
+            return hit;
+        }
+    }
+
+    std::vector<std::filesystem::path> candidates;
+    const std::filesystem::path        codexHome = ResolveCodexHomeDir();
+    if (!codexHome.empty())
+    {
+        candidates.push_back(codexHome / "packages" / "standalone" / "current" / "bin" / "codex");
+        candidates.push_back(codexHome / "packages" / "standalone" / "current" / "codex");
+    }
+    candidates.push_back("/opt/homebrew/bin/codex");
+    candidates.push_back("/usr/local/bin/codex");
+    const std::filesystem::path home = ResolvePosixHomeDir();
+    if (!home.empty())
+    {
+        candidates.push_back(home / ".local" / "bin" / "codex");
+        candidates.push_back(home / ".npm-global" / "bin" / "codex");
+        candidates.push_back(home / ".bun" / "bin" / "codex");
+        candidates.push_back(home / ".cargo" / "bin" / "codex");
+        candidates.push_back(home / "bin" / "codex");
+    }
+    for (const auto& cand : candidates)
+    {
+        if (const std::string hit = tryPath(cand); !hit.empty())
+        {
+            return hit;
+        }
+    }
+    if (const std::string onPath = FindExecutableOnPosixPath("codex"); !onPath.empty())
+    {
+        return onPath;
+    }
 #endif
     return {};
 }
@@ -291,14 +355,17 @@ CodexCliAuthStatus CheckCodexCliAuthStatus(
     if (st.cli_path.empty())
     {
         st.cli_installed = false;
+#ifdef _WIN32
         st.error_message = "未安装 OpenAI Codex CLI (codex.exe)。";
+#else
+        st.error_message = "未安装 OpenAI Codex CLI (codex)。";
+#endif
         return st;
     }
     st.cli_installed = true;
 
-#ifdef _WIN32
-    const auto run = RunCliProcessWin32(
-        st.cli_path, {"login", "status"}, {}, {}, false, timeout_ms, nullptr, {}, {L"OPENAI_API_KEY"});
+    const auto run = RunCliProcessUtf8(
+        st.cli_path, {"login", "status"}, {}, {}, false, timeout_ms, nullptr, {}, {"OPENAI_API_KEY"});
     const std::string combined = TrimCliCopy(
         run.stdout_text + (run.stderr_text.empty() ? "" : ("\n" + run.stderr_text)));
     st.raw_status = combined;
@@ -383,7 +450,7 @@ CodexCliAuthStatus CheckCodexCliAuthStatus(
         (low.find("unrecognized") != std::string::npos || low.find("unknown") != std::string::npos))
     {
         std::error_code ec;
-        const std::filesystem::path authJson = ResolveCodexHomeDir() / L"auth.json";
+        const std::filesystem::path authJson = ResolveCodexHomeDir() / "auth.json";
         if (std::filesystem::exists(authJson, ec) && std::filesystem::file_size(authJson, ec) > 20)
         {
             st.authenticated = true;
@@ -401,9 +468,6 @@ CodexCliAuthStatus CheckCodexCliAuthStatus(
     {
         st.error_message = !combined.empty() ? combined : "Codex CLI 尚未登录 ChatGPT 账号。";
     }
-#else
-    (void)timeout_ms;
-#endif
     return st;
 }
 
@@ -417,7 +481,7 @@ bool RunCodexCliInteractiveLogin(
         cli_path_override,
         "未检测到 Codex CLI (codex)，请先点击「一键安装 Codex CLI」。",
         "未检测到有效 Codex 登录态，请在打开的终端或浏览器中完成 ChatGPT 账号授权。",
-        {L"OPENAI_API_KEY"},
+        {"OPENAI_API_KEY"},
         FindCodexCliExePath,
         CheckCodexCliAuthStatus,
         out_status,
@@ -436,9 +500,8 @@ bool LogoutCodexCli(
         if (out_error) *out_error = "未检测到 Codex CLI (codex)。";
         return false;
     }
-#ifdef _WIN32
-    const auto run = RunCliProcessWin32(
-        cliPath, {"logout"}, {}, {}, false, timeout_ms, nullptr, {}, {L"OPENAI_API_KEY"});
+    const auto run = RunCliProcessUtf8(
+        cliPath, {"logout"}, {}, {}, false, timeout_ms, nullptr, {}, {"OPENAI_API_KEY"});
     if (!run.launched)
     {
         if (out_error) *out_error = run.error_message;
@@ -457,11 +520,6 @@ bool LogoutCodexCli(
         return false;
     }
     return true;
-#else
-    (void)timeout_ms;
-    if (out_error) *out_error = "仅支持 Windows。";
-    return false;
-#endif
 }
 
 bool QueryCodexCliCachedDownload(
@@ -503,7 +561,17 @@ bool InstallCodexCliWithProgress(
     (void)opts;
     (void)cancel_flag;
     (void)progress_cb;
-    if (out_error) *out_error = "仅支持 Windows。";
+#ifdef __APPLE__
+    if (out_error)
+    {
+        *out_error = "macOS 请在终端运行 brew install --cask codex 或 npm i -g @openai/codex，完成后点击「探测」。";
+    }
+#else
+    if (out_error)
+    {
+        *out_error = "请在终端运行 npm i -g @openai/codex 安装 Codex CLI，完成后点击「探测」。";
+    }
+#endif
     return false;
 #else
     auto emitProgress = [&](const CodexCliInstallProgress& p) {
@@ -1144,7 +1212,6 @@ AntigravityCliRunResult RunCodexCliPrompt(
         return out;
     }
 
-#ifdef _WIN32
     const auto caps = ProbeCodexCliCapabilities(out.cli_path);
     const std::string initialModelTrimmed = TrimCliCopy(req.model_tier);
     const std::string initialEffortTrimmed =
@@ -1152,12 +1219,12 @@ AntigravityCliRunResult RunCodexCliPrompt(
             ? std::string{}
             : NormalizeCodexCliEffort(req.reasoning_effort, initialModelTrimmed);
 
-    std::vector<std::pair<std::wstring, std::wstring>> extraEnv;
+    std::vector<std::pair<std::string, std::string>> extraEnv;
     if (!req.mcp_session_file_path.empty())
     {
-        extraEnv.emplace_back(L"LIXTEEN_MCP_SESSION_FILE", req.mcp_session_file_path.wstring());
+        extraEnv.emplace_back("LIXTEEN_MCP_SESSION_FILE", PathToUtf8(req.mcp_session_file_path));
     }
-    const std::vector<std::wstring> envRemovals = {L"OPENAI_API_KEY"};
+    const std::vector<std::string> envRemovals = {"OPENAI_API_KEY"};
 
     auto executeOnce = [&](const std::string& resumeId, const std::string& modelArg,
                            const std::string& effortArg, ProcessRunOutput& rawRun,
@@ -1213,7 +1280,7 @@ AntigravityCliRunResult RunCodexCliPrompt(
         args.push_back(promptArg);
 
         const int timeoutMs = (std::max)(15, req.timeout_seconds) * 1000;
-        rawRun = RunCliProcessWin32(
+        rawRun = RunCliProcessUtf8(
             out.cli_path,
             args,
             req.working_dir,
@@ -1297,13 +1364,6 @@ AntigravityCliRunResult RunCodexCliPrompt(
                    errLow.find("quota exceeded") != std::string_view::npos;
         },
         executeOnce);
-#else
-    (void)req;
-    (void)cancel_flag;
-    (void)stream_cb;
-    out.error_message = "仅支持 Windows。";
-    return out;
-#endif
 }
 
 

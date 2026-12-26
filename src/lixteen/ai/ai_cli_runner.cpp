@@ -11,6 +11,10 @@
 #include <sstream>
 #include <unordered_map>
 #include <vector>
+#ifndef _WIN32
+#include <cstdio>
+#include <sys/stat.h>
+#endif
 
 namespace lixteen::ai
 {
@@ -97,6 +101,72 @@ std::filesystem::path ResolveAgyStagingDir(const std::filesystem::path& override
     return std::filesystem::path(Utf8ToWide(localApp)) / L"antigravity" / L"staging";
 }
 
+#else
+
+std::filesystem::path ResolveAgyTargetDirPosix(const std::filesystem::path& overrideDir)
+{
+    if (!overrideDir.empty())
+    {
+        return overrideDir;
+    }
+    const std::filesystem::path home = ResolvePosixHomeDir();
+    if (home.empty())
+    {
+        return {};
+    }
+    return home / ".local" / "bin";
+}
+
+std::filesystem::path ResolveAgyStagingDirPosix(const std::filesystem::path& overrideDir)
+{
+    if (!overrideDir.empty())
+    {
+        return overrideDir;
+    }
+    const std::filesystem::path home = ResolvePosixHomeDir();
+    if (home.empty())
+    {
+        return std::filesystem::temp_directory_path() / "antigravity_staging";
+    }
+    return home / ".cache" / "antigravity" / "staging";
+}
+
+std::string FormatHumanBytesPosix(std::uint64_t bytes)
+{
+    char buf[64]{};
+    if (bytes >= 1024ULL * 1024ULL)
+    {
+        std::snprintf(buf, sizeof(buf), "%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    }
+    else if (bytes >= 1024ULL)
+    {
+        std::snprintf(buf, sizeof(buf), "%.0f KB", static_cast<double>(bytes) / 1024.0);
+    }
+    else
+    {
+        std::snprintf(buf, sizeof(buf), "%llu B", static_cast<unsigned long long>(bytes));
+    }
+    return buf;
+}
+
+std::string FormatHumanSpeedPosix(double bps)
+{
+    char buf[64]{};
+    if (bps >= 1024.0 * 1024.0)
+    {
+        std::snprintf(buf, sizeof(buf), "%.1f MB/s", bps / (1024.0 * 1024.0));
+    }
+    else if (bps >= 1024.0)
+    {
+        std::snprintf(buf, sizeof(buf), "%.0f KB/s", bps / 1024.0);
+    }
+    else
+    {
+        std::snprintf(buf, sizeof(buf), "%.0f B/s", bps);
+    }
+    return buf;
+}
+
 #endif  // _WIN32
 
 struct AgyCliCapabilities
@@ -120,9 +190,8 @@ struct AgyCliCapabilities
 AgyCliCapabilities ProbeAntigravityCliCapabilities(std::string_view cli_path_utf8)
 {
     AgyCliCapabilities caps;
-#ifdef _WIN32
-    std::error_code ec;
-    const std::filesystem::path cliP(Utf8ToWide(cli_path_utf8));
+    std::error_code    ec;
+    const std::filesystem::path cliP = PathFromUtf8(cli_path_utf8);
     std::string cacheKey(cli_path_utf8);
     if (std::filesystem::exists(cliP, ec))
     {
@@ -141,7 +210,7 @@ AgyCliCapabilities ProbeAntigravityCliCapabilities(std::string_view cli_path_utf
         }
     }
 
-    const auto helpRun = RunCliProcessWin32(
+    const auto helpRun = RunCliProcessUtf8(
         cli_path_utf8, {"--help"}, {}, {}, false, 8000, nullptr, {});
     const std::string helpLower = ToLowerAscii(helpRun.stdout_text + "\n" + helpRun.stderr_text);
     const bool looksLikeHelpText =
@@ -199,9 +268,6 @@ AgyCliCapabilities ProbeAntigravityCliCapabilities(std::string_view cli_path_utf
         std::lock_guard<std::mutex> lock(s_capMutex);
         s_capCache[cacheKey] = caps;
     }
-#else
-    (void)cli_path_utf8;
-#endif
     return caps;
 }
 }  // namespace
@@ -282,7 +348,84 @@ std::string FindAntigravityCliExePath(std::string_view custom_override)
         }
     }
 #else
-    (void)custom_override;
+    auto tryPath = [&](const std::filesystem::path& p) -> std::string {
+        if (IsExistingExecutableFilePosix(p))
+        {
+            return PathToUtf8(p);
+        }
+        return {};
+    };
+
+    const std::string ov = TrimCliCopy(custom_override);
+    if (!ov.empty())
+    {
+        const std::filesystem::path ovPath = ExpandPosixUserPath(ov);
+        if (const std::string hit = tryPath(ovPath); !hit.empty())
+        {
+            return hit;
+        }
+        std::error_code ec;
+        if (std::filesystem::is_directory(ovPath, ec) && !ec)
+        {
+            for (const auto& sub : {
+                     ovPath / "agy",
+                     ovPath / "bin" / "agy",
+                     ovPath / "Contents" / "Resources" / "app" / "bin" / "agy",
+                     ovPath / "Contents" / "Resources" / "bin" / "agy",
+                     ovPath / "Contents" / "MacOS" / "agy",
+                 })
+            {
+                if (const std::string hit = tryPath(sub); !hit.empty())
+                {
+                    return hit;
+                }
+            }
+        }
+    }
+
+    if (const std::string envCli = TrimCliCopy(GetEnvVarUtf8Posix("LIXTEEN_AGY_CLI_EXE")); !envCli.empty())
+    {
+        if (const std::string hit = tryPath(ExpandPosixUserPath(envCli)); !hit.empty())
+        {
+            return hit;
+        }
+    }
+
+    std::vector<std::filesystem::path> candidates;
+    const std::filesystem::path        home = ResolvePosixHomeDir();
+    if (!home.empty())
+    {
+        candidates.push_back(home / ".local" / "bin" / "agy");
+        candidates.push_back(home / "bin" / "agy");
+        candidates.push_back(home / ".npm-global" / "bin" / "agy");
+        candidates.push_back(home / ".bun" / "bin" / "agy");
+        candidates.push_back(home / ".cargo" / "bin" / "agy");
+    }
+    candidates.push_back("/opt/homebrew/bin/agy");
+    candidates.push_back("/usr/local/bin/agy");
+
+    const std::string deskExe = FindAntigravityDesktopExePath();
+    if (!deskExe.empty())
+    {
+        const std::filesystem::path deskP = PathFromUtf8(deskExe);
+        candidates.push_back(deskP / "Contents" / "Resources" / "app" / "bin" / "agy");
+        candidates.push_back(deskP / "Contents" / "Resources" / "bin" / "agy");
+        candidates.push_back(deskP / "Contents" / "MacOS" / "agy");
+        candidates.push_back(deskP.parent_path() / "bin" / "agy");
+    }
+
+    for (const auto& cand : candidates)
+    {
+        if (const std::string hit = tryPath(cand); !hit.empty())
+        {
+            return hit;
+        }
+    }
+
+    if (const std::string onPath = FindExecutableOnPosixPath("agy"); !onPath.empty())
+    {
+        return onPath;
+    }
 #endif
     return {};
 }
@@ -296,13 +439,16 @@ AntigravityCliAuthStatus CheckAntigravityCliAuthStatus(
     if (st.cli_path.empty())
     {
         st.cli_installed = false;
+#ifdef _WIN32
         st.error_message = "未安装 Antigravity CLI (agy.exe)。";
+#else
+        st.error_message = "未安装 Antigravity CLI (agy)。";
+#endif
         return st;
     }
     st.cli_installed = true;
 
-#ifdef _WIN32
-    const auto run = RunCliProcessWin32(
+    const auto run = RunCliProcessUtf8(
         st.cli_path, {"login", "--status"}, {}, {}, false, timeout_ms, nullptr, {});
     const std::string combined = TrimCliCopy(
         run.stdout_text + (run.stderr_text.empty() ? "" : ("\n" + run.stderr_text)));
@@ -390,9 +536,6 @@ AntigravityCliAuthStatus CheckAntigravityCliAuthStatus(
     {
         st.error_message = !combined.empty() ? combined : "Antigravity CLI 尚未登录账号。";
     }
-#else
-    (void)timeout_ms;
-#endif
     return st;
 }
 
@@ -425,8 +568,7 @@ bool LogoutAntigravityCli(
         if (out_error) *out_error = "未检测到 Antigravity CLI (agy)。";
         return false;
     }
-#ifdef _WIN32
-    const auto run = RunCliProcessWin32(
+    const auto run = RunCliProcessUtf8(
         cliPath, {"logout"}, {}, {}, false, timeout_ms, nullptr, {});
     if (!run.launched)
     {
@@ -446,11 +588,6 @@ bool LogoutAntigravityCli(
         return false;
     }
     return true;
-#else
-    (void)timeout_ms;
-    if (out_error) *out_error = "仅支持 Windows。";
-    return false;
-#endif
 }
 
 bool QueryAntigravityCliCachedDownload(
@@ -471,8 +608,34 @@ bool QueryAntigravityCliCachedDownload(
         out_total_bytes,
         out_version);
 #else
-    (void)staging_dir_override;
-    return false;
+    const std::filesystem::path stagingDir = ResolveAgyStagingDirPosix(staging_dir_override);
+    const std::filesystem::path partPath   = stagingDir / "agy_download.part";
+    const std::filesystem::path metaPath   = stagingDir / "agy_download.part.json";
+    std::error_code             ec;
+    if (!std::filesystem::exists(partPath, ec) || !std::filesystem::exists(metaPath, ec))
+    {
+        return false;
+    }
+    const std::uint64_t cachedSz = std::filesystem::file_size(partPath, ec);
+    if (ec || cachedSz == 0)
+    {
+        return false;
+    }
+    std::ifstream ifs(metaPath, std::ios::binary);
+    const auto    j = ifs.is_open() ? nlohmann::json::parse(ifs, nullptr, false) : nlohmann::json{};
+    if (!j.is_object())
+    {
+        return false;
+    }
+    const std::uint64_t tot = j.value("total_bytes", std::uint64_t(0));
+    if (tot == 0 || cachedSz >= tot)
+    {
+        return false;
+    }
+    if (out_cached_bytes) *out_cached_bytes = cachedSz;
+    if (out_total_bytes) *out_total_bytes = tot;
+    if (out_version) *out_version = j.value("version", std::string());
+    return true;
 #endif
 }
 
@@ -489,11 +652,354 @@ bool InstallAntigravityCliWithProgress(
     if (out_error) out_error->clear();
 
 #ifndef _WIN32
-    (void)opts;
-    (void)cancel_flag;
-    (void)progress_cb;
-    if (out_error) *out_error = "仅支持 Windows。";
-    return false;
+    auto emitProgress = [&](const AntigravityCliInstallProgress& p) {
+        if (progress_cb)
+        {
+            progress_cb(p);
+        }
+    };
+
+    std::string logAccum;
+    auto appendLog = [&](std::string_view line) {
+        if (!line.empty())
+        {
+            logAccum += std::string(line) + "\n";
+        }
+    };
+
+    const std::filesystem::path targetDir = ResolveAgyTargetDirPosix(opts.target_dir_override);
+    if (targetDir.empty())
+    {
+        if (out_error) *out_error = "无法定位用户主目录 (~/.local/bin)。";
+        return false;
+    }
+    const std::filesystem::path targetExe  = targetDir / "agy";
+    const std::filesystem::path stagingDir = ResolveAgyStagingDirPosix(opts.staging_dir_override);
+
+#if defined(__APPLE__)
+#if defined(__aarch64__) || defined(__arm64__)
+    const std::string platform = "darwin_arm64";
+#else
+    const std::string platform = "darwin_amd64";
+#endif
+#elif defined(__aarch64__) || defined(__arm64__)
+    const std::string platform = "linux_arm64";
+#else
+    const std::string platform = "linux_amd64";
+#endif
+
+    const std::string manifestUrl =
+        !opts.manifest_url_override.empty()
+            ? opts.manifest_url_override
+            : ("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/" + platform + ".json");
+
+    {
+        AntigravityCliInstallProgress p;
+        p.phase       = "manifest";
+        p.status_text = "正在获取 Antigravity CLI 官方版本清单 (" + platform + ")...";
+        emitProgress(p);
+    }
+
+    std::string manifestBody;
+    int         httpStatus = 0;
+    std::string fetchErr;
+    if (!FetchUrlTextCurlPosix(manifestUrl, (std::min)(opts.stall_timeout_ms, 20000),
+                               manifestBody, &httpStatus, cancel_flag, &fetchErr))
+    {
+        if (out_error)
+        {
+            *out_error = "获取官方版本清单失败" +
+                         (httpStatus > 0 ? (" (HTTP " + std::to_string(httpStatus) + ")") : "") +
+                         (fetchErr.empty() ? "" : ("：" + fetchErr));
+        }
+        if (out_log) *out_log = logAccum;
+        return false;
+    }
+
+    const auto manifestJson = nlohmann::json::parse(manifestBody, nullptr, false);
+    if (!manifestJson.is_object())
+    {
+        if (out_error) *out_error = "官方版本清单 JSON 格式无效。";
+        if (out_log) *out_log = logAccum;
+        return false;
+    }
+    const std::string versionStr     = TrimCliCopy(manifestJson.value("version", std::string()));
+    const std::string downloadUrl    = TrimCliCopy(manifestJson.value("url", std::string()));
+    const std::string expectedSha512 = ToLowerAscii(TrimCliCopy(manifestJson.value("sha512", std::string())));
+    if (downloadUrl.empty() || !IsValidHexSha512(expectedSha512))
+    {
+        if (out_error) *out_error = "官方版本清单缺少有效的下载链接或 SHA-512 校验值。";
+        if (out_log) *out_log = logAccum;
+        return false;
+    }
+    appendLog("Manifest resolved: platform=" + platform + " version=" + versionStr + " url=" + downloadUrl);
+
+    std::error_code ec;
+    const bool      isTarGz = (ToLowerAscii(downloadUrl).find(".tar.gz") != std::string::npos);
+
+    // If raw binary (not tar.gz) and already installed with matching SHA-512, reuse immediately.
+    if (!isTarGz && !opts.force_reinstall && IsExistingExecutableFilePosix(targetExe))
+    {
+        std::string       hashErr;
+        const std::string existingSha = ComputeFileSha512Hex(targetExe, cancel_flag, &hashErr);
+        if (!existingSha.empty() && existingSha == expectedSha512)
+        {
+            const std::string exeUtf8 = PathToUtf8(targetExe);
+            if (!opts.skip_post_install_cmd)
+            {
+                (void)RunCliProcessPosix(exeUtf8, {"install"}, targetDir, {}, false, 20000);
+            }
+            if (out_cli_path) *out_cli_path = exeUtf8;
+            AntigravityCliInstallProgress doneP;
+            doneP.phase            = "done";
+            doneP.version          = versionStr;
+            const auto sz          = std::filesystem::file_size(targetExe, ec);
+            doneP.downloaded_bytes = ec ? 0 : sz;
+            doneP.total_bytes      = doneP.downloaded_bytes;
+            doneP.status_text      = "Antigravity CLI v" + versionStr + " 已安装并校验通过。";
+            emitProgress(doneP);
+            if (out_log) *out_log = logAccum;
+            return true;
+        }
+    }
+
+    std::filesystem::create_directories(stagingDir, ec);
+    const std::filesystem::path partPath = stagingDir / "agy_download.part";
+    const std::filesystem::path metaPath = stagingDir / "agy_download.part.json";
+
+    // Discard stale partial download if version/hash changed.
+    if (std::filesystem::exists(metaPath, ec))
+    {
+        std::ifstream ifs(metaPath, std::ios::binary);
+        const auto    mj = ifs.is_open() ? nlohmann::json::parse(ifs, nullptr, false) : nlohmann::json{};
+        if (!mj.is_object() || mj.value("sha512", std::string()) != expectedSha512)
+        {
+            std::filesystem::remove(partPath, ec);
+            std::filesystem::remove(metaPath, ec);
+        }
+    }
+
+    std::uint64_t totalBytes = 0;
+    std::string   dlErr;
+    const bool    dlOk = DownloadFileCurlPosix(
+        downloadUrl,
+        partPath,
+        totalBytes,
+        opts.stall_timeout_ms,
+        cancel_flag,
+        [&](std::uint64_t done, std::uint64_t tot, double spd) {
+            if (tot > 0)
+            {
+                nlohmann::json mj = {
+                    {"version", versionStr},
+                    {"sha512", expectedSha512},
+                    {"total_bytes", tot},
+                };
+                std::ofstream mofs(metaPath, std::ios::binary | std::ios::trunc);
+                if (mofs.is_open())
+                {
+                    mofs << mj.dump(2);
+                }
+            }
+            AntigravityCliInstallProgress p;
+            p.phase            = "downloading";
+            p.version          = versionStr;
+            p.downloaded_bytes = done;
+            p.total_bytes      = tot;
+            p.speed_bytes_sec  = spd;
+            p.active_streams   = 1;
+            p.status_text      = "正在下载 Antigravity CLI v" + versionStr + "：" +
+                            FormatHumanBytesPosix(done) +
+                            (tot > 0 ? (" / " + FormatHumanBytesPosix(tot)) : "") +
+                            " · " + FormatHumanSpeedPosix(spd);
+            emitProgress(p);
+        },
+        &dlErr);
+    if (!dlOk)
+    {
+        if (out_error) *out_error = dlErr.empty() ? "下载 Antigravity CLI 失败。" : dlErr;
+        if (out_log) *out_log = logAccum;
+        return false;
+    }
+
+    {
+        AntigravityCliInstallProgress vp;
+        vp.phase            = "verifying";
+        vp.version          = versionStr;
+        vp.downloaded_bytes = totalBytes;
+        vp.total_bytes      = totalBytes;
+        vp.status_text      = "正在校验 SHA-512 安全完整性签名...";
+        emitProgress(vp);
+    }
+
+    std::string       hashErr;
+    const std::string actualSha = ComputeFileSha512Hex(partPath, cancel_flag, &hashErr);
+    if (actualSha.empty() || actualSha != expectedSha512)
+    {
+        if (cancel_flag && cancel_flag->load(std::memory_order_relaxed))
+        {
+            if (out_error) *out_error = "已暂停安装（断点缓存已保留）。";
+        }
+        else
+        {
+            std::filesystem::remove(partPath, ec);
+            std::filesystem::remove(metaPath, ec);
+            if (out_error)
+            {
+                *out_error = !hashErr.empty()
+                                 ? hashErr
+                                 : "安全校验失败：下载文件的 SHA-512 与官方清单不一致，已清理缓存，请重试。";
+            }
+        }
+        if (out_log) *out_log = logAccum;
+        return false;
+    }
+    appendLog("SHA-512 verified: " + actualSha);
+
+    {
+        AntigravityCliInstallProgress ip;
+        ip.phase            = "installing";
+        ip.version          = versionStr;
+        ip.downloaded_bytes = totalBytes;
+        ip.total_bytes      = totalBytes;
+        ip.status_text      = "正在部署 agy 到 " + PathToUtf8(targetDir) + " 并配置环境...";
+        emitProgress(ip);
+    }
+
+    std::filesystem::path payloadBinary = partPath;
+    std::filesystem::path extractDir;
+    if (isTarGz)
+    {
+        extractDir = stagingDir / "extract";
+        std::filesystem::remove_all(extractDir, ec);
+        std::filesystem::create_directories(extractDir, ec);
+
+        const std::string tarTool = FindExecutableOnPosixPath("tar");
+        if (tarTool.empty())
+        {
+            if (out_error) *out_error = "系统未找到 tar 解压工具。";
+            if (out_log) *out_log = logAccum;
+            return false;
+        }
+        const auto tarRun = RunCliProcessPosix(
+            tarTool, {"-xzf", PathToUtf8(partPath), "-C", PathToUtf8(extractDir)},
+            stagingDir, {}, false, 30000, cancel_flag);
+        if (!tarRun.launched || tarRun.exit_code != 0)
+        {
+            if (out_error)
+            {
+                *out_error = "解压 Antigravity CLI 压缩包失败：" +
+                             (tarRun.stderr_text.empty() ? tarRun.error_message : TrimCliCopy(tarRun.stderr_text));
+            }
+            if (out_log) *out_log = logAccum;
+            return false;
+        }
+
+        payloadBinary.clear();
+        for (const auto& name : {"antigravity", "agy"})
+        {
+            const std::filesystem::path cand = extractDir / name;
+            if (IsExistingRegularFile(cand))
+            {
+                payloadBinary = cand;
+                break;
+            }
+        }
+        if (payloadBinary.empty())
+        {
+            for (const auto& entry : std::filesystem::recursive_directory_iterator(extractDir, ec))
+            {
+                if (ec) break;
+                if (entry.is_regular_file(ec))
+                {
+                    const std::string fn = ToLowerAscii(PathToUtf8(entry.path().filename()));
+                    if (fn == "antigravity" || fn == "agy")
+                    {
+                        payloadBinary = entry.path();
+                        break;
+                    }
+                }
+            }
+        }
+        if (payloadBinary.empty())
+        {
+            if (out_error) *out_error = "解压后的安装包中未找到 agy / antigravity 可执行文件。";
+            if (out_log) *out_log = logAccum;
+            return false;
+        }
+    }
+
+    std::filesystem::create_directories(targetDir, ec);
+    if (ec)
+    {
+        if (out_error) *out_error = "无法创建 CLI 安装目录：" + PathToUtf8(targetDir);
+        if (out_log) *out_log = logAccum;
+        return false;
+    }
+
+    const std::filesystem::path tmpDeploy = targetDir / ".agy.tmp";
+    std::filesystem::remove(tmpDeploy, ec);
+    ec.clear();
+    std::filesystem::copy_file(payloadBinary, tmpDeploy, std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec)
+    {
+        if (out_error) *out_error = "复制 agy 到安装目录失败：" + ec.message();
+        if (out_log) *out_log = logAccum;
+        return false;
+    }
+    (void)::chmod(tmpDeploy.c_str(), 0755);
+    ec.clear();
+    std::filesystem::rename(tmpDeploy, targetExe, ec);
+    if (ec)
+    {
+        std::filesystem::remove(tmpDeploy, ec);
+        if (out_error) *out_error = "部署 agy 失败：" + ec.message();
+        if (out_log) *out_log = logAccum;
+        return false;
+    }
+    (void)::chmod(targetExe.c_str(), 0755);
+
+#ifdef __APPLE__
+    if (const std::string xattrTool = FindExecutableOnPosixPath("xattr"); !xattrTool.empty())
+    {
+        (void)RunCliProcessPosix(xattrTool, {"-d", "com.apple.quarantine", PathToUtf8(targetExe)},
+                                 targetDir, {}, false, 10000);
+    }
+#endif
+
+    std::filesystem::remove(partPath, ec);
+    std::filesystem::remove(metaPath, ec);
+    if (!extractDir.empty())
+    {
+        std::filesystem::remove_all(extractDir, ec);
+    }
+
+    const std::string targetExeUtf8 = PathToUtf8(targetExe);
+    if (!opts.skip_post_install_cmd)
+    {
+        std::vector<std::string> instArgs = {"install"};
+        if (!opts.target_dir_override.empty())
+        {
+            instArgs.push_back("--dir");
+            instArgs.push_back(PathToUtf8(targetDir));
+        }
+        const auto instRun = RunCliProcessPosix(targetExeUtf8, instArgs, targetDir, {}, false, 20000);
+        if (!instRun.stdout_text.empty()) appendLog(instRun.stdout_text);
+        if (!instRun.stderr_text.empty()) appendLog(instRun.stderr_text);
+    }
+
+    if (out_cli_path) *out_cli_path = targetExeUtf8;
+    if (out_log) *out_log = logAccum;
+    {
+        AntigravityCliInstallProgress dp;
+        dp.phase            = "done";
+        dp.version          = versionStr;
+        dp.downloaded_bytes = totalBytes;
+        dp.total_bytes      = totalBytes;
+        dp.status_text      = "Antigravity CLI v" + versionStr + " 安装与 SHA-512 校验完成！";
+        emitProgress(dp);
+    }
+    return true;
 #else
     auto emitProgress = [&](const AntigravityCliInstallProgress& p) {
         if (progress_cb)
@@ -932,7 +1438,6 @@ AntigravityCliRunResult RunAntigravityCliPrompt(
         return out;
     }
 
-#ifdef _WIN32
     const auto caps = ProbeAntigravityCliCapabilities(out.cli_path);
     const std::string initialModelTrimmed = TrimCliCopy(req.model_tier);
     const std::string initialEffortTrimmed =
@@ -940,10 +1445,10 @@ AntigravityCliRunResult RunAntigravityCliPrompt(
             ? std::string{}
             : NormalizeAntigravityCliEffort(req.reasoning_effort, initialModelTrimmed);
 
-    std::vector<std::pair<std::wstring, std::wstring>> extraEnv;
+    std::vector<std::pair<std::string, std::string>> extraEnv;
     if (!req.mcp_session_file_path.empty())
     {
-        extraEnv.emplace_back(L"LIXTEEN_MCP_SESSION_FILE", req.mcp_session_file_path.wstring());
+        extraEnv.emplace_back("LIXTEEN_MCP_SESSION_FILE", PathToUtf8(req.mcp_session_file_path));
     }
 
     auto executeOnce = [&](const std::string& resumeId, const std::string& modelArg,
@@ -1013,7 +1518,7 @@ AntigravityCliRunResult RunAntigravityCliPrompt(
         }
 
         const int timeoutMs = (std::max)(15, req.timeout_seconds) * 1000;
-        rawRun = RunCliProcessWin32(
+        rawRun = RunCliProcessUtf8(
             out.cli_path,
             args,
             req.working_dir,
@@ -1079,13 +1584,6 @@ AntigravityCliRunResult RunAntigravityCliPrompt(
                    errLow.find("quota exceeded") != std::string_view::npos;
         },
         executeOnce);
-#else
-    (void)req;
-    (void)cancel_flag;
-    (void)stream_cb;
-    out.error_message = "仅支持 Windows。";
-    return out;
-#endif
 }
 
 std::string FindAntigravityDesktopExePath(std::string_view custom_override)
@@ -1222,8 +1720,78 @@ std::string FindAntigravityDesktopExePath(std::string_view custom_override)
             RegCloseKey(hParent);
         }
     }
+#elif defined(__APPLE__)
+    auto tryMacAppOrExe = [](const std::filesystem::path& p) -> std::string {
+        std::error_code ec;
+        if (p.empty() || !std::filesystem::exists(p, ec) || ec)
+        {
+            return {};
+        }
+        if (std::filesystem::is_directory(p, ec) && !ec)
+        {
+            if (std::filesystem::exists(p / "Contents" / "Info.plist", ec) && !ec)
+            {
+                return PathToUtf8(p);
+            }
+            return {};
+        }
+        if (IsExistingExecutableFilePosix(p))
+        {
+            return PathToUtf8(p);
+        }
+        return {};
+    };
+
+    const std::string ov = TrimAscii(custom_override);
+    if (!ov.empty())
+    {
+        if (const std::string hit = tryMacAppOrExe(ExpandPosixUserPath(ov)); !hit.empty())
+        {
+            return hit;
+        }
+    }
+    if (const std::string envDesk = TrimCliCopy(GetEnvVarUtf8Posix("LIXTEEN_ANTIGRAVITY_DESKTOP_EXE")); !envDesk.empty())
+    {
+        if (const std::string hit = tryMacAppOrExe(ExpandPosixUserPath(envDesk)); !hit.empty())
+        {
+            return hit;
+        }
+    }
+
+    std::vector<std::filesystem::path> candidates = {
+        "/Applications/Antigravity.app",
+        "/Applications/Google Antigravity.app",
+    };
+    const std::filesystem::path home = ResolvePosixHomeDir();
+    if (!home.empty())
+    {
+        candidates.push_back(home / "Applications" / "Antigravity.app");
+        candidates.push_back(home / "Applications" / "Google Antigravity.app");
+    }
+    for (const auto& cand : candidates)
+    {
+        if (const std::string hit = tryMacAppOrExe(cand); !hit.empty())
+        {
+            return hit;
+        }
+    }
 #else
-    (void)custom_override;
+    const std::string ov = TrimAscii(custom_override);
+    if (!ov.empty())
+    {
+        const std::filesystem::path ovP = ExpandPosixUserPath(ov);
+        if (IsExistingExecutableFilePosix(ovP))
+        {
+            return PathToUtf8(ovP);
+        }
+    }
+    for (const char* name : {"antigravity-app", "antigravity"})
+    {
+        if (const std::string found = FindExecutableOnPosixPath(name); !found.empty())
+        {
+            return found;
+        }
+    }
 #endif
     return {};
 }
@@ -1238,13 +1806,57 @@ bool LaunchOrFocusAntigravityDesktop(
         out_error->clear();
     }
 #ifndef _WIN32
-    (void)desktop_exe_utf8;
-    (void)workspace_dir;
-    if (out_error)
+    const std::string resolvedExe = FindAntigravityDesktopExePath(desktop_exe_utf8);
+    if (resolvedExe.empty())
     {
-        *out_error = "Antigravity Desktop integration requires Windows";
+        if (out_error)
+        {
+#ifdef __APPLE__
+            *out_error = "未检测到本机 Antigravity 桌面端 (Antigravity.app)，请确认已安装到 /Applications 或在设置中手动指定程序路径。";
+#else
+            *out_error = "未检测到本机 Antigravity 桌面端，请确认已安装并在设置中手动指定程序路径。";
+#endif
+        }
+        return false;
     }
-    return false;
+
+    std::error_code ec;
+    const bool      hasWorkspace =
+        !workspace_dir.empty() && std::filesystem::exists(workspace_dir, ec) &&
+        std::filesystem::is_directory(workspace_dir, ec);
+
+#ifdef __APPLE__
+    std::vector<std::string> openArgs = {"-a", resolvedExe};
+    if (hasWorkspace)
+    {
+        openArgs.push_back(PathToUtf8(workspace_dir));
+    }
+    const auto run = RunCliProcessPosix("/usr/bin/open", openArgs, {}, {}, false, 15000);
+    if (!run.launched || run.exit_code != 0)
+    {
+        if (out_error)
+        {
+            const std::string detail = TrimCliCopy(run.stderr_text.empty() ? run.error_message : run.stderr_text);
+            *out_error = detail.empty() ? "启动 Antigravity 桌面端失败。" : ("启动 Antigravity 桌面端失败：" + detail);
+        }
+        return false;
+    }
+    return true;
+#else
+    std::vector<std::string> launchArgs;
+    if (hasWorkspace)
+    {
+        launchArgs.push_back(PathToUtf8(workspace_dir));
+    }
+    const auto run = RunCliProcessPosix(resolvedExe, launchArgs, hasWorkspace ? workspace_dir : std::filesystem::path{},
+                                        {}, false, 5000);
+    if (!run.launched)
+    {
+        if (out_error) *out_error = run.error_message;
+        return false;
+    }
+    return true;
+#endif
 #else
     const std::string resolvedExe = FindAntigravityDesktopExePath(desktop_exe_utf8);
     if (resolvedExe.empty())

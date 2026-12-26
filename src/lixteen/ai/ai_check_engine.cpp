@@ -1566,8 +1566,8 @@ std::vector<DiscoveredModelInfo> DiscoverLocalCliModels(AiProviderKind provider)
     if (provider == AiProviderKind::CodexCli)
     {
         std::size_t liveCacheCount = 0;
-#ifdef _WIN32
         std::filesystem::path codexDir;
+#ifdef _WIN32
         if (const wchar_t* codexHome = _wgetenv(L"CODEX_HOME"); codexHome && *codexHome)
         {
             codexDir = std::filesystem::path(codexHome);
@@ -1576,6 +1576,16 @@ std::vector<DiscoveredModelInfo> DiscoverLocalCliModels(AiProviderKind provider)
         {
             codexDir = std::filesystem::path(userProf) / ".codex";
         }
+#else
+        if (const char* codexHome = std::getenv("CODEX_HOME"); codexHome && *codexHome)
+        {
+            codexDir = PathFromUtf8(codexHome);
+        }
+        else if (const char* home = std::getenv("HOME"); home && *home)
+        {
+            codexDir = PathFromUtf8(home) / ".codex";
+        }
+#endif
         if (!codexDir.empty())
         {
             std::error_code ec;
@@ -1762,7 +1772,6 @@ std::vector<DiscoveredModelInfo> DiscoverLocalCliModels(AiProviderKind provider)
                 }
             }
         }
-#endif
         if (liveCacheCount == 0)
         {
             addUnique("gpt-6.3-astra", "GPT-6.3-Astra",

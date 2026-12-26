@@ -942,9 +942,14 @@ bool LIXTEEN_WORKBENCH_HOST::SyncAntigravityPluginAndMcpSilent(std::string* aOut
     if (!homeDir.empty())
     {
         const std::filesystem::path cfgRoot = homeDir / ".gemini" / "config";
+        const std::filesystem::path cliRoot = homeDir / ".gemini" / "antigravity-cli";
         std::error_code agyEc;
-        // On silent startup sync, only update an already-present Antigravity config root.
-        if (std::filesystem::exists(cfgRoot, agyEc) && !agyEc)
+        // On silent startup sync, update whenever Antigravity config or CLI is present on this machine.
+        const bool hasAgyPresence =
+            (std::filesystem::exists(cfgRoot, agyEc) && !agyEc) ||
+            (std::filesystem::exists(cliRoot, agyEc) && !agyEc) ||
+            !lixteen::ai::FindAntigravityCliExePath().empty();
+        if (hasAgyPresence)
         {
             if (!lixteen::agent::InstallOrUpdateAntigravityLixteenPlugin(
                     cfgRoot, mcpExe, errMsg, m_mcpSessionFilePath))
@@ -956,7 +961,7 @@ bool LIXTEEN_WORKBENCH_HOST::SyncAntigravityPluginAndMcpSilent(std::string* aOut
     }
     if (m_managerFrame->IsProjectActive())
     {
-        const std::filesystem::path projDir(m_managerFrame->Prj().GetProjectPath().wc_str());
+        const std::filesystem::path projDir = PathFromUtf8(SafeUtf8(m_managerFrame->Prj().GetProjectPath()));
         const std::filesystem::path wsCfg = projDir / ".agents" / "mcp_config.json";
         std::error_code cfgEc;
         // Only refresh an existing workspace config; never silently plant .agents/ into user git repos.
@@ -995,7 +1000,11 @@ bool LIXTEEN_WORKBENCH_HOST::EnsureAntigravityCliReady(bool aInteractivePrompts,
         },
         cliPath,
         "Antigravity CLI",
+#ifdef _WIN32
         "agy.exe",
+#else
+        "agy",
+#endif
         "agy login",
         "Google Antigravity ",
         "支持断点续传，无需管理员权限",
@@ -1154,7 +1163,11 @@ bool LIXTEEN_WORKBENCH_HOST::EnsureCodexCliReady(bool aInteractivePrompts, std::
         },
         cliPath,
         "OpenAI Codex CLI",
+#ifdef _WIN32
         "codex.exe",
+#else
+        "codex",
+#endif
         "codex login",
         "ChatGPT Plus/Pro/Team ",
         "支持断点续传与 SHA-256 校验",
@@ -1194,7 +1207,7 @@ bool LIXTEEN_WORKBENCH_HOST::BindAntigravityWorkspaceMcpConfig()
         startMcpPipeServer();
     }
 
-    const std::filesystem::path projDir(m_managerFrame->Prj().GetProjectPath().wc_str());
+    const std::filesystem::path projDir = PathFromUtf8(SafeUtf8(m_managerFrame->Prj().GetProjectPath()));
     const std::filesystem::path cfgPath = projDir / ".agents" / "mcp_config.json";
     const std::filesystem::path mcpExe  = FindMcpServerExePath();
 
@@ -1232,9 +1245,19 @@ bool LIXTEEN_WORKBENCH_HOST::LaunchAndLinkAntigravityDesktop(
     {
         if (m_agentPane)
         {
+#ifdef _WIN32
             m_agentPane->AppendSystemLine(
                 "未在本机检测到 Antigravity 桌面端程序 (Antigravity.exe)。"
                 "请在打开的设置中手动浏览选择 Antigravity.exe 路径，或切换至「原生 API 直连」。");
+#elif defined(__APPLE__)
+            m_agentPane->AppendSystemLine(
+                "未在本机检测到 Antigravity 桌面端程序 (Antigravity.app)。"
+                "请在打开的设置中手动浏览选择 /Applications/Antigravity.app，或切换至「原生 API 直连」。");
+#else
+            m_agentPane->AppendSystemLine(
+                "未在本机检测到 Antigravity 桌面端程序。"
+                "请在打开的设置中手动浏览选择程序路径，或切换至「原生 API 直连」。");
+#endif
         }
         m_managerFrame->SetStatusText(wxString::FromUTF8("未检测到 Antigravity 桌面端程序"), 0);
         if (aOpenSettingsOnMissing)
