@@ -7,6 +7,7 @@
 #include <wx/dataview.h>
 #include <wx/dc.h>
 #include <wx/display.h>
+#include <wx/fontenum.h>
 #include <wx/fontutil.h>
 #include <wx/grid.h>
 #include <wx/listctrl.h>
@@ -162,6 +163,10 @@ void LixteenEnsurePrivateUiFontsLoaded()
             g_resolvedUiMediumFace = std::move( chosen );
         }
     }
+    if( loadedRounded || loadedSarasa )
+    {
+        wxFontEnumerator::InvalidateCache();
+    }
     g_roundedUiLoaded.store( loadedRounded, std::memory_order_release );
     g_roundedMediumLoaded.store( loadedRoundedMedium, std::memory_order_release );
     g_sarasaUiLoaded.store( loadedSarasa, std::memory_order_release );
@@ -241,6 +246,10 @@ void LixteenEnsurePrivateUiFontsLoaded()
         std::lock_guard<std::mutex> lk( g_uiFaceMutex );
         g_resolvedUiFace       = L"Sarasa UI SC";
         g_resolvedUiMediumFace = L"Sarasa UI SC";
+    }
+    if( loadedRounded || loadedSarasa )
+    {
+        wxFontEnumerator::InvalidateCache();
     }
     g_roundedUiLoaded.store( loadedRounded, std::memory_order_release );
     g_roundedMediumLoaded.store( loadedRoundedMedium, std::memory_order_release );
@@ -631,6 +640,23 @@ wxFont MakeCachedUiFont( double aTargetPt, wxFontWeight aWeight, wxFontStyle aSt
     }
 
     const wxString face = useNativeMedium ? LixteenGetUiMediumFontFaceName() : LixteenGetUiFontFaceName();
+#ifdef __WXOSX__
+    // Passing FaceName via wxFontInfo sets m_info.m_familyName directly in wxFontRefData
+    // without calling wxFontBase::SetFaceName() / wxFontEnumerator::IsValidFacename(), which
+    // avoids UnRef() into wxNullFont if CTFontManagerCopyAvailableFontFamilyNames() lags or
+    // omits kCTFontManagerScopeProcess private fonts.
+    wxFontInfo info( static_cast<double>( ptTenths ) / 10.0 );
+    info.Family( wxFONTFAMILY_SWISS ).Weight( effectiveWeight );
+    if( aStyle != wxFONTSTYLE_NORMAL )
+    {
+        info.Style( aStyle );
+    }
+    if( !face.IsEmpty() )
+    {
+        info.FaceName( face );
+    }
+    wxFont f( info );
+#else
     wxFont f( wxFontInfo( static_cast<double>( ptTenths ) / 10.0 )
                   .Family( wxFONTFAMILY_SWISS )
                   .Weight( effectiveWeight ) );
@@ -647,17 +673,8 @@ wxFont MakeCachedUiFont( double aTargetPt, wxFontWeight aWeight, wxFontStyle aSt
         {
             f = withFace;
         }
-#ifdef __WXOSX__
-        else if( !face.IsSameAs( wxS( "PingFang SC" ), false ) )
-        {
-            wxFont fallback( f );
-            if( fallback.SetFaceName( wxS( "PingFang SC" ) ) && fallback.IsOk() )
-            {
-                f = fallback;
-            }
-        }
-#endif
     }
+#endif
     ApplySmoothAntialiasedQuality( f );
 
     if( tl_fontCache.size() > 256 )
