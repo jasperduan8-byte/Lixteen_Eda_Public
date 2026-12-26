@@ -157,6 +157,10 @@ void BOARD_COMMIT::propagateDamage( BOARD_ITEM* aChangedItem, std::vector<ZONE*>
     BOX2I  damageBBox = aChangedItem->GetBoundingBox();
     LSET   damageLayers = aChangedItem->GetLayerSet();
 
+    // A track just outside the outline can still cut a clearance into it.
+    if( aStaleZones && aChangedItem->IsType( { PCB_TRACE_T, PCB_ARC_T, PCB_VIA_T } ) )
+        damageBBox.Inflate( board->GetMaxClearanceValue() );
+
     if( m_isBoardEditor && aChangedItem->Type() == PCB_ZONE_T )
     {
         // A named zone can have custom DRC rules targetting it.
@@ -225,8 +229,17 @@ void BOARD_COMMIT::Push( const wxString& aMessage, int aCommitFlags )
     std::vector<BOARD_ITEM*> bulkRemovedItems;
     std::vector<BOARD_ITEM*> itemsChanged;
 
-    if( m_isBoardEditor && !( aCommitFlags & ZONE_FILL_OP )
-                        && ( frame && frame->GetPcbNewSettings()->m_AutoRefillZones ) )
+    // Only interactive moves opt in. Imports, undo playback and unrelated edits
+    // retain their existing refill policy.
+    const bool refillMove = m_isBoardEditor && frame && ( aCommitFlags & LIXTEEN_REFILL_MOVED_COPPER )
+            && !( aCommitFlags & ( ZONE_FILL_OP | SKIP_UNDO | SKIP_CONNECTIVITY ) )
+            && std::any_of( m_entries.begin(), m_entries.end(), []( const COMMIT_LINE& aEntry )
+            {
+                return aEntry.m_item && aEntry.m_item->IsType( { PCB_TRACE_T, PCB_ARC_T, PCB_VIA_T } );
+            } );
+
+    if( m_isBoardEditor && frame && !( aCommitFlags & ZONE_FILL_OP )
+            && ( refillMove || frame->GetPcbNewSettings()->m_AutoRefillZones ) )
     {
         autofillZones = true;
         staleZones = &staleZonesStorage;
@@ -643,7 +656,26 @@ void BOARD_COMMIT::Push( const wxString& aMessage, int aCommitFlags )
     if( itemsDeselected )
         m_toolMgr->PostEvent( EVENTS::UnselectedEvent );
 
-    if( autofillZones )
+    if( refillMove )
+    {
+        // Both original and final positions have been collected by propagateDamage.
+        // Append the fill to this move before another command can own the undo slot.
+        std::set<KIID> affected;
+
+        // Teardrop maintenance can remove a zone after the damage pass. Resolve
+        // against live zones before dereferencing any of the collected pointers.
+        std::unordered_set<ZONE*> damaged( staleZones->begin(), staleZones->end() );
+
+        for( ZONE* zone : board->Zones() )
+        {
+            if( damaged.count( zone ) && !removedItems.count( zone ) )
+                affected.insert( zone->m_Uuid );
+        }
+
+        if( !affected.empty() )
+            m_toolMgr->RunAction( PCB_ACTIONS::zoneFillDirty, affected );
+    }
+    else if( autofillZones )
     {
         ZONE_FILLER_TOOL* zoneFillerTool = m_toolMgr->GetTool<ZONE_FILLER_TOOL>();
 

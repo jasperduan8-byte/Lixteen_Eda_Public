@@ -2755,6 +2755,17 @@ std::vector<ImpedanceDrcFinding> EvaluateRoutedTracksImpedance(
     const ProjectImpedanceConfig&         aConfig,
     const std::vector<RoutedTrackSample>& aSamples)
 {
+    size_t evaluated = 0;
+    return EvaluateRoutedTracksImpedanceWithCount(aStackup, aConfig, aSamples, evaluated);
+}
+
+std::vector<ImpedanceDrcFinding> EvaluateRoutedTracksImpedanceWithCount(
+    const StackupSnapshot&                aStackup,
+    const ProjectImpedanceConfig&         aConfig,
+    const std::vector<RoutedTrackSample>& aSamples,
+    size_t&                               aEvaluated)
+{
+    aEvaluated = 0;
     std::vector<ImpedanceDrcFinding> findings;
     if (!aConfig.drc_check_enabled || aConfig.rules.empty() || aSamples.empty())
         return findings;
@@ -2897,6 +2908,8 @@ std::vector<ImpedanceDrcFinding> EvaluateRoutedTracksImpedance(
 
         const ImpedanceAnalysisResult measured = AnalyzeTraceImpedance(s, evalP);
         const double actualOhms   = b.rule->is_differential ? measured.zdiff_ohms : measured.z0_ohms;
+        if (measured.valid && std::isfinite(actualOhms) && actualOhms > 0)
+            ++aEvaluated;
         const double devPct       = ((actualOhms - b.rule->target_ohms) / b.rule->target_ohms) * 100.0;
         const bool   exceedsTol   = std::abs(devPct) > tolPct;
         const bool   diffUncoupled = b.rule->is_differential && gapWeightLen <= 0.05 && totalLen >= 2.0;

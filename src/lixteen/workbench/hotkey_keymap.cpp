@@ -475,8 +475,20 @@ const std::vector<WorkbenchHotkeyDef>& BuiltinWorkbenchHotkeys()
             "打开当前文档规则设置",
             "在原理图打开原理图规则设置，在 PCB 打开板级设计规则",
             "setup rules 规则 设置 原理图 pcb",
-            "",
-            "",
+            "F6",
+            "F6",
+            false,
+            true,
+        },
+        {
+            "lixteen.open_engineering_calculator",
+            HotkeyScope::Global,
+            "全局与设置",
+            "硬件工程计算器",
+            "打开工程计算器，选择电路或单位换算工具",
+            "calculator calc jsq 计算器",
+            "F11",
+            "F11",
             false,
             true,
         },
@@ -1215,6 +1227,16 @@ const std::map<std::string, std::string>& GetProfileKicadActionPreset(std::strin
         {"pcbnew.InteractiveEdit.lixteenAlignQuickBar", "Shift+A"},
         {"pcbnew.InteractiveEdit.lixteenRotateIndividually", "Alt+R"},
         {"pcbnew.InteractiveEdit.lixteenGlossSelected", "Ctrl+Alt+G"},
+        {"eeschema.EditorControl.annotate", "Shift+A"},
+        {"pcbnew.InteractiveDrawing.zone", "Alt+Z"},
+        {"pcbnew.InteractiveDrawing.staticCopper", "Alt+P"},
+        {"pcbnew.InteractiveEdit.lixteenZoneEditBoundary", "Alt+E"},
+        {"pcbnew.InteractiveEdit.lixteenZoneToggleFreezeFill", "Shift+Z"},
+        {"pcbnew.InteractiveEdit.lixteenZoneSlice", "Alt+X"},
+        {"pcbnew.InteractiveEdit.lixteenViaStitching", "Alt+V"},
+        {"pcbnew.InteractiveEdit.lixteenViaShielding", "Alt+Y"},
+        {"pcbnew.InteractiveDrawing.boardOutline", "Alt+O"},
+        {"pcbnew.InteractiveDrawing.boardCutout", "Alt+U"},
     };
     static const std::map<std::string, std::string> kAllegro = {
         {"eeschema.InteractiveDrawingLineWireBus.drawWires", "W"},
@@ -1337,6 +1359,26 @@ std::string GetDefaultWorkbenchHotkey(std::string_view aId, std::string_view aPr
     return def->default_ad_key;
 }
 
+// A new factory shortcut must not take over an existing user assignment on upgrade.
+static bool claimedByUser(const HotkeyCustomConfig& config, HotkeyScope scope,
+                          const std::string& key)
+{
+    if (key.empty())
+        return false;
+    for (const auto& [id, value] : config.workbench_overrides)
+    {
+        const auto* def = FindWorkbenchHotkeyDef(id);
+        if (def && ScopesCanConflict(scope, def->scope) && key == NormalizeShortcutString(value))
+            return true;
+    }
+    for (const auto& [id, value] : config.kicad_action_overrides)
+    {
+        if (ScopesCanConflict(scope, InferKicadActionScope(id)) && key == NormalizeShortcutString(value))
+            return true;
+    }
+    return false;
+}
+
 std::string ResolveWorkbenchHotkey(std::string_view aId,
                                    std::string_view aProfile,
                                    const HotkeyCustomConfig& aCfg)
@@ -1346,7 +1388,9 @@ std::string ResolveWorkbenchHotkey(std::string_view aId,
     {
         return NormalizeShortcutString(it->second);
     }
-    return GetDefaultWorkbenchHotkey(aId, aProfile);
+    const auto key = GetDefaultWorkbenchHotkey(aId, aProfile);
+    const auto* def = FindWorkbenchHotkeyDef(aId);
+    return def && claimedByUser(aCfg, def->scope, key) ? std::string() : key;
 }
 
 HotkeyScope InferKicadActionScope(std::string_view aActionName)
@@ -1506,7 +1550,8 @@ std::string ResolveEffectiveKicadActionHotkey(std::string_view          aActionN
     {
         return NormalizeShortcutString(it->second);
     }
-    return ResolveProfileDefaultKicadActionHotkey(aActionName, aProfile, aUpstreamDefaultKey);
+    const auto key = ResolveProfileDefaultKicadActionHotkey(aActionName, aProfile, aUpstreamDefaultKey);
+    return claimedByUser(aCfg, InferKicadActionScope(aActionName), key) ? std::string() : key;
 }
 
 std::size_t CountCustomizedHotkeys(std::string_view aProfile, const HotkeyCustomConfig& aCfg)

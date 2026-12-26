@@ -47,6 +47,13 @@ private:
     void reflowResponsiveLayout(bool aForce = false);
     void openSelectedRecentProject();
     void showRecentContextMenu(const wxPoint& aPos);
+    void removeRecentRecord(const wxString& path, bool allowUndo);
+    void undoRecentRemoval();
+    void recycleRecentProject(const wxString& path);
+    lixteen::wb::MacToolbarButton* m_undoRecentBtn = nullptr;
+    std::vector<wxString> m_beforeRemoval;
+    std::vector<wxString> m_afterRemoval;
+    bool m_recycling = false;
 
     LIXTEEN_WORKBENCH_HOST*                      m_host               = nullptr;
     wxScrolledWindow*                            m_scroll             = nullptr;

@@ -3792,12 +3792,60 @@ UpdateCheckResult CheckForUpdates(std::string_view aCurrentVersion,
         return res;
     }
 
-    res.ok               = true;
-    res.update_available = IsRemoteUpdateNewer(res.current_version,
-                                               res.current_hotfix_rev,
-                                               res.manifest.version,
-                                               res.manifest.hotfix_rev,
-                                               &res.is_hotfix);
+    res.ok = true;
+    const bool newer = IsRemoteUpdateNewer(res.current_version,
+                                           res.current_hotfix_rev,
+                                           res.manifest.version,
+                                           res.manifest.hotfix_rev,
+                                           &res.is_hotfix);
+    auto isCompatiblePlatformPackage = [](const std::string& aUrl, std::string* aOutReason) -> bool {
+        std::string path = ToLowerAscii(TrimAscii(aUrl));
+        const size_t qPos = path.find_first_of("?#");
+        if (qPos != std::string::npos)
+            path.resize(qPos);
+        auto endsWith = [&](const char* aSuf) {
+            const size_t n = std::strlen(aSuf);
+            return path.size() >= n && path.compare(path.size() - n, n, aSuf) == 0;
+        };
+#if defined(__APPLE__)
+        if (endsWith(".exe") || endsWith(".msi") || endsWith(".msix") || endsWith(".appx")
+            || endsWith(".bat") || endsWith(".ps1") || endsWith(".cmd")
+            || endsWith(".appimage") || endsWith(".deb") || endsWith(".rpm"))
+        {
+            if (aOutReason)
+            {
+                *aOutReason = "官方更新源当前仅提供 Windows 安装包（.exe），暂未发布 macOS 安装包（.dmg/.pkg），"
+                              "已自动跳过下载。请通过 macOS 分支源码构建或 macOS DMG 升级。";
+            }
+            return false;
+        }
+        return true;
+#else
+        if (endsWith(".exe") || endsWith(".msi") || endsWith(".dmg") || endsWith(".pkg"))
+        {
+            if (aOutReason)
+            {
+                *aOutReason = "官方更新源安装包格式不适用于当前操作系统，已跳过自动下载。";
+            }
+            return false;
+        }
+        return true;
+#endif
+    };
+
+    if (newer)
+    {
+        std::string compatNote;
+        if (!isCompatiblePlatformPackage(res.manifest.url, &compatNote))
+        {
+            // Keep update_available=false so background startup checks stay silent and
+            // never show a broken "Update & Restart" prompt for a Windows .exe installer.
+            res.update_available = false;
+            res.error_message    = "上游已发布 ViaLeap v" + res.manifest.version + "，但" + compatNote;
+            return res;
+        }
+    }
+    res.update_available = newer;
     return res;
 #else
     res.error_message = "当前构建未启用 libcurl，无法检查更新。";
@@ -3849,6 +3897,31 @@ DownloadVerifyResult DownloadAndVerifyInstaller(
     {
         out.error_message = urlErr;
         return out;
+    }
+    {
+        std::string urlPath = ToLowerAscii(TrimAscii(aManifest.url));
+        const size_t qPos = urlPath.find_first_of("?#");
+        if (qPos != std::string::npos)
+            urlPath.resize(qPos);
+        auto endsWith = [&](const char* aSuf) {
+            const size_t n = std::strlen(aSuf);
+            return urlPath.size() >= n && urlPath.compare(urlPath.size() - n, n, aSuf) == 0;
+        };
+#if defined(__APPLE__)
+        if (endsWith(".exe") || endsWith(".msi") || endsWith(".msix") || endsWith(".appx")
+            || endsWith(".bat") || endsWith(".ps1") || endsWith(".cmd")
+            || endsWith(".appimage") || endsWith(".deb") || endsWith(".rpm"))
+        {
+            out.error_message = "安装包为非 macOS 格式（如 Windows .exe），已阻止下载。请通过 macOS 分支或 DMG 升级。";
+            return out;
+        }
+#else
+        if (endsWith(".exe") || endsWith(".msi") || endsWith(".dmg") || endsWith(".pkg"))
+        {
+            out.error_message = "安装包格式不适用于当前操作系统，已阻止下载。";
+            return out;
+        }
+#endif
     }
 
     std::error_code ec;

@@ -389,7 +389,8 @@ protected:
     std::vector<DRC_TEST_PROVIDER*>         m_testProviders;
     std::unordered_set<std::string>         m_disabledProviders;
 
-    std::vector<int>           m_errorLimits;
+    struct ERROR_BUDGET;
+    std::vector<ERROR_BUDGET>  m_errorLimits;
     mutable std::mutex         m_errorLimitsMutex;
     bool                       m_reportAllTrackErrors;
     bool                       m_testFootprints;

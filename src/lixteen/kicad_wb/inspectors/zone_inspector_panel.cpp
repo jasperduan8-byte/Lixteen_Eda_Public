@@ -167,8 +167,8 @@ public:
         clrCol->Add(makeMuted(prmCard, "安全间距"), 0, wxBOTTOM, FromDIP(2));
         m_clrInput = MakeRoundedInput(prmCard, m_dark, "0.25", [this]() {
             double v = 0.0;
-            if (ParseDoubleFlexible(SafeUtf8(m_clrInput.ctrl->GetValue()), v) && v >= 0.05)
-                sendZonePatch({{"clearance_mm", m_imperial ? (v * 0.0254) : v}});
+            if (lixteen::units::ParseLengthText(SafeUtf8(m_clrInput.ctrl->GetValue()), m_imperial, v) && v >= 0.05)
+                sendZonePatch({{"clearance_mm", v}});
         }, 42);
         m_inputs.push_back(m_clrInput);
         clrCol->Add(m_clrInput.shell, 0, wxEXPAND);
@@ -206,8 +206,8 @@ public:
         rRow->Add(makeMuted(prmCard, "拐角倒角半径"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
         m_radInput = MakeRoundedInput(prmCard, m_dark, "0.50", [this]() {
             double v = 0.0;
-            if (ParseDoubleFlexible(SafeUtf8(m_radInput.ctrl->GetValue()), v) && v >= 0.0)
-                sendZonePatch({{"corner_radius_mm", m_imperial ? (v * 0.0254) : v}});
+            if (lixteen::units::ParseLengthText(SafeUtf8(m_radInput.ctrl->GetValue()), m_imperial, v) && v >= 0.0)
+                sendZonePatch({{"corner_radius_mm", v}});
         }, 48);
         m_inputs.push_back(m_radInput);
         rRow->Add(m_radInput.shell, 1, wxALIGN_CENTER_VERTICAL);

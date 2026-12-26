@@ -1,3 +1,4 @@
+#include <lixteen/util/length_text.h>
 #include "kicad_wb/lixteen_quick_grid_dialog.h"
 
 #include "kicad_wb/lixteen_mac_widgets.h"
@@ -190,7 +191,11 @@ public:
                 if (!s.IsEmpty()) aNumOut = s;
             };
             extractNumAndUnit(cur.x, initX, initMil);
-            extractNumAndUnit(cur.y.IsEmpty() ? cur.x : cur.y, initY, initMil);
+            bool yMil = initMil;
+            extractNumAndUnit(cur.y.IsEmpty() ? cur.x : cur.y, initY, yMil);
+            double y = 0.0;
+            if (initMil != yMil && initY.ToCDouble(&y))
+                initY = wxString::FromUTF8(lixteen::units::LengthText(yMil ? y * 0.0254 : y, initMil));
         }
 
         auto* xTag = new wxStaticText(card2, wxID_ANY, wxS("X"));
@@ -206,7 +211,26 @@ public:
              {MacIconId::None, wxS("mm"), wxEmptyString}});
         m_unitSeg->SetSegmentMetricsDip(44, 27);
         m_unitSeg->SetAccentHighlight(true);
+        m_lastMil = initMil;
         m_unitSeg->SetSelectedIndex(initMil ? 0 : 1);
+        m_unitSeg->SetOnChanged([this](int idx) {
+            const bool mil = idx == 0;
+            if (mil == m_lastMil) return;
+            double x = 0.0, y = 0.0;
+            const bool emptyY = m_yInput->GetValue().IsEmpty();
+            if (!m_xInput->GetValue().ToCDouble(&x) || !std::isfinite(x)
+                || (!emptyY && (!m_yInput->GetValue().ToCDouble(&y) || !std::isfinite(y))))
+            {
+                m_unitSeg->SetSelectedIndex(m_lastMil ? 0 : 1);
+                return;
+            }
+            auto convert = [this, mil](double v) {
+                return wxString::FromUTF8(lixteen::units::LengthText(m_lastMil ? v * 0.0254 : v, mil));
+            };
+            m_xInput->ChangeValue(convert(x));
+            if (!emptyY) m_yInput->ChangeValue(convert(y));
+            m_lastMil = mil;
+        });
 
         customRow->Add(xTag, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
         customRow->Add(m_xInput, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
@@ -225,6 +249,7 @@ public:
             v.Trim(true).Trim(false);
             m_xInput->SetValue(v);
             m_yInput->SetValue(v);
+            m_lastMil = isMil;
             m_unitSeg->SetSelectedIndex(isMil ? 0 : 1);
         });
 
@@ -282,8 +307,12 @@ private:
         {
             if (!yVal.ToDouble(&dy) || dy <= 0.0) dy = dx;
             const wxString unitSuffix = (m_unitSeg->GetSelectedIndex() == 0) ? wxS(" mils") : wxS(" mm");
-            const wxString xSpec      = wxString::Format(wxS("%g%s"), dx, unitSuffix);
-            const wxString ySpec      = wxString::Format(wxS("%g%s"), dy, unitSuffix);
+            auto gridSpec = [&](double v) {
+                const double mm = m_lastMil ? v * 0.0254 : v;
+                return wxString::FromUTF8(lixteen::units::LengthText(mm, m_lastMil)) + unitSuffix;
+            };
+            const wxString xSpec = gridSpec(dx);
+            const wxString ySpec = gridSpec(dy);
 
             int matchedIdx = -1;
             for (size_t i = 0; i < gs.grids.size(); ++i)
@@ -326,6 +355,7 @@ private:
 
     EDA_DRAW_FRAME*          m_frame      = nullptr;
     LIXTEEN_WORKBENCH_HOST*  m_host       = nullptr;
+    bool                     m_lastMil    = false;
     bool                     m_isSch      = true;
     std::vector<std::string> m_quickValues;
     SequoiaToggleSwitch*     m_showToggle = nullptr;

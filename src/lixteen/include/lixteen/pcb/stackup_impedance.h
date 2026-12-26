@@ -293,4 +293,10 @@ LIXTEEN_PCB_API std::vector<ImpedanceDrcFinding> EvaluateRoutedTracksImpedance(
     const ProjectImpedanceConfig&       aConfig,
     const std::vector<RoutedTrackSample>& aSamples);
 
+LIXTEEN_PCB_API std::vector<ImpedanceDrcFinding> EvaluateRoutedTracksImpedanceWithCount(
+    const StackupSnapshot&              aStackup,
+    const ProjectImpedanceConfig&       aConfig,
+    const std::vector<RoutedTrackSample>& aSamples,
+    size_t&                              aEvaluated);
+
 } // namespace lixteen::pcb

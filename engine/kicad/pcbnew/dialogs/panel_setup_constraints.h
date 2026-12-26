@@ -59,6 +59,7 @@ public:
     {
         m_onConstraintsChanged = std::move( aCallback );
     }
+    void ReadLiveConstraints( BOARD_DESIGN_SETTINGS& aSettings ) const;
     bool GetLiveSummaryConstraintsMm( double& aClearMm, double& aTrackMm,
                                       double& aViaDiaMm, double& aViaDrillMm ) const;
 
@@ -71,7 +72,10 @@ private:
     void buildSanityBanner();
     void buildImpedanceDrcCard();
     void loadAdManagedRulesFromDru();
-    void saveAdManagedRulesToDru();
+    bool saveAdManagedRulesToDru();
+    std::string buildAdManagedBlock();
+    std::string m_initialAdBlock;
+    void syncSharedMatrixValues();
     void refreshClearanceMatrixDisplay();
     void refreshPolygonControlsDisplay();
     void applyPolygonConnectToExistingZones();

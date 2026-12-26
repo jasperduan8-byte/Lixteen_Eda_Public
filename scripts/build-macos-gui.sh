@@ -58,7 +58,7 @@ fi
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
 
-APP_VERSION="$(tr -d '[:space:]' < "${REPO_ROOT}/VERSION" 2>/dev/null || echo "1.1.0")"
+APP_VERSION="$(tr -d '[:space:]' < "${REPO_ROOT}/VERSION" 2>/dev/null || echo "1.1.2")"
 LOCAL_DIR="${REPO_ROOT}/.local"
 BUILD_DIR="${LOCAL_DIR}/build-macos-gui"
 INSTALL_DIR="${LOCAL_DIR}/install-macos-gui"

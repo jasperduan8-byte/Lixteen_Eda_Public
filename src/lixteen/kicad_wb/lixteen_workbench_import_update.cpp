@@ -1,3 +1,4 @@
+#include <lixteen/import/import_folder.h>
 #include "kicad_wb/lixteen_workbench_host_internal.h"
 #include "kicad_wb/lixteen_help_center_dialog.h"
 #include "kicad_id.h"
@@ -5,6 +6,11 @@
 #include <wx/graphics.h>
 #include <wx/image.h>
 #include <file_history.h>
+#include <widgets/app_progress_dialog.h>
+#include <wx/evtloop.h>
+#include <wildcards_and_files_ext.h>
+#include <future>
+#include <thread>
 #ifndef __WXMSW__
 #include <unistd.h>
 #endif
@@ -339,19 +345,17 @@ std::filesystem::path ChooseUniqueTargetDir(
     std::error_code ec;
     const std::filesystem::path baseParent =
         std::filesystem::is_directory(projectRootDir, ec) ? projectRootDir : projectRootDir.parent_path();
-    const std::string stem = suggestedName.empty() ? "imported_project" : suggestedName;
-    std::filesystem::path candidate = baseParent / PathFromUtf8(stem + "_lixteen_kicad");
-
-    int suffix = 1;
-    while (std::filesystem::exists(candidate, ec) && !std::filesystem::is_empty(candidate, ec))
+    unsigned suffix = 0;
+    std::filesystem::path candidate;
+    do
     {
-        candidate = baseParent / PathFromUtf8(stem + "_lixteen_kicad_" + std::to_string(suffix++));
-    }
+        candidate = baseParent / PathFromUtf8(lixteen::import::ImportFolderName(suggestedName, suffix++));
+    } while (std::filesystem::exists(candidate, ec));
     return candidate;
 }
 
 std::map<std::string, FileDigest> SnapshotMultipleSourceDigests(
-    const std::vector<std::filesystem::path>& aPaths)
+    const std::vector<std::filesystem::path>& aPaths, std::stop_token stop = {})
 {
     std::map<std::string, FileDigest> merged;
     for (const auto& p : aPaths)
@@ -360,7 +364,9 @@ std::map<std::string, FileDigest> SnapshotMultipleSourceDigests(
         {
             continue;
         }
-        auto part = SnapshotSourceDigests(p);
+        if (stop.stop_requested())
+            return {};
+        auto part = SnapshotSourceDigests(p, stop);
         for (auto& [k, v] : part)
         {
             merged[k] = v;
@@ -1422,6 +1428,71 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesign(
     return ImportExternalDesignBatch(req);
 }
 
+namespace
+{
+// Import, player creation and activation all run on the UI thread. A progress update
+// can dispatch a previously queued CallAfter even while the manager is disabled.
+thread_local bool importingProject = false;
+
+struct ImportScope
+{
+    ImportScope() { importingProject = true; }
+    ~ImportScope() { importingProject = false; }
+    ImportScope(const ImportScope&) = delete;
+    ImportScope& operator=(const ImportScope&) = delete;
+};
+
+void RefreshImportWindows()
+{
+    if (auto* loop = wxEventLoopBase::GetActive())
+        loop->YieldFor(wxEVT_CATEGORY_UI);
+}
+
+// Only interrupt read-only preparation. Never leave a worker referring to a
+// destroyed request or abandon the editor halfway through a merge.
+template<typename Work>
+bool RunImportPreparation(APP_PROGRESS_DIALOG& progress, int step, const wxString& label, Work work)
+{
+    if (!progress.Update(step, label))
+        return false;
+
+    std::packaged_task<void(std::stop_token)> task(std::move(work));
+    auto done = task.get_future();
+    std::jthread worker(std::move(task));
+    while (done.wait_for(std::chrono::milliseconds(40)) == std::future_status::timeout)
+    {
+        if (!progress.Update(step))
+        {
+            worker.request_stop();
+#ifdef __WXMSW__
+            ::CancelSynchronousIo(worker.native_handle());
+#endif
+            while (done.wait_for(std::chrono::milliseconds(40)) == std::future_status::timeout)
+                RefreshImportWindows();
+            return false;
+        }
+    }
+    done.get();
+    return progress.Update(step);
+}
+
+// Discovery and digest generation only touch files. Keep the wx editor and
+// KIWAY operations on the UI thread, with user actions guarded until teardown.
+template<typename Work>
+auto RunImportFileTask(Work work)
+{
+    auto result = std::async(std::launch::async, std::move(work));
+    while (result.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout)
+        RefreshImportWindows();
+    return result.get();
+}
+}
+
+bool LIXTEEN_WORKBENCH_HOST::IsImportInProgress() const
+{
+    return importingProject;
+}
+
 ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
     const ExternalImportRequest& aRequest)
 {
@@ -1431,10 +1502,54 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
         return res;
     }
 
+    if (IsImportInProgress())
+    {
+        lixteen::workbench::DiagnosticEntry busy;
+        busy.source = lixteen::workbench::DiagnosticSource::Import;
+        busy.severity = lixteen::workbench::DiagnosticSeverity::Warning;
+        busy.code = "import_busy";
+        busy.title = "工程正在导入，请等待当前操作完成";
+        res.diagnostics.push_back(std::move(busy));
+        return res;
+    }
+
+    ImportScope importScope;
+    const auto title = wxString::FromUTF8("导入外部工程");
     const std::filesystem::path primaryInput =
         aRequest.source_paths.empty() ? std::filesystem::path{} : aRequest.source_paths.front();
-    const auto preSnap = SnapshotMultipleSourceDigests(aRequest.source_paths);
-    auto disc = lixteen::import::DiscoverImportSources(aRequest.source_paths);
+    std::map<std::string, FileDigest> preSnap;
+    lixteen::import::DiscoveredImportProject disc;
+    bool standalone = false;
+    {
+        const auto checking = wxString::FromUTF8("正在检查源文件并识别工程格式…");
+        APP_PROGRESS_DIALOG scan(title, checking, 6, m_managerFrame, false,
+                                 wxPD_APP_MODAL | wxPD_AUTO_HIDE | wxPD_CAN_ABORT);
+        if (!RunImportPreparation(scan, 0, checking, [&](std::stop_token stop) {
+                preSnap = SnapshotMultipleSourceDigests(aRequest.source_paths, stop);
+                std::error_code ec;
+                standalone = !stop.stop_requested() && aRequest.source_paths.size() == 1 &&
+                             std::filesystem::is_regular_file(primaryInput, ec) &&
+                             lixteen::import::IsAltiumDocument(lixteen::import::DetectFormatFromFile(primaryInput));
+            }) ||
+            !RunImportPreparation(scan, 1,
+                                  wxString::FromUTF8(standalone ? "正在读取所选 AD 文件…"
+                                                               : "正在查找关联文件…"),
+                                  [&](std::stop_token stop) {
+                disc = lixteen::import::DiscoverImportSources(aRequest.source_paths, stop);
+            }))
+        {
+            lixteen::workbench::DiagnosticEntry note;
+            note.source = lixteen::workbench::DiagnosticSource::Import;
+            note.severity = lixteen::workbench::DiagnosticSeverity::Info;
+            note.code = "import_cancelled";
+            note.title = "已取消导入，未写入目标工程";
+            res.diagnostics.push_back(std::move(note));
+            return res;
+        }
+    }
+    auto snapshot = [&] {
+        return RunImportFileTask([&] { return SnapshotMultipleSourceDigests(aRequest.source_paths); });
+    };
     if (aRequest.exclude_schematic)
     {
         disc.schematic_entry.clear();
@@ -1502,7 +1617,7 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
         ShowCheckInspectorPane(4);
         RefreshDiagnosticViews();
 
-        const auto postSnap = SnapshotMultipleSourceDigests(aRequest.source_paths);
+        const auto postSnap = snapshot();
         res.source_files_untouched = (preSnap == postSnap);
         return res;
     }
@@ -1536,9 +1651,9 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
             m_managerFrame->SuppressOpenSavedWindows();
             SetSplitMode(lixteen::wb::WorkbenchSplitMode::Single);
             m_managerFrame->Kiway().PlayersClose(true);
-            wxYield();
+            RefreshImportWindows();
             m_managerFrame->CloseProject(false);
-            wxYield();
+            RefreshImportWindows();
             m_suppressAutoActivateOnClose = false;
             if (keepOthers)
             {
@@ -1593,11 +1708,13 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
             res.ok ? "已直接打开 KiCad 原生工程" : "打开 KiCad 工程失败",
             PathToUtf8(res.target_project_file));
         RefreshDiagnosticViews();
-        const auto postSnap = SnapshotMultipleSourceDigests(aRequest.source_paths);
+        const auto postSnap = snapshot();
         res.source_files_untouched = (preSnap == postSnap);
         return res;
     }
 
+    APP_PROGRESS_DIALOG progress(title, wxString::FromUTF8("正在准备目标工程和本地库…"), 6, m_managerFrame);
+    progress.Update(2);
     const bool aOpenEditors = aRequest.open_editors;
     std::error_code ec;
     std::filesystem::path targetDir;
@@ -1618,8 +1735,18 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
         for (size_t i = history.GetCount(); i > 0; --i)
             if (failed.SameAs(wxFileName(history.GetHistoryFile(i - 1))))
                 history.RemoveFileFromHistory(i - 1);
-        if (!previousProject.empty() && !m_managerFrame->IsProjectActive()
-            && !SwitchToWorkspaceProject(previousProject))
+        if (previousProject.empty() || m_managerFrame->IsProjectActive())
+            return;
+
+        // Recovery is automatic. Never ask to take over another session's lock
+        // under a modal progress window. A manual reopen still uses the normal check.
+        wxFileName lock(PathToWx(previousProject));
+        lock.SetName(FILEEXT::LockFilePrefix + lock.GetName());
+        lock.SetExt(lock.GetExt() + "." + FILEEXT::LockFileExtension);
+        if (lock.FileExists())
+            appendImportNote(lixteen::workbench::DiagnosticSeverity::Warning, "import_restore_locked",
+                             "原工程仍有文件锁，未自动重开，请确认占用后手动打开", PathToUtf8(previousProject));
+        else if (!switchWorkspaceProjectImpl(previousProject, false))
             appendImportNote(lixteen::workbench::DiagnosticSeverity::Warning, "import_restore_failed",
                              "原工程未能自动重开", PathToUtf8(previousProject));
     };
@@ -1636,7 +1763,7 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
                 "请先打开目标工程，或改为「新建合并工程」。");
             m_messagesBoard.ReplaceSource(lixteen::workbench::DiagnosticSource::Import, res.diagnostics);
             RefreshDiagnosticViews();
-            res.source_files_untouched = (preSnap == SnapshotMultipleSourceDigests(aRequest.source_paths));
+            res.source_files_untouched = (preSnap == snapshot());
             return res;
         }
 
@@ -1647,7 +1774,7 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
         m_managerFrame->SuppressOpenSavedWindows();
         SetSplitMode(lixteen::wb::WorkbenchSplitMode::Single);
         m_managerFrame->Kiway().PlayersClose(true);
-        wxYield();
+        RefreshImportWindows();
 
         // Preserve existing library tables in active project; only initialize if missing.
         if (!std::filesystem::exists(targetDir / "sym-lib-table", ec))
@@ -1697,7 +1824,7 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
         const std::filesystem::path anchorSource =
             !disc.root_source.empty() ? disc.root_source : primaryInput;
         const std::filesystem::path projectRootDir =
-            ResolveImportProjectRootDir(primaryInput, anchorSource, disc, false);
+            standalone ? primaryInput.parent_path() : ResolveImportProjectRootDir(primaryInput, anchorSource, disc, false);
 
         targetDir =
             aRequest.target_dir_override.empty()
@@ -1722,9 +1849,9 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
         m_managerFrame->SuppressOpenSavedWindows();
         SetSplitMode(lixteen::wb::WorkbenchSplitMode::Single);
         m_managerFrame->Kiway().PlayersClose(true);
-        wxYield();
+        RefreshImportWindows();
         m_managerFrame->CloseProject(false);
-        wxYield();
+        RefreshImportWindows();
         m_suppressAutoActivateOnClose = false;
         if (keepOthersInImport)
         {
@@ -1750,7 +1877,7 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
             {
                 m_messagesPane->RefreshFromBoard();
             }
-            res.source_files_untouched = (preSnap == SnapshotMultipleSourceDigests(aRequest.source_paths));
+            res.source_files_untouched = (preSnap == snapshot());
             return res;
         }
     }
@@ -1829,7 +1956,7 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
     const std::filesystem::path anchorForLibs =
         !disc.root_source.empty() ? disc.root_source : primaryInput;
     const std::filesystem::path commonLibRootDir =
-        ResolveImportProjectRootDir(primaryInput, anchorForLibs, disc, true);
+        standalone ? primaryInput.parent_path() : ResolveImportProjectRootDir(primaryInput, anchorForLibs, disc, true);
 
     auto registerLocalLibs = [&](FRAME_T aFrameType,
                                  const std::vector<std::filesystem::path>& aLibs,
@@ -1863,6 +1990,7 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
 
     if (!primarySchEntry.empty())
     {
+        progress.Update(3, wxString::FromUTF8("正在转换原理图…"));
         const auto entryDet = lixteen::import::DetectFormatFromFile(primarySchEntry);
         const auto effFmt =
             entryDet.magic_confirmed && entryDet.format != lixteen::import::DesignFormat::Unknown
@@ -1995,20 +2123,30 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
                     // disk by SCH_EDIT_FRAME::importFile; close temporary conversion editor cleanly
                     // so the project mounts in the tree without keeping heavy editors open.
                     schPlayer->Close(true);
-                    wxYield();
+                    RefreshImportWindows();
                 }
             }
         }
     }
 
+    bool partialPads = false;
     if (!disc.pcb_entry.empty())
     {
+        progress.Update(4, wxString::FromUTF8("正在转换 PCB 和封装…"));
         const auto entryDet = lixteen::import::DetectFormatFromFile(disc.pcb_entry);
         const auto effFmt =
             entryDet.magic_confirmed && entryDet.format != lixteen::import::DesignFormat::Unknown
                 ? entryDet.format
                 : disc.primary_format;
         const PCB_IO_MGR::PCB_FILE_T pcbPlugin = MapPcbImportPlugin(effFmt, disc.pcb_entry);
+
+        partialPads = (effFmt == lixteen::import::DesignFormat::PadsBinary &&
+                       pcbPlugin != PCB_IO_MGR::PADS_BINARY);
+        if (partialPads)
+            appendImportNote(lixteen::workbench::DiagnosticSeverity::Warning, "pads_binary_partial",
+                             "PADS 二进制导入需复核",
+                             "二进制封装仅为占位，不含焊盘及其网络。旧版器件位置、板框、铺铜和约束可能缺失，请用 PADS ASCII 核对，勿直接投板。",
+                             lixteen::workbench::DocumentKind::Pcb);
 
         if (pcbPlugin != PCB_IO_MGR::PCB_FILE_UNKNOWN)
         {
@@ -2074,12 +2212,13 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
                 else
                 {
                     pcbPlayer->Close(true);
-                    wxYield();
+                    RefreshImportWindows();
                 }
             }
         }
     }
 
+    progress.Update(5, wxString::FromUTF8("正在核对输出和源文件…"));
     const std::string cacheNickUtf8 = SafeUtf8(cacheNick);
     const std::filesystem::path expectedSymLib = targetDir / PathFromUtf8(cacheNickUtf8 + ".kicad_sym");
     if (std::filesystem::exists(expectedSymLib, ec))
@@ -2107,13 +2246,13 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
         !disc.display_name.empty()
             ? disc.display_name
             : std::string(lixteen::import::FormatDisplayName(disc.primary_format));
-    const std::string doneVerb =
+    const std::string doneVerb = partialPads ? " 已部分导入，请核对 PADS 二进制转换警告" :
         aRequest.merge_into_active_project ? " 已合并导入到当前工程" : " 导入完成（自包含工程已保存）";
 
     appendImportNote(
         res.ok ? lixteen::workbench::DiagnosticSeverity::Info
                : lixteen::workbench::DiagnosticSeverity::Error,
-        res.ok ? "import_completed" : (anyImported ? "import_partial" : "import_failed"),
+        res.ok && !partialPads ? "import_completed" : (anyImported ? "import_partial" : "import_failed"),
         fmtDisplay + (res.ok ? doneVerb : failure),
         "输出目录: " + PathToUtf8(targetDir));
 
@@ -2122,7 +2261,7 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
     AppendSystemConsoleMessage(
         res.ok ? lixteen::workbench::DiagnosticSeverity::Info
                : lixteen::workbench::DiagnosticSeverity::Error,
-        res.ok ? "import_completed" : (anyImported ? "import_partial" : "import_failed"),
+        res.ok && !partialPads ? "import_completed" : (anyImported ? "import_partial" : "import_failed"),
         fmtDisplay + (res.ok ? doneVerb : failure),
         "输出目录: " + PathToUtf8(targetDir));
     if (!res.ok || impCounts.errors > 0 || impCounts.warnings > 0)
@@ -2144,14 +2283,16 @@ ManagedImportResult LIXTEEN_WORKBENCH_HOST::ImportExternalDesignBatch(
     SyncWorkbenchTitle();
     SyncToolbarChromeState();
 
-    const auto postSnap = SnapshotMultipleSourceDigests(aRequest.source_paths);
+    const auto postSnap = snapshot();
     res.source_files_untouched = (preSnap == postSnap);
+    if (res.ok)
+        progress.Update(6, wxString::FromUTF8(partialPads ? "已部分导入，请核对转换警告" : "导入完成"));
     return res;
 }
 
 void LIXTEEN_WORKBENCH_HOST::PromptSmartImportFile()
 {
-    if (!m_managerFrame)
+    if (!m_managerFrame || IsImportInProgress())
     {
         return;
     }
@@ -2169,7 +2310,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptSmartImportFile()
 
 void LIXTEEN_WORKBENCH_HOST::PromptSmartImportFormat(const wxString& aWildcard)
 {
-    if (!m_managerFrame)
+    if (!m_managerFrame || IsImportInProgress())
     {
         return;
     }
@@ -2206,7 +2347,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptSmartImportFormat(const wxString& aWildcard)
 
 void LIXTEEN_WORKBENCH_HOST::PromptSmartImportDirectory()
 {
-    if (!m_managerFrame)
+    if (!m_managerFrame || IsImportInProgress())
     {
         return;
     }
@@ -2247,7 +2388,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptMergeIntoActiveProject(const wxString& aPrese
 void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetTag,
                                                         bool            aDefaultMergeActive)
 {
-    if (!m_managerFrame)
+    if (!m_managerFrame || IsImportInProgress())
     {
         return;
     }
@@ -2294,7 +2435,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
 
     auto* subLbl = new wxStaticText(
         &dlg, wxID_ANY,
-        wxString::FromUTF8("同时选择原理图与 PCB 一步合并为单个工程；先选其中一个会自动搜索配对文件，也可跨文件夹分别指定"));
+        wxString::FromUTF8("可跨文件夹分别选择原理图与 PCB。AD 单文件只导入所选图纸，完整工程请选择 .PrjPcb。"));
     LixteenSetWindowFontRole(subLbl, LIXTEEN_FONT_ROLE::CAPTION);
     subLbl->SetForegroundColour(pal.textSecondary);
     subLbl->SetBackgroundColour(pal.chromeBg);
@@ -2411,7 +2552,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
     pcbCardSizer->Add(pcbPickRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, dlg.FromDIP(10));
 
     auto* pcbInfoLbl = new wxStaticText(
-        pcbCard, wxID_ANY, wxString::FromUTF8("未选择 PCB（先选原理图后将自动扫描同目录及同级 Allegro/PCB 目录）"));
+        pcbCard, wxID_ANY, wxString::FromUTF8("未选择 PCB（可留空，仅导入原理图）"));
     LixteenSetWindowFontRole(pcbInfoLbl, LIXTEEN_FONT_ROLE::CAPTION);
     pcbInfoLbl->SetForegroundColour(pal.textSecondary);
     pcbInfoLbl->SetBackgroundColour(pal.surfaceBg);
@@ -2602,7 +2743,7 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
         }
         else
         {
-            pcbInfoLbl->SetLabel(wxString::FromUTF8("未选择 PCB（先选原理图后将自动扫描同目录及同级 Allegro/PCB 目录）"));
+            pcbInfoLbl->SetLabel(wxString::FromUTF8("未选择 PCB（可留空，仅导入原理图）"));
         }
 
         if (!schP.empty() && !pcbP.empty())
@@ -2699,7 +2840,13 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
         rebuildDropdown(schDrop, schRows, 0);
 
         // Auto-discover companion PCB candidates if user has not manually locked one
-        if (!pcbManuallyPicked)
+        if (!pcbManuallyPicked &&
+            lixteen::import::IsAltiumDocument(lixteen::import::DetectFormatFromFile(picked)))
+        {
+            pcbRows = {{{}, wxString::FromUTF8("(不导入 PCB，仅导入原理图)"), false}};
+            rebuildDropdown(pcbDrop, pcbRows, 0);
+        }
+        else if (!pcbManuallyPicked)
         {
             const auto cands = lixteen::import::FindCompanionCandidates(
                 picked, lixteen::import::ArtifactRole::Pcb);
@@ -2756,7 +2903,13 @@ void LIXTEEN_WORKBENCH_HOST::PromptCombinedImportDialog(const wxString& aPresetT
         rebuildDropdown(pcbDrop, pcbRows, 0);
 
         // Auto-discover companion schematic candidates if user has not manually locked one
-        if (!schManuallyPicked)
+        if (!schManuallyPicked &&
+            lixteen::import::IsAltiumDocument(lixteen::import::DetectFormatFromFile(picked)))
+        {
+            schRows = {{{}, wxString::FromUTF8("(不导入原理图，仅导入 PCB)"), false}};
+            rebuildDropdown(schDrop, schRows, 0);
+        }
+        else if (!schManuallyPicked)
         {
             const auto cands = lixteen::import::FindCompanionCandidates(
                 picked, lixteen::import::ArtifactRole::Schematic);

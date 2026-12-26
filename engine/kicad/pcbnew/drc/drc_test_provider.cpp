@@ -93,13 +93,12 @@ void DRC_TEST_PROVIDER::reportViolation( std::shared_ptr<DRC_ITEM>& item,
 void DRC_TEST_PROVIDER::reportTwoPointGeometry( std::shared_ptr<DRC_ITEM>& aDrcItem, const VECTOR2I& aMarkerPos,
                                                 const VECTOR2I& ptA, const VECTOR2I& ptB, PCB_LAYER_ID aLayer )
 {
-    PCB_SHAPE ptAShape( nullptr, SHAPE_T::SEGMENT );
-    ptAShape.SetStart( ptA );
-    ptAShape.SetEnd( ptB );
-
     reportViolation( aDrcItem, aMarkerPos, aLayer,
-                     [&]( PCB_MARKER* aMarker )
+                     [ptA, ptB]( PCB_MARKER* aMarker )
                      {
+                         PCB_SHAPE ptAShape( nullptr, SHAPE_T::SEGMENT );
+                         ptAShape.SetStart( ptA );
+                         ptAShape.SetEnd( ptB );
                          aMarker->SetPath( { ptAShape }, ptA, ptB );
                      } );
 }

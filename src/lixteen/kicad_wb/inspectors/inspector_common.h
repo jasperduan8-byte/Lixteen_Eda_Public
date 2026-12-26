@@ -1,5 +1,6 @@
 #pragma once
 
+#include <lixteen/util/length_text.h>
 #include "kicad_wb/lixteen_prop_lib_dock_host.h"
 #include "kicad_wb/lixteen_lcsc_browser_dialog.h"
 #include "kicad_wb/lixteen_mac_widgets.h"
@@ -58,24 +59,7 @@ inline bool ParseDoubleFlexible(const std::string& aText, double& aOutVal)
 
 inline std::string FormatCoordForUnit(double aMm, bool aImperialMil)
 {
-    char buf[64]{};
-    if (aImperialMil)
-    {
-        const double mil = aMm / 0.0254;
-        std::snprintf(buf, sizeof(buf), "%.2f", mil);
-    }
-    else
-    {
-        std::snprintf(buf, sizeof(buf), "%.3f", aMm);
-    }
-    std::string s(buf);
-    if (s.find('.') != std::string::npos)
-    {
-        while (!s.empty() && s.back() == '0') s.pop_back();
-        if (!s.empty() && s.back() == '.') s.pop_back();
-    }
-    if (s == "-0") s = "0";
-    return s;
+    return lixteen::units::LengthText(aMm, aImperialMil);
 }
 
 inline void DrawMiniBadge(wxGraphicsContext& gc,

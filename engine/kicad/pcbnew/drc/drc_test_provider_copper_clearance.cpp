@@ -633,14 +633,14 @@ void DRC_TEST_PROVIDER_COPPER_CLEARANCE::testTrackClearances()
                                     return false;
                                 }
 
-                                // For track-vs-track pairs, use pointer ordering to ensure each
+                                // For track-vs-track pairs, use persistent IDs to ensure each
                                 // pair is tested exactly once across all threads, eliminating the
                                 // need for a shared checkedPairs mutex.
                                 KICAD_T otherType = other->Type();
 
                                 if( ( otherType == PCB_TRACE_T || otherType == PCB_ARC_T
                                             || otherType == PCB_VIA_T )
-                                        && static_cast<void*>( track ) > static_cast<void*>( other ) )
+                                        && other->m_Uuid < track->m_Uuid )
                                 {
                                     return false;
                                 }
@@ -957,11 +957,10 @@ void DRC_TEST_PROVIDER_COPPER_CLEARANCE::testPadClearances( )
                                 // Filter:
                                 [&]( BOARD_ITEM* other ) -> bool
                                 {
-                                    // For pad-vs-pad pairs, use pointer ordering to ensure
+                                    // For pad-vs-pad pairs, use persistent IDs to ensure
                                     // each pair is tested only once across all threads.
                                     if( other->Type() == PCB_PAD_T
-                                            && static_cast<void*>( pad )
-                                                       > static_cast<void*>( other ) )
+                                            && other->m_Uuid < pad->m_Uuid )
                                     {
                                         return false;
                                     }
@@ -1081,12 +1080,11 @@ void DRC_TEST_PROVIDER_COPPER_CLEARANCE::testGraphicClearances()
                             if( graphicNet && graphicNet == otherNet )
                                 return false;
 
-                            // For graphic-graphic pairs, use pointer ordering for dedup
+                            // Keep the same owner across loads for graphic-graphic pairs.
                             if( ( other->Type() == PCB_SHAPE_T
                                         || other->Type() == PCB_TEXTBOX_T
                                         || other->Type() == PCB_BARCODE_T )
-                                    && static_cast<void*>( graphic )
-                                               > static_cast<void*>( other ) )
+                                    && other->m_Uuid < graphic->m_Uuid )
                             {
                                 return false;
                             }

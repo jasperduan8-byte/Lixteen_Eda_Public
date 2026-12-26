@@ -24,6 +24,7 @@
  */
 
 #include <atomic>
+#include "drc_run_observer.h"
 #include <set>
 #include <wx/log.h>
 #include <reporter.h>
@@ -86,6 +87,41 @@ void drcPrintDebugMessage( int level, const wxString& msg, const char *function,
 }
 
 
+// For parallel geometry checks, "first N workers to report" is not a reproducible
+// subset of a board. Keep the first N in board order instead, with bounded storage.
+struct DRC_ENGINE::ERROR_BUDGET
+{
+    struct FINDING
+    {
+        std::shared_ptr<DRC_ITEM>           item;
+        VECTOR2I                            pos;
+        int                                 layer;
+        std::function<void( PCB_MARKER* )> path;
+
+        bool operator<( const FINDING& aOther ) const
+        {
+            auto lhs = std::tie( pos.y, pos.x, layer );
+            auto rhs = std::tie( aOther.pos.y, aOther.pos.x, aOther.layer );
+
+            if( lhs != rhs )
+                return lhs < rhs;
+
+            const auto ids = item->GetIDs();
+            const auto otherIds = aOther.item->GetIDs();
+
+            if( ids != otherIds )
+                return ids < otherIds;
+
+            return item->GetErrorMessage( false ) < aOther.item->GetErrorMessage( false );
+        }
+    };
+
+    int                    remaining = 0;
+    bool                   collect = false;
+    std::multiset<FINDING> pending;
+};
+
+
 DRC_ENGINE::DRC_ENGINE( BOARD* aBoard, BOARD_DESIGN_SETTINGS *aSettings ) :
         UNITS_PROVIDER( pcbIUScale, EDA_UNITS::MM ),
         m_designSettings ( aSettings ),
@@ -101,7 +137,7 @@ DRC_ENGINE::DRC_ENGINE( BOARD* aBoard, BOARD_DESIGN_SETTINGS *aSettings ) :
     m_errorLimits.resize( DRCE_LAST + 1 );
 
     for( int ii = DRCE_FIRST; ii <= DRCE_LAST; ++ii )
-        m_errorLimits[ii] = ERROR_LIMIT;
+        m_errorLimits[ii].remaining = ERROR_LIMIT;
 }
 
 
@@ -832,7 +868,7 @@ void DRC_ENGINE::InitEngine( const std::shared_ptr<DRC_RULE>& rule )
     }
 
     for( int ii = DRCE_FIRST; ii < DRCE_LAST; ++ii )
-        m_errorLimits[ii] = ERROR_LIMIT;
+        m_errorLimits[ii].remaining = ERROR_LIMIT;
 
     m_rulesValid = true;
 }
@@ -910,7 +946,7 @@ void DRC_ENGINE::InitEngine( const wxFileName& aRulePath )
     }
 
     for( int ii = DRCE_FIRST; ii <= DRCE_LAST; ++ii )
-        m_errorLimits[ ii ] = ERROR_LIMIT;
+        m_errorLimits[ ii ].remaining = ERROR_LIMIT;
 
     m_rulesValid = true;
 }
@@ -928,12 +964,16 @@ void DRC_ENGINE::RunTests( EDA_UNITS aUnits, bool aReportAllTrackErrors, bool aT
 
     for( int ii = DRCE_FIRST; ii <= DRCE_LAST; ++ii )
     {
+        ERROR_BUDGET& budget = m_errorLimits[ii];
+        budget.pending.clear();
+        budget.collect = false;
+
         if( m_designSettings->Ignore( ii ) )
-            m_errorLimits[ ii ] = 0;
+            budget.remaining = 0;
         else if( ii == DRCE_CLEARANCE || ii == DRCE_UNCONNECTED_ITEMS )
-            m_errorLimits[ ii ] = EXTENDED_ERROR_LIMIT;
+            budget.remaining = EXTENDED_ERROR_LIMIT;
         else
-            m_errorLimits[ ii ] = ERROR_LIMIT;
+            budget.remaining = ERROR_LIMIT;
     }
 
     DRC_TEST_PROVIDER::Init();
@@ -951,6 +991,7 @@ void DRC_ENGINE::RunTests( EDA_UNITS aUnits, bool aReportAllTrackErrors, bool aT
 
     int timestamp = m_board->GetTimeStamp();
 
+    bool completed = true;
     for( DRC_TEST_PROVIDER* provider : m_testProviders )
     {
         if( m_enabledProviders &&
@@ -966,13 +1007,53 @@ void DRC_ENGINE::RunTests( EDA_UNITS aUnits, bool aReportAllTrackErrors, bool aT
 
         PROF_TIMER providerTimer;
 
-        if( !provider->RunTests( aUnits ) )
+        // Only these providers emit deferred markers with value-owned geometry.
+        if( provider->GetName() == wxT( "clearance" ) )
+        {
+            m_errorLimits[DRCE_CLEARANCE].collect = true;
+            m_errorLimits[DRCE_SHORTING_ITEMS].collect = true;
+            m_errorLimits[DRCE_HOLE_CLEARANCE].collect = true;
+        }
+        else if( provider->GetName() == wxT( "solder_mask_issues" ) )
+        {
+            m_errorLimits[DRCE_SOLDERMASK_BRIDGE].collect = true;
+            m_errorLimits[DRCE_SILK_MASK_CLEARANCE].collect = true;
+        }
+        else if( provider->GetName() == wxT( "silk_clearance" ) )
+        {
+            m_errorLimits[DRCE_SILK_CLEARANCE].collect = true;
+            m_errorLimits[DRCE_SILK_MASK_CLEARANCE].collect = true;
+        }
+
+        bool success = provider->RunTests( aUnits );
+
+        // All provider workers have joined. Invoke the original handler on this
+        // thread, outside the budget lock, while the provider's rules are alive.
+        for( ERROR_BUDGET& budget : m_errorLimits )
+        {
+            budget.collect = false;
+
+            for( const auto& finding : budget.pending )
+                ReportViolation( finding.item, finding.pos, finding.layer, finding.path );
+
+            budget.pending.clear();
+        }
+
+        if( !success )
+        {
+            completed = false;
             break;
+        }
+        if( DRC_RUN_OBSERVER::active )
+            DRC_RUN_OBSERVER::active->finished.insert( provider->GetName().ToStdString() );
 
         providerTimer.Stop();
         wxLogTrace( traceDrcProfile, "DRC provider '%s' took %0.3f ms",
                     provider->GetName(), providerTimer.msecs() );
     }
+
+    if( DRC_RUN_OBSERVER::active )
+        DRC_RUN_OBSERVER::active->complete = completed && !IsCancelled();
 
     timer.Stop();
     wxLogTrace( traceDrcProfile, "DRC took %0.3f ms", timer.msecs() );
@@ -2274,7 +2355,7 @@ bool DRC_ENGINE::IsErrorLimitExceeded( int error_code )
 {
     assert( error_code >= 0 && error_code <= DRCE_LAST );
     std::lock_guard<std::mutex> lock( m_errorLimitsMutex );
-    return m_errorLimits[ error_code ] <= 0;
+    return m_errorLimits[ error_code ].remaining <= 0;
 }
 
 
@@ -2288,10 +2369,22 @@ void DRC_ENGINE::ReportViolation( const std::shared_ptr<DRC_ITEM>& aItem, const 
         // are processed in parallel, letting many threads slip past the cap and overshoot
         // it.  Enforce the per-code limit atomically here so the reported count is exact
         // and reproducible regardless of worker scheduling.
-        if( m_errorLimits[ aItem->GetErrorCode() ] <= 0 )
+        ERROR_BUDGET& budget = m_errorLimits[aItem->GetErrorCode()];
+
+        if( budget.remaining <= 0 )
             return;
 
-        m_errorLimits[ aItem->GetErrorCode() ] -= 1;
+        if( budget.collect )
+        {
+            budget.pending.insert( { aItem, aPos, aMarkerLayer, aPathGenerator } );
+
+            if( budget.pending.size() > static_cast<size_t>( budget.remaining ) )
+                budget.pending.erase( std::prev( budget.pending.end() ) );
+
+            return;
+        }
+
+        --budget.remaining;
     }
 
     if( m_violationHandler )

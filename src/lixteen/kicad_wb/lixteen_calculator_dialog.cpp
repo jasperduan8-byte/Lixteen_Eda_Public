@@ -1,4 +1,6 @@
+#include <lixteen/util/length_text.h>
 #include "kicad_wb/lixteen_calculator_dialog.h"
+#include "kicad_wb/lixteen_calculator_modes.h"
 #include "kicad_wb/lixteen_workbench_host.h"
 #include "kicad_wb/lixteen_wx_util.h"
 #include "lixteen/util/str.h"
@@ -6,6 +8,7 @@
 #include "lixteen/sim/sim_types.h"
 #include <lixteen_theme_bridge.h>
 
+#include <limits>
 #include <wx/clipbrd.h>
 #include <wx/dataobj.h>
 #include <wx/dcbuffer.h>
@@ -44,6 +47,23 @@ std::string FmtNum(double v, int prec = 2)
         if (!s.empty() && s.back() == '.') s.pop_back();
     }
     return s;
+}
+
+std::string FieldNumber(double value)
+{
+    if (value == 0.0 || std::abs(value) >= 0.01)
+        return FmtNum(value, 4);
+    if (std::abs(value) >= 1e-9)
+        return FmtNum(value, 10);
+
+    std::ostringstream out;
+    out << std::setprecision(6) << value;
+    return out.str();
+}
+
+std::string LengthFieldText(double mm, double display, bool mil)
+{
+    return std::abs(display) < 0.001 ? lixteen::units::LengthText(mm, mil) : FmtNum(display, 3);
 }
 
 std::string FmtOhm(double r)
@@ -1621,8 +1641,29 @@ LIXTEEN_CALCULATOR_DIALOG::LIXTEEN_CALCULATOR_DIALOG(
 
         rw.editCtrl->Bind(wxEVT_TEXT, [this, i](wxCommandEvent&) {
             if (m_suppressEvents) return;
+            auto& row = m_rows[static_cast<std::size_t>(i)];
+            if (row.unitKind == UnitKind::Length)
+            {
+                // An empty or partial number is normal while replacing a selection.
+                // Keep the last exact conversion available until editing is finished.
+                const double value = readFieldBaseValue(i, std::numeric_limits<double>::quiet_NaN());
+                if (row.baseValue && value == *row.baseValue)
+                    row.editCtrl->SetToolTip(Wx(lixteen::units::LengthText(value, row.unitIdx == 1)
+                                                + (row.unitIdx == 1 ? " mil" : " mm")));
+                else
+                    row.editCtrl->UnsetToolTip();
+            }
+            else
+                row.baseValue.reset();
             m_lastUnitEditRow = i;
             recompute();
+        });
+        rw.editCtrl->Bind(wxEVT_KILL_FOCUS, [this, i](wxFocusEvent& event) {
+            auto& row = m_rows[static_cast<std::size_t>(i)];
+            if (row.unitKind == UnitKind::Length && row.baseValue
+                && readFieldBaseValue(i, std::numeric_limits<double>::quiet_NaN()) != *row.baseValue)
+                row.baseValue.reset();
+            event.Skip();
         });
         rw.unitBtn->Bind(wxEVT_BUTTON, [this, i](wxCommandEvent&) {
             cycleFieldUnit(i);
@@ -1646,7 +1687,9 @@ LIXTEEN_CALCULATOR_DIALOG::LIXTEEN_CALCULATOR_DIALOG(
         pb->Bind(wxEVT_BUTTON, [this, i](wxCommandEvent&) {
             if (i >= 0 && i < static_cast<int>(m_activePresets.size()) && m_activePresets[static_cast<std::size_t>(i)].apply)
             {
-                m_activePresets[static_cast<std::size_t>(i)].apply();
+                // Selecting a mode may replace the entire preset vector during the callback.
+                auto apply = m_activePresets[static_cast<std::size_t>(i)].apply;
+                apply();
                 recompute();
             }
         });
@@ -1804,7 +1847,11 @@ void LIXTEEN_CALCULATOR_DIALOG::SelectToolById(const std::string& aToolId)
 void LIXTEEN_CALCULATOR_DIALOG::SelectSolveMode(int aModeIdx)
 {
     if (aModeIdx < 0 || aModeIdx >= m_activeModeCount) return;
+    const bool newCapTarget = ActiveToolId() == "parallel_capacitor"
+                              && m_solveModeIdx != aModeIdx && aModeIdx != 0;
     m_solveModeIdx = aModeIdx;
+    if (newCapTarget)
+        m_rows[2].parameter.clear(); // Ceq has different parallel and series defaults.
     rebuildToolUi(false);
 }
 
@@ -1813,6 +1860,16 @@ void LIXTEEN_CALCULATOR_DIALOG::SelectVariant(int aVariantIdx)
     if (aVariantIdx < 0 || aVariantIdx >= m_activeVariantCount) return;
     const int prevVar = m_variantIdx;
     m_variantIdx = aVariantIdx;
+    if (ActiveToolId() == "dcdc_inductor_ripple" && prevVar != aVariantIdx)
+    {
+        // Switch the unedited stock example only. Keep a custom voltage pair for validation.
+        if (readFieldBaseValue(0, -1) == (prevVar == 0 ? 12.0 : 5.0)
+            && readFieldBaseValue(1, -1) == (prevVar == 0 ? 3.3 : 12.0))
+        {
+            setFieldBaseValue(0, aVariantIdx == 0 ? 12.0 : 5.0);
+            setFieldBaseValue(1, aVariantIdx == 0 ? 3.3 : 12.0);
+        }
+    }
     if (ActiveToolId() == "pcb_impedance")
     {
         const bool wasDiff = (prevVar >= 3);
@@ -1833,14 +1890,24 @@ void LIXTEEN_CALCULATOR_DIALOG::configureRow(int aIdx, const ParamFieldDef& aDef
 {
     if (aIdx < 0 || aIdx >= kMaxParams) return;
     auto& rw = m_rows[static_cast<std::size_t>(aIdx)];
+    // A row slot is reused across many tools (e.g. R3 -> Req, Vf -> VOL, mm -> dBm).
+    // Preserve inputs across solve directions only while their physical meaning stays the same.
+    const bool sameParameter = rw.parameter == aDef.symbol
+                               && rw.unitKind == aDef.unit_kind && rw.fixedUnit == aDef.fixed_unit;
+    const bool impedanceTarget = ActiveToolId() == "pcb_impedance" && aIdx == 0;
+    rw.parameter = aDef.symbol;
+    aResetValue = aResetValue || (!sameParameter && !impedanceTarget);
     rw.rowPanel->Show(true);
     rw.symLbl->SetLabel(Wx(aDef.symbol));
     rw.nameLbl->SetLabel(Wx(aDef.label));
     rw.isTarget = aDef.is_target;
     rw.editCtrl->SetEditable(!aDef.is_target);
 
-    if (aResetValue || rw.unitKind != aDef.unit_kind || rw.fixedUnit != aDef.fixed_unit)
+    if (aResetValue)
     {
+        rw.baseValue.reset();
+        rw.unitSelected = false;
+        rw.editCtrl->UnsetToolTip();
         rw.unitKind  = aDef.unit_kind;
         rw.unitIdx   = aDef.default_unit_idx;
         rw.fixedUnit = aDef.fixed_unit;
@@ -1904,16 +1971,14 @@ void LIXTEEN_CALCULATOR_DIALOG::cycleFieldUnit(int aIdx)
     const auto& opts = UnitOptionsFor(static_cast<int>(rw.unitKind));
     if (opts.size() < 2) return;
 
-    const double baseVal = readFieldBaseValue(aIdx, 0.0);
+    const double baseVal = readFieldBaseValue(aIdx, std::numeric_limits<double>::quiet_NaN());
     rw.unitIdx = (rw.unitIdx + 1) % static_cast<int>(opts.size());
+    rw.unitSelected = true;
     rw.unitBtn->SetLabel(Wx(opts[static_cast<std::size_t>(rw.unitIdx)].label));
-    if (baseVal > 0.0)
-    {
-        m_suppressEvents = true;
-        const double disp = baseVal / opts[static_cast<std::size_t>(rw.unitIdx)].scale_to_base;
-        rw.editCtrl->ChangeValue(Wx(FmtNum(disp, 4)));
-        m_suppressEvents = false;
-    }
+    if (std::isfinite(baseVal))
+        setFieldBaseValue(aIdx, baseVal);
+    else
+        rw.baseValue.reset();
     rw.rowPanel->Layout();
     recompute();
 }
@@ -1922,24 +1987,35 @@ double LIXTEEN_CALCULATOR_DIALOG::readFieldBaseValue(int aIdx, double aFallback)
 {
     if (aIdx < 0 || aIdx >= kMaxParams) return aFallback;
     const auto& rw = m_rows[static_cast<std::size_t>(aIdx)];
+    if (rw.baseValue && rw.unitKind != UnitKind::Length)
+        return *rw.baseValue;
     double v = aFallback;
     if (!rw.editCtrl->GetValue().ToCDouble(&v)) return aFallback;
     if (rw.unitKind == UnitKind::None) return v;
     const auto& opts = UnitOptionsFor(static_cast<int>(rw.unitKind));
     const int ui = std::clamp(rw.unitIdx, 0, static_cast<int>(opts.size()) - 1);
-    return v * opts[static_cast<std::size_t>(ui)].scale_to_base;
+    const double scale = opts[static_cast<std::size_t>(ui)].scale_to_base;
+    if (rw.baseValue)
+    {
+        const double mm = *rw.baseValue;
+        double shown = 0.0;
+        if (Wx(LengthFieldText(mm, mm / scale, ui == 1)).ToCDouble(&shown) && v == shown)
+            return mm;
+    }
+    return v * scale;
 }
 
 void LIXTEEN_CALCULATOR_DIALOG::setFieldBaseValue(int aIdx, double aBaseVal)
 {
     if (aIdx < 0 || aIdx >= kMaxParams || !std::isfinite(aBaseVal)) return;
     auto& rw = m_rows[static_cast<std::size_t>(aIdx)];
+    rw.baseValue = aBaseVal;
     double disp = aBaseVal;
     if (rw.unitKind != UnitKind::None)
     {
         const auto& opts = UnitOptionsFor(static_cast<int>(rw.unitKind));
         // Auto-select cleanest unit when writing a reverse-solved output target
-        if (rw.isTarget && aBaseVal > 0.0)
+        if (rw.isTarget && !rw.unitSelected && rw.unitKind != UnitKind::Length && aBaseVal > 0.0)
         {
             int bestIdx = rw.unitIdx;
             for (int k = 0; k < static_cast<int>(opts.size()); ++k)
@@ -1953,7 +2029,14 @@ void LIXTEEN_CALCULATOR_DIALOG::setFieldBaseValue(int aIdx, double aBaseVal)
         disp = aBaseVal / opts[static_cast<std::size_t>(rw.unitIdx)].scale_to_base;
     }
     m_suppressEvents = true;
-    rw.editCtrl->ChangeValue(Wx(FmtNum(disp, 4)));
+    if (rw.unitKind == UnitKind::Length)
+    {
+        const auto exact = lixteen::units::LengthText(aBaseVal, rw.unitIdx == 1);
+        rw.editCtrl->ChangeValue(Wx(LengthFieldText(aBaseVal, disp, rw.unitIdx == 1)));
+        rw.editCtrl->SetToolTip(Wx(exact + (rw.unitIdx == 1 ? " mil" : " mm")));
+    }
+    else
+        rw.editCtrl->ChangeValue(Wx(FieldNumber(disp)));
     m_suppressEvents = false;
 }
 
@@ -2056,10 +2139,10 @@ void LIXTEEN_CALCULATOR_DIALOG::rebuildToolUi(bool aResetDefaults)
         configureRow(4, {"f",      "晶振频率",       UnitKind::None, "MHz", 0, 16.0, false}, aResetDefaults);
         configureRow(5, {"ESR",    "晶振等效串联电阻", UnitKind::None, "Ω",   0, 60.0, false}, aResetDefaults);
         configurePresets({
-            {"8MHz / 18pF",   [this]() { setFieldBaseValue(0, 18.0); setFieldBaseValue(3, 3.0); setFieldBaseValue(4, 8.0); setFieldBaseValue(5, 80.0); }},
-            {"16MHz / 12pF",  [this]() { setFieldBaseValue(0, 12.0); setFieldBaseValue(3, 3.0); setFieldBaseValue(4, 16.0); setFieldBaseValue(5, 60.0); }},
-            {"25MHz / 10pF",  [this]() { setFieldBaseValue(0, 10.0); setFieldBaseValue(3, 2.5); setFieldBaseValue(4, 25.0); setFieldBaseValue(5, 50.0); }},
-            {"32.768k/12.5p", [this]() { setFieldBaseValue(0, 12.5); setFieldBaseValue(3, 3.0); setFieldBaseValue(4, 0.032768); setFieldBaseValue(5, 50000.0); }},
+            {"8MHz / 18pF",   [this]() { SelectSolveMode(0); setFieldBaseValue(0, 18.0); setFieldBaseValue(3, 3.0); setFieldBaseValue(4, 8.0); setFieldBaseValue(5, 80.0); }},
+            {"16MHz / 12pF",  [this]() { SelectSolveMode(0); setFieldBaseValue(0, 12.0); setFieldBaseValue(3, 3.0); setFieldBaseValue(4, 16.0); setFieldBaseValue(5, 60.0); }},
+            {"25MHz / 10pF",  [this]() { SelectSolveMode(0); setFieldBaseValue(0, 10.0); setFieldBaseValue(3, 2.5); setFieldBaseValue(4, 25.0); setFieldBaseValue(5, 50.0); }},
+            {"32.768k/12.5p", [this]() { SelectSolveMode(0); setFieldBaseValue(0, 12.5); setFieldBaseValue(3, 3.0); setFieldBaseValue(4, 0.032768); setFieldBaseValue(5, 50000.0); }},
         });
     }
     else if (id == "resistor_divider")
@@ -2073,9 +2156,9 @@ void LIXTEEN_CALCULATOR_DIALOG::rebuildToolUi(bool aResetDefaults)
         configureRow(4, {"RL",   "负载电阻(0=开路)", UnitKind::Resistance, "", 1, 0.0, false}, aResetDefaults);
         hideUnusedRows(5);
         configurePresets({
-            {"12V → 3.3V ADC", [this]() { setFieldBaseValue(0, 12.0); setFieldBaseValue(1, 3.3); setFieldBaseValue(3, 10e3); setFieldBaseValue(4, 0.0); }},
-            {"24V → 3.0V ADC", [this]() { setFieldBaseValue(0, 24.0); setFieldBaseValue(1, 3.0); setFieldBaseValue(3, 10e3); setFieldBaseValue(4, 0.0); }},
-            {"5V → 3.3V 电平", [this]() { setFieldBaseValue(0, 5.0);  setFieldBaseValue(1, 3.3); setFieldBaseValue(3, 10e3); setFieldBaseValue(4, 0.0); }},
+            {"12V → 3.3V ADC", [this]() { SelectSolveMode(1); setFieldBaseValue(0, 12.0); setFieldBaseValue(1, 3.3); setFieldBaseValue(3, 10e3); setFieldBaseValue(4, 0.0); }},
+            {"24V → 3.0V ADC", [this]() { SelectSolveMode(1); setFieldBaseValue(0, 24.0); setFieldBaseValue(1, 3.0); setFieldBaseValue(3, 10e3); setFieldBaseValue(4, 0.0); }},
+            {"5V → 3.3V 电平", [this]() { SelectSolveMode(1); setFieldBaseValue(0, 5.0);  setFieldBaseValue(1, 3.3); setFieldBaseValue(3, 10e3); setFieldBaseValue(4, 0.0); }},
         });
     }
     else if (id == "parallel_resistor")
@@ -2086,8 +2169,10 @@ void LIXTEEN_CALCULATOR_DIALOG::rebuildToolUi(bool aResetDefaults)
         configureRow(1, {"R2",  "支路/补并 R2", UnitKind::Resistance, "", 1, 10.0, m_solveModeIdx == 1}, aResetDefaults);
         if (m_solveModeIdx == 0)
         {
-            configureRow(2, {"R3", "支路电阻 R3(选填)", UnitKind::Resistance, "", 1, m_variantIdx >= 1 ? 10.0 : 0.0, false}, aResetDefaults);
-            configureRow(3, {"R4", "支路电阻 R4(选填)", UnitKind::Resistance, "", 1, m_variantIdx >= 2 ? 10.0 : 0.0, false}, aResetDefaults);
+            configureRow(2, {"R3", "支路电阻 R3(选填)", UnitKind::Resistance, "", 1, 10.0, false}, aResetDefaults);
+            configureRow(3, {"R4", "支路电阻 R4(选填)", UnitKind::Resistance, "", 1, 10.0, false}, aResetDefaults);
+            m_rows[2].rowPanel->Show(m_variantIdx >= 1);
+            m_rows[3].rowPanel->Show(m_variantIdx >= 2);
             configureRow(4, {"V",  "外加电压(算功耗)", UnitKind::None, "V", 0, 5.0, false}, aResetDefaults);
             hideUnusedRows(5);
         }
@@ -2098,7 +2183,7 @@ void LIXTEEN_CALCULATOR_DIALOG::rebuildToolUi(bool aResetDefaults)
             hideUnusedRows(4);
         }
         configurePresets({
-            {"10k || 10k", [this]() { setFieldBaseValue(0, 10e3); setFieldBaseValue(1, 10e3); setFieldBaseValue(2, 5e3); }},
+            {"10k || 10k", [this]() { SelectSolveMode(0); SelectVariant(0); setFieldBaseValue(0, 10e3); setFieldBaseValue(1, 10e3); }},
             {"10k 补并成 3.3k", [this]() { SelectSolveMode(1); setFieldBaseValue(0, 10e3); setFieldBaseValue(2, 3.3e3); }},
         });
     }
@@ -2120,7 +2205,7 @@ void LIXTEEN_CALCULATOR_DIALOG::rebuildToolUi(bool aResetDefaults)
             hideUnusedRows(3);
         }
         configurePresets({
-            {"100nF + 100nF", [this]() { SelectSolveMode(0); setFieldBaseValue(0, 100e-9); setFieldBaseValue(1, 100e-9); }},
+            {"100nF + 100nF", [this]() { SelectSolveMode(0); setFieldBaseValue(0, 100e-9); setFieldBaseValue(1, 100e-9); setFieldBaseValue(2, 0); setFieldBaseValue(3, 0); }},
             {"22pF 串联成 12pF", [this]() { SelectSolveMode(2); setFieldBaseValue(0, 22e-12); setFieldBaseValue(2, 12e-12); }},
         });
     }
@@ -2136,8 +2221,8 @@ void LIXTEEN_CALCULATOR_DIALOG::rebuildToolUi(bool aResetDefaults)
             configureRow(3, {"R",  "限流电阻", UnitKind::Resistance, "", 0, 130.0, m_solveModeIdx == 0}, aResetDefaults);
             hideUnusedRows(4);
             configurePresets({
-                {"3.3V 红灯 5mA", [this]() { setFieldBaseValue(0, 3.3); setFieldBaseValue(1, 1.9); setFieldBaseValue(2, 5.0); }},
-                {"5V 绿/蓝灯 10mA", [this]() { setFieldBaseValue(0, 5.0); setFieldBaseValue(1, 3.0); setFieldBaseValue(2, 10.0); }},
+                {"3.3V 红灯 5mA", [this]() { SelectSolveMode(0); setFieldBaseValue(0, 3.3); setFieldBaseValue(1, 1.9); setFieldBaseValue(2, 5.0); }},
+                {"5V 绿/蓝灯 10mA", [this]() { SelectSolveMode(0); setFieldBaseValue(0, 5.0); setFieldBaseValue(1, 3.0); setFieldBaseValue(2, 10.0); }},
             });
         }
         else
@@ -2184,8 +2269,8 @@ void LIXTEEN_CALCULATOR_DIALOG::rebuildToolUi(bool aResetDefaults)
         configureRow(3, {"ftest", "测试评估频点",   UnitKind::Frequency, "", 1, 10.0,   false}, aResetDefaults);
         hideUnusedRows(4);
         configurePresets({
-            {"音频 20kHz",     [this]() { SelectSolveMode(1); setFieldBaseValue(1, 10e-9); setFieldBaseValue(2, 20e3); setFieldBaseValue(3, 100e3); }},
-            {"ADC 抗混叠 10kHz", [this]() { SelectSolveMode(2); setFieldBaseValue(0, 1.6e3); setFieldBaseValue(2, 10e3); setFieldBaseValue(3, 100e3); }},
+            {"音频 20kHz",     [this]() { SelectVariant(0); SelectSolveMode(1); setFieldBaseValue(1, 10e-9); setFieldBaseValue(2, 20e3); setFieldBaseValue(3, 100e3); }},
+            {"ADC 抗混叠 10kHz", [this]() { SelectVariant(0); SelectSolveMode(2); setFieldBaseValue(0, 1.6e3); setFieldBaseValue(2, 10e3); setFieldBaseValue(3, 100e3); }},
             {"隔直高通 20Hz",  [this]() { SelectVariant(1); SelectSolveMode(2); setFieldBaseValue(0, 10e3); setFieldBaseValue(2, 20.0); setFieldBaseValue(3, 1e3); }},
         });
     }
@@ -2233,10 +2318,10 @@ void LIXTEEN_CALCULATOR_DIALOG::rebuildToolUi(bool aResetDefaults)
         configureRow(4, {"Tol",  "电阻精度容差 ±%",  UnitKind::None,       "%",  0, 1.0,   false}, aResetDefaults);
         configureRow(5, {"Cff",  "前馈电容(选填)",   UnitKind::None,       "pF", 0, 22.0,  false}, aResetDefaults);
         configurePresets({
-            {"FB 0.6V→3.3V",   [this]() { setFieldBaseValue(0, 0.60);  setFieldBaseValue(1, 3.3); setFieldBaseValue(3, 10e3); }},
-            {"FB 0.765V→3.3V", [this]() { setFieldBaseValue(0, 0.765); setFieldBaseValue(1, 3.3); setFieldBaseValue(3, 10e3); }},
-            {"FB 0.8V→5.0V",   [this]() { setFieldBaseValue(0, 0.80);  setFieldBaseValue(1, 5.0); setFieldBaseValue(3, 10e3); }},
-            {"FB 1.25V→3.3V",  [this]() { setFieldBaseValue(0, 1.25);  setFieldBaseValue(1, 3.3); setFieldBaseValue(3, 10e3); }},
+            {"FB 0.6V→3.3V",   [this]() { SelectSolveMode(0); setFieldBaseValue(0, 0.60);  setFieldBaseValue(1, 3.3); setFieldBaseValue(3, 10e3); }},
+            {"FB 0.765V→3.3V", [this]() { SelectSolveMode(0); setFieldBaseValue(0, 0.765); setFieldBaseValue(1, 3.3); setFieldBaseValue(3, 10e3); }},
+            {"FB 0.8V→5.0V",   [this]() { SelectSolveMode(0); setFieldBaseValue(0, 0.80);  setFieldBaseValue(1, 5.0); setFieldBaseValue(3, 10e3); }},
+            {"FB 1.25V→3.3V",  [this]() { SelectSolveMode(0); setFieldBaseValue(0, 1.25);  setFieldBaseValue(1, 3.3); setFieldBaseValue(3, 10e3); }},
         });
     }
     else if (id == "dcdc_inductor_ripple")
@@ -2250,8 +2335,8 @@ void LIXTEEN_CALCULATOR_DIALOG::rebuildToolUi(bool aResetDefaults)
         configureRow(4, {"r%",   "电感纹波系数", UnitKind::None,       "%", 0, 30.0,  m_solveModeIdx == 1}, aResetDefaults);
         configureRow(5, {"L",    "功率电感值",   UnitKind::Inductance, "",  1, 6.8,   m_solveModeIdx == 0}, aResetDefaults);
         configurePresets({
-            {"12V→3.3V 2A 500k", [this]() { SelectVariant(0); setFieldBaseValue(0, 12.0); setFieldBaseValue(1, 3.3); setFieldBaseValue(2, 2.0); setFieldBaseValue(3, 500e3); setFieldBaseValue(4, 30.0); }},
-            {"5V→12V 1A 400k",   [this]() { SelectVariant(1); setFieldBaseValue(0, 5.0);  setFieldBaseValue(1, 12.0); setFieldBaseValue(2, 1.0); setFieldBaseValue(3, 400e3); setFieldBaseValue(4, 30.0); }},
+            {"12V→3.3V 2A 500k", [this]() { SelectSolveMode(0); SelectVariant(0); setFieldBaseValue(0, 12.0); setFieldBaseValue(1, 3.3); setFieldBaseValue(2, 2.0); setFieldBaseValue(3, 500e3); setFieldBaseValue(4, 30.0); }},
+            {"5V→12V 1A 400k",   [this]() { SelectSolveMode(0); SelectVariant(1); setFieldBaseValue(0, 5.0);  setFieldBaseValue(1, 12.0); setFieldBaseValue(2, 1.0); setFieldBaseValue(3, 400e3); setFieldBaseValue(4, 30.0); }},
         });
     }
     else if (id == "pcb_impedance")
@@ -2510,8 +2595,8 @@ void LIXTEEN_CALCULATOR_DIALOG::recompute()
         in.r2_ohm = readFieldBaseValue(1, 10e3);
         if (m_solveModeIdx == 0)
         {
-            in.r3_ohm = readFieldBaseValue(2, 0.0);
-            in.r4_ohm = readFieldBaseValue(3, 0.0);
+            in.r3_ohm = m_variantIdx >= 1 ? readFieldBaseValue(2, 0.0) : 0.0;
+            in.r4_ohm = m_variantIdx >= 2 ? readFieldBaseValue(3, 0.0) : 0.0;
             in.v_applied_v = readFieldBaseValue(4, 5.0);
         }
         else
@@ -2806,7 +2891,7 @@ void LIXTEEN_CALCULATOR_DIALOG::recompute()
     else if (id == "dcdc_fb_divider")
     {
         calc::DcdcFbInput in;
-        in.mode     = static_cast<calc::DcdcFbSolveMode>(m_solveModeIdx);
+        in.mode     = DcdcModeForButton(m_solveModeIdx);
         in.vfb_v    = readFieldBaseValue(0, 0.80);
         in.vout_v   = readFieldBaseValue(1, 3.30);
         in.rtop_ohm = readFieldBaseValue(2, 31.25e3);
@@ -2919,7 +3004,8 @@ void LIXTEEN_CALCULATOR_DIALOG::recompute()
             lixteen::pcb::ImpedanceModelKind::OuterGcpwDiff,
         };
         calc::PcbImpInput in;
-        in.mode             = static_cast<calc::PcbImpSolveMode>(m_solveModeIdx == 0 ? 1 : 0);
+        in.mode             = m_solveModeIdx == 0 ? calc::PcbImpSolveMode::ReverseWidth
+                                                 : calc::PcbImpSolveMode::ForwardZ0;
         in.model            = kModels[std::clamp(m_variantIdx, 0, 5)];
         in.is_differential  = (m_variantIdx >= 3);
         in.target_ohms      = readFieldBaseValue(0, in.is_differential ? 90.0 : 50.0);

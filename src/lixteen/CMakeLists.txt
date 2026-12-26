@@ -45,6 +45,7 @@ add_library(lixteen_core STATIC
     workbench/hot_doc_cache_policy.cpp
     workbench/hotkey_keymap.cpp
     workbench/messages_model.cpp
+    workbench/recent_project.cpp
     workbench/net_occurrence_dedup.cpp
     workbench/snap_config_contract.cpp
     workbench/workbench_layout.cpp
@@ -226,27 +227,29 @@ else()
 endif()
 
 if(WIN32)
-    target_link_libraries(lixteen_core PUBLIC Advapi32 Winhttp Bcrypt Ws2_32 Version Dbghelp)
+    target_link_libraries(lixteen_core PUBLIC Advapi32 Winhttp Bcrypt Ws2_32 Version Dbghelp Ole32 Shell32 Uuid)
 elseif(APPLE)
+    enable_language(OBJCXX)
+    target_sources(lixteen_core PRIVATE workbench/recent_project_macos.mm)
     find_library(LIXTEEN_SECURITY_FRAMEWORK Security REQUIRED)
     find_library(LIXTEEN_COREFOUNDATION_FRAMEWORK CoreFoundation REQUIRED)
     find_library(LIXTEEN_CFNETWORK_FRAMEWORK CFNetwork REQUIRED)
+    find_library(LIXTEEN_FOUNDATION_FRAMEWORK Foundation REQUIRED)
     target_link_libraries(lixteen_core PUBLIC
         ${LIXTEEN_SECURITY_FRAMEWORK}
         ${LIXTEEN_COREFOUNDATION_FRAMEWORK}
         ${LIXTEEN_CFNETWORK_FRAMEWORK}
+        ${LIXTEEN_FOUNDATION_FRAMEWORK}
         iconv
     )
     if(_lixteen_standalone)
         find_library(LIXTEEN_AVFOUNDATION_FRAMEWORK AVFoundation REQUIRED)
         find_library(LIXTEEN_COREMEDIA_FRAMEWORK CoreMedia REQUIRED)
         find_library(LIXTEEN_COREVIDEO_FRAMEWORK CoreVideo REQUIRED)
-        find_library(LIXTEEN_FOUNDATION_FRAMEWORK Foundation REQUIRED)
         target_link_libraries(lixteen_core PUBLIC
             ${LIXTEEN_AVFOUNDATION_FRAMEWORK}
             ${LIXTEEN_COREMEDIA_FRAMEWORK}
             ${LIXTEEN_COREVIDEO_FRAMEWORK}
-            ${LIXTEEN_FOUNDATION_FRAMEWORK}
         )
     endif()
 endif()

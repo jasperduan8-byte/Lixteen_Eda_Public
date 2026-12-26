@@ -6,6 +6,7 @@
 #include <wx/dialog.h>
 
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -84,6 +85,10 @@ private:
         UnitKind          unitKind  = UnitKind::None;
         int               unitIdx   = 0;
         std::string       fixedUnit;
+        std::string       parameter;
+        // A rounded output must not become the input when changing units or solve direction.
+        std::optional<double> baseValue;
+        bool              unitSelected = false;
         bool              isTarget  = false;
     };
 

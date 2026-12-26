@@ -37,6 +37,7 @@
 #include "altium_parser_sch.h"
 
 class SYMBOL;
+class SCH_TEXT;
 class SCH_SYMBOL;
 class SCH_SHEET;
 class TITLE_BLOCK;
@@ -270,6 +271,11 @@ private:
     // Resolved project root directory and pre-discovered .SchDoc paths for cross-subdir hierarchy
     wxString                m_projectDir;
     std::vector<wxFileName> m_projectSchFiles;
+
+    void bindSheetParameters();
+    std::map<wxString, wxString>             m_sheetParameters;
+    std::vector<std::pair<SCH_TEXT*, bool>> m_parameterLabels;
+    unsigned                                m_parameterSheetIndex = 0;
 
     // Cache the error messages to avoid duplicate messages
     std::unordered_map<wxString, SEVERITY > m_errorMessages;

@@ -21,6 +21,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  */
 
+#include <drc/drc_run_observer.h>
 #include <pcb_edit_frame.h>
 #include <tool/tool_manager.h>
 #include <tools/pcb_actions.h>
@@ -164,6 +165,18 @@ void DRC_TOOL::RunTests( PROGRESS_REPORTER* aProgressReporter, bool aRefillZones
         wxWindowDisabler  disabler( /* disable everything except: */ m_drcDialog );
 
     m_drcRunning = true;
+    struct RunGuard
+    {
+        bool& running;
+        DRC_ENGINE& engine;
+        ~RunGuard()
+        {
+            engine.ClearViolationHandler();
+            engine.SetProgressReporter( nullptr );
+            engine.SetSchematicNetlist( nullptr );
+            running = false;
+        }
+    } guard{ m_drcRunning, *m_drcEngine };
 
     wxWindow* progressParent = m_drcDialog ? static_cast<wxWindow*>( m_drcDialog )
                                            : static_cast<wxWindow*>( m_editFrame );
@@ -174,6 +187,8 @@ void DRC_TOOL::RunTests( PROGRESS_REPORTER* aProgressReporter, bool aRefillZones
             aProgressReporter->AdvancePhase( _( "Refilling all zones..." ) );
 
         zoneFiller->FillAllZones( progressParent, aProgressReporter );
+        if( DRC_RUN_OBSERVER::active )
+            DRC_RUN_OBSERVER::active->refilled = !aProgressReporter || !aProgressReporter->IsCancelled();
     }
 
     if( m_editFrame && m_editFrame->GetCanvas() )
@@ -191,7 +206,9 @@ void DRC_TOOL::RunTests( PROGRESS_REPORTER* aProgressReporter, bool aRefillZones
         if( m_drcDialog )
             m_drcDialog->Raise();
 
-        m_drcEngine->SetSchematicNetlist( &netlist );
+        m_drcEngine->SetSchematicNetlist( netlistFetched ? &netlist : nullptr );
+        if( DRC_RUN_OBSERVER::active )
+            DRC_RUN_OBSERVER::active->netlistFetched = netlistFetched;
     }
     else
     {
@@ -224,8 +241,6 @@ void DRC_TOOL::RunTests( PROGRESS_REPORTER* aProgressReporter, bool aRefillZones
     }
 
     commit.Push( _( "DRC" ), SKIP_UNDO | SKIP_SET_DIRTY );
-
-    m_drcRunning = false;
 
     m_editFrame->ShowSolderMask();
 

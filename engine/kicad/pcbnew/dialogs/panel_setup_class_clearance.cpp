@@ -1,3 +1,6 @@
+#include <lixteen/util/length_text.h>
+#include <lixteen/pcb/drc_draft_files.h>
+#include <wx/file.h>
 #include <dialogs/panel_setup_class_clearance.h>
 
 #include <board.h>
@@ -357,12 +360,7 @@ wxString PANEL_SETUP_CLASS_CLEARANCE::formatLenCell( double aMm ) const
 {
     if( aMm <= 0.0001 )
         return _( "默认" );
-    if( isImperial() )
-    {
-        const double mil = aMm / 0.0254;
-        return wxString::Format( mil >= 20.0 ? wxS( "%.1f" ) : wxS( "%.2f" ), mil );
-    }
-    return wxString::Format( aMm >= 1.0 ? wxS( "%.2f" ) : wxS( "%.3f" ), aMm );
+    return wxString::FromUTF8( lixteen::units::LengthText( aMm, isImperial() ) );
 }
 
 bool PANEL_SETUP_CLASS_CLEARANCE::parseUserLengthToMm( const wxString& aText, double& aOutMm ) const
@@ -779,13 +777,13 @@ bool PANEL_SETUP_CLASS_CLEARANCE::SyncMatrixToCustomDru()
     if( !m_frame || m_frame->Prj().IsNullProject() )
         return false;
 
-    const wxString    druPath  = m_frame->GetDesignRulesPath();
+    const wxString    druPath  = wxString( lixteen::pcb::DrcDraftPath( m_frame->GetDesignRulesPath().ToStdWstring() ).wstring() );
     const std::string existing = ReadFileUtf8( druPath );
     const std::string blk      = lixteen::pcb::BuildClassMatrixDruBlock( m_cfg );
     const std::string merged   = lixteen::pcb::UpsertManagedDruBlock(
             existing, lixteen::pcb::kClassMatrixBeginMarker, lixteen::pcb::kClassMatrixEndMarker, blk );
 
-    if( !WriteFileUtf8( druPath, merged ) )
+    if( merged != existing && !WriteFileUtf8( druPath, merged ) )
         return false;
 
     if( m_onSyncedCb )
@@ -855,7 +853,7 @@ bool PANEL_SETUP_CLASS_CLEARANCE::TransferDataToWindow()
 {
     if( m_frame && !m_frame->Prj().IsNullProject() )
     {
-        const std::string druText = ReadFileUtf8( m_frame->GetDesignRulesPath() );
+        const std::string druText = ReadFileUtf8( wxString( lixteen::pcb::DrcDraftPath( m_frame->GetDesignRulesPath().ToStdWstring() ).wstring() ) );
         lixteen::pcb::ClassClearanceMatrixConfig parsed;
         if( lixteen::pcb::ParseClassMatrixFromDru( druText, parsed ) )
             m_cfg = std::move( parsed );
@@ -897,8 +895,7 @@ bool PANEL_SETUP_CLASS_CLEARANCE::TransferDataFromWindow()
         }
     }
 
-    SyncMatrixToCustomDru();
-    return true;
+    return !m_frame || m_frame->Prj().IsNullProject() || SyncMatrixToCustomDru();
 }
 
 void PANEL_SETUP_CLASS_CLEARANCE::ApplyThemeColors( bool /*aDark*/ )

@@ -17,6 +17,10 @@
  * with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <lixteen/pcb/drc_draft_files.h>
+#include <eda_pattern_match.h>
+#include <drc/drc_rule_parser.h>
+#include <wx/file.h>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -652,6 +656,96 @@ private:
 };
 
 
+// Keep staged output private until every page has validated successfully.
+// BOARD_DESIGN_SETTINGS::operator= copies parameters, not the live DRC engine.
+struct DRC_SETUP_TRANSACTION
+{
+    lixteen::pcb::DrcDraftFiles files;
+    BOARD_DESIGN_SETTINGS& live;
+    BOARD_DESIGN_SETTINGS before{ nullptr, "" };
+    std::shared_ptr<NET_SETTINGS> nets;
+    std::map<wxString, std::shared_ptr<NETCLASS>> classes;
+    std::vector<std::pair<wxString, wxString>> assignments;
+    std::function<void()> restoreDefault;
+    bool dirty = false;
+    bool committed = false;
+
+    explicit DRC_SETUP_TRANSACTION( PCB_EDIT_FRAME& frame ) :
+            live( frame.GetBoard()->GetDesignSettings() )
+    {
+        before = live;
+        if( frame.Prj().IsNullProject() )
+            return;
+        const auto project = frame.Prj().GetProjectFullName();
+        files.Track( frame.GetDesignRulesPath().ToStdWstring() );
+        files.Track( lixteen::pcb::ProjectImpedanceConfigPath( project.ToStdWstring() ) );
+        files.Track( lixteen::pcb::XSignalsPathForBoardOrProject( project.ToStdWstring() ) );
+        files.Track( lixteen::pcb::XSignalsPathForBoardOrProject(
+                frame.GetBoard()->GetFileName().ToStdWstring() ) );
+        nets = frame.Prj().GetProjectFile().NetSettings();
+        if( !nets )
+            return;
+        classes = nets->GetNetclasses();
+        // A default class may be serialized as implicit. Deserialize rejects
+        // implicit classes, so restore the edited fields on the original instance.
+        const auto nc = nets->GetDefaultNetclass();
+        restoreDefault = [nc,
+                oldClearance = nc->GetClearanceOpt(),
+                oldTrackWidth = nc->GetTrackWidthOpt(),
+                oldViaDiameter = nc->GetViaDiameterOpt(),
+                oldViaDrill = nc->GetViaDrillOpt(),
+                olduViaDiameter = nc->GetuViaDiameterOpt(),
+                olduViaDrill = nc->GetuViaDrillOpt(),
+                oldDiffPairWidth = nc->GetDiffPairWidthOpt(),
+                oldDiffPairGap = nc->GetDiffPairGapOpt(),
+                oldDiffPairViaGap = nc->GetDiffPairViaGapOpt(),
+                oldWireWidth = nc->GetWireWidthOpt(),
+                oldBusWidth = nc->GetBusWidthOpt(),
+                oldLineStyle = nc->GetLineStyleOpt(),
+                oldPcbColor = nc->GetPcbColor( true ),
+                oldSchematicColor = nc->GetSchematicColor( true ),
+                oldTuningProfile = nc->GetTuningProfile()]()
+        {
+            nc->SetClearance( oldClearance );
+            nc->SetTrackWidth( oldTrackWidth );
+            nc->SetViaDiameter( oldViaDiameter );
+            nc->SetViaDrill( oldViaDrill );
+            nc->SetuViaDiameter( olduViaDiameter );
+            nc->SetuViaDrill( olduViaDrill );
+            nc->SetDiffPairWidth( oldDiffPairWidth );
+            nc->SetDiffPairGap( oldDiffPairGap );
+            nc->SetDiffPairViaGap( oldDiffPairViaGap );
+            nc->SetWireWidth( oldWireWidth );
+            nc->SetBusWidth( oldBusWidth );
+            nc->SetLineStyle( oldLineStyle );
+            nc->SetPcbColor( oldPcbColor );
+            nc->SetSchematicColor( oldSchematicColor );
+            nc->SetTuningProfile( oldTuningProfile );
+        };
+        for( const auto& [matcher, name] : nets->GetNetclassPatternAssignments() )
+            assignments.emplace_back( matcher->GetPattern(), name );
+    }
+
+    ~DRC_SETUP_TRANSACTION()
+    {
+        if( committed || !dirty )
+            return;
+        live = before;
+        if( nets )
+        {
+            restoreDefault();
+            nets->SetNetclasses( classes );
+            nets->ClearNetclassPatternAssignments();
+            for( const auto& [pattern, name] : assignments )
+                nets->SetNetclassPatternAssignment( pattern, name );
+            nets->ClearAllCaches();
+        }
+    }
+};
+
+
+#include "vialeap_board_rules.inc"
+
 DIALOG_BOARD_SETUP::DIALOG_BOARD_SETUP( PCB_EDIT_FRAME* aFrame, wxWindow* aParentWindow ) :
         PAGED_DIALOG( aParentWindow ? aParentWindow : aFrame,
                       _( "PCB 设计规则与板级设置" ),
@@ -710,6 +804,8 @@ DIALOG_BOARD_SETUP::DIALOG_BOARD_SETUP( PCB_EDIT_FRAME* aFrame, wxWindow* aParen
         m_sidebarCanvas( nullptr ),
         m_sidebarDivider( nullptr )
 {
+    if( m_frame && m_frame->GetBoard() )
+        m_ruleDraft = std::make_unique<DRC_SETUP_TRANSACTION>( *m_frame );
     SetName( wxS( "LixteenCustomStyledDialog" ) );
     SetFont( LixteenMakeRoleFont( LIXTEEN_FONT_ROLE::CONTROL ) );
     SetWindowStyleFlag( GetWindowStyleFlag() | wxCLIP_CHILDREN );
@@ -1406,6 +1502,8 @@ void DIALOG_BOARD_SETUP::SetInitialPage( const wxString& aPage, const wxString& 
 
 bool DIALOG_BOARD_SETUP::TransferDataToWindow()
 {
+    if( m_ruleDraft && !m_ruleDraft->files.Ready() )
+        return false;
     // Apply shell theme BEFORE PAGED_DIALOG::TransferDataToWindow() so m_themedPageModes
     // is NOT cleared after onPageChanged() already themed the initial page (eliminating a
     // full second 365-control theme pass on 14-layer stackup open!).
@@ -1457,8 +1555,40 @@ bool DIALOG_BOARD_SETUP::TransferDataFromWindow()
         }
     }
 
+    if( m_ruleDraft )
+    {
+        if( !m_ruleDraft->files.Ready() )
+            return false;
+        m_ruleDraft->dirty = true;
+    }
     if( !PAGED_DIALOG::TransferDataFromWindow() )
         return false;
+
+    if( m_ruleDraft )
+    {
+        if( !m_frame->Prj().IsNullProject() )
+        {
+            const auto file = lixteen::pcb::DrcDraftPath( m_frame->GetDesignRulesPath().ToStdWstring() );
+            std::ifstream input( file, std::ios::binary );
+            if( input )
+            {
+                std::string text{ std::istreambuf_iterator<char>( input ), std::istreambuf_iterator<char>() };
+                try
+                {
+                    std::vector<std::shared_ptr<DRC_RULE>> rules;
+                    DRC_RULES_PARSER parser( wxString::FromUTF8( text ), _( "DRC rules" ) );
+                    parser.Parse( rules, nullptr );
+                }
+                catch( const PARSE_ERROR& )
+                {
+                    return false;
+                }
+            }
+        }
+        if( !m_ruleDraft->files.Commit() )
+            return false;
+        m_ruleDraft->committed = true;
+    }
 
     // Unconditionally synchronize netclasses & reload DRC_ENGINE from .kicad_dru on Accept
     // even when PANEL_SETUP_RULES was never visited (e.g. rules written by PANEL_SETUP_CLASS_CLEARANCE
@@ -2228,6 +2358,8 @@ bool DIALOG_BOARD_SETUP::ApplyBuiltInDfmPreset( int aPresetIdx )
     if( aPresetIdx < 0 || aPresetIdx >= 4 )
         return false;
 
+    if( m_ruleDraft )
+        m_ruleDraft->dirty = true;
     const BuiltInDfmPresetSpec& spec = kBuiltInPresets[aPresetIdx];
     BOARD_DESIGN_SETTINGS&      bds  = m_frame->GetBoard()->GetDesignSettings();
 
@@ -2325,16 +2457,12 @@ bool DIALOG_BOARD_SETUP::SaveRulePresetToJson( const wxString& aPath, const wxSt
     if( aPath.IsEmpty() || !m_frame || !m_frame->GetBoard() )
         return false;
 
-    // Commit current visible tab changes into bds / NetSettings before snapshotting
-    int sel = m_treebook ? m_treebook->GetSelection() : wxNOT_FOUND;
-
-    if( sel != wxNOT_FOUND )
-    {
-        if( wxWindow* page = m_treebook->GetPage( static_cast<size_t>( sel ) ) )
-            (void)page->TransferDataFromWindow();
-    }
-
-    const BOARD_DESIGN_SETTINGS& bds = m_frame->GetBoard()->GetDesignSettings();
+    // Export is a read operation. A page transfer can write rules, modify
+    // net assignments or rebuild live board caches even if the user cancels.
+    BOARD_DESIGN_SETTINGS bds( nullptr, "" );
+    bds = m_frame->GetBoard()->GetDesignSettings();
+    if( m_constraints )
+        m_constraints->ReadLiveConstraints( bds );
     nlohmann::json               root;
     root["schema"] = "lixteen_pcb_rules_v1";
     root["name"]   = std::string( aPresetName.ToUTF8() );
@@ -2439,7 +2567,8 @@ bool DIALOG_BOARD_SETUP::SaveRulePresetToJson( const wxString& aPath, const wxSt
     }
     else if( !m_frame->Prj().IsNullProject() )
     {
-        wxFileName druFn( m_frame->GetDesignRulesPath() );
+        wxFileName druFn( wxString( lixteen::pcb::DrcDraftPath(
+                m_frame->GetDesignRulesPath().ToStdWstring() ).wstring() ) );
         if( druFn.FileExists() )
         {
             wxTextFile tf( druFn.GetFullPath() );
@@ -2475,12 +2604,13 @@ bool DIALOG_BOARD_SETUP::SaveRulePresetToJson( const wxString& aPath, const wxSt
                     std::filesystem::path( m_frame->GetBoard()->GetFileName().wc_str() ) );
         }
         std::error_code ec;
+        xsPath = lixteen::pcb::DrcDraftPath( xsPath );
         if( xsPath.empty() || !std::filesystem::exists( xsPath, ec ) )
         {
             xsPath = lixteen::pcb::XSignalsPathForBoardOrProject(
                     std::filesystem::path( m_frame->Prj().GetProjectFullName().wc_str() ) );
         }
-        std::ifstream xifs( xsPath, std::ios::binary );
+        std::ifstream xifs( lixteen::pcb::DrcDraftPath( xsPath ), std::ios::binary );
         if( xifs.is_open() )
         {
             try
@@ -2521,12 +2651,9 @@ bool DIALOG_BOARD_SETUP::SaveRulePresetToJson( const wxString& aPath, const wxSt
         if( outPath.has_parent_path() )
             std::filesystem::create_directories( outPath.parent_path(), ec );
 
-        std::ofstream ofs( outPath, std::ios::binary | std::ios::trunc );
-        if( !ofs.is_open() )
-            return false;
-
-        ofs << root.dump( 2 ) << "\n";
-        return ofs.good();
+        const auto content = root.dump( 2 ) + "\n";
+        wxTempFile file( aPath );
+        return file.IsOpened() && file.Write( content.data(), content.size() ) && file.Commit();
     }
     catch( ... )
     {
@@ -2559,6 +2686,13 @@ bool DIALOG_BOARD_SETUP::LoadRulePresetFromJson( const wxString& aPath )
         return false;
 
     BOARD_DESIGN_SETTINGS& bds = m_frame->GetBoard()->GetDesignSettings();
+
+    if( m_ruleDraft )
+    {
+        if( !m_ruleDraft->files.Ready() )
+            return false;
+        m_ruleDraft->dirty = true;
+    }
 
     if( root.contains( "constraints" ) && root["constraints"].is_object() )
     {
@@ -2756,36 +2890,13 @@ bool DIALOG_BOARD_SETUP::LoadRulePresetFromJson( const wxString& aPath )
                     std::filesystem::path( anchorPath.wc_str() ) );
             const std::string payload =
                     root["xsignal_groups"].dump( 2, ' ', false, nlohmann::json::error_handler_t::replace ) + "\n";
-            std::filesystem::path tmpPath = xsPath;
-            tmpPath += L".tmp";
-            std::ofstream xofs( tmpPath, std::ios::binary | std::ios::trunc );
-            if( xofs.is_open() )
-            {
-                xofs.write( payload.data(), static_cast<std::streamsize>( payload.size() ) );
-                xofs.flush();
-                if( xofs.good() )
-                {
-                    xofs.close();
-                    std::error_code ec;
-                    std::filesystem::rename( tmpPath, xsPath, ec );
-                    if( ec )
-                    {
-                        ec.clear();
-                        std::filesystem::copy_file( tmpPath, xsPath,
-                                                    std::filesystem::copy_options::overwrite_existing, ec );
-                        std::filesystem::remove( tmpPath, ec );
-                    }
-                }
-                else
-                {
-                    xofs.close();
-                    std::error_code ec;
-                    std::filesystem::remove( tmpPath, ec );
-                }
-            }
+            wxTempFile file( wxString( lixteen::pcb::DrcDraftPath( xsPath ).wstring() ) );
+            if( !file.IsOpened() || !file.Write( payload.data(), payload.size() ) || !file.Commit() )
+                return false;
         }
         catch( ... )
         {
+            return false;
         }
     }
 
@@ -2825,7 +2936,8 @@ bool DIALOG_BOARD_SETUP::LoadRulePresetFromJson( const wxString& aPath )
         if( ji.contains( "drc_severity" ) && ji["drc_severity"].is_string() )
             impCfg.drc_severity = ( ji["drc_severity"].get<std::string>() == "warning" ) ? "warning" : "error";
 
-        lixteen::pcb::SaveProjectImpedanceConfig( cfgPath, impCfg );
+        if( !lixteen::pcb::SaveProjectImpedanceConfig( cfgPath, impCfg ) )
+            return false;
     }
 
     if( m_constraints )
@@ -2956,31 +3068,39 @@ int DIALOG_BOARD_SETUP::detectMatchingBuiltInPresetIndex() const
     if( !m_frame || !m_frame->GetBoard() )
         return 4;
 
-    const BOARD_DESIGN_SETTINGS& bds         = m_frame->GetBoard()->GetDesignSettings();
-    double                       minClearMm  = pcbIUScale.IUTomm( bds.m_MinClearance );
-    double                       minTrackMm  = pcbIUScale.IUTomm( bds.m_TrackMinWidth );
-    double                       minViaDiaMm = pcbIUScale.IUTomm( bds.m_ViasMinSize );
-    double                       minViaDrMm  = pcbIUScale.IUTomm( bds.m_MinThroughDrill );
-
+    BOARD_DESIGN_SETTINGS bds( nullptr, "" );
+    bds = m_frame->GetBoard()->GetDesignSettings();
     if( m_constraints )
-        (void)m_constraints->GetLiveSummaryConstraintsMm( minClearMm, minTrackMm, minViaDiaMm, minViaDrMm );
-
+        m_constraints->ReadLiveConstraints( bds );
     const int copperLayers = m_frame->GetBoard()->GetCopperLayerCount();
-    constexpr double kTolMm = 0.003;
+    const auto ns = m_frame->Prj().IsNullProject() ? nullptr : m_frame->Prj().GetProjectFile().NetSettings();
+    const auto nc = ns ? ns->GetDefaultNetclass() : nullptr;
+    if( !nc )
+        return 4;
     for( int i = 0; i < 4; ++i )
     {
-        if( i == 0 && copperLayers != 2 )
+        if( ( i == 0 && copperLayers != 2 ) || ( i == 1 && copperLayers != 4 ) )
             continue;
-        if( i == 1 && copperLayers != 4 )
-            continue;
-        const BuiltInDfmPresetSpec& s = kBuiltInPresets[i];
-        if( std::abs( minClearMm - s.clearanceMm ) <= kTolMm
-            && std::abs( minTrackMm - s.trackMinMm ) <= kTolMm
-            && std::abs( minViaDiaMm - s.viaMinDiaMm ) <= kTolMm
-            && std::abs( minViaDrMm - s.viaMinDrillMm ) <= kTolMm )
-        {
+        const auto& spec = kBuiltInPresets[i];
+        if( bds.m_MinClearance == pcbIUScale.mmToIU( spec.clearanceMm )
+            && bds.m_TrackMinWidth == pcbIUScale.mmToIU( spec.trackMinMm )
+            && bds.m_MinConn == pcbIUScale.mmToIU( spec.minConnMm )
+            && bds.m_ViasMinSize == pcbIUScale.mmToIU( spec.viaMinDiaMm )
+            && bds.m_MinThroughDrill == pcbIUScale.mmToIU( spec.viaMinDrillMm )
+            && bds.m_ViasMinAnnularWidth == pcbIUScale.mmToIU( spec.viaAnnularMm )
+            && bds.m_MicroViasMinSize == pcbIUScale.mmToIU( spec.uviaDiaMm )
+            && bds.m_MicroViasMinDrill == pcbIUScale.mmToIU( spec.uviaDrillMm )
+            && bds.m_HoleClearance == pcbIUScale.mmToIU( spec.holeClearMm )
+            && bds.m_HoleToHoleMin == pcbIUScale.mmToIU( spec.holeToHoleMm )
+            && bds.m_CopperEdgeClearance == pcbIUScale.mmToIU( spec.edgeClearMm )
+            && bds.m_SilkClearance == pcbIUScale.mmToIU( spec.silkClearMm )
+            && bds.m_MinSilkTextHeight == pcbIUScale.mmToIU( spec.silkHeightMm )
+            && bds.m_MinSilkTextThickness == pcbIUScale.mmToIU( spec.silkThickMm )
+            && nc->GetClearance() == pcbIUScale.mmToIU( spec.clearanceMm )
+            && nc->GetTrackWidth() == pcbIUScale.mmToIU( spec.ncTrackMm )
+            && nc->GetViaDiameter() == pcbIUScale.mmToIU( spec.ncViaDiaMm )
+            && nc->GetViaDrill() == pcbIUScale.mmToIU( spec.ncViaDrillMm ) )
             return i;
-        }
     }
 
     return 4;

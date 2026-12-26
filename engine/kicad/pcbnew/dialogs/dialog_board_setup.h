@@ -50,6 +50,8 @@ class wxStaticText;
 class wxTextCtrl;
 
 
+struct DRC_SETUP_TRANSACTION;
+
 class DIALOG_BOARD_SETUP : public PAGED_DIALOG
 {
 public:
@@ -122,6 +124,7 @@ protected:
     void applyThemeToResolvedPage( wxWindow* aPage );
 
     PCB_EDIT_FRAME*                     m_frame;
+    std::unique_ptr<DRC_SETUP_TRANSACTION> m_ruleDraft;
     PANEL_SETUP_LAYERS*                 m_layers;
     PANEL_SETUP_BOARD_FINISH*           m_boardFinish;
     PANEL_SETUP_BOARD_STACKUP*          m_physicalStackup;

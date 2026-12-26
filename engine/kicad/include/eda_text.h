@@ -40,6 +40,8 @@ class SHAPE_COMPOUND;
 class SHAPE_POLY_SET;
 
 
+using TEXT_GLYPHS = std::vector<std::unique_ptr<KIFONT::GLYPH>>;
+
 struct EDA_TEXT_RENDER_CACHE_DATA
 {
     wxString                                    text;
@@ -47,7 +49,7 @@ struct EDA_TEXT_RENDER_CACHE_DATA
     EDA_ANGLE                                   angle;
     VECTOR2I                                    offset;
     bool                                        mirrored = false;
-    std::vector<std::unique_ptr<KIFONT::GLYPH>> glyphs;
+    std::shared_ptr<TEXT_GLYPHS>                glyphs = std::make_shared<TEXT_GLYPHS>();
 };
 
 
@@ -395,6 +397,13 @@ public:
     virtual void ClearRenderCache();
     virtual void ClearBoundingBoxCache();
 
+    // Geometry workers must retain the snapshot for the entire traversal. Another
+    // reader can resolve the same text with a different font or offset.
+    std::shared_ptr<TEXT_GLYPHS>
+    GetRenderCacheSnapshot( const KIFONT::FONT* aFont, const wxString& aResolvedText,
+                            const VECTOR2I& aOffset = { 0, 0 } ) const;
+
+    // Borrowed view for synchronous painting and serialization only.
     std::vector<std::unique_ptr<KIFONT::GLYPH>>*
     GetRenderCache( const KIFONT::FONT* aFont, const wxString& forResolvedText,
                     const VECTOR2I& aOffset = { 0, 0 } ) const;

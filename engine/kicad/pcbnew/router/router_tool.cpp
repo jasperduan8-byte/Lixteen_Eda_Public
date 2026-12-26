@@ -68,6 +68,8 @@ using namespace std::placeholders;
 #include <tools/pcb_grid_helper.h>
 #include <tools/drc_tool.h>
 #include <tools/zone_filler_tool.h>
+#include <lixteen/dynamic_copper.h>
+#include <scoped_set_reset.h>
 #include <drc/drc_interactive_courtyard_clearance.h>
 
 #include <project.h>
@@ -2815,6 +2817,8 @@ void ROUTER_TOOL::performDragging( int aMode )
             return;
     }
 
+    LIXTEEN_COPPER_PREVIEW copperPreview( board(), getView() );
+    SCOPED_SET_RESET<LIXTEEN_COPPER_PREVIEW*> bindPreview( m_iface->DragPreview(), &copperPreview );
     bool dragStarted = m_router->StartDragging( m_startSnapPoint, m_startItem, aMode );
 
     if( !dragStarted )
@@ -3319,6 +3323,8 @@ int ROUTER_TOOL::InlineDrag( const TOOL_EVENT& aEvent )
 
     int dragMode = aEvent.Parameter<int> ();
 
+    LIXTEEN_COPPER_PREVIEW copperPreview( board(), getView() );
+    SCOPED_SET_RESET<LIXTEEN_COPPER_PREVIEW*> bindPreview( m_iface->DragPreview(), &copperPreview );
     bool dragStarted = m_router->StartDragging( p, itemsToDrag, dragMode );
 
     if( !dragStarted )

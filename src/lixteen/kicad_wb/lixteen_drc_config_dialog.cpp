@@ -1,3 +1,6 @@
+#include "lixteen/pcb/drc_run_record.h"
+#include <wx/ffile.h>
+#include <wx/file.h>
 #include "kicad_wb/lixteen_drc_config_dialog.h"
 #include "kicad_wb/lixteen_mac_widgets.h"
 
@@ -229,10 +232,9 @@ std::filesystem::path LixteenDrcConfigDialog::ResolveDrcProfilePath(
             return aProjectFileOrDir / ".lixteen_drc_profile.json";
         }
 
-        const auto parentDir = aProjectFileOrDir.parent_path();
-        const auto stem      = aProjectFileOrDir.stem().string();
-        if (!parentDir.empty() && !stem.empty())
-            return parentDir / (stem + ".lixteen_drc_profile.json");
+        auto path = aProjectFileOrDir;
+        path.replace_extension(".lixteen_drc_profile.json");
+        return path;
     }
 
     const wxString userDataDir = wxStandardPaths::Get().GetUserDataDir();
@@ -262,9 +264,8 @@ bool LixteenDrcConfigDialog::LoadPersistedProfile(lixteen::pcb::DrcRunProfile& a
         return true;
     };
 
-    if (!aProjectFileOrDir.empty() && tryRead(ResolveDrcProfilePath(aProjectFileOrDir)))
-        return true;
-    return tryRead(ResolveDrcProfilePath({}));
+    aOutProfile = lixteen::pcb::MakeStandardDrcProfile();
+    return tryRead(ResolveDrcProfilePath(aProjectFileOrDir));
 }
 
 bool LixteenDrcConfigDialog::SavePersistedProfile(const lixteen::pcb::DrcRunProfile& aProfile,
@@ -278,13 +279,9 @@ bool LixteenDrcConfigDialog::SavePersistedProfile(const lixteen::pcb::DrcRunProf
     if (!dst.parent_path().empty())
         std::filesystem::create_directories(dst.parent_path(), ec);
 
-    std::ofstream ofs(dst, std::ios::binary | std::ios::trunc);
-    if (!ofs.is_open())
-        return false;
-
+    wxTempFile staged(wxString(dst.wstring()));
     const std::string payload = lixteen::pcb::SerializeDrcRunProfileJson(aProfile);
-    ofs.write(payload.data(), static_cast<std::streamsize>(payload.size()));
-    return ofs.good();
+    return staged.IsOpened() && staged.Write(payload.data(), payload.size()) && staged.Commit();
 }
 
 LixteenDrcConfigDialog::LixteenDrcConfigDialog(wxWindow*                          aParent,
@@ -300,16 +297,7 @@ LixteenDrcConfigDialog::LixteenDrcConfigDialog(wxWindow*                        
 {
     if (!m_projectPath.empty())
         LoadPersistedProfile(m_profile, m_projectPath);
-    const auto quickProf = lixteen::pcb::MakeQuickRoutingDrcProfile();
-    const auto stdProf   = lixteen::pcb::MakeStandardDrcProfile();
-    if (m_profile.disabled_item_ids.empty() && m_profile.refill_zones)
-        m_activePreset = 2;
-    else if (m_profile.disabled_item_ids == stdProf.disabled_item_ids && m_profile.refill_zones)
-        m_activePreset = 1;
-    else if (m_profile.disabled_item_ids == quickProf.disabled_item_ids && !m_profile.refill_zones)
-        m_activePreset = 0;
-    else
-        m_activePreset = -1;
+    m_activePreset = lixteen::pcb::DrcPresetIndex(m_profile);
 
     const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
     SetBackgroundColour(pal.chromeBg);
@@ -408,6 +396,7 @@ LixteenDrcConfigDialog::LixteenDrcConfigDialog(wxWindow*                        
     LixteenSetWindowFontRole(m_cbRefillZones, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
     m_cbRefillZones->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
         m_profile.refill_zones = m_cbRefillZones->GetValue();
+        syncUiFromProfile();
     });
 
     m_cbAllTrackErr = new wxCheckBox(topCard, wxID_ANY, wxString::FromUTF8("报告单根走线的全部违规点（不合并）"));
@@ -416,6 +405,7 @@ LixteenDrcConfigDialog::LixteenDrcConfigDialog(wxWindow*                        
     LixteenSetWindowFontRole(m_cbAllTrackErr, LIXTEEN_FONT_ROLE::BODY_SECONDARY);
     m_cbAllTrackErr->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
         m_profile.report_all_track_errors = m_cbAllTrackErr->GetValue();
+        syncUiFromProfile();
     });
     optRow->Add(m_cbRefillZones, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(20));
     optRow->Add(m_cbAllTrackErr, 0, wxALIGN_CENTER_VERTICAL);
@@ -553,7 +543,6 @@ LixteenDrcConfigDialog::LixteenDrcConfigDialog(wxWindow*                        
     rulesBtn->SetMinHeightDip(28);
     rulesBtn->ApplyTheme(m_dark);
     rulesBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-        SavePersistedProfile(m_profile, m_projectPath);
         m_resultAction = ResultAction::OpenBoardRules;
         EndModal(wxID_OK);
     });
@@ -690,6 +679,7 @@ void LixteenDrcConfigDialog::applyPreset(int aPresetIdx)
 
 void LixteenDrcConfigDialog::syncUiFromProfile()
 {
+    m_activePreset = lixteen::pcb::DrcPresetIndex(m_profile);
     const MacThemePalette pal = GetMacPalette(LixteenGetActiveThemeMode());
     if (m_cbRefillZones) m_cbRefillZones->SetValue(m_profile.refill_zones);
     if (m_cbAllTrackErr) m_cbAllTrackErr->SetValue(m_profile.report_all_track_errors);

@@ -43,6 +43,7 @@ class PAD;
 class EDA_TEXT;
 class LENGTH_DELAY_CALCULATION_ITEM;
 class BOARD_ITEM;
+class LIXTEEN_COPPER_PREVIEW;
 class EDA_GROUP;
 
 namespace PNS
@@ -170,8 +171,11 @@ public:
 
     void SetCommitFlags( int aCommitFlags ) { m_commitFlags = aCommitFlags; }
 
+    // The router tool owns the preview for the scope of an interactive drag.
+    LIXTEEN_COPPER_PREVIEW*& DragPreview() { return m_dragPreview; }
+
 protected:
-    BOARD_CONNECTED_ITEM* createBoardItem( PNS::ITEM* aItem );
+    BOARD_CONNECTED_ITEM* createBoardItem( PNS::ITEM* aItem, bool aPreview = false );
     void                  modifyBoardItem( PNS::ITEM* aItem );
 
     struct OFFSET
@@ -190,6 +194,7 @@ protected:
     PCB_TOOL_BASE*                  m_tool;
     std::unique_ptr<BOARD_COMMIT>   m_commit;
     int                             m_commitFlags;
+    LIXTEEN_COPPER_PREVIEW*         m_dragPreview = nullptr;
 };
 
 

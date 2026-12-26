@@ -512,15 +512,15 @@ int KICAD_MANAGER_CONTROL::openProject( const wxString& aDefaultDir )
             wxString::FromUTF8(
                     "All Supported Projects (*.kicad_pro;*.pro;*.PrjPcb;*.opj;*.epro;*.eprj;*.epf)|"
                     "*.kicad_pro;*.pro;*.PrjPcb;*.SchDoc;*.PcbDoc;*.opj;*.dsn;*.brd;*.mcm;*.sip;"
-                    "*.epro;*.eprj;*.epro2;*.zip;*.json;*.epf;*.asc;*.txt;*.sch;*.csa;*.cpa|" )
+                    "*.epro;*.eprj;*.epro2;*.zip;*.json;*.epf;*.asc;*.pcb;*.txt;*.sch;*.csa;*.cpa|" )
             + FILEEXT::AllProjectFilesWildcard() + "|" + FILEEXT::ProjectFileWildcard() + "|"
             + FILEEXT::LegacyProjectFileWildcard() + "|"
             + wxString::FromUTF8(
                     "Altium Designer (*.PrjPcb;*.SchDoc;*.PcbDoc)|*.PrjPcb;*.SchDoc;*.PcbDoc|"
                     "Cadence OrCAD / Allegro (*.opj;*.dsn;*.brd;*.mcm;*.sip)|*.opj;*.dsn;*.brd;*.mcm;*.sip|"
                     "嘉立创 EDA (*.epro;*.eprj;*.epro2;*.zip;*.json)|*.epro;*.eprj;*.epro2;*.zip;*.json|"
-                    "PADS / EAGLE / CADSTAR (*.epf;*.asc;*.txt;*.sch;*.brd;*.csa;*.cpa)|"
-                    "*.epf;*.asc;*.txt;*.sch;*.brd;*.csa;*.cpa|"
+                    "PADS / EAGLE / CADSTAR (*.epf;*.asc;*.pcb;*.txt;*.sch;*.brd;*.csa;*.cpa)|"
+                    "*.epf;*.asc;*.pcb;*.txt;*.sch;*.brd;*.csa;*.cpa|"
                     "All files (*.*)|*.*" );
 
     wxFileDialog dlg( m_frame, _( "Open Existing Project" ), aDefaultDir, wxEmptyString, wildcard,

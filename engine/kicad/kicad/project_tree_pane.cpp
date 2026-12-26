@@ -2801,6 +2801,9 @@ bool PROJECT_TREE_PANE::triggerQuickWorkspaceSwitch( wxTreeItemId aItemId )
     if( !host )
         return false;
 
+    if( host->IsImportInProgress() )
+        return true;
+
     PROJECT_TREE_ITEM* item = GetItemIdData( aItemId );
     if( !item || item->IsWorkspaceRoot() || item->IsVirtualCategory() )
         return false;
@@ -2847,7 +2850,7 @@ bool PROJECT_TREE_PANE::triggerQuickWorkspaceSwitch( wxTreeItemId aItemId )
         CallAfter(
                 [host, owningFs]()
                 {
-                    if( host )
+                    if( host && !host->IsImportInProgress() )
                         host->SwitchToWorkspaceProject( owningFs, true );
                 } );
         return true;
@@ -2858,7 +2861,7 @@ bool PROJECT_TREE_PANE::triggerQuickWorkspaceSwitch( wxTreeItemId aItemId )
         CallAfter(
                 [host, owningFs, fileFs]()
                 {
-                    if( host )
+                    if( host && !host->IsImportInProgress() )
                         host->OpenWorkspaceSchematicSheet( owningFs, fileFs );
                 } );
         return true;
@@ -2869,7 +2872,7 @@ bool PROJECT_TREE_PANE::triggerQuickWorkspaceSwitch( wxTreeItemId aItemId )
         CallAfter(
                 [host, owningFs, fileFs]()
                 {
-                    if( host )
+                    if( host && !host->IsImportInProgress() )
                         host->OpenWorkspacePcb( owningFs, fileFs );
                 } );
         return true;
@@ -2881,6 +2884,10 @@ bool PROJECT_TREE_PANE::triggerQuickWorkspaceSwitch( wxTreeItemId aItemId )
 
 void PROJECT_TREE_PANE::onSelect( wxTreeEvent& Event )
 {
+    if( m_Parent && m_Parent->GetLixteenWorkbenchHost()
+        && m_Parent->GetLixteenWorkbenchHost()->IsImportInProgress() )
+        return;
+
     wxTreeItemId eventItemId = Event.GetItem();
     PROJECT_TREE_ITEM* clickedItem = eventItemId.IsOk() ? GetItemIdData( eventItemId ) : nullptr;
 
@@ -2911,6 +2918,13 @@ void PROJECT_TREE_PANE::onSelect( wxTreeEvent& Event )
 
 void PROJECT_TREE_PANE::onIdle( wxIdleEvent& aEvent )
 {
+    if( m_Parent && m_Parent->GetLixteenWorkbenchHost()
+        && m_Parent->GetLixteenWorkbenchHost()->IsImportInProgress() )
+    {
+        m_selectedItem = nullptr;
+        return;
+    }
+
     // Idle executes once all other events finished processing.  This makes it ideal to launch
     // a new window without starting Focus wars.
     if( m_watcherNeedReset )

@@ -1,6 +1,7 @@
 #include <lixteen_impedance_bridge.h>
 
 #include <mutex>
+#include <lixteen/pcb/drc_draft_files.h>
 #include <optional>
 
 namespace
@@ -32,5 +33,5 @@ std::filesystem::path LixteenResolveProjectImpedanceJsonPath( const wxString& aP
     if( aProjectFullPath.IsEmpty() )
         return {};
     std::filesystem::path p( aProjectFullPath.wc_str() );
-    return lixteen::pcb::ProjectImpedanceConfigPath( p );
+    return lixteen::pcb::DrcDraftPath( lixteen::pcb::ProjectImpedanceConfigPath( p ) );
 }

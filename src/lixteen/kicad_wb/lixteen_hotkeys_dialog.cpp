@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include "lixteen/workbench/hotkey_search.h"
 #include <memory>
 #include <set>
 #include <sstream>
@@ -32,230 +33,6 @@ namespace
 
 using lixteen::util::TrimAscii;
 using lixteen::wb::SafeUtf8;
-inline std::string LowerAscii(std::string_view aText) { return lixteen::util::ToLowerAscii(aText); }
-
-std::vector<std::string> SplitLowerTokens(std::string_view aQuery)
-{
-    std::vector<std::string> tokens;
-    std::istringstream iss(LowerAscii(aQuery));
-    std::string tok;
-    while (iss >> tok)
-    {
-        tokens.push_back(std::move(tok));
-    }
-    return tokens;
-}
-
-struct HotkeySynonymGroup
-{
-    const char*              suggest_label;
-    std::vector<const char*> terms;
-};
-
-const std::vector<HotkeySynonymGroup>& EdaHotkeySynonymGroups()
-{
-    static const std::vector<HotkeySynonymGroup> kGroups = {
-        {"布线 / 连线", {"布线", "走线", "拉线", "连线", "导线", "画线", "交互布线", "route", "wire", "track", "trace", "bx", "zx", "lx"}},
-        {"过孔 / 换层", {"过孔", "打孔", "换层", "盲孔", "埋孔", "缝合孔", "屏蔽孔", "via", "stitch", "layer", "dk", "gk", "hc"}},
-        {"覆铜 / 铺铜", {"覆铜", "铺铜", "灌铜", "铜皮", "挖铜", "禁布", "切分", "修边", "zone", "pour", "copper", "polygon", "keepout", "ft", "pt", "gt"}},
-        {"差分 / 等长", {"差分", "等长", "蛇形", "绕线", "调谐", "偏斜", "阻抗", "diff", "pair", "length", "meander", "tune", "skew", "xsignal", "dc", "cf", "sx"}},
-        {"测量 / 尺寸", {"测量", "测距", "量距离", "尺子", "标尺", "尺寸", "标注", "measure", "ruler", "dimension", "dim", "cl", "cj", "cc"}},
-        {"旋转 / 翻转", {"旋转", "转", "90", "翻转", "镜像", "翻面", "背面", "rotate", "flip", "mirror", "xz", "fz", "jx"}},
-        {"移动 / 拖动", {"移动", "拖动", "平移", "坐标", "定位", "move", "drag", "ix", "iy", "mx", "my", "yd", "td"}},
-        {"对齐 / 均分", {"对齐", "左对齐", "右对齐", "顶对齐", "底对齐", "居中", "均分", "间距", "排列", "聚拢", "align", "distribute", "dq", "jf"}},
-        {"查找 / 跳转", {"查找", "搜索", "找", "跳转", "高亮", "定位", "飞线", "跨页", "find", "search", "jump", "highlight", "probe", "ratsnest", "cz", "tz", "gl"}},
-        {"网络 / 标号", {"网络", "标号", "标签", "电源", "接地", "地", "端口", "总线", "net", "label", "power", "gnd", "vcc", "bus", "port", "wl", "bh", "dy"}},
-        {"器件 / 封装", {"器件", "元器件", "放件", "放置", "符号", "封装", "换料", "替换", "焊盘", "place", "symbol", "footprint", "part", "swap", "pad", "fj", "qj", "fz", "hl"}},
-        {"同步 / 检查", {"同步", "更新", "检查", "规则", "报错", "审查", "eco", "sync", "update", "drc", "erc", "check", "rule", "ai", "tb", "jc", "gz"}},
-        {"删除 / 拆线", {"删除", "移除", "擦除", "拆线", "剪断", "清空", "delete", "remove", "ripup", "cut", "clear", "sc", "cx"}},
-        {"视图 / 缩放", {"视图", "缩放", "放大", "缩小", "全图", "适配", "大十字", "单层", "3d", "zoom", "fit", "crosshair", "contrast", "view", "st", "sf", "dsz"}},
-        {"导出 / 制板", {"导出", "制板", "打样", "贴片", "拼板", "gerber", "bom", "cpl", "pdf", "dxf", "step", "panel", "fab", "export", "dc", "zb"}},
-        {"编号 / 文本", {"编号", "位号", "文本", "文字", "注释", "图幅", "页", "annotate", "ref", "text", "sheet", "page", "bh", "wb"}},
-        {"复制 / 粘贴", {"复制", "粘贴", "克隆", "格式刷", "撤销", "重做", "copy", "paste", "clone", "undo", "redo", "fz", "zt"}},
-    };
-    return kGroups;
-}
-
-std::vector<uint32_t> DecodeUtf8Codepoints(std::string_view aUtf8)
-{
-    std::vector<uint32_t> cps;
-    cps.reserve(aUtf8.size());
-    size_t i = 0;
-    while (i < aUtf8.size())
-    {
-        const unsigned char c = static_cast<unsigned char>(aUtf8[i]);
-        if (c < 0x80)
-        {
-            cps.push_back(static_cast<uint32_t>(std::tolower(c)));
-            ++i;
-        }
-        else if ((c & 0xE0) == 0xC0 && i + 1 < aUtf8.size())
-        {
-            cps.push_back(((c & 0x1F) << 6) | (static_cast<unsigned char>(aUtf8[i + 1]) & 0x3F));
-            i += 2;
-        }
-        else if ((c & 0xF0) == 0xE0 && i + 2 < aUtf8.size())
-        {
-            cps.push_back(((c & 0x0F) << 12) |
-                          ((static_cast<unsigned char>(aUtf8[i + 1]) & 0x3F) << 6) |
-                          (static_cast<unsigned char>(aUtf8[i + 2]) & 0x3F));
-            i += 3;
-        }
-        else if ((c & 0xF8) == 0xF0 && i + 3 < aUtf8.size())
-        {
-            cps.push_back(((c & 0x07) << 18) |
-                          ((static_cast<unsigned char>(aUtf8[i + 1]) & 0x3F) << 12) |
-                          ((static_cast<unsigned char>(aUtf8[i + 2]) & 0x3F) << 6) |
-                          (static_cast<unsigned char>(aUtf8[i + 3]) & 0x3F));
-            i += 4;
-        }
-        else
-        {
-            ++i;
-        }
-    }
-    return cps;
-}
-
-bool IsSubsequenceCodepoints(const std::vector<uint32_t>& aNeedle, const std::vector<uint32_t>& aHay)
-{
-    if (aNeedle.empty() || aNeedle.size() > aHay.size())
-        return false;
-    size_t j = 0;
-    for (uint32_t ch : aHay)
-    {
-        if (ch == aNeedle[j])
-        {
-            ++j;
-            if (j == aNeedle.size())
-                return true;
-        }
-    }
-    return false;
-}
-
-bool IsAsciiAlphaNum(std::string_view aStr)
-{
-    if (aStr.empty()) return false;
-    for (unsigned char c : aStr)
-    {
-        if (!std::isalnum(c))
-            return false;
-    }
-    return true;
-}
-
-int EditDistanceLeq1(std::string_view a, std::string_view b)
-{
-    const size_t la = a.size(), lb = b.size();
-    if (la > lb + 1 || lb > la + 1)
-        return 2;
-    size_t i = 0, j = 0;
-    int    diff = 0;
-    while (i < la && j < lb)
-    {
-        if (a[i] == b[j])
-        {
-            ++i;
-            ++j;
-        }
-        else
-        {
-            if (++diff > 1) return 2;
-            if (la > lb) ++i;
-            else if (lb > la) ++j;
-            else { ++i; ++j; }
-        }
-    }
-    if (i < la || j < lb) ++diff;
-    return diff;
-}
-
-bool HasFuzzyWordMatchAscii(std::string_view aToken, std::string_view aHayLower)
-{
-    if (aToken.size() < 4 || !IsAsciiAlphaNum(aToken))
-        return false;
-    size_t pos = 0;
-    while (pos < aHayLower.size())
-    {
-        while (pos < aHayLower.size() && !std::isalnum(static_cast<unsigned char>(aHayLower[pos])))
-            ++pos;
-        size_t start = pos;
-        while (pos < aHayLower.size() && std::isalnum(static_cast<unsigned char>(aHayLower[pos])))
-            ++pos;
-        if (pos > start)
-        {
-            const std::string_view word = aHayLower.substr(start, pos - start);
-            if (word.size() >= 3 && EditDistanceLeq1(aToken, word) <= 1)
-                return true;
-        }
-    }
-    return false;
-}
-
-int ScoreTokenAgainstEntry(const std::string&            aToken,
-                           const std::string&            aTitleLower,
-                           const std::string&            aKeyLower,
-                           const std::string&            aHaystackLower,
-                           const std::vector<uint32_t>&  aTitleCps,
-                           const std::vector<uint32_t>&  aHayCps)
-{
-    if (aTitleLower == aToken || aKeyLower == aToken)
-        return 120;
-    if (aTitleLower.rfind(aToken, 0) == 0)
-        return 95;
-    if (aTitleLower.find(aToken) != std::string::npos)
-        return 80;
-    if (aKeyLower.find(aToken) != std::string::npos)
-        return 75;
-    if (aHaystackLower.find(aToken) != std::string::npos)
-        return 60;
-
-    // 1. EDA semantic associative synonym & pinyin expansion
-    for (const auto& grp : EdaHotkeySynonymGroups())
-    {
-        bool tokenHitsGroup = false;
-        for (const char* term : grp.terms)
-        {
-            const std::string tl = LowerAscii(term);
-            if (tl == aToken ||
-                (aToken.size() >= 2 && (tl.find(aToken) != std::string::npos || aToken.find(tl) != std::string::npos)) ||
-                (aToken.size() >= 4 && IsAsciiAlphaNum(aToken) && IsAsciiAlphaNum(tl) && EditDistanceLeq1(aToken, tl) <= 1))
-            {
-                tokenHitsGroup = true;
-                break;
-            }
-        }
-        if (tokenHitsGroup)
-        {
-            for (const char* term : grp.terms)
-            {
-                const std::string tl = LowerAscii(term);
-                if (aTitleLower.find(tl) != std::string::npos)
-                    return 52;
-                if (aHaystackLower.find(tl) != std::string::npos)
-                    return 42;
-            }
-        }
-    }
-
-    // 2. UTF-8 character subsequence fuzzy match (e.g., "对左" -> "左对齐", "布差" -> "布线差分")
-    const auto tokCps = DecodeUtf8Codepoints(aToken);
-    if (tokCps.size() >= 2)
-    {
-        if (IsSubsequenceCodepoints(tokCps, aTitleCps))
-            return 38;
-        if (IsSubsequenceCodepoints(tokCps, aHayCps))
-            return 28;
-    }
-
-    // 3. Typo-tolerant 1-edit-distance ASCII fuzzy match (e.g., "roting" -> "route", "miror" -> "mirror")
-    if (HasFuzzyWordMatchAscii(aToken, aHaystackLower))
-        return 26;
-
-    return 0;
-}
-
 std::string FormatKeycapDisplay(std::string_view aCanonical)
 {
     if (aCanonical.empty())
@@ -942,7 +719,7 @@ LIXTEEN_HOTKEYS_DIALOG::LIXTEEN_HOTKEYS_DIALOG(wxWindow* aParent,
                                       wxDefaultPosition, wxDefaultSize,
                                       wxBORDER_NONE | wxTE_PROCESS_ENTER);
         m_searchCtrl->SetHint(
-            wxString::FromUTF8("支持模糊与联想搜索：名称 / 拼音首字母 / 同义词 / 快捷键（如 布线 / 拉线 / bx / 铺铜 / F8）..."));
+            wxString::FromUTF8("搜索名称、缩写或键位，如 过孔、bx、Shift+B。用空格组合条件"));
         scSizer->Add(m_searchCtrl, 1, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP(8));
 
         m_searchClearBtn = new MacToolbarButton(
@@ -1191,9 +968,7 @@ void LIXTEEN_HOTKEYS_DIALOG::reloadAllItems()
             {
                 item.description = name;
             }
-            item.keywords = meta
-                                ? (meta->keywords + " " + name + " " + SafeUtf8(friendly))
-                                : (name + " " + SafeUtf8(friendly));
+            item.keywords = meta ? meta->keywords : std::string();
 
             const int         defCode  = action->GetDefaultHotKey();
             const std::string rawUpDef = (defCode > 0)
@@ -1202,16 +977,28 @@ void LIXTEEN_HOTKEYS_DIALOG::reloadAllItems()
             item.default_key = workbench::ResolveProfileDefaultKicadActionHotkey(
                 name, profile, rawUpDef);
 
-            const auto itOver = custom.kicad_action_overrides.find(name);
-            if (itOver != custom.kicad_action_overrides.end())
-            {
-                item.current_key = workbench::NormalizeShortcutString(itOver->second);
-            }
-            else
-            {
-                item.current_key = item.default_key;
-            }
+            item.current_key = workbench::ResolveEffectiveKicadActionHotkey(
+                    name, profile, custom, rawUpDef);
             item.icon = IconForEntry(item.scope, name);
+            m_allItems.push_back(std::move(item));
+        }
+
+        // Keep the settings available on the welcome screen without loading
+        // either editor DLL just to enumerate commands.
+        for (const auto& meta : workbench::CuratedCoreKicadActions())
+        {
+            if (!seen.insert(meta.action_name).second)
+                continue;
+            HotkeyItemEntry item;
+            item.id = meta.action_name;
+            item.scope = meta.scope;
+            item.title = meta.title;
+            item.description = meta.description;
+            item.keywords = meta.keywords;
+            item.is_core_featured = true;
+            item.default_key = workbench::ResolveProfileDefaultKicadActionHotkey(item.id, profile);
+            item.current_key = workbench::ResolveEffectiveKicadActionHotkey(item.id, profile, custom);
+            item.icon = IconForEntry(item.scope, item.id);
             m_allItems.push_back(std::move(item));
         }
 
@@ -1243,39 +1030,14 @@ void LIXTEEN_HOTKEYS_DIALOG::rebuildSuggestionChips()
     m_suggestPanel->DestroyChildren();
     m_suggestSizer->Clear(false);
 
-    const std::vector<std::string> tokens = SplitLowerTokens(m_searchQuery);
-    if (tokens.empty())
+    std::vector<std::pair<std::string, std::string>> chips;
+    const std::string query = util::ToLowerAscii(m_searchQuery);
+    for (const auto& [abbr, name] : workbench::HotkeySearch::aliases)
     {
-        m_suggestPanel->Hide();
-        Layout();
-        return;
-    }
-
-    std::vector<std::pair<std::string, std::string>> chips;  // (display, query)
-    std::unordered_set<std::string>                  seen;
-
-    for (const auto& grp : EdaHotkeySynonymGroups())
-    {
-        bool matched = false;
-        for (const auto& tok : tokens)
+        if (abbr == query && !m_filteredIndices.empty())
         {
-            for (const char* term : grp.terms)
-            {
-                const std::string tl = LowerAscii(term);
-                if (tl == tok || (tok.size() >= 1 && tl.find(tok) != std::string::npos) ||
-                    (tl.size() >= 2 && tok.find(tl) != std::string::npos))
-                {
-                    matched = true;
-                    break;
-                }
-            }
-            if (matched) break;
-        }
-        if (matched && seen.insert(grp.suggest_label).second)
-        {
-            chips.emplace_back(grp.suggest_label, grp.terms.front());
-            if (chips.size() >= 5)
-                break;
+            chips.emplace_back(name, name);
+            break;
         }
     }
 
@@ -1317,9 +1079,9 @@ void LIXTEEN_HOTKEYS_DIALOG::rebuildSuggestionChips()
 void LIXTEEN_HOTKEYS_DIALOG::rebuildFilteredList()
 {
     m_filteredIndices.clear();
-    const std::vector<std::string> tokens = SplitLowerTokens(m_searchQuery);
+    const workbench::HotkeySearch search(m_searchQuery);
     const std::string keyFilterNorm       = workbench::NormalizeShortcutString(m_keyLookupFilter);
-    const bool hasActiveFilter            = !tokens.empty() || !keyFilterNorm.empty();
+    const bool hasActiveFilter = !search.Empty() || !keyFilterNorm.empty();
 
     std::vector<std::pair<int, size_t>> scoredMatches;
     scoredMatches.reserve(m_allItems.size());
@@ -1361,47 +1123,46 @@ void LIXTEEN_HOTKEYS_DIALOG::rebuildFilteredList()
             continue;
         }
 
-        int totalScore = item.is_core_featured ? 10 : 0;
-        if (!tokens.empty())
-        {
-            const std::string titleLower = LowerAscii(item.title);
-            const std::string keyLower   = LowerAscii(item.current_key);
-            const std::string haystack   = LowerAscii(
-                item.title + " " + item.description + " " + item.keywords + " " +
-                item.id + " " + item.current_key);
-            const auto titleCps = DecodeUtf8Codepoints(titleLower);
-            const auto hayCps   = DecodeUtf8Codepoints(haystack);
-
-            bool allMatch = true;
-            for (const auto& tok : tokens)
-            {
-                const int sc = ScoreTokenAgainstEntry(tok, titleLower, keyLower, haystack, titleCps, hayCps);
-                if (sc <= 0)
-                {
-                    allMatch = false;
-                    break;
-                }
-                totalScore += sc;
-            }
-            if (!allMatch)
-            {
-                continue;
-            }
-        }
-
-        scoredMatches.emplace_back(totalScore, i);
+        const int score = search.Score(item.title, item.current_key, item.keywords,
+                                       item.description, item.scope, item.id);
+        if (score)
+            scoredMatches.emplace_back(score + (item.is_core_featured ? 5 : 0)
+                    + (!item.current_key.empty() ? 2 : 0), i);
     }
 
-    if (!tokens.empty())
+    if (!search.Empty())
     {
         std::stable_sort(scoredMatches.begin(), scoredMatches.end(),
                          [](const auto& a, const auto& b) { return a.first > b.first; });
+        if (!scoredMatches.empty() && scoredMatches.front().first >= workbench::HotkeySearch::Direct)
+        {
+            std::erase_if(scoredMatches, [](const auto& hit) {
+                return hit.first < workbench::HotkeySearch::Direct;
+            });
+        }
+        else if (scoredMatches.size() > 5)
+            scoredMatches.resize(5);
     }
 
     m_filteredIndices.reserve(scoredMatches.size());
     for (const auto& [sc, idx] : scoredMatches)
     {
         (void)sc;
+        const auto& item = m_allItems[idx];
+        if (hasActiveFilter && !item.current_key.empty() && item.is_core_featured)
+        {
+            const auto duplicate = [&](size_t prior) {
+                const auto& other = m_allItems[prior];
+                if (item.is_workbench == other.is_workbench || item.scope != other.scope ||
+                    item.current_key != other.current_key)
+                    return false;
+                return item.is_workbench
+                    ? workbench::IsMirroredWorkbenchKicadActionPair(item.id, other.id)
+                    : workbench::IsMirroredWorkbenchKicadActionPair(other.id, item.id);
+            };
+            if (std::any_of(m_filteredIndices.begin(), m_filteredIndices.end(), duplicate))
+                continue;
+        }
         m_filteredIndices.push_back(idx);
     }
 

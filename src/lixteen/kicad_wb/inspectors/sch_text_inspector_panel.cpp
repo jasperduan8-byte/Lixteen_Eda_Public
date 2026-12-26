@@ -1,3 +1,4 @@
+#include <lixteen/util/length_text.h>
 #include "kicad_wb/inspectors/inspector_panels.h"
 #include "kicad_wb/inspectors/inspector_common.h"
 #include "kicad_wb/inspectors/text_typography_controls.h"
@@ -608,8 +609,7 @@ void PresetFontSizeCombo::syncInputText()
     }
     else
     {
-        disp = m_imperial ? FormatCompactDouble(m_sizeMm / kMmPerMil, 1)
-                          : FormatCompactDouble(m_sizeMm, 2);
+        disp = lixteen::units::LengthText(m_sizeMm, m_imperial);
     }
     const wxString wv = wxString::FromUTF8(disp);
     if (m_input->GetValue() != wv)
@@ -619,7 +619,7 @@ void PresetFontSizeCombo::syncInputText()
 
 void PresetFontSizeCombo::commitTypedValue()
 {
-    if (m_syncing || !m_input) return;
+    if (m_syncing || !m_input || !m_input->IsModified()) return;
     std::string raw = SafeUtf8(m_input->GetValue());
     std::string low = raw;
     std::transform(low.begin(), low.end(), low.begin(),

@@ -456,6 +456,19 @@ void LixteenUpdateDialog::applyCheckResult(const lixteen::update::UpdateCheckRes
                 ? ("v" + m_options.current_version + " (热补丁 #" +
                    std::to_string(m_options.current_hotfix_rev) + ")")
                 : ("v" + m_options.current_version);
+        if (!aResult.error_message.empty())
+        {
+            m_statusBadge->SetBadge(wxString::FromUTF8("暂无本机安装包"), MacBadgeTone::Neutral, true);
+            std::string text = "当前已安装 ViaLeap " + curVerDisp + "。\n\n" + aResult.error_message;
+            if (!aResult.manifest.notes.empty())
+            {
+                text += "\n\n上游新版本 (v" + verInfo + ") 说明：\n" + aResult.manifest.notes;
+            }
+            m_notesCtrl->SetValue(wxString::FromUTF8(text));
+            m_progressLbl->SetLabel(wxString::FromUTF8("官方更新源暂未发布适用当前平台的安装包"));
+            setState(State::UpToDate);
+            return;
+        }
         m_statusBadge->SetBadge(wxString::FromUTF8("已是最新"), MacBadgeTone::Success, true);
         std::string text = "当前已安装 ViaLeap " + curVerDisp + "，已是最新正式版本。";
         const auto curSemVer    = lixteen::update::ParseSemVer(m_options.current_version);

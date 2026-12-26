@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <filesystem>
 #include "pads_parser.h"
 #include <io/pads/pads_common.h>
 #include <fstream>
@@ -133,7 +134,7 @@ PARSER::~PARSER()
 
 void PARSER::Parse( const wxString& aFileName )
 {
-    std::ifstream file( aFileName.ToStdString() );
+    std::ifstream file( std::filesystem::u8path( aFileName.ToStdString( wxConvUTF8 ) ) );
     if( !file.is_open() )
     {
         throw std::runtime_error( "Could not open file " + aFileName.ToStdString() );

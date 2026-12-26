@@ -437,7 +437,7 @@ bool PCB_TEXT::GetTightGlyphBoundingBox( BOX2I& aOutBox ) const
     if( !font || !font->IsOutline() || shown.IsEmpty() )
         return false;
 
-    auto* cache = GetRenderCache( font, shown );
+    auto cache = GetRenderCacheSnapshot( font, shown );
     if( !cache || cache->empty() )
         return false;
 
@@ -741,7 +741,7 @@ void PCB_TEXT::TransformTextToPolySet( SHAPE_POLY_SET& aBuffer, int aClearance, 
                     textShape.Append( point.x, point.y );
             } );
 
-    if( auto* cache = GetRenderCache( font, shownText ) )
+    if( auto cache = GetRenderCacheSnapshot( font, shownText ) )
         callback_gal.DrawGlyphs( *cache );
     else
         font->Draw( &callback_gal, shownText, GetTextPos(), attrs, GetFontMetrics() );

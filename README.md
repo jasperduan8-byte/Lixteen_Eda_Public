@@ -1,17 +1,17 @@
 # ViaLeap 跃迁 (`macos` Branch)
 
-ViaLeap (formerly Lixteen EDA) is an electronic design automation suite based on **KiCad 10.0.6** and built with C++20. This `macos` branch syncs upstream **v1.1.0** (`eaae9bf1ea`) and adds native **macOS Apple Silicon (`arm64`)** GUI support along with native **PADS binary (`.pcb` / `.sch`)** direct import.
+ViaLeap (formerly Lixteen EDA) is an electronic design automation suite based on **KiCad 10.0.6** and built with C++20. This `macos` branch syncs upstream **v1.1.2** (`ff57584b`) and adds native **macOS Apple Silicon (`arm64`)** GUI support along with native **PADS binary (`.pcb` / `.sch`)** direct import.
 
-- **Version**: `1.1.0`
+- **Version**: `1.1.2`
 - **License**: GNU General Public License v3.0 or later ([LICENSE](./LICENSE))
 - **Website**: [eda.lixteen.com](https://eda.lixteen.com)
 
 ---
 
-## What changed in v1.1.0 + `macos` Branch
+## What changed in v1.1.2 + `macos` Branch
 
-- **Upstream v1.1.0**: The startup screen, welcome panel, and account forms follow the selected light, dark, or eye-care theme. New profiles start in light mode. Existing profiles keep their theme, project paths, and preferences. The repository name and internal Lixteen identifiers remain unchanged for compatibility.
-- **Native macOS Apple Silicon (`arm64`) Port**: Single-window `NSView` editor embedding (`src/lixteen/kicad_wb/lixteen_macos_embed.{h,mm}`), wxWidgets 3.4 & Apple libc++ compatibility, bundled Fontconfig canvas font registration, and self-contained `.app` relocation + ad-hoc signing (`scripts/build-macos-gui.sh`).
+- **Upstream v1.1.2**: Search shortcuts by command, abbreviation, or full key combination (F6 for design rules, F11 for the engineering calculator, expanded AD shortcuts for copper editing, stitching vias, and board outlines). PCB editing previews copper clearance while moving tracks and vias, then refills affected zones on placement. Also adds net-class design rules, more consistent DRC runs, improved unit conversion, single-file Altium imports, and recent-project management.
+- **Native macOS Apple Silicon (`arm64`) Port**: Full desktop parity including single-window `NSView` editor embedding (`src/lixteen/kicad_wb/lixteen_macos_embed.{h,mm}`), Keychain E2EE Cloud Sync, native AVFoundation MP4 export, CoreText UI fonts, macOS crash diagnostics, Git/Codex/AI CLI integration, and self-contained `.app` relocation + ad-hoc signing (`scripts/build-macos-gui.sh`).
 - **Native PADS Binary Direct Importer**: Backported official KiCad GPLv3 C++ PADS Layout binary (`.pcb`, versions `0x2017`–`0x2027`) and PADS Logic binary (`.sch`, versions `v12`/`v13`) importers, wired into ViaLeap Smart Import and Combined Import alongside ASCII PADS `.asc`/`.txt` with GB18030/CP936 decoding.
 - **OrCAD Importer Fixes**: Improved multi-page / off-page connector handling, named-pin preservation, and zero-length stub pin recovery.
 

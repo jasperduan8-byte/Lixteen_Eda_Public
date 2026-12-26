@@ -634,8 +634,19 @@ LcResResult SolveLcResonance(const LcResInput& in)
     }
 
     const double z0 = std::sqrt(L / C);
-    const double rs = std::max(1e-4, in.r_ser_ohm);
-    const double q  = z0 / rs;
+    const bool parallel = in.topology == LcTopology::Parallel;
+    const double loss = parallel ? in.r_parallel_ohm : in.r_ser_ohm;
+    if (!(loss > 0.0) || !std::isfinite(loss))
+    {
+        res.error = parallel ? "并联电阻 Rp 必须大于 0" : "串联电阻 Rs 必须大于 0";
+        return res;
+    }
+    const double q = parallel ? loss / z0 : z0 / loss;
+    if (!(q > 0.0 && f0 > 0.0) || !std::isfinite(q) || !std::isfinite(f0 / q))
+    {
+        res.error = "请核对频率、电感和电容范围";
+        return res;
+    }
 
     res.ok       = true;
     res.l_h      = L;
@@ -643,7 +654,7 @@ LcResResult SolveLcResonance(const LcResInput& in)
     res.f0_hz    = f0;
     res.z0_ohm   = z0;
     res.q_factor = q;
-    res.bw_hz    = (q > 1e-6) ? (f0 / q) : 0.0;
+    res.bw_hz    = f0 / q;
     res.xl_at_f0 = 2.0 * kPi * f0 * L;
     return res;
 }

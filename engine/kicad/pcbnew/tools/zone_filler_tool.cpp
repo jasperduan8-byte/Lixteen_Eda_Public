@@ -215,10 +215,23 @@ int ZONE_FILLER_TOOL::ZoneFillDirty( const TOOL_EVENT& aEvent )
 {
     PCB_EDIT_FRAME*    frame = getEditFrame<PCB_EDIT_FRAME>();
     std::vector<ZONE*> toFill;
+    const bool localMove = aEvent.HasParameter();
+    const auto affected = localMove ? aEvent.Parameter<std::set<KIID>>() : std::set<KIID>();
 
     for( ZONE* zone : board()->Zones() )
     {
-        if( !zone->IsFilled() || m_dirtyZoneIDs.count( zone->m_Uuid ) )
+        if( localMove )
+        {
+            // Keep intentionally cleared and frozen pours intact. Do not consume
+            // unrelated queued refills or regenerate teardrops owned by BOARD_COMMIT.
+            if( affected.count( zone->m_Uuid ) && zone->IsFilled() && !zone->GetIsRuleArea()
+                && !zone->IsTeardropArea() && !LixteenIsZoneFillFrozen( zone )
+                && ( zone->GetLayerSet() & LSET::AllCuMask() ).any() )
+            {
+                toFill.push_back( zone );
+            }
+        }
+        else if( !zone->IsFilled() || m_dirtyZoneIDs.count( zone->m_Uuid ) )
             toFill.push_back( zone );
     }
 
@@ -231,7 +244,8 @@ int ZONE_FILLER_TOOL::ZoneFillDirty( const TOOL_EVENT& aEvent )
     int64_t startTime = GetRunningMicroSecs();
     m_fillInProgress = true;
 
-    m_dirtyZoneIDs.clear();
+    if( !localMove )
+        m_dirtyZoneIDs.clear();
 
     board()->IncrementTimeStamp();    // Clear caches
 
@@ -262,6 +276,9 @@ int ZONE_FILLER_TOOL::ZoneFillDirty( const TOOL_EVENT& aEvent )
 
     for( ZONE* zone : toFill )
     {
+        if( localMove )
+            break;
+
         zone->GetLayerSet().RunOnLayers(
                 [&]( PCB_LAYER_ID layer )
                 {
@@ -286,7 +303,7 @@ int ZONE_FILLER_TOOL::ZoneFillDirty( const TOOL_EVENT& aEvent )
     rebuildConnectivity();
     refresh();
 
-    if( GetRunningMicroSecs() - startTime > 3000000 )   // 3 seconds
+    if( !localMove && GetRunningMicroSecs() - startTime > 3000000 )   // 3 seconds
     {
         WX_INFOBAR* infobar = frame->GetInfoBar();
 
@@ -314,7 +331,8 @@ int ZONE_FILLER_TOOL::ZoneFillDirty( const TOOL_EVENT& aEvent )
 
     // wxWidgets has keyboard focus issues after the progress reporter.  Re-setting the focus
     // here doesn't work, so we delay it to an idle event.
-    canvas()->Bind( wxEVT_IDLE, &ZONE_FILLER_TOOL::singleShotRefocus, this );
+    if( reporter )
+        canvas()->Bind( wxEVT_IDLE, &ZONE_FILLER_TOOL::singleShotRefocus, this );
 
     return 0;
 }

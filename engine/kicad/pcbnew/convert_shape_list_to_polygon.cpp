@@ -633,12 +633,28 @@ static std::set<int> findCrossingContours( const std::vector<SHAPE_LINE_CHAIN>& 
 }
 
 
+// A gap or junction makes the choice of first segment observable in the diagnostics.
+// Use the persisted shape ID, retaining distinct copies of a shape in editing tools.
+struct OUTLINE_SHAPE_LESS
+{
+    bool operator()( const PCB_SHAPE* a, const PCB_SHAPE* b ) const
+    {
+        if( a->m_Uuid != b->m_Uuid )
+            return a->m_Uuid < b->m_Uuid;
+
+        return std::less<const PCB_SHAPE*>()( a, b );
+    }
+};
+
+using OUTLINE_SHAPES = std::set<PCB_SHAPE*, OUTLINE_SHAPE_LESS>;
+
+
 // Walk a chain of open shapes (segments/arcs/beziers) starting from aStart, and produce a
 // closed SHAPE_LINE_CHAIN if the chain forms a closed loop. Shapes that are consumed are
 // removed from aRemaining. Returns true and populates aContour and aOwnerShape only if a
 // closed contour is produced. Used to detect cross-contour intersections of bezier-bounded
 // slots which would otherwise be missed by the closed-shape-only intersection test.
-static bool buildChainedClosedContour( PCB_SHAPE* aStart, std::set<PCB_SHAPE*>& aRemaining,
+static bool buildChainedClosedContour( PCB_SHAPE* aStart, OUTLINE_SHAPES& aRemaining,
                                        const KDTree& aKdTree,
                                        const PCB_SHAPE_ENDPOINTS_ADAPTOR& aAdaptor,
                                        int aErrorMax, int aChainingEpsilon,
@@ -767,7 +783,7 @@ bool doConvertOutlineToPolygon( std::vector<PCB_SHAPE*>& aShapeList, SHAPE_POLY_
     bool       selfIntersecting = false;
     PCB_SHAPE* graphic = nullptr;
 
-    std::set<PCB_SHAPE*> startCandidates( aShapeList.begin(), aShapeList.end() );
+    OUTLINE_SHAPES startCandidates( aShapeList.begin(), aShapeList.end() );
 
     // Pre-build KD-tree
     PCB_SHAPE_ENDPOINTS_ADAPTOR adaptor( aShapeList );
@@ -1159,7 +1175,7 @@ bool TestBoardOutlinesGraphicItems( BOARD* aBoard, int aMinDist,
     std::vector<std::pair<PCB_SHAPE*, SHAPE_LINE_CHAIN>> closedContours;
     closedContours.reserve( shapeList.size() );
 
-    std::set<PCB_SHAPE*> openShapes;
+    OUTLINE_SHAPES openShapes;
 
     for( PCB_SHAPE* shape : shapeList )
     {

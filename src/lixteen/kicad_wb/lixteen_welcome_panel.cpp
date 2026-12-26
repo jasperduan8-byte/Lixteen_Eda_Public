@@ -1,4 +1,7 @@
 #include "kicad_wb/lixteen_welcome_panel.h"
+#include "kicad_wb/lixteen_sequoia_confirm.h"
+#include <lixteen/workbench/recent_project.h>
+#include <wx/wupdlock.h>
 #include "kicad_wb/cloud/lixteen_cloud_account_panel.h"
 #include "kicad_wb/cloud/lixteen_cloud_avatar_widgets.h"
 #include "kicad_wb/lixteen_mac_widgets.h"
@@ -336,7 +339,13 @@ protected:
 
         const wxRect card = aRect.Deflate(FromDIP(4), FromDIP(3));
         const int leftPad = card.x + FromDIP(14);
-        const int rightPad = card.GetRight() - FromDIP(12);
+        const int rightPad = card.GetRight() - FromDIP(44);
+        const int menuCenter = card.GetRight() - FromDIP(21);
+        aDc.SetPen(*wxTRANSPARENT_PEN);
+        aDc.SetBrush(wxBrush(selected ? pal.accentBlue : pal.textSecondary));
+        for (int i : {-1, 0, 1})
+            aDc.DrawCircle(menuCenter + FromDIP(i * 6), card.GetY() + card.GetHeight() / 2,
+                           std::max(1, FromDIP(2)));
         const wxString hint = wxString::FromUTF8("双击打开 ▸");
         const wxFont hintF = LixteenMakeRoleFont(LIXTEEN_FONT_ROLE::CAPTION, wxFONTWEIGHT_SEMIBOLD);
         aDc.SetFont(hintF);
@@ -386,6 +395,12 @@ private:
             SetSelection(hit);
             Refresh();
             if (m_onSelectChanged) m_onSelectChanged();
+            if (aEvt.GetX() >= GetClientSize().x - FromDIP(44))
+            {
+                wxContextMenuEvent menu(wxEVT_CONTEXT_MENU, GetId(), ClientToScreen(aEvt.GetPosition()));
+                menu.SetEventObject(this);
+                GetEventHandler()->ProcessEvent(menu);
+            }
             return;
         }
         aEvt.Skip();
@@ -398,7 +413,8 @@ private:
         {
             SetSelection(hit);
             Refresh();
-            if (m_onOpenSelected) m_onOpenSelected();
+            if (aEvt.GetX() < GetClientSize().x - FromDIP(44) && m_onOpenSelected)
+                m_onOpenSelected();
             return;
         }
         aEvt.Skip();
@@ -800,8 +816,16 @@ void LIXTEEN_WELCOME_PANEL::buildContents()
     m_recentListSlot->SetSizer(slotSizer);
     recentInner->Add(m_recentListSlot, 1, wxEXPAND | wxBOTTOM, FromDIP(10));
 
-    auto* recentBtnRow = new wxBoxSizer(wxHORIZONTAL);
-    recentBtnRow->AddStretchSpacer(1);
+    auto* recentBtnRow = new wxWrapSizer(wxHORIZONTAL);
+    m_undoRecentBtn = new lixteen::wb::MacToolbarButton(
+        m_recentCard, wxID_ANY, wxString::FromUTF8("撤销移除"),
+        lixteen::wb::MacIconId::None, lixteen::wb::MacButtonVariant::Capsule);
+    m_undoRecentBtn->SetUseParentBg(true);
+    m_undoRecentBtn->SetMinHeightDip(30);
+    m_undoRecentBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { undoRecentRemoval(); });
+    m_undoRecentBtn->Hide();
+    m_buttons.push_back(m_undoRecentBtn);
+    recentBtnRow->Add(m_undoRecentBtn, 0, wxRIGHT, FromDIP(8));
     m_openRecentBtn = new lixteen::wb::MacToolbarButton(
         m_recentCard, wxID_ANY, wxString::FromUTF8("打开选中工程"),
         lixteen::wb::MacIconId::OpenFolder, lixteen::wb::MacButtonVariant::Capsule);
@@ -813,7 +837,7 @@ void LIXTEEN_WELCOME_PANEL::buildContents()
     });
     m_buttons.push_back(m_openRecentBtn);
     recentBtnRow->Add(m_openRecentBtn, 0);
-    recentInner->Add(recentBtnRow, 0, wxEXPAND);
+    recentInner->Add(recentBtnRow, 0, wxALIGN_RIGHT);
 
     recentOuter->Add(recentInner, 1, wxEXPAND | wxALL, FromDIP(14));
     m_recentCard->SetSizer(recentOuter);
@@ -1191,6 +1215,13 @@ void LIXTEEN_WELCOME_PANEL::RefreshWelcomeState()
     }
     if (!m_hasStateCache || curRecent != m_lastRecentFiles)
     {
+        if (!m_beforeRemoval.empty() && curRecent != m_afterRemoval)
+        {
+            m_beforeRemoval.clear();
+            m_afterRemoval.clear();
+        }
+        if (m_undoRecentBtn)
+            m_undoRecentBtn->Show(!m_beforeRemoval.empty());
         m_lastRecentFiles = curRecent;
         anyChanged        = true;
         if (m_recentList)
@@ -1410,7 +1441,7 @@ bool LIXTEEN_WELCOME_PANEL::VerifyResponsiveBounds(std::string* aOutDiag) const
 
 void LIXTEEN_WELCOME_PANEL::openSelectedRecentProject()
 {
-    if (!m_host || !m_recentList)
+    if (!m_host || !m_recentList || m_host->IsImportInProgress() || m_recycling)
     {
         return;
     }
@@ -1436,49 +1467,163 @@ void LIXTEEN_WELCOME_PANEL::openSelectedRecentProject()
     }
 }
 
+namespace
+{
+std::vector<std::filesystem::path> OpenRecentProjects(LIXTEEN_WORKBENCH_HOST& host)
+{
+    std::vector<std::filesystem::path> open;
+    if (auto* mgr = host.ManagerFrame(); mgr && mgr->IsProjectActive())
+        open.emplace_back(mgr->GetProjectFileName().ToStdWstring());
+    for (const auto& project : host.WorkspaceProjects())
+        open.push_back(project.project_file);
+    return open;
+}
+
+bool SameRecentRecord(wxString a, wxString b)
+{
+    a.Replace(wxS("/"), wxS("\\"));
+    b.Replace(wxS("/"), wxS("\\"));
+    return a.Trim().Trim(false).IsSameAs(b.Trim().Trim(false), false);
+}
+} // namespace
+
+void LIXTEEN_WELCOME_PANEL::removeRecentRecord(const wxString& path, bool allowUndo)
+{
+    auto* mgr = m_host->ManagerFrame();
+    if (!mgr || m_host->IsImportInProgress() || (allowUndo && m_recycling))
+        return;
+
+    auto& history = mgr->GetFileHistory();
+    const auto count = history.GetCount();
+    for (size_t i = count; i > 0; --i)
+        if (SameRecentRecord(history.GetHistoryFile(i - 1), path))
+            history.RemoveFileFromHistory(i - 1);
+    if (history.GetCount() == count)
+        return;
+
+    m_beforeRemoval.clear();
+    m_afterRemoval.clear();
+    if (allowUndo)
+    {
+        m_beforeRemoval = m_lastRecentFiles;
+        for (const auto& file : m_beforeRemoval)
+            if (!SameRecentRecord(file, path))
+                m_afterRemoval.push_back(file);
+    }
+    RefreshWelcomeState();
+}
+
+void LIXTEEN_WELCOME_PANEL::undoRecentRemoval()
+{
+    if (!m_host || !m_host->ManagerFrame() || m_host->IsImportInProgress() || m_recycling)
+        return;
+    RefreshWelcomeState();
+    if (m_beforeRemoval.empty() || m_lastRecentFiles != m_afterRemoval)
+        return;
+    auto& history = m_host->ManagerFrame()->GetFileHistory();
+    for (auto it = m_beforeRemoval.rbegin(); it != m_beforeRemoval.rend(); ++it)
+        history.AddFileToHistory(*it);
+    m_beforeRemoval.clear();
+    m_afterRemoval.clear();
+    RefreshWelcomeState();
+}
+
+void LIXTEEN_WELCOME_PANEL::recycleRecentProject(const wxString& path)
+{
+    using namespace lixteen::wb;
+    if (m_recycling || !m_host || !m_host->ManagerFrame() || m_host->IsImportInProgress()
+        || m_host->IsProjectSwitchInProgress())
+        return;
+    const auto plan = lixteen::workbench::PlanRecentProjectRemoval(
+        std::filesystem::path(path.ToStdWstring()), OpenRecentProjects(*m_host));
+    if (!plan.Ready())
+    {
+        ShowSequoiaNotice(this, "无法删除工程数据", plan.blocked, SequoiaDialogIcon::Warning);
+        return;
+    }
+
+    SequoiaActionDialogSpec spec;
+#ifdef __APPLE__
+    spec.title = "将工程数据移到废纸篓？";
+    spec.message = wxFileName(path).GetPath().ToStdString(wxConvUTF8)
+                   + "\n\n以下 " + std::to_string(plan.files.size()) + " 个文件将移到废纸篓：\n";
+#else
+    spec.title = "将工程数据移到回收站？";
+    spec.message = wxFileName(path).GetPath().ToStdString(wxConvUTF8)
+                   + "\n\n以下 " + std::to_string(plan.files.size()) + " 个文件将移到 Windows 回收站：\n";
+#endif
+    for (const auto& file : plan.files)
+        spec.message += "\n•  " + wxString(file.path.filename().wstring()).ToStdString(wxConvUTF8);
+    spec.message += "\n\n同时移除最近记录。保留所在文件夹、其他文件、备份和外部导入原件。";
+#ifdef __APPLE__
+    spec.primary_label = "移到废纸篓";
+#else
+    spec.primary_label = "移到回收站";
+#endif
+    spec.primary_variant = MacButtonVariant::DangerSoft;
+    spec.default_to_cancel = true;
+    m_recycling = true;
+    const auto action = ShowSequoiaActionDialog(this, spec).action;
+    if (action == SequoiaDialogAction::Primary && !m_host->IsImportInProgress()
+        && !m_host->IsProjectSwitchInProgress())
+    {
+        const auto error = lixteen::workbench::RecycleRecentProject(plan, OpenRecentProjects(*m_host), GetHandle());
+        if (error.empty())
+            removeRecentRecord(path, false);
+        else
+#ifdef __APPLE__
+            ShowSequoiaNotice(this, "移到废纸篓未完成", error, SequoiaDialogIcon::Warning);
+#else
+            ShowSequoiaNotice(this, "移到回收站未完成", error, SequoiaDialogIcon::Warning);
+#endif
+    }
+    m_recycling = false;
+}
+
 void LIXTEEN_WELCOME_PANEL::showRecentContextMenu(const wxPoint& aPos)
 {
-    if (!m_recentList || m_recentList->GetCount() == 0)
-    {
+    if (!m_recentList || !m_host || !m_host->ManagerFrame() || m_recycling
+        || m_host->IsImportInProgress() || m_host->IsProjectSwitchInProgress())
         return;
-    }
 
-    wxPoint localPt = (aPos == wxDefaultPosition) ? wxPoint(12, 12) : m_recentList->ScreenToClient(aPos);
-    const int hit   = m_recentList->VirtualHitTest(localPt.y);
-    if (hit != wxNOT_FOUND)
-    {
-        m_recentList->SetSelection(hit);
-        m_recentList->Refresh();
-    }
-
-    const int sel = m_recentList->GetSelection();
-    if (sel == wxNOT_FOUND)
-    {
+    const bool keyboard = aPos == wxDefaultPosition;
+    const wxPoint pt = keyboard ? FromDIP(wxPoint(12, 12)) : m_recentList->ScreenToClient(aPos);
+    const int hit = keyboard ? m_recentList->GetSelection() : m_recentList->VirtualHitTest(pt.y);
+    if (hit == wxNOT_FOUND || static_cast<size_t>(hit) >= m_recentList->GetCount())
         return;
-    }
 
-    const wxString path = m_recentList->GetPathAt(sel);
-    wxMenu         menu;
-    constexpr int  kIdOpen = 9201;
-    constexpr int  kIdDir  = 9202;
-    menu.Append(kIdOpen, wxString::FromUTF8("打开该工程"));
-    menu.Append(kIdDir, wxString::FromUTF8("打开所在文件夹"));
+    m_recentList->SetSelection(hit);
+    m_recentList->Refresh();
+    const wxString path = m_recentList->GetPathAt(hit);
+    if (path.empty())
+        return;
 
-    menu.Bind(wxEVT_MENU, [this, path](wxCommandEvent& evt)
+    wxMenu menu;
+    auto* open = menu.Append(wxID_ANY, wxString::FromUTF8("打开该工程"));
+    auto* dir = menu.Append(wxID_ANY, wxString::FromUTF8("打开所在文件夹"));
+    menu.AppendSeparator();
+    auto* forget = menu.Append(wxID_ANY, wxString::FromUTF8("从最近工程移除"));
+    auto* recycle = menu.Append(wxID_ANY, wxString::FromUTF8("删除工程数据…"));
+    const auto plan = lixteen::workbench::PlanRecentProjectRemoval(
+        std::filesystem::path(path.ToStdWstring()), OpenRecentProjects(*m_host));
+    if (!plan.Ready())
     {
-        if (evt.GetId() == kIdOpen)
-        {
-            openSelectedRecentProject();
-        }
-        else if (evt.GetId() == kIdDir)
-        {
-            const wxFileName fn(path);
-            if (!fn.GetPath().IsEmpty())
-            {
-                wxLaunchDefaultApplication(fn.GetPath());
-            }
-        }
-    });
-
-    m_recentList->PopupMenu(&menu, localPt);
+        recycle->Enable(false);
+        menu.Append(wxID_ANY, wxString::FromUTF8(plan.blocked))->Enable(false);
+    }
+    const int choice = m_recentList->GetPopupMenuSelectionFromUser(menu, pt);
+    if (choice == wxID_NONE || m_host->IsImportInProgress() || m_host->IsProjectSwitchInProgress())
+        return;
+    if (choice == forget->GetId())
+        removeRecentRecord(path, true);
+    else if (choice == recycle->GetId())
+        recycleRecentProject(path);
+    else if (choice == dir->GetId())
+    {
+        const auto folder = wxFileName(path).GetPath();
+        if (!folder.empty())
+            wxLaunchDefaultApplication(folder);
+    }
+    else if (choice == open->GetId() && m_recentList->GetPathAt(m_recentList->GetSelection()) == path)
+        openSelectedRecentProject();
 }

@@ -18,4 +18,4 @@ int LixteenApplyProjectAutoImpedanceRules( BOARD*                    aBoard,
                                             std::vector<std::string>* aOutLogs             = nullptr );
 
 std::vector<lixteen::workbench::DiagnosticEntry> LixteenEvaluateBoardImpedanceDrc( BOARD*   aBoard,
-                                                                                  PROJECT& aPrj );
+                                                                                  PROJECT& aPrj, std::string* aSkipped = nullptr );

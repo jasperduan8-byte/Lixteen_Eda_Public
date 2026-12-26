@@ -1666,6 +1666,15 @@ void LIXTEEN_WORKBENCH_HOST::syncSplitCounterpartAfterProjectSwitch()
 bool LIXTEEN_WORKBENCH_HOST::SwitchToWorkspaceProject(const std::filesystem::path& aProjectFile,
                                                       bool aRestoreLastDoc)
 {
+    if (IsImportInProgress())
+        return false;
+
+    return switchWorkspaceProjectImpl(aProjectFile, aRestoreLastDoc);
+}
+
+bool LIXTEEN_WORKBENCH_HOST::switchWorkspaceProjectImpl(const std::filesystem::path& aProjectFile,
+                                                      bool aRestoreLastDoc)
+{
     LIXTEEN_PERF_SCOPE perf( "workspace.switch" );
     if (!m_managerFrame || aProjectFile.empty())
     {
@@ -1846,6 +1855,9 @@ bool LIXTEEN_WORKBENCH_HOST::SwitchToWorkspaceProject(const std::filesystem::pat
 bool LIXTEEN_WORKBENCH_HOST::OpenWorkspaceSchematicSheet(const std::filesystem::path& aProjectFile,
                                                          const std::filesystem::path& aSheetPath)
 {
+    if (IsImportInProgress())
+        return false;
+
     if (!m_managerFrame || aProjectFile.empty() || aSheetPath.empty())
     {
         return false;
@@ -1933,6 +1945,9 @@ bool LIXTEEN_WORKBENCH_HOST::OpenWorkspaceSchematicSheet(const std::filesystem::
 bool LIXTEEN_WORKBENCH_HOST::OpenWorkspacePcb(const std::filesystem::path& aProjectFile,
                                               const std::filesystem::path& aPcbPath)
 {
+    if (IsImportInProgress())
+        return false;
+
     LIXTEEN_PERF_SCOPE perf( "workspace.pcb" );
     if (!m_managerFrame || aProjectFile.empty() || m_appClosing || m_openingWorkspacePcb)
     {

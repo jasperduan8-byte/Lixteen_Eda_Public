@@ -1776,6 +1776,8 @@ void PCB_EDIT_FRAME::ActivateGalCanvas()
 }
 
 
+int ShowViaLeapBoardRules( PCB_EDIT_FRAME&, wxWindow*, const wxString& );
+
 void PCB_EDIT_FRAME::ShowBoardSetupDialog( const wxString& aInitialPage, wxWindow* aParent )
 {
     static std::mutex dialogMutex; // Local static mutex
@@ -1796,16 +1798,26 @@ void PCB_EDIT_FRAME::ShowBoardSetupDialog( const wxString& aInitialPage, wxWindo
     // Make sure everything's up-to-date
     GetBoard()->BuildListOfNets();
 
-    DIALOG_BOARD_SETUP dlg( this, aParent );
+    auto openSetup = [&]()
+    {
+        if( aInitialPage.IsEmpty() || aInitialPage == "constraints" || aInitialPage == "tracks_vias"
+            || aInitialPage == "class_clearance" || aInitialPage == "tuning_profiles"
+            || aInitialPage == "netclasses" || aInitialPage == "physical_stackup" )
+        {
+            int result = ShowViaLeapBoardRules( *this, aParent, aInitialPage );
+            if( result != wxID_MORE )
+                return result;
+        }
 
-    if( !aInitialPage.IsEmpty() )
-        dlg.SetInitialPage( aInitialPage, wxEmptyString );
-
-    // Assign dlg to the m_boardSetupDlg pointer to track its status.
-    m_boardSetupDlg = &dlg;
-
-    // QuasiModal required for Scintilla auto-complete
-    if( dlg.ShowQuasiModal() == wxID_OK )
+        DIALOG_BOARD_SETUP dlg( this, aParent );
+        if( !aInitialPage.IsEmpty() )
+            dlg.SetInitialPage( aInitialPage, wxEmptyString );
+        m_boardSetupDlg = &dlg;
+        int result = dlg.ShowQuasiModal();
+        m_boardSetupDlg = nullptr;
+        return result;
+    };
+    if( openSetup() == wxID_OK )
     {
         // Note: We must synchronise time domain properties before nets and classes, otherwise the updates
         // called by the board listener events are using stale data
