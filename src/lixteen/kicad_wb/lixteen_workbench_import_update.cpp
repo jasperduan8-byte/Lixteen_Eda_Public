@@ -111,6 +111,13 @@ bool IsUnsafeTargetAnchorRoot(const std::filesystem::path& aDir)
     {
         return true;
     }
+    const bool parentIsRoot = (parent == parent.root_path() || parent.parent_path() == parent);
+    if (parentIsRoot &&
+        (leaf == "applications" || leaf == "system" || leaf == "library" ||
+         leaf == "volumes" || leaf == "usr" || leaf == "private" || leaf == "home"))
+    {
+        return true;
+    }
     return false;
 }
 

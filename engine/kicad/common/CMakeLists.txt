@@ -527,6 +527,12 @@ if( EXISTS "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/stackup_impedance.cpp" )
             SKIP_PRECOMPILE_HEADERS ON
             COMPILE_DEFINITIONS "LIXTEEN_USE_KICAD_JSON_COMMON=1"
     )
+    if( NOT WIN32 )
+        set_property(
+            SOURCE "${CMAKE_SOURCE_DIR}/../../src/lixteen/pcb/stackup_impedance.cpp"
+            APPEND PROPERTY COMPILE_DEFINITIONS "LIXTEEN_HAS_CURL=1"
+        )
+    endif()
     if( MSVC )
         set_property(
             SOURCE

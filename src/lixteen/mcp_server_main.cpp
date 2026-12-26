@@ -287,8 +287,23 @@ int main(int argc, char** argv)
             {
                 return std::filesystem::path(std::wstring(buf, n)) / "LixteenEDA" / "mcp_active_session.json";
             }
+#elif defined(__APPLE__)
+            if (const char* home = std::getenv("HOME"); home && *home)
+            {
+                return std::filesystem::path(home) / "Library" / "Caches" / "LixteenEDA" / "mcp_active_session.json";
+            }
+#else
+            if (const char* xdg = std::getenv("XDG_CACHE_HOME"); xdg && *xdg)
+            {
+                return std::filesystem::path(xdg) / "LixteenEDA" / "mcp_active_session.json";
+            }
+            if (const char* home = std::getenv("HOME"); home && *home)
+            {
+                return std::filesystem::path(home) / ".cache" / "LixteenEDA" / "mcp_active_session.json";
+            }
 #endif
-            return {};
+            std::error_code ec;
+            return std::filesystem::temp_directory_path(ec) / "LixteenEDA" / "mcp_active_session.json";
         };
 
         const auto primary_path  = ResolveDefaultMcpSessionFilePath();
@@ -298,7 +313,7 @@ int main(int argc, char** argv)
         if (ReadMcpSessionFile(primary_path, session))
         {
             AgentToolResult res = CallNamedPipeAgentTool(session, tool_name, args_json, 30000);
-            // Only fall back to %LOCALAPPDATA%\LixteenEDA\mcp_active_session.json when the primary pipe
+            // Only fall back to the default user session file when the primary IPC endpoint
             // is genuinely unreachable/stale — NEVER forward legitimate tool errors from a live isolated session!
             const bool primaryPipeUnreachable =
                 (!res.ok && (res.summary_text == "连接桌面实例失败" || res.summary_text == "会话无效"));
@@ -323,7 +338,13 @@ int main(int argc, char** argv)
 
         return {
             false,
+#ifdef _WIN32
             std::string("{\"ok\":false,\"error\":\"未检测到运行中的 Lixteen EDA 桌面端或本地服务未开启。请先启动 Lixteen-EDA.exe 并确认服务开关处于开启状态。\",\"session_file\":\"") +
+#elif defined(__APPLE__)
+            std::string("{\"ok\":false,\"error\":\"未检测到运行中的 Lixteen EDA 桌面端或本地服务未开启。请先启动 Lixteen-EDA.app 并确认服务开关处于开启状态。\",\"session_file\":\"") +
+#else
+            std::string("{\"ok\":false,\"error\":\"未检测到运行中的 Lixteen EDA 桌面端或本地服务未开启。请先启动 Lixteen EDA 并确认服务开关处于开启状态。\",\"session_file\":\"") +
+#endif
                 primary_path.string() + "\"}",
             "未发现活跃桌面端",
         };

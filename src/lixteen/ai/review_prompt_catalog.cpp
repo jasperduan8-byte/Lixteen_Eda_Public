@@ -28,6 +28,11 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <cstdint>
+#include <mach-o/dyld.h>
+#elif defined(__linux__)
+#include <unistd.h>
 #endif
 
 #include <cstdlib>
@@ -247,6 +252,32 @@ std::filesystem::path GetExeDirPath()
     {
         return std::filesystem::path(buf, buf + len).parent_path();
     }
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    (void)_NSGetExecutablePath(nullptr, &size);
+    if (size > 0)
+    {
+        std::string buf(size, '\0');
+        if (_NSGetExecutablePath(buf.data(), &size) == 0)
+        {
+            std::error_code ec;
+            const std::filesystem::path canonicalPath =
+                std::filesystem::weakly_canonical(std::filesystem::path(buf.c_str()), ec);
+            if (!ec && !canonicalPath.empty())
+            {
+                return canonicalPath.parent_path();
+            }
+            return std::filesystem::path(buf.c_str()).parent_path();
+        }
+    }
+#elif defined(__linux__)
+    char buf[4096] = {};
+    const ssize_t len = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (len > 0)
+    {
+        buf[len] = '\0';
+        return std::filesystem::path(buf).parent_path();
+    }
 #endif
     return {};
 }
@@ -319,9 +350,9 @@ std::string ReadEnvVarUtf8(const char* name)
     {
         return {};
     }
+#ifdef _WIN32
     char*       raw = nullptr;
     std::size_t len = 0;
-#ifdef _WIN32
     if (_dupenv_s(&raw, &len, name) != 0 || !raw)
     {
         return {};
@@ -356,6 +387,8 @@ std::filesystem::path ResolveBundledReviewPromptDir()
     if (!exeDir.empty())
     {
         candidates.push_back(exeDir / "assets" / "prompts" / "review");
+        candidates.push_back(exeDir / ".." / "SharedSupport" / "prompts" / "review");
+        candidates.push_back(exeDir / ".." / "Resources" / "prompts" / "review");
         candidates.push_back(exeDir / ".." / "assets" / "prompts" / "review");
         candidates.push_back(exeDir / ".." / "share" / "kicad" / "prompts" / "review");
         candidates.push_back(exeDir / ".." / "share" / "lixteen" / "prompts" / "review");

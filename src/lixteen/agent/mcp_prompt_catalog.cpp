@@ -573,6 +573,8 @@ std::filesystem::path ResolveBundledMcpPromptDir()
     if (!exeDir.empty())
     {
         candidates.push_back(exeDir / "assets" / "prompts" / "mcp");
+        candidates.push_back(exeDir / ".." / "SharedSupport" / "prompts" / "mcp");
+        candidates.push_back(exeDir / ".." / "Resources" / "prompts" / "mcp");
         candidates.push_back(exeDir / ".." / "assets" / "prompts" / "mcp");
         candidates.push_back(exeDir / ".." / "share" / "kicad" / "prompts" / "mcp");
         candidates.push_back(exeDir / ".." / "share" / "lixteen" / "prompts" / "mcp");

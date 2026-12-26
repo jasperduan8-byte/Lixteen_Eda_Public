@@ -41,7 +41,8 @@ std::string EncodeLocalFilePathToFileUrl(const std::filesystem::path& aPath)
     {
         if (ch == '\\') ch = '/';
     }
-    std::string out = "file:///";
+    const bool  startsWithSlash = !utf8.empty() && utf8.front() == '/';
+    std::string out             = startsWithSlash ? "file://" : "file:///";
     out.reserve(utf8.size() * 2 + 12);
     for (unsigned char c : utf8)
     {
@@ -110,7 +111,8 @@ LIXTEEN_HELP_CENTER_DIALOG::LIXTEEN_HELP_CENTER_DIALOG(wxWindow*               a
 {
     LixteenApplyAppWindowIcon(this);
 
-    const std::filesystem::path exePath(wxStandardPaths::Get().GetExecutablePath().wc_str());
+    const wxScopedCharBuffer    exeUtf8 = wxStandardPaths::Get().GetExecutablePath().ToUTF8();
+    const std::filesystem::path exePath = lixteen::util::PathFromUtf8(exeUtf8 ? exeUtf8.data() : "");
     m_helpHtmlPath = lixteen::workbench::ResolveHelpCenterHtmlPath(exePath.parent_path());
     if (!m_helpHtmlPath.empty())
     {
@@ -574,7 +576,13 @@ std::string LIXTEEN_HELP_CENTER_DIALOG::buildFallbackSummaryText() const
 {
     std::ostringstream oss;
     oss << "ViaLeap v" << lixteen::kVersion << " 帮助中心（离线文字回退模式）\n"
+#ifdef _WIN32
         << "（检测到当前系统未安装 Edge WebView2 运行时，以下为全模块文字指南与本机实时快捷键速查）\n\n";
+#elif defined(__APPLE__)
+        << "（内置 WebKit 帮助视图暂不可用，以下为全模块文字指南与本机实时快捷键速查）\n\n";
+#else
+        << "（内置 WebView 帮助视图暂不可用，以下为全模块文字指南与本机实时快捷键速查）\n\n";
+#endif
 
     for (const auto& m : lixteen::workbench::BuiltinHelpCenterModules())
     {

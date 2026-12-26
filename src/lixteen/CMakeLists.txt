@@ -226,7 +226,13 @@ if(WIN32)
 elseif(APPLE)
     find_library(LIXTEEN_SECURITY_FRAMEWORK Security REQUIRED)
     find_library(LIXTEEN_COREFOUNDATION_FRAMEWORK CoreFoundation REQUIRED)
-    target_link_libraries(lixteen_core PUBLIC ${LIXTEEN_SECURITY_FRAMEWORK} ${LIXTEEN_COREFOUNDATION_FRAMEWORK})
+    find_library(LIXTEEN_CFNETWORK_FRAMEWORK CFNetwork REQUIRED)
+    target_link_libraries(lixteen_core PUBLIC
+        ${LIXTEEN_SECURITY_FRAMEWORK}
+        ${LIXTEEN_COREFOUNDATION_FRAMEWORK}
+        ${LIXTEEN_CFNETWORK_FRAMEWORK}
+        iconv
+    )
 endif()
 
 if(NOT _lixteen_standalone AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/kicad_wb/lixteen_workbench_host.cpp")

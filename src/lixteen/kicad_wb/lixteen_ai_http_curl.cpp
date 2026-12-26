@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <string_view>
 
@@ -367,6 +368,32 @@ lixteen::ai::AiHttpResponse PerformCurlRequestOnce(
     {
         curl_easy_setopt(curl, CURLOPT_PROXY, sysProxy.c_str());
         usingProxy = true;
+    }
+#else
+    if (!IsLoopbackUrl(url))
+    {
+        bool hasEnvProxy = false;
+        for (const char* k : {"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"})
+        {
+            if (const char* v = std::getenv(k); v && *v)
+            {
+                hasEnvProxy = true;
+                break;
+            }
+        }
+        if (hasEnvProxy)
+        {
+            usingProxy = true;
+        }
+        else
+        {
+            const std::string sysProxy = lixteen::ai::DetectWindowsSystemHttpProxyUrl();
+            if (!sysProxy.empty())
+            {
+                curl_easy_setopt(curl, CURLOPT_PROXY, sysProxy.c_str());
+                usingProxy = true;
+            }
+        }
     }
 #endif
     // With a proxy the connected IP is the proxy itself, so only the per-hop hostname check applies.

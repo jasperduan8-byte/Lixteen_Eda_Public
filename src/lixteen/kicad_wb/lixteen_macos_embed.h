@@ -38,6 +38,19 @@ void LixteenMacDetachAndHideEmbeddedChildFrame(wxTopLevelWindow* aChildFrame);
  */
 void LixteenMacMakeTooltipNonActivatingClickThrough(wxWindow* aPopupWindow);
 
+/**
+ * Configure a dock drag overlay popup window on macOS with click-through mouse handling,
+ * alpha translucency, floating window level, and optional rounded corners.
+ */
+void LixteenMacConfigureClickThroughOverlayWindow(wxWindow* aPopupWindow,
+                                                  bool aRoundedCorners,
+                                                  unsigned char aAlpha);
+
+/**
+ * Apply native macOS rounded corners and subtle window shadow to a custom borderless popup card.
+ */
+void LixteenMacApplyRoundedPopupChrome(wxWindow* aPopupWindow, double aCornerRadius = 10.0);
+
 #endif  // __WXOSX__
 
 }  // namespace lixteen::wb

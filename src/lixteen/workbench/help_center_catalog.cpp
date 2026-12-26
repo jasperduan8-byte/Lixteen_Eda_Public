@@ -556,6 +556,9 @@ std::filesystem::path ResolveHelpCenterHtmlPath(const std::filesystem::path& aEx
     const std::vector<std::filesystem::path> candidates = {
         base / "share" / "kicad" / "help" / "index.html",
         base.parent_path() / "share" / "kicad" / "help" / "index.html",
+        base.parent_path() / "SharedSupport" / "help" / "index.html",
+        base.parent_path() / "Resources" / "help" / "index.html",
+        base.parent_path() / "Resources" / "assets" / "help" / "index.html",
         base / "assets" / "help" / "index.html",
         base.parent_path() / "assets" / "help" / "index.html",
         base.parent_path().parent_path() / "assets" / "help" / "index.html",

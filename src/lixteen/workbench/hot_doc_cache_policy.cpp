@@ -15,6 +15,13 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#endif
 #endif
 
 namespace lixteen::workbench
@@ -69,6 +76,76 @@ SystemMemorySnapshot QuerySystemPhysicalMemory() noexcept
         snap.total_phys_bytes = static_cast<std::uint64_t>(ms.ullTotalPhys);
         snap.avail_phys_bytes = static_cast<std::uint64_t>(ms.ullAvailPhys);
         snap.valid            = true;
+    }
+#elif defined(__APPLE__)
+    std::uint64_t totalMem = 0;
+    std::size_t   memSz    = sizeof(totalMem);
+    int           mib[2]   = {CTL_HW, HW_MEMSIZE};
+    if (::sysctl(mib, 2, &totalMem, &memSz, nullptr, 0) == 0 && totalMem > 0)
+    {
+        snap.total_phys_bytes = totalMem;
+        vm_size_t pageSize    = 0;
+        const mach_port_t hostPort = mach_host_self();
+        vm_statistics64_data_t vmStat{};
+        mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+        if (host_page_size(hostPort, &pageSize) == KERN_SUCCESS && pageSize > 0 &&
+            host_statistics64(hostPort, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vmStat), &count) == KERN_SUCCESS)
+        {
+            const std::uint64_t availPages =
+                static_cast<std::uint64_t>(vmStat.free_count) +
+                static_cast<std::uint64_t>(vmStat.inactive_count) +
+                static_cast<std::uint64_t>(vmStat.speculative_count) +
+                static_cast<std::uint64_t>(vmStat.purgeable_count);
+            const std::uint64_t availBytes = availPages * static_cast<std::uint64_t>(pageSize);
+            snap.avail_phys_bytes = (std::min<std::uint64_t>)(availBytes, totalMem);
+            snap.valid            = true;
+        }
+    }
+#elif defined(__linux__)
+    try
+    {
+        std::ifstream ifs("/proc/meminfo");
+        if (ifs.is_open())
+        {
+            std::uint64_t memTotalKb = 0;
+            std::uint64_t memAvailKb = 0;
+            std::uint64_t memFreeKb  = 0;
+            std::string   line;
+            while (std::getline(ifs, line))
+            {
+                auto parseKb = [&](std::string_view prefix, std::uint64_t& dst) {
+                    if (line.size() <= prefix.size() || line.compare(0, prefix.size(), prefix) != 0)
+                    {
+                        return;
+                    }
+                    std::size_t pos = prefix.size();
+                    while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
+                    std::uint64_t val = 0;
+                    bool          any = false;
+                    while (pos < line.size() && line[pos] >= '0' && line[pos] <= '9')
+                    {
+                        val = val * 10ULL + static_cast<std::uint64_t>(line[pos] - '0');
+                        any = true;
+                        ++pos;
+                    }
+                    if (any) dst = val;
+                };
+                parseKb("MemTotal:", memTotalKb);
+                parseKb("MemAvailable:", memAvailKb);
+                parseKb("MemFree:", memFreeKb);
+            }
+            if (memTotalKb > 0)
+            {
+                const std::uint64_t availKb = (memAvailKb > 0) ? memAvailKb : memFreeKb;
+                snap.total_phys_bytes       = memTotalKb * static_cast<std::uint64_t>(1024);
+                snap.avail_phys_bytes       = (std::min<std::uint64_t>)(
+                    availKb * static_cast<std::uint64_t>(1024), snap.total_phys_bytes);
+                snap.valid                  = true;
+            }
+        }
+    }
+    catch (...)
+    {
     }
 #endif
     return snap;
@@ -515,14 +592,15 @@ bool HasForeignLockFile(const std::filesystem::path& aDocPath, std::uint32_t aSe
 #ifdef _WIN32
         (aSelfPid != 0) ? aSelfPid : static_cast<std::uint32_t>(::GetCurrentProcessId());
 #else
-        aSelfPid;
+        (aSelfPid != 0) ? aSelfPid : static_cast<std::uint32_t>(::getpid());
 #endif
 
     std::vector<std::filesystem::path> candidates;
     candidates.reserve(3);
 
     const std::filesystem::path parentDir = aDocPath.parent_path();
-    const std::wstring          fileNameW = aDocPath.filename().wstring();
+#ifdef _WIN32
+    const std::wstring fileNameW = aDocPath.filename().wstring();
     if (!fileNameW.empty())
     {
         // KiCad canonical lockfile format: ~<filename>.lck
@@ -543,6 +621,29 @@ bool HasForeignLockFile(const std::filesystem::path& aDocPath, std::uint32_t aSe
     {
         candidates.push_back(aDocPath);
     }
+#else
+    const std::string fileName = aDocPath.filename().string();
+    if (!fileName.empty())
+    {
+        // KiCad canonical lockfile format: ~<filename>.lck
+        candidates.push_back(parentDir / ("~" + fileName + ".lck"));
+        // Direct sibling lockfile format: <filename>.lck
+        candidates.push_back(std::filesystem::path(aDocPath.string() + ".lck"));
+    }
+
+    std::string ext = aDocPath.extension().string();
+    for (char& ch : ext)
+    {
+        if (ch >= 'A' && ch <= 'Z')
+        {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+    }
+    if (ext == ".lck")
+    {
+        candidates.push_back(aDocPath);
+    }
+#endif
 
     for (const std::filesystem::path& lockPath : candidates)
     {
@@ -874,18 +975,35 @@ bool AtomicReplaceFileFromSource(const std::filesystem::path& aSourcePath,
         return false;
     }
     ec.clear();
+    const auto tickNs = std::chrono::steady_clock::now().time_since_epoch().count();
     const std::filesystem::path tmpTarget =
-        parentDir / (aTargetPath.filename().string() + ".lixteen_atomic.tmp");
+        parentDir / (aTargetPath.filename().string() + ".lixteen_atomic_" +
+                     std::to_string(static_cast<long long>(::getpid())) + "_" +
+                     std::to_string(static_cast<long long>(tickNs)) + ".tmp");
     std::filesystem::copy_file(aSourcePath, tmpTarget,
                                std::filesystem::copy_options::overwrite_existing, ec);
     if (ec)
     {
-        std::filesystem::remove(tmpTarget, ec);
+        if (aOutError)
+        {
+            *aOutError = "写入临时文件失败 (" + ec.message() + ")";
+        }
+        std::error_code rmEc;
+        std::filesystem::remove(tmpTarget, rmEc);
         return false;
+    }
+    if (const int fd = ::open(tmpTarget.c_str(), O_RDONLY); fd >= 0)
+    {
+        (void)::fsync(fd);
+        ::close(fd);
     }
     std::filesystem::rename(tmpTarget, aTargetPath, ec);
     if (ec)
     {
+        if (aOutError)
+        {
+            *aOutError = "原子替换目标文件失败 (" + ec.message() + ")";
+        }
         std::error_code rmEc;
         std::filesystem::remove(tmpTarget, rmEc);
         return false;

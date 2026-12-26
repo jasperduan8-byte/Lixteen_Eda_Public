@@ -198,6 +198,14 @@ if [ -d "${REPO_ROOT}/assets/brand" ]; then
   mkdir -p "${APP_DIR}/Contents/SharedSupport/brand"
   cp -R "${REPO_ROOT}/assets/brand/"* "${APP_DIR}/Contents/SharedSupport/brand/"
 fi
+if [ -d "${REPO_ROOT}/assets/help" ]; then
+  mkdir -p "${APP_DIR}/Contents/SharedSupport/help"
+  cp -R "${REPO_ROOT}/assets/help/"* "${APP_DIR}/Contents/SharedSupport/help/"
+fi
+if [ -d "${REPO_ROOT}/assets/prompts" ]; then
+  mkdir -p "${APP_DIR}/Contents/SharedSupport/prompts"
+  cp -R "${REPO_ROOT}/assets/prompts/"* "${APP_DIR}/Contents/SharedSupport/prompts/"
+fi
 
 /usr/libexec/PlistBuddy -c "Set :CFBundleName ViaLeap" "${APP_DIR}/Contents/Info.plist" || true
 /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string ViaLeap" "${APP_DIR}/Contents/Info.plist" 2>/dev/null || \

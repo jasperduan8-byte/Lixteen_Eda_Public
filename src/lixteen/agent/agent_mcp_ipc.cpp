@@ -365,6 +365,29 @@ std::filesystem::path ResolveDefaultMcpSessionFilePath()
     {
         return local_app / "LixteenEDA" / "mcp_active_session.json";
     }
+#else
+    if (const char* override_env = std::getenv("LIXTEEN_MCP_SESSION_FILE");
+        override_env && *override_env)
+    {
+        return lixteen::util::PathFromUtf8(override_env);
+    }
+#ifdef __APPLE__
+    if (const char* home = std::getenv("HOME"); home && *home)
+    {
+        return lixteen::util::PathFromUtf8(home) / "Library" / "Caches" / "LixteenEDA" /
+               "mcp_active_session.json";
+    }
+#else
+    if (const char* xdg = std::getenv("XDG_CACHE_HOME"); xdg && *xdg)
+    {
+        return lixteen::util::PathFromUtf8(xdg) / "LixteenEDA" / "mcp_active_session.json";
+    }
+    if (const char* home = std::getenv("HOME"); home && *home)
+    {
+        return lixteen::util::PathFromUtf8(home) / ".cache" / "LixteenEDA" /
+               "mcp_active_session.json";
+    }
+#endif
 #endif
     std::error_code ec;
     return std::filesystem::temp_directory_path(ec) / "LixteenEDA" / "mcp_active_session.json";
@@ -616,7 +639,20 @@ bool IsMcpSessionFileAclRestrictedToCurrentUser(const std::filesystem::path& pat
     ::LocalFree(pSD);
     return sawCurrentUser && allAllowedSafe;
 #else
-    return true;
+    struct stat st{};
+    if (::lstat(path.c_str(), &st) != 0)
+    {
+        return false;
+    }
+    if (!S_ISREG(st.st_mode))
+    {
+        return false;
+    }
+    if (st.st_uid != ::geteuid())
+    {
+        return false;
+    }
+    return (st.st_mode & 0777) == 0600;
 #endif
 }
 
@@ -694,14 +730,35 @@ bool WriteMcpSessionFile(const std::filesystem::path& path, const McpSessionInfo
     (void)TightenMcpSessionFilePermissions(path);
     return true;
 #else
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out.is_open())
+    int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    const int fd = ::open(path.c_str(), flags, static_cast<mode_t>(0600));
+    if (fd < 0)
     {
         return false;
     }
-    out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
-    out.close();
-    if (!out.good())
+    (void)::fchmod(fd, static_cast<mode_t>(0600));
+
+    std::size_t totalWritten = 0;
+    bool        writeOk      = true;
+    while (totalWritten < payload.size())
+    {
+        const ssize_t w = ::write(fd, payload.data() + totalWritten, payload.size() - totalWritten);
+        if (w < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (w <= 0)
+        {
+            writeOk = false;
+            break;
+        }
+        totalWritten += static_cast<std::size_t>(w);
+    }
+    ::close(fd);
+    if (!writeOk)
     {
         return false;
     }
@@ -1361,6 +1418,63 @@ std::string NormalizePosixSocketPath(std::string_view pipe_name)
     }
     return s;
 }
+
+bool IsUnixPeerOwnedByCurrentUser(int client_fd)
+{
+#ifdef __APPLE__
+    uid_t euid = 0;
+    gid_t egid = 0;
+    if (::getpeereid(client_fd, &euid, &egid) != 0)
+    {
+        return false;
+    }
+    return euid == ::geteuid();
+#elif defined(SO_PEERCRED)
+    ucred     cred{};
+    socklen_t len = sizeof(cred);
+    if (::getsockopt(client_fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0)
+    {
+        return false;
+    }
+    return cred.uid == ::geteuid();
+#else
+    (void)client_fd;
+    return true;
+#endif
+}
+
+void DisableSigPipeOnSocket(int fd)
+{
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#else
+    (void)fd;
+#endif
+}
+
+bool WriteAllNoSigPipe(int fd, const char* data, std::size_t len)
+{
+    std::size_t written = 0;
+    while (written < len)
+    {
+#ifdef MSG_NOSIGNAL
+        const ssize_t w = ::send(fd, data + written, len - written, MSG_NOSIGNAL);
+#else
+        const ssize_t w = ::write(fd, data + written, len - written);
+#endif
+        if (w < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (w <= 0)
+        {
+            return false;
+        }
+        written += static_cast<std::size_t>(w);
+    }
+    return true;
+}
 }  // namespace
 #endif
 
@@ -1759,11 +1873,44 @@ bool LocalNamedPipeServer::Start(
                 continue;
             }
 
+            if (!IsUnixPeerOwnedByCurrentUser(client_fd))
+            {
+                ::close(client_fd);
+                continue;
+            }
+            DisableSigPipeOnSocket(client_fd);
+            timeval sndTv{};
+            sndTv.tv_sec  = 30;
+            sndTv.tv_usec = 0;
+            ::setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &sndTv, sizeof(sndTv));
+
             std::string req_line;
             char buf[4096];
+            const auto readDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
             for (;;)
             {
+                if (!m_impl->running.load() || std::chrono::steady_clock::now() >= readDeadline)
+                {
+                    break;
+                }
+                pollfd cpfd{};
+                cpfd.fd     = client_fd;
+                cpfd.events = POLLIN;
+                const int cprc = ::poll(&cpfd, 1, 100);
+                if (cprc == 0)
+                {
+                    continue;
+                }
+                if (cprc < 0)
+                {
+                    if (errno == EINTR) continue;
+                    break;
+                }
                 const ssize_t n = ::read(client_fd, buf, sizeof(buf));
+                if (n < 0 && errno == EINTR)
+                {
+                    continue;
+                }
                 if (n <= 0)
                 {
                     break;
@@ -1779,6 +1926,12 @@ bool LocalNamedPipeServer::Start(
                 {
                     break;
                 }
+            }
+
+            if (!m_impl->running.load() && req_line.empty())
+            {
+                ::close(client_fd);
+                break;
             }
 
             const json req = json::parse(req_line.begin(), req_line.end(), nullptr, false);
@@ -1833,16 +1986,7 @@ bool LocalNamedPipeServer::Start(
                 }).dump() +
                 "\n";
 
-            std::size_t written = 0;
-            while (written < reply_line.size())
-            {
-                const ssize_t w = ::write(client_fd, reply_line.data() + written, reply_line.size() - written);
-                if (w <= 0)
-                {
-                    break;
-                }
-                written += static_cast<std::size_t>(w);
-            }
+            (void)WriteAllNoSigPipe(client_fd, reply_line.data(), reply_line.size());
             ::close(client_fd);
         }
         m_impl->running.store(false);
@@ -2043,38 +2187,61 @@ AgentToolResult CallNamedPipeAgentTool(
         };
     }
 
-    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0)
-    {
-        return {
-            false,
-            json({{"ok", false}, {"error", "无法创建 Unix Domain Socket"}}).dump(),
-            "创建套接字失败",
-        };
-    }
-
-    timeval tv{};
-    const int clamped_ms = std::max(500, timeout_ms);
-    tv.tv_sec  = clamped_ms / 1000;
-    tv.tv_usec = (clamped_ms % 1000) * 1000;
-    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
     std::strncpy(addr.sun_path, sock_path.c_str(), sizeof(addr.sun_path) - 1);
 
-    if (::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0)
+    const int clamped_ms = std::max(500, timeout_ms);
+    const auto startTs   = std::chrono::steady_clock::now();
+    const auto deadline  = startTs + std::chrono::milliseconds(clamped_ms);
+
+    int fd      = -1;
+    int lastErr = 0;
+    while (std::chrono::steady_clock::now() < deadline)
     {
-        const int err = errno;
-        ::close(fd);
+        const int cand = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        if (cand < 0)
+        {
+            return {
+                false,
+                json({{"ok", false}, {"error", "无法创建 Unix Domain Socket"}}).dump(),
+                "创建套接字失败",
+            };
+        }
+        DisableSigPipeOnSocket(cand);
+        timeval tv{};
+        tv.tv_sec  = clamped_ms / 1000;
+        tv.tv_usec = (clamped_ms % 1000) * 1000;
+        ::setsockopt(cand, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        ::setsockopt(cand, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+        if (::connect(cand, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0)
+        {
+            fd = cand;
+            break;
+        }
+        lastErr = errno;
+        ::close(cand);
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - startTs)
+                                   .count();
+        if ((lastErr == EAGAIN || lastErr == ENOENT || lastErr == ECONNREFUSED) && elapsedMs < 400)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            continue;
+        }
+        break;
+    }
+
+    if (fd < 0)
+    {
         return {
             false,
             json({
                 {"ok", false},
-                {"error", "无法连接运行中的 Lixteen EDA 实例（POSIX errno=" + std::to_string(err) + "）"},
+                {"error", "无法连接运行中的 Lixteen EDA 桌面实例（POSIX errno=" + std::to_string(lastErr) + "）"},
             }).dump(),
-            "连接实例失败",
+            "连接桌面实例失败",
         };
     }
 
@@ -2087,20 +2254,14 @@ AgentToolResult CallNamedPipeAgentTool(
         }).dump() +
         "\n";
 
-    std::size_t written = 0;
-    while (written < req_line.size())
+    if (!WriteAllNoSigPipe(fd, req_line.data(), req_line.size()))
     {
-        const ssize_t w = ::write(fd, req_line.data() + written, req_line.size() - written);
-        if (w <= 0)
-        {
-            ::close(fd);
-            return {
-                false,
-                json({{"ok", false}, {"error", "写入 Unix Domain Socket 请求失败"}}).dump(),
-                "IPC 写入失败",
-            };
-        }
-        written += static_cast<std::size_t>(w);
+        ::close(fd);
+        return {
+            false,
+            json({{"ok", false}, {"error", "写入 Unix Domain Socket 请求失败"}}).dump(),
+            "IPC 写入失败",
+        };
     }
 
     std::string reply_line;
@@ -2108,6 +2269,10 @@ AgentToolResult CallNamedPipeAgentTool(
     for (;;)
     {
         const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n < 0 && errno == EINTR)
+        {
+            continue;
+        }
         if (n <= 0)
         {
             break;
@@ -2117,6 +2282,10 @@ AgentToolResult CallNamedPipeAgentTool(
         if (nl != std::string::npos)
         {
             reply_line.resize(nl);
+            break;
+        }
+        if (reply_line.size() > 8 * 1024 * 1024)
+        {
             break;
         }
     }

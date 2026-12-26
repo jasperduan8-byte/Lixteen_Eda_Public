@@ -10,6 +10,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <cerrno>
+#include <cstdlib>
+#include <iconv.h>
 #endif
 
 #include <algorithm>
@@ -282,6 +286,82 @@ std::string DecodeRawBytesToUtf8(std::span<const std::uint8_t> raw)
     for (const UINT cp : candidates)
     {
         std::string decoded = tryCodePageWithFlags(cp, 0);
+        if (!decoded.empty())
+        {
+            return decoded;
+        }
+    }
+#else
+    auto tryIconv = [&](const char* fromEncoding, bool ignoreErrors) -> std::string
+    {
+        const char* toEncoding = ignoreErrors ? "UTF-8//IGNORE" : "UTF-8";
+        iconv_t     cd         = ::iconv_open(toEncoding, fromEncoding);
+        if (cd == reinterpret_cast<iconv_t>(-1))
+        {
+            return {};
+        }
+        std::string out;
+        out.reserve(sv.size() * 2 + 16);
+        char*       inPtr  = const_cast<char*>(sv.data());
+        std::size_t inLeft = sv.size();
+        char        chunk[4096];
+        bool        ok     = true;
+        while (inLeft > 0)
+        {
+            char*       outPtr  = chunk;
+            std::size_t outLeft = sizeof(chunk);
+            const std::size_t rc = ::iconv(cd, &inPtr, &inLeft, &outPtr, &outLeft);
+            const std::size_t produced = sizeof(chunk) - outLeft;
+            if (produced > 0)
+            {
+                out.append(chunk, produced);
+            }
+            if (rc == static_cast<std::size_t>(-1))
+            {
+                if (errno == E2BIG)
+                {
+                    continue;
+                }
+                if (ignoreErrors && (errno == EILSEQ || errno == EINVAL))
+                {
+                    if (inLeft > 0)
+                    {
+                        ++inPtr;
+                        --inLeft;
+                        continue;
+                    }
+                }
+                ok = false;
+                break;
+            }
+        }
+        if (ok)
+        {
+            char*       outPtr  = chunk;
+            std::size_t outLeft = sizeof(chunk);
+            (void)::iconv(cd, nullptr, nullptr, &outPtr, &outLeft);
+            const std::size_t produced = sizeof(chunk) - outLeft;
+            if (produced > 0)
+            {
+                out.append(chunk, produced);
+            }
+        }
+        ::iconv_close(cd);
+        return (ok && !out.empty() && IsValidUtf8(out)) ? out : std::string{};
+    };
+
+    static constexpr const char* kEncodings[] = {"GB18030", "GBK", "BIG5", "WINDOWS-1252"};
+    for (const char* enc : kEncodings)
+    {
+        std::string decoded = tryIconv(enc, false);
+        if (!decoded.empty())
+        {
+            return decoded;
+        }
+    }
+    for (const char* enc : kEncodings)
+    {
+        std::string decoded = tryIconv(enc, true);
         if (!decoded.empty())
         {
             return decoded;
@@ -1279,6 +1359,15 @@ bool IsUserProfileRootDirectory(const std::filesystem::path& norm)
             }
         }
     }
+#else
+    if (const char* home = std::getenv("HOME"); home && *home)
+    {
+        const std::filesystem::path home_path = StripTrailingSeparator(PathFromUtf8(home));
+        if (!home_path.empty() && NormalizedDirPrefixKey(norm) == NormalizedDirPrefixKey(home_path))
+        {
+            return true;
+        }
+    }
 #endif
     const std::filesystem::path parent = StripTrailingSeparator(norm.parent_path());
     if (parent.empty())
@@ -1337,7 +1426,11 @@ bool IsUnsafeBroadDirectory(const std::filesystem::path& dir)
             return true;
         }
     }
-    if ((name_lower == "users" || name_lower == "home") && parent_is_root)
+    if ((name_lower == "users" || name_lower == "home" ||
+         name_lower == "applications" || name_lower == "system" ||
+         name_lower == "library" || name_lower == "volumes" ||
+         name_lower == "usr" || name_lower == "private") &&
+        parent_is_root)
     {
         return true;
     }

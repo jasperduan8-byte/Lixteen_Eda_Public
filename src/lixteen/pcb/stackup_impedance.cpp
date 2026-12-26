@@ -24,6 +24,12 @@
 #ifdef _MSC_VER
 #pragma comment(lib, "winhttp.lib")
 #endif
+#elif defined(LIXTEEN_HAS_CURL) && LIXTEEN_HAS_CURL
+#include <curl/curl.h>
+#ifdef __APPLE__
+#include <CFNetwork/CFNetwork.h>
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 #endif
 
 #ifdef _MSC_VER
@@ -1366,6 +1372,158 @@ bool WinHttpPostJlcpcbJson(const std::string& aBody, int aTimeoutMs, std::string
     ::WinHttpCloseHandle(hSession);
     return !aOutResp.empty();
 }
+#elif defined(LIXTEEN_HAS_CURL) && LIXTEEN_HAS_CURL
+std::string DetectSystemProxyForStackupPosix()
+{
+    for (const char* env : {"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"})
+    {
+        if (const char* val = std::getenv(env); val && *val)
+        {
+            return std::string(val);
+        }
+    }
+#ifdef __APPLE__
+    CFDictionaryRef proxies = CFNetworkCopySystemProxySettings();
+    if (proxies)
+    {
+        auto readHostPort = [&](CFStringRef enableKey, CFStringRef hostKey, CFStringRef portKey,
+                                const char* scheme) -> std::string
+        {
+            const void* enVal = CFDictionaryGetValue(proxies, enableKey);
+            int         enabled = 0;
+            if (!enVal || CFGetTypeID(enVal) != CFNumberGetTypeID() ||
+                !CFNumberGetValue(static_cast<CFNumberRef>(enVal), kCFNumberIntType, &enabled) ||
+                enabled == 0)
+            {
+                return {};
+            }
+            const void* hostVal = CFDictionaryGetValue(proxies, hostKey);
+            if (!hostVal || CFGetTypeID(hostVal) != CFStringGetTypeID())
+            {
+                return {};
+            }
+            char hostBuf[512]{};
+            if (!CFStringGetCString(static_cast<CFStringRef>(hostVal), hostBuf, sizeof(hostBuf),
+                                    kCFStringEncodingUTF8) ||
+                hostBuf[0] == '\0')
+            {
+                return {};
+            }
+            int         port    = 0;
+            const void* portVal = CFDictionaryGetValue(proxies, portKey);
+            if (portVal && CFGetTypeID(portVal) == CFNumberGetTypeID())
+            {
+                CFNumberGetValue(static_cast<CFNumberRef>(portVal), kCFNumberIntType, &port);
+            }
+            std::string out = std::string(scheme) + hostBuf;
+            if (port > 0 && port <= 65535)
+            {
+                out += ":" + std::to_string(port);
+            }
+            return out;
+        };
+
+        std::string found = readHostPort(
+            kCFNetworkProxiesHTTPSEnable, kCFNetworkProxiesHTTPSProxy, kCFNetworkProxiesHTTPSPort, "http://");
+        if (found.empty())
+        {
+            found = readHostPort(
+                kCFNetworkProxiesHTTPEnable, kCFNetworkProxiesHTTPProxy, kCFNetworkProxiesHTTPPort, "http://");
+        }
+        if (found.empty())
+        {
+            found = readHostPort(
+                kCFNetworkProxiesSOCKSEnable, kCFNetworkProxiesSOCKSProxy, kCFNetworkProxiesSOCKSPort, "socks5h://");
+        }
+        CFRelease(proxies);
+        return found;
+    }
+#endif
+    return {};
+}
+
+bool CurlPostJlcpcbJson(const std::string& aBody, int aTimeoutMs, std::string& aOutResp, std::string& aOutErr)
+{
+    aOutResp.clear();
+    aOutErr.clear();
+
+    static std::once_flag s_curlInitOnce;
+    std::call_once(s_curlInitOnce, []() { curl_global_init(CURL_GLOBAL_DEFAULT); });
+
+    CURL* curl = curl_easy_init();
+    if (!curl)
+    {
+        aOutErr = "curl_easy_init 失败";
+        return false;
+    }
+
+    struct WriteCtx
+    {
+        std::string* out = nullptr;
+        bool         overflow = false;
+    };
+    WriteCtx wctx{&aOutResp, false};
+    auto writeCb = +[](char* ptr, std::size_t size, std::size_t nmemb, void* userdata) -> std::size_t
+    {
+        auto* ctx = static_cast<WriteCtx*>(userdata);
+        if (!ctx || !ctx->out) return 0;
+        const std::size_t bytes = size * nmemb;
+        if (ctx->out->size() + bytes > 8u * 1024u * 1024u)
+        {
+            ctx->overflow = true;
+            return 0;
+        }
+        ctx->out->append(ptr, bytes);
+        return bytes;
+    };
+
+    curl_slist* hdrs = nullptr;
+    hdrs = curl_slist_append(hdrs, "Content-Type: application/json");
+    hdrs = curl_slist_append(hdrs, "Accept: application/json");
+
+    const long timeoutMs = static_cast<long>(std::clamp(aTimeoutMs, 1500, 15000));
+    curl_easy_setopt(curl, CURLOPT_URL,
+                     "https://cart.jlcpcb.com/api/overseas-shop-cart/v1/shoppingCart/getImpedanceTemplateSettings");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "LixteenEDA/2.0");
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, aBody.data());
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(aBody.size()));
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, timeoutMs);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeoutMs);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+#ifdef CURLSSLOPT_NATIVE_CA
+    curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+#endif
+    const std::string sysProxy = DetectSystemProxyForStackupPosix();
+    if (!sysProxy.empty())
+    {
+        curl_easy_setopt(curl, CURLOPT_PROXY, sysProxy.c_str());
+    }
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &wctx);
+
+    const CURLcode cc       = curl_easy_perform(curl);
+    long           httpCode = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+    curl_slist_free_all(hdrs);
+    curl_easy_cleanup(curl);
+
+    if (cc != CURLE_OK)
+    {
+        aOutErr = std::string("网络超时或无法访问嘉立创服务 (") + curl_easy_strerror(cc) + ")";
+        return false;
+    }
+    if (httpCode != 200)
+    {
+        aOutErr = "嘉立创接口返回 HTTP " + std::to_string(httpCode);
+        return false;
+    }
+    return !aOutResp.empty();
+}
 #endif
 
 } // namespace
@@ -1638,9 +1796,9 @@ JlcpcbLiveRefreshResult FetchLiveJlcpcbStackups(
         return res;
     }
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !(defined(LIXTEEN_HAS_CURL) && LIXTEEN_HAS_CURL)
     res.ok            = false;
-    res.error_message = "当前平台不支持 WinHTTP 在线同步";
+    res.error_message = "当前平台未启用 WinHTTP 或 libcurl 在线同步";
     return res;
 #else
     std::vector<double> innerTrials;
@@ -1671,7 +1829,12 @@ JlcpcbLiveRefreshResult FetchLiveJlcpcbStackups(
         };
         std::string respText;
         std::string errMsg;
-        if (!WinHttpPostJlcpcbJson(reqBody.dump(), aTimeoutMs, respText, errMsg))
+#ifdef _WIN32
+        const bool postOk = WinHttpPostJlcpcbJson(reqBody.dump(), aTimeoutMs, respText, errMsg);
+#else
+        const bool postOk = CurlPostJlcpcbJson(reqBody.dump(), aTimeoutMs, respText, errMsg);
+#endif
+        if (!postOk)
         {
             lastErr = errMsg;
             continue;

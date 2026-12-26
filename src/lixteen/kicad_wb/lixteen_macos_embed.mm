@@ -276,6 +276,68 @@ void LixteenMacMakeTooltipNonActivatingClickThrough(wxWindow* aPopupWindow)
     [win setLevel:NSPopUpMenuWindowLevel];
 }
 
+void LixteenMacConfigureClickThroughOverlayWindow(wxWindow* aPopupWindow,
+                                                  bool aRoundedCorners,
+                                                  unsigned char aAlpha)
+{
+    if (!aPopupWindow || aPopupWindow->IsBeingDeleted())
+    {
+        return;
+    }
+    NSView*   v   = (NSView*)aPopupWindow->GetHandle();
+    NSWindow* win = v ? [v window] : nil;
+    if (!win)
+    {
+        return;
+    }
+    [win setIgnoresMouseEvents:YES];
+    [win setOpaque:NO];
+    [win setBackgroundColor:[NSColor clearColor]];
+    [win setAlphaValue:static_cast<CGFloat>(aAlpha) / 255.0];
+    [win setHasShadow:(aAlpha >= 200)];
+    [win setLevel:NSFloatingWindowLevel];
+    if (aRoundedCorners)
+    {
+        NSView* cv = [win contentView];
+        if (cv)
+        {
+            [cv setWantsLayer:YES];
+            if ([cv layer])
+            {
+                [[cv layer] setCornerRadius:10.0];
+                [[cv layer] setMasksToBounds:YES];
+            }
+        }
+    }
+}
+
+void LixteenMacApplyRoundedPopupChrome(wxWindow* aPopupWindow, double aCornerRadius)
+{
+    if (!aPopupWindow || aPopupWindow->IsBeingDeleted())
+    {
+        return;
+    }
+    NSView*   v   = (NSView*)aPopupWindow->GetHandle();
+    NSWindow* win = v ? [v window] : nil;
+    if (!win)
+    {
+        return;
+    }
+    [win setOpaque:NO];
+    [win setBackgroundColor:[NSColor clearColor]];
+    [win setHasShadow:YES];
+    NSView* cv = [win contentView];
+    if (cv)
+    {
+        [cv setWantsLayer:YES];
+        if ([cv layer])
+        {
+            [[cv layer] setCornerRadius:static_cast<CGFloat>(aCornerRadius)];
+            [[cv layer] setMasksToBounds:YES];
+        }
+    }
+}
+
 }  // namespace lixteen::wb
 
 #endif  // __WXOSX__

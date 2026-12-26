@@ -38,7 +38,8 @@ std::string PercentEncodePathUri(std::string_view utf8Path)
 {
     std::string normalized(utf8Path);
     std::replace(normalized.begin(), normalized.end(), '\\', '/');
-    std::string out = "file:///";
+    const bool  startsWithSlash = !normalized.empty() && normalized.front() == '/';
+    std::string out             = startsWithSlash ? "file://" : "file:///";
     out.reserve(out.size() + normalized.size() * 2);
     for (std::size_t i = 0; i < normalized.size(); ++i)
     {
@@ -59,9 +60,9 @@ std::string PercentEncodePathUri(std::string_view utf8Path)
 }
 
 // Engineering Security Note (Verified Safe & Required for Embedded Datasheet Viewer):
-// Edge WebView2's built-in PDF viewer and LCSC/manufacturer datasheet redirect pages rely on
+// Edge WebView2 / WebKit built-in PDF viewers and LCSC/manufacturer datasheet redirect pages rely on
 // internal sub-frame schemes (`about:srcdoc`, `data:`, `javascript:`, `blob:`, `edge://`,
-// `chrome-extension://`). Allowing these inside the sandboxed WebView2 alongside validated
+// `chrome-extension://`). Allowing these inside the sandboxed WebView alongside validated
 // HTTP(S) URLs and explicitly approved local cached PDF paths prevents false-positive
 // "已阻止不安全链接或文件访问" warnings, while keeping OS command/UNC schemes strictly blocked.
 bool IsAllowedPdfWebViewUrl(std::string_view url, bool allowLocalFile)
@@ -78,10 +79,22 @@ bool IsAllowedPdfWebViewUrl(std::string_view url, bool allowLocalFile)
     {
         return true;
     }
-    if (allowLocalFile && low.rfind("file:///", 0) == 0 && low.size() > 10 &&
-        std::isalpha(static_cast<unsigned char>(low[8])) && low[9] == ':')
+    if (allowLocalFile && low.rfind("file:///", 0) == 0)
     {
-        return true;
+#ifdef _WIN32
+        if (low.size() > 10 &&
+            std::isalpha(static_cast<unsigned char>(low[8])) && low[9] == ':')
+        {
+            return true;
+        }
+#else
+        if (low.size() > 8 && low[8] != '/' &&
+            low.find("/../") == std::string::npos &&
+            !(low.size() >= 3 && low.compare(low.size() - 3, 3, "/..") == 0))
+        {
+            return true;
+        }
+#endif
     }
     return false;
 }
@@ -126,9 +139,15 @@ LIXTEEN_PDF_VIEWER_DIALOG::LIXTEEN_PDF_VIEWER_DIALOG(wxWindow*               aPa
     // Top bar
     {
         auto* bar = new wxBoxSizer(wxHORIZONTAL);
+#ifdef __APPLE__
+        const std::string findHint = "Cmd+F";
+#else
+        const std::string findHint = "Ctrl+F";
+#endif
         m_titleLbl = new wxStaticText(
             this, wxID_ANY,
-            Wx(m_title.empty() ? "规格书 PDF（支持 Ctrl+F 检索）" : (m_title + " · Ctrl+F 检索")),
+            Wx(m_title.empty() ? ("规格书 PDF（支持 " + findHint + " 检索）")
+                               : (m_title + " · " + findHint + " 检索")),
             wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
         LixteenSetWindowFontRole(m_titleLbl, LIXTEEN_FONT_ROLE::SECTION_TITLE, wxFONTWEIGHT_BOLD);
         bar->Add(m_titleLbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));

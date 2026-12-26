@@ -1,4 +1,7 @@
 #include "kicad_wb/widgets/mac_widgets_internal.h"
+#ifdef __WXOSX__
+#include "kicad_wb/lixteen_macos_embed.h"
+#endif
 
 #include <wx/list.h>
 
@@ -123,6 +126,8 @@ public:
             ::DwmSetWindowAttribute(hwnd, 34 /* DWMWA_BORDER_COLOR */,
                                     &borderRef, sizeof(borderRef));
         }
+#elif defined(__WXOSX__)
+        LixteenMacApplyRoundedPopupChrome(this, 10.0);
 #endif
 
         Bind(wxEVT_PAINT, &LixteenPopupMenuCard::onPaint, this);

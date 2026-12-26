@@ -49,7 +49,10 @@
 #include <wincred.h>
 #include <winhttp.h>
 #elif defined(LIXTEEN_HAS_CURL) && LIXTEEN_HAS_CURL
+#include <arpa/inet.h>
 #include <curl/curl.h>
+#include <netdb.h>
+#include <sys/socket.h>
 #endif
 
 namespace lixteen::ai
@@ -1155,6 +1158,21 @@ std::filesystem::path ResolveAiModelsCachePath()
     if (const wchar_t* localApp = _wgetenv(L"LOCALAPPDATA"); localApp && *localApp)
     {
         return std::filesystem::path(localApp) / "LixteenEDA" / "ai_models_cache.json";
+    }
+#elif defined(__APPLE__)
+    if (const char* home = std::getenv("HOME"); home && *home)
+    {
+        return std::filesystem::path(home) / "Library" / "Caches" / "LixteenEDA" /
+               "ai_models_cache.json";
+    }
+#else
+    if (const char* xdg = std::getenv("XDG_CACHE_HOME"); xdg && *xdg)
+    {
+        return std::filesystem::path(xdg) / "LixteenEDA" / "ai_models_cache.json";
+    }
+    if (const char* home = std::getenv("HOME"); home && *home)
+    {
+        return std::filesystem::path(home) / ".cache" / "LixteenEDA" / "ai_models_cache.json";
     }
 #endif
     std::error_code ec;
@@ -2397,6 +2415,38 @@ AiHttpResponse DefaultWinHttpTransport(
         resp.error_message = "Invalid empty URL";
         return resp;
     }
+
+    auto extractUrlHostLower = [](std::string_view u) -> std::string {
+        const std::size_t schemeEnd = u.find("://");
+        if (schemeEnd == std::string_view::npos) return {};
+        std::size_t authStart = schemeEnd + 3;
+        std::size_t authEnd   = u.find_first_of("/?#", authStart);
+        std::string_view auth = (authEnd == std::string_view::npos)
+                                    ? u.substr(authStart)
+                                    : u.substr(authStart, authEnd - authStart);
+        if (const std::size_t at = auth.rfind('@'); at != std::string_view::npos)
+        {
+            auth = auth.substr(at + 1);
+        }
+        if (!auth.empty() && auth.front() == '[')
+        {
+            const std::size_t rb = auth.find(']');
+            if (rb != std::string_view::npos)
+            {
+                return ToLowerAscii(auth.substr(1, rb - 1));
+            }
+        }
+        if (const std::size_t colon = auth.rfind(':'); colon != std::string_view::npos)
+        {
+            auth = auth.substr(0, colon);
+        }
+        return ToLowerAscii(auth);
+    };
+
+    const std::string hostLower = extractUrlHostLower(req.url);
+    const bool isLoopbackHost =
+        (hostLower == "127.0.0.1" || hostLower == "localhost" || hostLower == "::1");
+
     if (req.public_internet_only && !req.allow_trusted_internal_hosts)
     {
         std::string ssrfErr;
@@ -2404,6 +2454,96 @@ AiHttpResponse DefaultWinHttpTransport(
         {
             resp.error_message = ssrfErr.empty() ? "Blocked by SSRF policy" : ssrfErr;
             return resp;
+        }
+    }
+
+    bool hasCredentialHeader = false;
+    for (const auto& [k, v] : req.headers)
+    {
+        auto hasCtl = [](std::string_view s) {
+            return s.find('\r') != std::string_view::npos ||
+                   s.find('\n') != std::string_view::npos ||
+                   s.find('\0') != std::string_view::npos;
+        };
+        if (k.empty() || hasCtl(k) || hasCtl(v))
+        {
+            resp.error_message = "HTTP 请求头包含非法控制字符。";
+            return resp;
+        }
+        const std::string lk = ToLowerAscii(k);
+        if (lk == "authorization" || lk == "x-api-key" || lk == "x-goog-api-key" ||
+            lk == "api-key" || lk == "cookie")
+        {
+            hasCredentialHeader = true;
+        }
+    }
+
+    bool        usingProxy = false;
+    std::string sysProxy;
+    if (!isLoopbackHost)
+    {
+        for (const char* envKey : {"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"})
+        {
+            if (const char* v = std::getenv(envKey); v && *v)
+            {
+                usingProxy = true;
+                break;
+            }
+        }
+        if (!usingProxy)
+        {
+            sysProxy = DetectWindowsSystemHttpProxyUrl();
+            if (!sysProxy.empty())
+            {
+                usingProxy = true;
+            }
+        }
+    }
+
+    // DNS-resolved IP SSRF guard when connecting directly (mirrors Windows GetAddrInfoW validation)
+    if (req.public_internet_only && !usingProxy && !hostLower.empty())
+    {
+        struct addrinfo hints{};
+        hints.ai_family   = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        struct addrinfo* resList = nullptr;
+        if (::getaddrinfo(hostLower.c_str(), nullptr, &hints, &resList) == 0 && resList)
+        {
+            std::string blockedIp;
+            for (const struct addrinfo* ai = resList; ai != nullptr; ai = ai->ai_next)
+            {
+                char ipBuf[INET6_ADDRSTRLEN]{};
+                const void* srcAddr = nullptr;
+                if (ai->ai_family == AF_INET)
+                {
+                    srcAddr = &reinterpret_cast<const struct sockaddr_in*>(ai->ai_addr)->sin_addr;
+                }
+                else if (ai->ai_family == AF_INET6)
+                {
+                    srcAddr = &reinterpret_cast<const struct sockaddr_in6*>(ai->ai_addr)->sin6_addr;
+                }
+                if (srcAddr && ::inet_ntop(ai->ai_family, srcAddr, ipBuf, sizeof(ipBuf)))
+                {
+                    const std::string ipStr(ipBuf);
+                    if (IsNonPublicIpAddressLiteral(ipStr))
+                    {
+                        const bool allowedTrusted =
+                            req.allow_trusted_internal_hosts &&
+                            lixteen::workspace::IsHttpConnectedIpAllowedForTrustedUrl(req.url, ipStr);
+                        if (!allowedTrusted)
+                        {
+                            blockedIp = ipStr;
+                            break;
+                        }
+                    }
+                }
+            }
+            ::freeaddrinfo(resList);
+            if (!blockedIp.empty())
+            {
+                resp.error_message = "安全策略已阻止访问本机/内网地址 (" + blockedIp + ")。";
+                return resp;
+            }
         }
     }
 
@@ -2422,10 +2562,10 @@ AiHttpResponse DefaultWinHttpTransport(
 
     struct StreamCtx
     {
-        std::string*                         body        = nullptr;
-        const std::function<void(std::string_view)>* on_chunk = nullptr;
-        const std::atomic<bool>*             cancel_flag = nullptr;
-        bool                                 cancelled   = false;
+        std::string*                                 body        = nullptr;
+        const std::function<void(std::string_view)>* on_chunk    = nullptr;
+        const std::atomic<bool>*                     cancel_flag = nullptr;
+        bool                                         cancelled   = false;
     };
     StreamCtx sctx{&resp.body, &req.on_stream_chunk, cancel_flag, false};
 
@@ -2461,14 +2601,34 @@ AiHttpResponse DefaultWinHttpTransport(
         hdrs = curl_slist_append(hdrs, (k + ": " + v).c_str());
     }
 
+    const bool followRedirects = !req.public_internet_only && !hasCredentialHeader;
     curl_easy_setopt(curl, CURLOPT_URL, req.url.c_str());
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "LixteenEDA-AI/1.0 (macOS/Linux)");
     if (hdrs) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, static_cast<long>(std::max(10, req.timeout_seconds)));
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, req.public_internet_only ? 0L : 1L);
+    if (req.on_stream_chunk)
+    {
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME,
+                         static_cast<long>(std::max(600, req.timeout_seconds)));
+    }
+    else
+    {
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, static_cast<long>(std::max(10, req.timeout_seconds)));
+    }
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, followRedirects ? 1L : 0L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
+    curl_easy_setopt(curl, CURLOPT_NOPROXY, "127.0.0.1,localhost,::1");
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    if (!sysProxy.empty())
+    {
+        curl_easy_setopt(curl, CURLOPT_PROXY, sysProxy.c_str());
+    }
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+#ifdef CURLSSLOPT_NATIVE_CA
+    curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+#endif
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sctx);
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);

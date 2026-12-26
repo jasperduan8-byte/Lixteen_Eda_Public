@@ -28,7 +28,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #ifdef __APPLE__
+#include <CFNetwork/CFNetwork.h>
 #include <CommonCrypto/CommonDigest.h>
+#include <CoreFoundation/CoreFoundation.h>
 #include <crt_externs.h>
 #else
 extern "C" {
@@ -159,6 +161,79 @@ std::string DetectWindowsSystemHttpProxyUrl()
                 &bufBytes) == ERROR_SUCCESS)
         {
             return NormalizeProxyValue(WideToUtf8(buf));
+        }
+    }
+#elif defined(__APPLE__)
+    CFDictionaryRef proxies = CFNetworkCopySystemProxySettings();
+    if (proxies)
+    {
+        auto readProxy = [&](CFStringRef enableKey, CFStringRef hostKey, CFStringRef portKey,
+                             const char* scheme) -> std::string {
+            const void* enVal   = CFDictionaryGetValue(proxies, enableKey);
+            int         enabled = 0;
+            if (!enVal || CFGetTypeID(enVal) != CFNumberGetTypeID() ||
+                !CFNumberGetValue(static_cast<CFNumberRef>(enVal), kCFNumberIntType, &enabled) ||
+                enabled == 0)
+            {
+                return {};
+            }
+            const void* hostVal = CFDictionaryGetValue(proxies, hostKey);
+            if (!hostVal || CFGetTypeID(hostVal) != CFStringGetTypeID())
+            {
+                return {};
+            }
+            char hostBuf[512]{};
+            if (!CFStringGetCString(static_cast<CFStringRef>(hostVal), hostBuf, sizeof(hostBuf),
+                                    kCFStringEncodingUTF8) ||
+                hostBuf[0] == '\0')
+            {
+                return {};
+            }
+            int         port    = 0;
+            const void* portVal = CFDictionaryGetValue(proxies, portKey);
+            if (portVal && CFGetTypeID(portVal) == CFNumberGetTypeID())
+            {
+                CFNumberGetValue(static_cast<CFNumberRef>(portVal), kCFNumberIntType, &port);
+            }
+            std::string out = std::string(scheme) + hostBuf;
+            if (port > 0 && port <= 65535)
+            {
+                out += ":" + std::to_string(port);
+            }
+            return out;
+        };
+
+        std::string found = readProxy(
+            kCFNetworkProxiesHTTPSEnable, kCFNetworkProxiesHTTPSProxy, kCFNetworkProxiesHTTPSPort, "http://");
+        if (found.empty())
+        {
+            found = readProxy(
+                kCFNetworkProxiesHTTPEnable, kCFNetworkProxiesHTTPProxy, kCFNetworkProxiesHTTPPort, "http://");
+        }
+        if (found.empty())
+        {
+            found = readProxy(
+                kCFNetworkProxiesSOCKSEnable, kCFNetworkProxiesSOCKSProxy, kCFNetworkProxiesSOCKSPort, "socks5h://");
+        }
+        CFRelease(proxies);
+        if (!found.empty())
+        {
+            return found;
+        }
+    }
+    for (const char* env : {"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"})
+    {
+        if (const char* v = std::getenv(env); v && *v)
+        {
+            return cli_detail::TrimCliCopy(v);
+        }
+    }
+#else
+    for (const char* env : {"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"})
+    {
+        if (const char* v = std::getenv(env); v && *v)
+        {
+            return cli_detail::TrimCliCopy(v);
         }
     }
 #endif
@@ -2848,13 +2923,25 @@ ProcessRunOutput RunCliProcessPosix(
                 continue;
             }
             const std::string key(entry.substr(0, eq));
-            if (std::find(extra_env_removals.begin(), extra_env_removals.end(), key) != extra_env_removals.end())
+            if (key == "ELECTRON_RUN_AS_NODE" ||
+                std::find(extra_env_removals.begin(), extra_env_removals.end(), key) != extra_env_removals.end())
             {
                 continue;
             }
             envMap.emplace_back(key, std::string(entry.substr(eq + 1)));
         }
     }
+
+    auto hasEnvKey = [&](std::string_view k) -> bool {
+        for (const auto& kv : envMap)
+        {
+            if (kv.first == k && !kv.second.empty())
+            {
+                return true;
+            }
+        }
+        return false;
+    };
 
     auto setEnvKey = [&](const std::string& k, const std::string& v) {
         for (auto& kv : envMap)
@@ -2867,6 +2954,26 @@ ProcessRunOutput RunCliProcessPosix(
         }
         envMap.emplace_back(k, v);
     };
+
+    // Inherit macOS/POSIX system proxy for GUI-launched apps when no explicit proxy env is set
+    if (!hasEnvKey("HTTPS_PROXY") && !hasEnvKey("https_proxy") &&
+        !hasEnvKey("HTTP_PROXY") && !hasEnvKey("http_proxy") &&
+        !hasEnvKey("ALL_PROXY") && !hasEnvKey("all_proxy"))
+    {
+        const std::string sysProxy = DetectWindowsSystemHttpProxyUrl();
+        if (!sysProxy.empty())
+        {
+            setEnvKey("HTTPS_PROXY", sysProxy);
+            setEnvKey("HTTP_PROXY", sysProxy);
+            setEnvKey("https_proxy", sysProxy);
+            setEnvKey("http_proxy", sysProxy);
+            if (!hasEnvKey("NO_PROXY") && !hasEnvKey("no_proxy"))
+            {
+                setEnvKey("NO_PROXY", "127.0.0.1,localhost,::1");
+                setEnvKey("no_proxy", "127.0.0.1,localhost,::1");
+            }
+        }
+    }
 
     for (const auto& [k, v] : extra_env)
     {
@@ -2981,7 +3088,12 @@ ProcessRunOutput RunCliProcessPosix(
 
     res.launched = true;
 
-    const auto startTp = std::chrono::steady_clock::now();
+    const auto startTp           = std::chrono::steady_clock::now();
+    auto       lastActivityTp    = startTp;
+    const bool useIdleTimeout    = (timeout_ms >= 60000);
+    const long long effectiveMs  = useIdleTimeout
+                                       ? (std::max)(static_cast<long long>(timeout_ms), 900000LL)
+                                       : static_cast<long long>(timeout_ms);
     bool       outOpen = true;
     bool       errOpen = true;
     bool       reaped  = false;
@@ -2996,6 +3108,7 @@ ProcessRunOutput RunCliProcessPosix(
             const ssize_t n = ::read(fd, readBuf, sizeof(readBuf));
             if (n > 0)
             {
+                lastActivityTp        = std::chrono::steady_clock::now();
                 const std::size_t cnt = static_cast<std::size_t>(n);
                 if (isStdout)
                 {
@@ -3041,11 +3154,12 @@ ProcessRunOutput RunCliProcessPosix(
             reaped = true;
             break;
         }
-        if (timeout_ms > 0)
+        if (effectiveMs > 0)
         {
+            const auto refTp = useIdleTimeout ? lastActivityTp : startTp;
             const auto elapsedMs =
-                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - startTp).count();
-            if (elapsedMs >= timeout_ms)
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - refTp).count();
+            if (elapsedMs >= effectiveMs)
             {
                 res.timed_out     = true;
                 res.error_message = "外部 CLI 执行超时。";
@@ -3210,6 +3324,29 @@ bool FetchUrlTextCurlPosix(
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeoutSec);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+#ifdef CURLSSLOPT_NATIVE_CA
+    curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+#endif
+    {
+        bool hasEnvProxy = false;
+        for (const char* k : {"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"})
+        {
+            if (!GetEnvVarUtf8Posix(k).empty())
+            {
+                hasEnvProxy = true;
+                break;
+            }
+        }
+        if (!hasEnvProxy)
+        {
+            const std::string sysProxy = DetectWindowsSystemHttpProxyUrl();
+            if (!sysProxy.empty())
+            {
+                curl_easy_setopt(curl, CURLOPT_PROXY, sysProxy.c_str());
+            }
+        }
+    }
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
@@ -3371,6 +3508,29 @@ bool DownloadFileCurlPosix(
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, lowSpeedSec);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+#ifdef CURLSSLOPT_NATIVE_CA
+        curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+#endif
+        {
+            bool hasEnvProxy = false;
+            for (const char* k : {"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"})
+            {
+                if (!GetEnvVarUtf8Posix(k).empty())
+                {
+                    hasEnvProxy = true;
+                    break;
+                }
+            }
+            if (!hasEnvProxy)
+            {
+                const std::string sysProxy = DetectWindowsSystemHttpProxyUrl();
+                if (!sysProxy.empty())
+                {
+                    curl_easy_setopt(curl, CURLOPT_PROXY, sysProxy.c_str());
+                }
+            }
+        }
         if (resumeFrom > 0)
         {
             curl_easy_setopt(curl, CURLOPT_RESUME_FROM_LARGE, static_cast<curl_off_t>(resumeFrom));

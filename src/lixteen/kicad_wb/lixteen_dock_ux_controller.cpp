@@ -15,6 +15,8 @@
 #ifdef __WXMSW__
 #include <wx/msw/wrapwin.h>
 #include <dwmapi.h>
+#elif defined(__WXOSX__)
+#include "kicad_wb/lixteen_macos_embed.h"
 #endif
 
 #include <algorithm>
@@ -49,6 +51,8 @@ void ConfigureClickThroughOverlayHwnd(wxWindow* aWin, bool aRoundedCorners, unsi
         ::DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */,
                                 &roundPref, sizeof(roundPref));
     }
+#elif defined(__WXOSX__)
+    LixteenMacConfigureClickThroughOverlayWindow(aWin, aRoundedCorners, aAlpha);
 #else
     (void)aWin;
     (void)aRoundedCorners;

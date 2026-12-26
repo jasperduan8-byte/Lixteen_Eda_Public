@@ -15,6 +15,10 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <cerrno>
+#include <iconv.h>
 #endif
 
 namespace lixteen::ai
@@ -160,35 +164,76 @@ std::string DecodeFileBytesToUtf8(std::string_view raw)
     {
         return SanitizeValidUtf8(raw.substr(3));
     }
-#ifdef _WIN32
+    auto decodeUtf16ToUtf8 = [](std::string_view bytes, bool littleEndian) -> std::string {
+        std::string out;
+        out.reserve(bytes.size());
+        auto appendCodePoint = [&](std::uint32_t cp) {
+            if (cp <= 0x7FU)
+            {
+                out.push_back(static_cast<char>(cp));
+            }
+            else if (cp <= 0x7FFU)
+            {
+                out.push_back(static_cast<char>(0xC0U | (cp >> 6)));
+                out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+            }
+            else if (cp <= 0xFFFFU)
+            {
+                out.push_back(static_cast<char>(0xE0U | (cp >> 12)));
+                out.push_back(static_cast<char>(0x80U | ((cp >> 6) & 0x3FU)));
+                out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+            }
+            else if (cp <= 0x10FFFFU)
+            {
+                out.push_back(static_cast<char>(0xF0U | (cp >> 18)));
+                out.push_back(static_cast<char>(0x80U | ((cp >> 12) & 0x3FU)));
+                out.push_back(static_cast<char>(0x80U | ((cp >> 6) & 0x3FU)));
+                out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+            }
+        };
+        const std::size_t units = bytes.size() / 2;
+        for (std::size_t i = 0; i < units; ++i)
+        {
+            const unsigned char b0 = static_cast<unsigned char>(bytes[i * 2]);
+            const unsigned char b1 = static_cast<unsigned char>(bytes[i * 2 + 1]);
+            const std::uint16_t u  = littleEndian
+                                         ? static_cast<std::uint16_t>(b0 | (b1 << 8))
+                                         : static_cast<std::uint16_t>((b0 << 8) | b1);
+            if (u >= 0xD800U && u <= 0xDBFFU && (i + 1) < units)
+            {
+                const unsigned char n0 = static_cast<unsigned char>(bytes[(i + 1) * 2]);
+                const unsigned char n1 = static_cast<unsigned char>(bytes[(i + 1) * 2 + 1]);
+                const std::uint16_t v  = littleEndian
+                                             ? static_cast<std::uint16_t>(n0 | (n1 << 8))
+                                             : static_cast<std::uint16_t>((n0 << 8) | n1);
+                if (v >= 0xDC00U && v <= 0xDFFFU)
+                {
+                    const std::uint32_t cp =
+                        0x10000U + ((static_cast<std::uint32_t>(u - 0xD800U) << 10) |
+                                    static_cast<std::uint32_t>(v - 0xDC00U));
+                    appendCodePoint(cp);
+                    ++i;
+                    continue;
+                }
+            }
+            appendCodePoint(u);
+        }
+        return out;
+    };
+
     if (raw.size() >= 2 && static_cast<unsigned char>(raw[0]) == 0xFF &&
         static_cast<unsigned char>(raw[1]) == 0xFE)
     {
-        const std::size_t wcharCount = (raw.size() - 2) / 2;
-        std::wstring      ws(wcharCount, L'\0');
-        for (std::size_t i = 0; i < wcharCount; ++i)
-        {
-            const unsigned char lo = static_cast<unsigned char>(raw[2 + i * 2]);
-            const unsigned char hi = static_cast<unsigned char>(raw[3 + i * 2]);
-            ws[i]                  = static_cast<wchar_t>(lo | (hi << 8));
-        }
-        return SanitizeValidUtf8(WideToUtf8(ws));
+        return SanitizeValidUtf8(decodeUtf16ToUtf8(raw.substr(2), true));
     }
     if (raw.size() >= 2 && static_cast<unsigned char>(raw[0]) == 0xFE &&
         static_cast<unsigned char>(raw[1]) == 0xFF)
     {
-        const std::size_t wcharCount = (raw.size() - 2) / 2;
-        std::wstring      ws(wcharCount, L'\0');
-        for (std::size_t i = 0; i < wcharCount; ++i)
-        {
-            const unsigned char hi = static_cast<unsigned char>(raw[2 + i * 2]);
-            const unsigned char lo = static_cast<unsigned char>(raw[3 + i * 2]);
-            ws[i]                  = static_cast<wchar_t>(lo | (hi << 8));
-        }
-        return SanitizeValidUtf8(WideToUtf8(ws));
+        return SanitizeValidUtf8(decodeUtf16ToUtf8(raw.substr(2), false));
     }
     if (!IsUtf8StrictlyValid(raw))
     {
+#ifdef _WIN32
         const int wlen = MultiByteToWideChar(
             CP_ACP, 0, raw.data(), static_cast<int>(raw.size()), nullptr, 0);
         if (wlen > 0)
@@ -197,8 +242,70 @@ std::string DecodeFileBytesToUtf8(std::string_view raw)
             MultiByteToWideChar(CP_ACP, 0, raw.data(), static_cast<int>(raw.size()), ws.data(), wlen);
             return SanitizeValidUtf8(WideToUtf8(ws));
         }
-    }
+#else
+        auto tryIconv = [&](const char* fromEnc, bool ignoreErrors) -> std::string {
+            iconv_t cd = ::iconv_open(ignoreErrors ? "UTF-8//IGNORE" : "UTF-8", fromEnc);
+            if (cd == reinterpret_cast<iconv_t>(-1))
+            {
+                return {};
+            }
+            std::string out;
+            out.reserve(raw.size() * 2 + 16);
+            char*       inPtr  = const_cast<char*>(raw.data());
+            std::size_t inLeft = raw.size();
+            char        chunk[4096];
+            bool        ok     = true;
+            while (inLeft > 0)
+            {
+                char*       outPtr  = chunk;
+                std::size_t outLeft = sizeof(chunk);
+                const std::size_t rc = ::iconv(cd, &inPtr, &inLeft, &outPtr, &outLeft);
+                const std::size_t produced = sizeof(chunk) - outLeft;
+                if (produced > 0) out.append(chunk, produced);
+                if (rc == static_cast<std::size_t>(-1))
+                {
+                    if (errno == E2BIG) continue;
+                    if (ignoreErrors && (errno == EILSEQ || errno == EINVAL))
+                    {
+                        if (inLeft > 0)
+                        {
+                            ++inPtr;
+                            --inLeft;
+                            continue;
+                        }
+                    }
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok)
+            {
+                char*       outPtr  = chunk;
+                std::size_t outLeft = sizeof(chunk);
+                (void)::iconv(cd, nullptr, nullptr, &outPtr, &outLeft);
+                const std::size_t produced = sizeof(chunk) - outLeft;
+                if (produced > 0) out.append(chunk, produced);
+            }
+            ::iconv_close(cd);
+            return (ok && !out.empty() && IsUtf8StrictlyValid(out)) ? out : std::string{};
+        };
+        static constexpr const char* kEncodings[] = {"GB18030", "GBK", "BIG5", "WINDOWS-1252"};
+        for (const char* enc : kEncodings)
+        {
+            if (std::string dec = tryIconv(enc, false); !dec.empty())
+            {
+                return SanitizeValidUtf8(dec);
+            }
+        }
+        for (const char* enc : kEncodings)
+        {
+            if (std::string dec = tryIconv(enc, true); !dec.empty())
+            {
+                return SanitizeValidUtf8(dec);
+            }
+        }
 #endif
+    }
     return SanitizeValidUtf8(raw);
 }
 
@@ -595,16 +702,12 @@ bool IsPrivateOrLoopbackHost(std::string_view raw_host)
         {
             return true;
         }
-#ifdef _WIN32
         unsigned char b[16] = {};
         if (inet_pton(AF_INET6, h.c_str(), b) != 1)
         {
             return true;  // unparsable literal: refuse
         }
         return IsNonPublicIpv6(b);
-#else
-        return true;
-#endif
     }
 
     // Anything whose final label is numeric/hex is an IP literal for the resolver (inet_aton
